@@ -48,7 +48,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			internal_mkdir_all(dir) or_return
 		}
 
-		return _mkdir(path, Permissions_Default)
+		return _mkdir(path, Permissions_Default_Directory)
 	}
 }
 
