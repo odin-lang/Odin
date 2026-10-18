@@ -15,6 +15,7 @@ package tests_issues
 @(require) import "test_issue_2123"
 @(require) import "test_issue_2221"
 @(require) import "test_issue_2056"
+@(require) import "test_issue_2320"
 @(require) import "test_issue_2466"
 @(require) import "test_issue_2538"
 @(require) import "test_issue_2615"
