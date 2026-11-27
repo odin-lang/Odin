@@ -376,6 +376,84 @@ gb_internal void android_remove_directory(String path) {
 #endif
 }
 
+// Adds the files under `dir` whose names end in `suffix` to `out`, recursively.
+gb_internal void android_collect_files_visited(String dir, String suffix, Array<String> *out, StringSet *visited) {
+	Array<FileInfo> list = {};
+	defer (array_free(&list));
+	if (read_directory(dir, &list) != ReadDirectory_None) {
+		return; // empty or missing
+	}
+
+	for (FileInfo const &fi : list) {
+		if (fi.is_dir) {
+			if (file_id_visit(visited, fi.fullpath)) {
+				android_collect_files_visited(fi.fullpath, suffix, out, visited);
+			}
+		} else if (string_ends_with(fi.name, suffix)) {
+			array_add(out, copy_string(permanent_allocator(), fi.fullpath));
+		}
+	}
+}
+
+gb_internal void android_collect_files(String dir, String suffix, Array<String> *out) {
+	StringSet visited = {};
+	string_set_init(&visited, 64);
+	defer (string_set_destroy(&visited));
+	file_id_visit(&visited, dir);
+	android_collect_files_visited(dir, suffix, out, &visited);
+}
+
+// Removes `dir` and everything under it.
+gb_internal void android_remove_tree(String dir) {
+	Array<FileInfo> list = {};
+	defer (array_free(&list));
+	if (read_directory(dir, &list) == ReadDirectory_None) {
+		for (FileInfo const &fi : list) {
+			if (fi.is_dir) {
+				android_remove_tree(fi.fullpath);
+			} else {
+				gb_file_remove(alloc_cstring(temporary_allocator(), fi.fullpath));
+			}
+		}
+	}
+	android_remove_directory(dir);
+}
+
+// A path for an argument file, with '/' as the separator. javac reads quoted arguments, where '\' escapes.
+gb_internal gbString android_append_argfile_path(gbString s, String path, bool quoted) {
+	if (quoted) {
+		s = gb_string_appendc(s, "\"");
+	}
+	for (isize i = 0; i < path.len; i++) {
+		char c = cast(char)path.text[i];
+		if (c == '\\') {
+			c = '/';
+		}
+		if (quoted && c == '"') {
+			s = gb_string_appendc(s, "\\");
+		}
+		s = gb_string_append_length(s, &c, 1);
+	}
+	if (quoted) {
+		s = gb_string_appendc(s, "\"");
+	}
+	return gb_string_appendc(s, "\n");
+}
+
+gb_internal bool android_write_file(String path, gbString contents) {
+	gbFile f = {};
+	if (gb_file_create(&f, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
+		gb_printf_err("Error: unable to create %.*s\n", LIT(path));
+		return false;
+	}
+	bool ok = gb_file_write(&f, contents, gb_string_length(contents)) != 0 || gb_string_length(contents) == 0;
+	gb_file_close(&f);
+	if (!ok) {
+		gb_printf_err("Error: unable to write %.*s\n", LIT(path));
+	}
+	return ok;
+}
+
 i32 bundle_android(String original_init_directory) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
@@ -488,12 +566,18 @@ i32 bundle_android(String original_init_directory) {
 
 	String work = concatenate_strings(temporary_allocator(), output, str_lit(".build/"));
 
-	String res_dir    =concatenate_strings(temporary_allocator(), init_directory, str_lit("res"));
-	String assets_dir = concatenate_strings(temporary_allocator(), init_directory, str_lit("assets"));
-	String lib_dir    = concatenate_strings(temporary_allocator(), init_directory, str_lit("lib"));
-	String res_zip    = concatenate_strings(temporary_allocator(), work, str_lit("res.zip"));
-	String linked_zip = concatenate_strings(temporary_allocator(), work, str_lit("linked.zip"));
-	String module_zip = concatenate_strings(temporary_allocator(), work, app_bundle ? str_lit("base.zip") : str_lit("unaligned.apk"));
+	String res_dir     = concatenate_strings(temporary_allocator(), init_directory, str_lit("res"));
+	String assets_dir  = concatenate_strings(temporary_allocator(), init_directory, str_lit("assets"));
+	String lib_dir     = concatenate_strings(temporary_allocator(), init_directory, str_lit("lib"));
+	String java_dir    = concatenate_strings(temporary_allocator(), init_directory, str_lit("java"));
+	String libs_dir    = concatenate_strings(temporary_allocator(), init_directory, str_lit("libs"));
+	String classes_dir = concatenate_strings(temporary_allocator(), work, str_lit("classes"));
+	String dex_dir     = concatenate_strings(temporary_allocator(), work, str_lit("dex"));
+	String javac_args  = concatenate_strings(temporary_allocator(), work, str_lit("javac.args"));
+	String d8_args     = concatenate_strings(temporary_allocator(), work, str_lit("d8.args"));
+	String res_zip     = concatenate_strings(temporary_allocator(), work, str_lit("res.zip"));
+	String linked_zip  = concatenate_strings(temporary_allocator(), work, str_lit("linked.zip"));
+	String module_zip  = concatenate_strings(temporary_allocator(), work, app_bundle ? str_lit("base.zip") : str_lit("unaligned.apk"));
 	bool has_res = path_is_directory(res_dir);
 
 	// NOTE(bill): An app without its library cannot start, so this is an error rather than an empty lib/.
@@ -502,10 +586,100 @@ i32 bundle_android(String original_init_directory) {
 		return 1;
 	}
 
+	// The app's own Java code: sources in java/ and libraries in libs/. With either, javac and d8 make the
+	// app's dex files, which take in Odin's classes.dex. Without them, Odin's classes.dex is the app's.
+	auto java_sources = array_make<String>(heap_allocator());
+	auto jars         = array_make<String>(heap_allocator());
+	defer (array_free(&java_sources));
+	defer (array_free(&jars));
+	android_collect_files(java_dir, str_lit(".java"), &java_sources);
+	android_collect_files(libs_dir, str_lit(".jar"), &jars);
+	bool has_java = java_sources.count > 0 || jars.count > 0;
+
 	check_if_exists_directory_otherwise_create(work);
 
 	gbString cmd = gb_string_make(heap_allocator(), "");
 	defer (gb_string_free(cmd));
+
+	if (has_java) {
+		android_remove_tree(classes_dir);
+		android_remove_tree(dex_dir);
+		check_if_exists_directory_otherwise_create(classes_dir);
+		check_if_exists_directory_otherwise_create(dex_dir);
+
+		gbString args = gb_string_make(heap_allocator(), "");
+		defer (gb_string_free(args));
+
+		if (java_sources.count > 0) {
+			TIME_SECTION("Android javac");
+		#if defined(GB_SYSTEM_WINDOWS)
+			char const *classpath_separator = ";";
+		#else
+			char const *classpath_separator = ":";
+		#endif
+			String classpath = android_jar;
+			for (String const &jar : jars) {
+				classpath = concatenate3_strings(temporary_allocator(), classpath, make_string_c(classpath_separator), jar);
+			}
+
+			gb_string_clear(args);
+			args = gb_string_appendc(args, "--release 11 -encoding UTF-8 -nowarn\n-classpath\n");
+			args = android_append_argfile_path(args, classpath, true);
+			args = gb_string_appendc(args, "-d\n");
+			args = android_append_argfile_path(args, classes_dir, true);
+			for (String const &source : java_sources) {
+				args = android_append_argfile_path(args, source, true);
+			}
+			if (!android_write_file(javac_args, args)) {
+				return 1;
+			}
+
+			gb_string_clear(cmd);
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), java_bin, str_lit("javac")));
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), str_lit("@"), javac_args));
+			result = system_exec_command_line_app("android-javac", "%s", cmd);
+			if (result) {
+				return result;
+			}
+		}
+
+		TIME_SECTION("Android d8");
+		{
+			auto class_files = array_make<String>(heap_allocator());
+			defer (array_free(&class_files));
+			android_collect_files(classes_dir, str_lit(".class"), &class_files);
+
+			// d8 reads one argument per line, unquoted.
+			gb_string_clear(args);
+			args = gb_string_append_fmt(args, "--release\n--min-api\n%d\n--lib\n", ODIN_ANDROID_API_LEVEL);
+			args = android_append_argfile_path(args, android_jar, false);
+			args = gb_string_appendc(args, "--output\n");
+			args = android_append_argfile_path(args, dex_dir, false);
+			args = android_append_argfile_path(args, classes_dex, false);
+			for (String const &jar : jars) {
+				args = android_append_argfile_path(args, jar, false);
+			}
+			for (String const &class_file : class_files) {
+				args = android_append_argfile_path(args, class_file, false);
+			}
+			if (!android_write_file(d8_args, args)) {
+				return 1;
+			}
+
+			// d8's jar with the JDK's java, as the d8 scripts do: they look for java on PATH only.
+			gb_string_clear(cmd);
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), java_bin, str_lit("java")));
+			cmd = gb_string_appendc(cmd, " -Xmx2G -cp ");
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("lib/d8.jar")));
+			cmd = gb_string_appendc(cmd, " com.android.tools.r8.D8 ");
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), str_lit("@"), d8_args));
+			result = system_exec_command_line_app("android-d8", "%s", cmd);
+			if (result) {
+				return result;
+			}
+		}
+	}
 
 	if (has_res) {
 		TIME_SECTION("Android aapt2 compile");
@@ -575,7 +749,13 @@ i32 bundle_android(String original_init_directory) {
 			}
 			zip_writer_add(&w, e);
 		}
-		bool ok = zip_writer_add_file(&w, app_bundle ? str_lit("dex/classes.dex") : str_lit("classes.dex"), classes_dex);
+		bool ok = true;
+		if (has_java) {
+			// classes.dex, and classes2.dex and on when the methods don't fit one dex file.
+			ok = zip_writer_add_directory(&w, app_bundle ? str_lit("dex/") : str_lit(""), dex_dir);
+		} else {
+			ok = zip_writer_add_file(&w, app_bundle ? str_lit("dex/classes.dex") : str_lit("classes.dex"), classes_dex);
+		}
 		ok = ok && zip_writer_add_directory(&w, str_lit("lib/"), lib_dir);
 		ok = zip_writer_finish(&w) && ok;
 		if (!ok) {
@@ -667,6 +847,11 @@ i32 bundle_android(String original_init_directory) {
 	gb_file_remove(alloc_cstring(temporary_allocator(), res_zip));
 	gb_file_remove(alloc_cstring(temporary_allocator(), linked_zip));
 	gb_file_remove(alloc_cstring(temporary_allocator(), module_zip));
+	// Also what an earlier bundle with Java code left, so that work/ goes.
+	gb_file_remove(alloc_cstring(temporary_allocator(), javac_args));
+	gb_file_remove(alloc_cstring(temporary_allocator(), d8_args));
+	android_remove_tree(classes_dir);
+	android_remove_tree(dex_dir);
 	android_remove_directory(work);
 	return 0;
 }
