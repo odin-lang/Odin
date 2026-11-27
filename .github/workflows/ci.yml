@@ -230,6 +230,7 @@ jobs:
         run: |
           export ODIN_ROOT="$(pwd)"
           ./vendor/stb/src/build_stb.sh
+          ./vendor/stb/src/build_stb_android.sh
           ./vendor/cgltf/src/build_cgltf.sh
           ./vendor/kb_text_shape/src/build_unix.sh
           ./vendor/miniaudio/src/build_miniaudio_android.sh

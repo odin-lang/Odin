@@ -4,7 +4,8 @@ import "core:c"
 
 @(private)
 WRITE_LIB :: (
-	     "../lib/stb_image_write.lib"      when ODIN_OS == .Windows
+	     "../lib/android/" + ANDROID_ABI + "/stb_image_write.a" when ODIN_PLATFORM_SUBTARGET == .Android
+	else "../lib/stb_image_write.lib"      when ODIN_OS == .Windows
 	else "../lib/stb_image_write.a"        when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD
 	else "../lib/darwin/stb_image_write.a" when ODIN_OS == .Darwin
 	else "../lib/stb_image_write_wasm.o"   when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
@@ -13,8 +14,12 @@ WRITE_LIB :: (
 
 when WRITE_LIB != "" {
 	when !#exists(WRITE_LIB) {
-		// The STB libraries are shipped with the compiler on Windows so a Windows specific message should not be needed.
-		#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			#panic("Could not find the compiled STB libraries for Android, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb_android.sh\"` (or `build_stb_android.bat` on Windows) with ODIN_ANDROID_NDK set")
+		} else {
+			// The STB libraries are shipped with the compiler on Windows so a Windows specific message should not be needed.
+			#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		}
 	}
 }
 
