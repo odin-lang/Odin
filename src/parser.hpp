@@ -469,6 +469,7 @@ struct AstRangeSnapshot {
 	Slice<i32>                    columns;      // of an #soa array, those the body writes
 	Slice<Entity *>               outer;        // the outer locals and globals
 	Slice<AstRangeSnapshotTarget> targets;
+	Slice<Entity *>               calls;        // the procedures the body calls, which must write nothing outside their own memory
 };
 
 enum AsmMemoryOperandKind : u8 {

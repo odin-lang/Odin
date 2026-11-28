@@ -1597,7 +1597,7 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
 
-	// NOTE(bill): Only what the kept copies' calls reach is scanned.
+	// NOTE(bill): Only what the kept copies' calls and the range loops' calls reach is scanned.
 	// The callees of a procedure that writes need no scan.
 	Array<lbProcedure *> work = {};
 	array_init(&work, heap_allocator());
@@ -1611,6 +1611,14 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 			}
 			if (lbProcedure *def = lb_definition_of(&r, fn)) {
 				array_add(&work, def);
+			}
+		}
+		for (lbSnapshotCalls const &sc : entry.value->snapshot_calls) {
+			for (LLVMValueRef fn : sc.callees) {
+				lbProcedure *def = lb_definition_of(&r, fn);
+				if (def != nullptr) {
+					array_add(&work, def);
+				}
 			}
 		}
 	}
@@ -1666,6 +1674,20 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 				array_add(&writers, caller);
 			}
 		}
+	}
+
+	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
+	for (auto const &entry : gen->modules) {
+		lbModule *m = entry.value;
+		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
+			bool read_only = true;
+			for (LLVMValueRef fn : sc.callees) {
+				read_only = read_only && lb_is_read_only(&r, fn);
+			}
+			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
+			LLVMInstructionEraseFromParent(sc.placeholder);
+		}
+		array_free(&m->snapshot_calls);
 	}
 
 	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.

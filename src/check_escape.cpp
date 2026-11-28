@@ -5708,8 +5708,9 @@ gb_internal void escape_graph_place_calls(CheckedCall *calls, isize count) {
 // for each element that which the body writes may hold the header, and one over an `#soa[]T` or `#soa[dynamic]T` reads
 // the columns from its header for each field of an element. When the body can write nothing else which could,
 // the backend reads the header once before the loop instead, once it checks that the memory the body writes is apart from it.
-// The body may only call builtins which write no memory, and may only write the elements, its own locals, and outer locals and globals.
+// The body may only write the elements, its own locals, and outer locals and globals.
 // It may also write through a base read from outside the body (see `escape_range_snapshot_target`), whose bytes are checked too.
+// It may call builtins which write no memory, and procedures by name, which the backend runs the snapshot for only when they write nothing.
 // Any other write, or any other call, may change the array (e.g. through `append`).
 struct EscapeRangeTarget {
 	Ast *       base;
@@ -5726,6 +5727,7 @@ struct EscapeRangeSnapshot {
 	Array<i32>               columns;      // of the #soa array, those the body writes
 	Array<Entity *>          outer;
 	Array<EscapeRangeTarget> targets;
+	Array<Entity *>          calls;
 };
 
 gb_internal bool escape_range_snapshot_builtin(BuiltinProcId id) {
@@ -5807,6 +5809,29 @@ gb_internal bool escape_range_snapshot_builtin(BuiltinProcId id) {
 
 gb_internal bool escape_range_snapshot_expr(EscapeRangeSnapshot *s, Ast *expr);
 
+// Whether the body may call `proc`: a procedure named directly, recorded for the backend to know what it writes.
+// One that never returns ends the loop, and what it writes does not matter.
+gb_internal bool escape_range_snapshot_call(EscapeRangeSnapshot *s, Ast *proc) {
+	proc = unparen_expr(proc);
+	if (proc->kind != Ast_Ident && proc->kind != Ast_SelectorExpr) {
+		return false;
+	}
+	Entity *e = entity_of_node(proc);
+	if (e == nullptr) {
+		return false;
+	}
+	if (e->kind != Entity_Procedure) {
+		return false;
+	}
+	if (entity_has_deferred_procedure(e)) {
+		return false;
+	}
+	if (!base_type(e->type)->Proc.diverging) {
+		escape_add_unique(&s->calls, e);
+	}
+	return true;
+}
+
 gb_internal bool escape_range_snapshot_exprs(EscapeRangeSnapshot *s, Slice<Ast *> const &exprs) {
 	for (Ast *expr : exprs) {
 		if (!escape_range_snapshot_expr(s, expr)) {
@@ -5873,7 +5898,7 @@ gb_internal bool escape_range_snapshot_expr(EscapeRangeSnapshot *s, Ast *expr) {
 			if (!escape_range_snapshot_builtin(e != nullptr ? cast(BuiltinProcId)e->Builtin.id : BuiltinProc_DIRECTIVE)) {
 				return false;
 			}
-		} else if (tv.mode != Addressing_Type) {
+		} else if (tv.mode != Addressing_Type && !escape_range_snapshot_call(s, ce->proc)) {
 			return false;
 		}
 		return escape_range_snapshot_exprs(s, ce->args);
@@ -6268,9 +6293,11 @@ gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
 	s.columns    = array_make<i32>(heap_allocator());
 	s.outer      = array_make<Entity *>(heap_allocator());
 	s.targets    = array_make<EscapeRangeTarget>(heap_allocator());
+	s.calls      = array_make<Entity *>(heap_allocator());
 	defer (array_free(&s.columns));
 	defer (array_free(&s.outer));
 	defer (escape_range_targets_free(&s.targets));
+	defer (array_free(&s.calls));
 	if (!escape_range_snapshot_stmt(&s, rs->body)) {
 		return;
 	}
@@ -6290,6 +6317,7 @@ gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
 		snapshot->targets[i].base = s.targets[i].base;
 		snapshot->targets[i].uses = slice_clone_from_array(permanent_allocator(), s.targets[i].uses);
 	}
+	snapshot->calls = slice_clone_from_array(permanent_allocator(), s.calls);
 	rs->snapshot = snapshot;
 }
 

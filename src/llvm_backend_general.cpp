@@ -173,8 +173,9 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	map_init(&m->exact_value_compound_literal_addr_map, 1024);
 
 	array_init(&m->pad_types,   heap_allocator());
-	array_init(&m->kept_copies, heap_allocator());
-	array_init(&m->call_temps,  heap_allocator());
+	array_init(&m->kept_copies,    heap_allocator());
+	array_init(&m->call_temps,     heap_allocator());
+	array_init(&m->snapshot_calls, heap_allocator());
 
 
 	m->const_dummy_builder = LLVMCreateBuilderInContext(m->ctx);

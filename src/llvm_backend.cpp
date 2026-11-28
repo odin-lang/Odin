@@ -4287,10 +4287,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Procedure Generation (queued)");
 	lb_generate_queued_procedures(gen, do_threading);
 
-	if (!build_context.internal_by_reference) {
-		TIME_SECTION("LLVM Drop Copies for Read-Only Calls");
-		lb_drop_copies_for_read_only_calls(gen);
-	}
+	// NOTE(bill): With -internal-by-reference no copies are kept, but range loops may still need to know what their calls write
+	TIME_SECTION("LLVM Drop Copies for Read-Only Calls");
+	lb_drop_copies_for_read_only_calls(gen);
 
 	TIME_SECTION("LLVM Share Copy Slots");
 	lb_share_copy_slots(gen);

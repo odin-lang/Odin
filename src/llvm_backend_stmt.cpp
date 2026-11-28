@@ -1505,8 +1505,27 @@ gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, As
 	}
 }
 
-// Takes in the outer locals and globals the body writes, and the bases it writes through, then starts the loop over the snapshot
-// when every byte written is apart from every byte that loop reads once, branching to the usual loop otherwise
+// Whether the procedures the body calls write nothing: true without calls, and otherwise a placeholder the read-only scan replaces
+gb_internal LLVMValueRef lb_range_snapshot_calls(lbProcedure *p, Slice<Entity *> const &calls) {
+	LLVMTypeRef type = LLVMInt1TypeInContext(p->module->ctx);
+	if (calls.count == 0) {
+		return LLVMConstInt(type, 1, false);
+	}
+	lbSnapshotCalls sc = {};
+	sc.placeholder = LLVMBuildFreeze(p->builder, LLVMGetPoison(type), "");
+	sc.callees     = slice_make<LLVMValueRef>(permanent_allocator(), calls.count);
+	for_array(i, calls) {
+		sc.callees[i] = lb_find_procedure_value_from_entity(p->module, calls[i]).value;
+	}
+	mutex_lock(&p->module->kept_copies_mutex);
+	array_add(&p->module->snapshot_calls, sc);
+	mutex_unlock(&p->module->kept_copies_mutex);
+	return sc.placeholder;
+}
+
+// Takes in the outer locals and globals the body writes, the bases it writes through, and the procedures it calls,
+// then starts the loop over the snapshot when every byte written is apart from every byte that loop reads once
+// and the procedures write nothing, branching to the usual loop otherwise
 gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot) {
 	lbValue one = lb_const_int(p->module, t_uintptr, 1);
 	for (Entity *e : snapshot->outer) {
@@ -1515,11 +1534,14 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 	for (AstRangeSnapshotTarget const &target : snapshot->targets) {
 		lb_range_snapshot_target(p, s, target);
 	}
-	if (s->writes.count == 0) {
+	if (s->writes.count == 0 && snapshot->calls.count == 0) {
 		return;
 	}
 
-	LLVMValueRef apart = LLVMBuildNot(p->builder, s->wrapped, "");
+	LLVMValueRef apart = lb_range_snapshot_calls(p, snapshot->calls);
+	if (s->wrapped != nullptr) {
+		apart = LLVMBuildAnd(p->builder, apart, LLVMBuildNot(p->builder, s->wrapped, ""), "");
+	}
 	for (lbRangeBytes const &w : s->writes) {
 		for (lbRangeBytes const &r : s->reads) {
 			LLVMValueRef before = lb_emit_comp(p, Token_LtEq, w.hi, r.lo).value;

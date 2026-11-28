@@ -152,6 +152,13 @@ struct lbKeptCopy {
 	bool         param; // the callee's copy of its own parameter
 };
 
+// Whether the procedures the body of a range loop calls write nothing, which only the read-only scan knows,
+// see `lb_drop_copies_for_read_only_calls`
+struct lbSnapshotCalls {
+	LLVMValueRef        placeholder; // an `i1` the loop over the snapshot needs to be true
+	Slice<LLVMValueRef> callees;
+};
+
 struct lbModule {
 	LLVMModuleRef mod;
 	LLVMContextRef ctx;
@@ -240,9 +247,10 @@ struct lbModule {
 	BlockingMutex pad_types_mutex;
 	Array<lbPadType> pad_types;
 
-	BlockingMutex       kept_copies_mutex; // also guards call_temps
-	Array<lbKeptCopy>   kept_copies;
-	Array<LLVMValueRef> call_temps;        // by-value arguments' temporaries, each only live until its call returns
+	BlockingMutex          kept_copies_mutex; // also guards call_temps and snapshot_calls
+	Array<lbKeptCopy>      kept_copies;
+	Array<LLVMValueRef>    call_temps;        // by-value arguments' temporaries, each only live until its call returns
+	Array<lbSnapshotCalls> snapshot_calls;
 };
 
 struct lbEntityCorrection {
