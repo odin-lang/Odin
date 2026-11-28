@@ -496,6 +496,15 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 		}
 	}
 
+	// A relative executable is relative to the current directory of this
+	// process, as on Windows. The child changes into `working_dir` before
+	// `execveat`, so give it the absolute path.
+	if desc.working_dir != "" && !strings.has_prefix(string(exe_path), "/") {
+		current_dir   := get_working_directory(temp_allocator) or_return
+		absolute_path := concatenate({current_dir, "/", string(exe_path)}, temp_allocator) or_return
+		exe_path = clone_to_cstring(absolute_path, temp_allocator) or_return
+	}
+
 	// args and environment need to be a list of cstrings
 	// that are terminated by a nil pointer.
 	cargs := make([]cstring, len(desc.command) + 1, temp_allocator) or_return

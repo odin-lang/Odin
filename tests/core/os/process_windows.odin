@@ -102,3 +102,90 @@ test_process_open_without_terminate_right :: proc(t: ^testing.T) {
 	testing.expect_value(t, os.process_kill(process), os.Error(.Permission_Denied))
 	testing.expect(t, win32.CloseHandle(win32.HANDLE(process.handle)) == true)
 }
+
+// `working_dir` only sets where the child starts. A relative executable is
+// resolved against the current directory of this process, as on the other
+// platforms (https://github.com/odin-lang/Odin/issues/8553).
+@(test)
+test_process_exec_relative_to_current_dir :: proc(t: ^testing.T) {
+	comspec := os.get_env("ComSpec", context.temp_allocator)
+	if !testing.expect(t, comspec != "", "ComSpec is not set") {
+		return
+	}
+
+	// Made in the current directory so `relative_root` below is a short
+	// relative path.
+	root, root_err := os.make_directory_temp(".", "odin_process_working_dir_*", context.temp_allocator)
+	if !testing.expect_value(t, root_err, nil) {
+		return
+	}
+	defer os.remove_all(root)
+
+	absolute_root, abs_err := os.get_absolute_path(root, context.temp_allocator)
+	if !testing.expect_value(t, abs_err, nil) {
+		return
+	}
+	cwd, cwd_err := os.get_working_directory(context.temp_allocator)
+	if !testing.expect_value(t, cwd_err, nil) {
+		return
+	}
+	relative_root, rel_err := os.get_relative_path(cwd, absolute_root, context.temp_allocator)
+	if !testing.expect_value(t, rel_err, nil) {
+		return
+	}
+
+	sub, _ := os.join_path({absolute_root, "sub"}, context.temp_allocator)
+	if !testing.expect_value(t, os.make_directory(sub), nil) {
+		return
+	}
+
+	// Copies of `cmd.exe`, in `root` and in `sub`.
+	PROGRAM :: "odin_working_dir_program.exe"
+	for dir in ([]string{absolute_root, sub}) {
+		path, _ := os.join_path({dir, PROGRAM}, context.temp_allocator)
+		if !testing.expect_value(t, os.copy_file(path, comspec), nil) {
+			return
+		}
+	}
+
+	relative_sub, _ := os.join_path({relative_root, "sub"}, context.temp_allocator)
+
+	Case :: struct {
+		executable: string,
+		found:      bool,
+	}
+	cases := []Case{
+		{concat(relative_root, `\`, PROGRAM),        true},
+		{concat("./", relative_root, "/", PROGRAM), true},
+		{concat(absolute_root, `\`, PROGRAM),        true},
+		// Only in `working_dir`, which is not searched.
+		{`.\` + PROGRAM,                             false},
+		{"odin_working_dir_program",                 false},
+	}
+
+	for working_dir in ([]string{sub, relative_sub}) {
+		for c in cases {
+			state, stdout, stderr, err := os.process_exec({
+				working_dir = working_dir,
+				command     = {c.executable, "/d", "/c", "cd"},
+			}, context.allocator)
+			defer delete(stdout)
+			defer delete(stderr)
+
+			if c.found {
+				// `cd` prints the directory the child runs in.
+				testing.expectf(t, err == nil, "%q in %q: error %v", c.executable, working_dir, err)
+				testing.expectf(t, state.success, "%q in %q: %v", c.executable, working_dir, state)
+				testing.expectf(t, strings.has_suffix(strings.trim_right_space(string(stdout)), `\sub`), "%q in %q: stdout %q", c.executable, working_dir, string(stdout))
+			} else {
+				testing.expectf(t, err != nil, "%q in %q: expected an error", c.executable, working_dir)
+			}
+		}
+	}
+}
+
+@(private="file")
+concat :: proc(parts: ..string) -> string {
+	s, _ := strings.concatenate(parts, context.temp_allocator)
+	return s
+}
