@@ -267,6 +267,7 @@ struct lbGenerator : LinkerData {
 	bool modules_in_parallel;
 
 	String target_features;
+	String tune_cpu; // empty: tune for the target CPU
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;
@@ -457,6 +458,7 @@ struct lbProcedure {
 	PtrMap<Ast *, lbValue> selector_values;
 	PtrMap<Ast *, lbAddr>  selector_addr;
 	PtrMap<LLVMValueRef, lbTupleFix> tuple_fix_map;
+	PtrMap<Ast *, lbAddr>  range_snapshot_bases; // the copies of bases the body of a loop over a snapshot writes through
 
 	Array<lbValue> asan_stack_locals;
 
@@ -574,6 +576,7 @@ gb_internal lbValue lb_build_call_expr(lbProcedure *p, Ast *expr, lbValue *sret_
 gb_internal lbProcedure *lb_create_dummy_procedure(lbModule *m, String link_name, Type *type);
 gb_internal void lb_begin_procedure_body(lbProcedure *p);
 gb_internal void lb_end_procedure_body(lbProcedure *p);
+gb_internal unsigned lb_no_alias_data_pointers(Entity *e);
 
 gb_internal lbAddr lb_find_or_generate_context_ptr(lbProcedure *p);
 gb_internal lbContextData *lb_push_context_onto_stack(lbProcedure *p, lbAddr ctx);
@@ -707,6 +710,7 @@ gb_internal LLVMValueRef lb_mem_zero_ptr_internal(lbProcedure *p, LLVMValueRef p
 
 gb_internal bool lb_const_has_misaligned_pointer(LLVMTargetDataRef td, LLVMValueRef c, u64 offset, u64 base_align);
 gb_internal void lb_add_attribute_to_proc(lbModule *m, LLVMValueRef proc_value, char const *name, u64 value=0);
+gb_internal void lb_add_tune_cpu_to_proc(lbModule *m, LLVMValueRef proc_value);
 
 gb_internal gb_inline i64 lb_max_zero_init_size(void) {
 	if (build_context.metrics.os == TargetOs_darwin && build_context.metrics.arch == TargetArch_arm64) {
