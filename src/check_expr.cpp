@@ -634,6 +634,13 @@ gb_internal bool poly_proc_lookup_operands(Type *src, Type *dst, Array<Operand> 
 			}
 			break;
 		case Addressing_Value:
+			if (is_constant_param && o.value.kind == ExactValue_Procedure) {
+				// NOTE: keyed by the procedure's declaration: the expression naming it differs at every call
+				Entity *proc = strip_entity_wrapping(o.value.value_procedure);
+				Ast *ident = proc != nullptr ? proc->identifier.load() : nullptr;
+				lo.value = exact_value_procedure(ident != nullptr ? ident : o.value.value_procedure);
+			}
+			break;
 		case Addressing_Context:
 		case Addressing_Variable:
 		case Addressing_MapIndex:
