@@ -102,3 +102,86 @@ test_process_open_without_terminate_right :: proc(t: ^testing.T) {
 	testing.expect_value(t, os.process_kill(process), os.Error(.Permission_Denied))
 	testing.expect(t, win32.CloseHandle(win32.HANDLE(process.handle)) == true)
 }
+
+// A relative executable is resolved against `working_dir`, not against the
+// current directory, as on the other platforms
+// (https://github.com/odin-lang/Odin/issues/8553).
+@(test)
+test_process_exec_relative_to_working_dir :: proc(t: ^testing.T) {
+	comspec := os.get_env("ComSpec", context.temp_allocator)
+	if !testing.expect(t, comspec != "", "ComSpec is not set") {
+		return
+	}
+
+	// Made in the current directory so `relative_root` below is a short
+	// relative path.
+	root, root_err := os.make_directory_temp(".", "odin_process_working_dir_*", context.temp_allocator)
+	if !testing.expect_value(t, root_err, nil) {
+		return
+	}
+	defer os.remove_all(root)
+
+	sub, _ := os.join_path({root, "sub"}, context.temp_allocator)
+	if !testing.expect_value(t, os.make_directory(sub), nil) {
+		return
+	}
+
+	// Different names in each directory, found nowhere else, so a successful
+	// run means the expected copy was found.
+	root_program, _ := os.join_path({root, "odin_working_dir_root.exe"}, context.temp_allocator)
+	sub_program,  _ := os.join_path({sub,  "odin_working_dir_sub.exe"},  context.temp_allocator)
+	if !testing.expect_value(t, os.copy_file(root_program, comspec), nil) {
+		return
+	}
+	if !testing.expect_value(t, os.copy_file(sub_program, comspec), nil) {
+		return
+	}
+
+	absolute_root, abs_err := os.get_absolute_path(root, context.temp_allocator)
+	if !testing.expect_value(t, abs_err, nil) {
+		return
+	}
+	cwd, cwd_err := os.get_working_directory(context.temp_allocator)
+	if !testing.expect_value(t, cwd_err, nil) {
+		return
+	}
+	relative_root, rel_err := os.get_relative_path(cwd, absolute_root, context.temp_allocator)
+	if !testing.expect_value(t, rel_err, nil) {
+		return
+	}
+
+	Case :: struct {
+		executable: string,
+		found:      bool,
+	}
+	cases := []Case{
+		{"odin_working_dir_root",          true},
+		{"odin_working_dir_root.exe",      true},
+		{`.\odin_working_dir_root`,        true},
+		{"./odin_working_dir_root.exe",    true},
+		{`sub\odin_working_dir_sub`,       true},
+		{"sub/odin_working_dir_sub.exe",   true},
+		// Not in the working directory: still found by the usual search.
+		{"cmd",                            true},
+		// A path is not searched for anywhere else.
+		{`sub\odin_working_dir_root.exe`,  false},
+	}
+
+	for working_dir in ([]string{absolute_root, relative_root}) {
+		for c in cases {
+			state, stdout, stderr, err := os.process_exec({
+				working_dir = working_dir,
+				command     = {c.executable, "/d", "/c", "exit 0"},
+			}, context.allocator)
+			delete(stdout)
+			delete(stderr)
+
+			if c.found {
+				testing.expectf(t, err == nil, "%q in %q: error %v", c.executable, working_dir, err)
+				testing.expectf(t, state.success, "%q in %q: %v", c.executable, working_dir, state)
+			} else {
+				testing.expectf(t, err != nil, "%q in %q: expected an error", c.executable, working_dir)
+			}
+		}
+	}
+}

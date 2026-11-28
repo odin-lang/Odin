@@ -386,6 +386,15 @@ Process_Desc :: struct {
 	working_dir: string,
 	// The command to run. Each element of the slice is a separate argument to
 	// the process. The first element of the slice would be the executable.
+	//
+	// A relative path to the executable, such as `./exe` or `bin/exe`, is
+	// resolved against `working_dir` (when it is set), not against the current
+	// working directory of the current process.
+	//
+	// A plain name, such as `exe`, is looked up in `PATH` and in `working_dir`.
+	// On Windows `working_dir` is searched first and `.exe` is added to a name
+	// without an extension, following `CreateProcessW`; elsewhere `PATH` is
+	// searched first.
 	command: []string,
 	// A slice of strings, each having the format `KEY=VALUE` representing the
 	// full environment that the child process will receive.

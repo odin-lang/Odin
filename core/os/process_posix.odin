@@ -50,6 +50,22 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 
+	// `execve` runs in the child after it changes into `desc.working_dir`, so a
+	// relative executable path is resolved against the working directory. The
+	// checks below run here, before that change, so they resolve it the same way.
+	can_exec :: proc(path, working_dir: string, allocator: runtime.Allocator) -> (ok: bool, err: Error) {
+		check_path := path
+		if working_dir != "" && !strings.has_prefix(path, "/") {
+			check_path = concatenate({working_dir, "/", path}, allocator) or_return
+		}
+		exe_fd := posix.open(clone_to_cstring(check_path, allocator) or_return, {.CLOEXEC, .EXEC})
+		if exe_fd == -1 {
+			return false, nil
+		}
+		posix.close(exe_fd)
+		return true, nil
+	}
+
 	// search PATH if just a plain name is provided.
 	exe_builder := strings.builder_make(temp_allocator)
 	exe_name    := desc.command[0]
@@ -64,42 +80,29 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 			strings.write_byte(&exe_builder, '/')
 			strings.write_string(&exe_builder, exe_name)
 
-			if exe_fd := posix.open(strings.to_cstring(&exe_builder) or_return, {.CLOEXEC, .EXEC}); exe_fd == -1 {
-				continue
-			} else {
-				posix.close(exe_fd)
+			if can_exec(strings.to_string(exe_builder), desc.working_dir, temp_allocator) or_return {
 				found = true
 				break
 			}
 		}
 		if !found {
-			// check in cwd to match windows behavior
+			// check in the working directory to match windows behavior
 			strings.builder_reset(&exe_builder)
-			strings.write_string(&exe_builder, desc.working_dir)
-			if len(desc.working_dir) > 0 && desc.working_dir[len(desc.working_dir)-1] != '/' {
-			strings.write_byte(&exe_builder, '/')
-			}
 			strings.write_string(&exe_builder, "./")
 			strings.write_string(&exe_builder, exe_name)
 
-			// "hello/./world" is fine right?
-
-			if exe_fd := posix.open(strings.to_cstring(&exe_builder) or_return, {.CLOEXEC, .EXEC}); exe_fd == -1 {
+			if !(can_exec(strings.to_string(exe_builder), desc.working_dir, temp_allocator) or_return) {
 				err = .Not_Exist
 				return
-			} else {
-				posix.close(exe_fd)
 			}
 		}
 	} else {
 		strings.builder_reset(&exe_builder)
 		strings.write_string(&exe_builder, exe_name)
 
-		if exe_fd := posix.open(strings.to_cstring(&exe_builder) or_return, {.CLOEXEC, .EXEC}); exe_fd == -1 {
+		if !(can_exec(exe_name, desc.working_dir, temp_allocator) or_return) {
 			err = .Not_Exist
 			return
-		} else {
-			posix.close(exe_fd)
 		}
 	}
 
