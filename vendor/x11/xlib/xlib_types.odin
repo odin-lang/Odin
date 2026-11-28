@@ -782,10 +782,10 @@ XFontStruct :: struct {
 	all_chars_exist:   i32,
 	default_char:      u32,
 	n_properties:      i32,
-	properties:        ^XFontProp,
+	properties:        [^]XFontProp,
 	min_bounds:        XCharStruct,
 	max_bounds:        XCharStruct,
-	per_char:          ^XCharStruct,
+	per_char:          [^]XCharStruct,
 	ascent:            i32,
 	descent:           i32,
 }
