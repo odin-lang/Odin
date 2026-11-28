@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "core:testing"
 
 // A parameter over 16 bytes keeps the value it had at the call, whatever the callee writes through other paths.
+// With -internal-by-reference it is the caller's variable itself, and the tests of that return early.
 
 @(private="file")
 Big :: struct {
@@ -86,6 +87,10 @@ read_both_no_alias :: #force_no_inline proc(#no_alias xs: []int, v: Big, p: ^Big
 
 @(test)
 test_by_value_params :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	g_big = {a = 1}
 	testing.expect_value(t, write_global_read(g_big), 1)
 
@@ -138,6 +143,10 @@ write_kept_read :: #force_no_inline proc(v: Big) -> int {
 // Only a variadic `..any` argument of a procedure which is not polymorphic is never kept past its call.
 @(test)
 test_by_value_params_kept_any :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	keep := keep_any // through a procedure value, which the stack-escape warning does not follow
 	x := Big{a = 1}
 	keep(x)
@@ -154,6 +163,10 @@ write_appended_read :: #force_no_inline proc(v: Big, list: ^[dynamic]any) -> int
 // A polymorphic procedure may keep its variadic arguments, e.g. `append_elems` with its `..E` as `..any`.
 @(test)
 test_by_value_params_appended_any :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	list: [dynamic]any
 	defer delete(list)
 	x := Big{a = 1}
@@ -189,6 +202,10 @@ write_global_add :: #force_no_inline proc(v: Big, n: int) -> int {
 // Copies whose calls do not overlap may share one.
 @(test)
 test_by_value_params_shared_slots :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	g_big, g_big2 = {a = 1}, {a = 2}
 	testing.expect_value(t, write_globals_read(g_big, g_big2), 12)
 
@@ -245,6 +262,10 @@ test_by_value_params_huge_copies_share_a_slot :: proc(t: ^testing.T) {
 // The address is taken after the first call: the loop brings the call back round.
 @(test)
 test_by_value_params_address_taken_later :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	x: Big
 	r := 0
 	for i in 0..<2 {
@@ -308,6 +329,10 @@ stash_inline :: #force_inline proc(p: ^Big) {
 // NOTE(bill): Each way out of the escape walk's allow-list keeps the caller's copy (inline asm: test_by_value_params_asm.odin)
 @(test)
 test_by_value_params_escape_paths :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	{
 		x := Big{a = 1}
 		g_addr = uintptr(&x)
@@ -516,6 +541,10 @@ write_whole_read_part :: #force_no_inline proc(h: Big_Holder, w: Big) -> int {
 // Each parameter keeps its value through a write through another.
 @(test)
 test_by_value_params_same_local_twice :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	x := Big{a = 1}
 	testing.expect_value(t, write_one_read_other(x, x), 1)
 	testing.expect_value(t, forward_twice(x), 1)

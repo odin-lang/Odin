@@ -29,6 +29,10 @@ asm_identity :: #force_inline proc "contextless" (p: rawptr) -> rawptr {
 // NOTE(bill): An address passed through inline asm escapes too, and the caller's copy is kept
 @(test)
 test_by_value_params_escape_through_asm :: proc(t: ^testing.T) {
+	when __ODIN_INTERNAL_BY_REFERENCE {
+		return
+	}
+
 	x := Big{a = 1}
 	g_stash = (^Big)(asm_identity(&x))
 	testing.expect_value(t, write_stash_read(x), 1)
