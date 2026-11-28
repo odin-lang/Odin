@@ -22,6 +22,10 @@ Error :: enum {
 	Unknown_Authority, // (no issuer found, failed name chaining, validity, CA constraints, or signature verification).
 	Unhandled_Critical_Extension, // Failed to handle a critical extension, automatic rejection
 	Incompatible_Usage, // Lacks EKU, or EKU not authorized
+
+	Revoked,
+	Distrusted,
+	Rejected,
 }
 
 // Signature_Algorithm covers the PKIX signature algorithms a client

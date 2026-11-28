@@ -12,6 +12,7 @@ download_assets :: proc "contextless" () {
 @(require) import "bytes"
 @(require) import "c/libc"
 @(require) import "container"
+@(require) import "crypto/cert_store"
 @(require) import "crypto/x509"
 @(require) import "diff"
 @(require) import "dynlib"
