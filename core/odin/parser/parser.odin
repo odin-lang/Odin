@@ -1849,14 +1849,12 @@ Expr_And_Flags :: struct {
 	flags: ast.Field_Flags,
 }
 
-convert_to_ident_list :: proc(p: ^Parser, list: []Expr_And_Flags, ignore_flags, allow_poly_names: bool) -> []^ast.Expr {
+convert_to_ident_list :: proc(p: ^Parser, list: []Expr_And_Flags, allow_poly_names: bool) -> []^ast.Expr {
 	idents := make([dynamic]^ast.Expr, 0, len(list))
 
 	for ident, i in list {
-		if !ignore_flags {
-			if i != 0 {
-				error(p, ident.expr.pos, "illegal use of prefixes in parameter list")
-			}
+		if i > 0 && ident.flags != {} {
+			error(p, ident.expr.pos, "Field prefixes are allowed only before the first parameter name");
 		}
 
 		id: ^ast.Expr = ident.expr
@@ -2226,7 +2224,7 @@ parse_field_list :: proc(p: ^Parser, follow: tokenizer.Token_Kind, allowed_flags
 			append(&fields, field)
 		}
 	} else {
-		names := convert_to_ident_list(p, list[:], true, allow_poly_names)
+		names := convert_to_ident_list(p, list[:], allow_poly_names)
 		if len(names) == 0 {
 			error(p, p.curr_tok.pos, "empty field declaration")
 		}
