@@ -235,7 +235,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	submit_timeout := timeout
-	if queue.len(l.completed) > 0 {
+	if n > 0 || queue.len(l.completed) > 0 {
 		submit_timeout = 0
 	}
 
@@ -474,14 +474,13 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 }
 
 @(private="package")
-_wake_up :: proc(l: ^Event_Loop) {
-	assert(l != &_tls_event_loop)
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 	one: u64 = 1
-	// Called from another thread, in which we can't use the uring.
+	// Called from another thread or a signal handler, in which we can't use the uring.
 	n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])
 	// Shouldn't fail.
-	assert(err == nil)
-	assert(n == 8)
+	assert_contextless(err == nil)
+	assert_contextless(n == 8)
 }
 
 @(private="package")
@@ -1372,7 +1371,7 @@ stat_exec :: proc(op: ^Operation) {
 		op.stat.handle,
 		"",
 		{.EMPTY_PATH},
-		{.TYPE, .SIZE},
+		{.TYPE, .SIZE, .MTIME},
 		&op.stat._impl.buf,
 	))
 }
@@ -1398,6 +1397,7 @@ stat_callback :: proc(op: ^Operation, res: i32) {
 
 	op.stat.type = type
 	op.stat.size = i64(op.stat._impl.buf.size)
+	op.stat.last_modified = time.unix(op.stat._impl.buf.mtime.sec, i64(op.stat._impl.buf.mtime.nsec))
 }
 
 @(require_results)

@@ -2264,18 +2264,18 @@ File_Type :: enum {
 
 Stat :: struct {
 	// Handle to stat.
-	handle: Handle,
+	handle:        Handle,
+	// An error, if it occurred.
+	err:           FS_Error,
 
 	// The type of the file.
-	type:   File_Type,
+	type:          File_Type,
 	// Size of the file in bytes.
-	size:   i64        `fmt:"M"`,
-
-	// An error, if it occurred.
-	err:    FS_Error,
+	size:          i64       `fmt:"M"`,
+	last_modified: time.Time,
 
 	// Implementation specifics, private.
-	_impl:  _Stat `fmt:"-"`,
+	_impl:         _Stat     `fmt:"-"`,
 }
 
 /*

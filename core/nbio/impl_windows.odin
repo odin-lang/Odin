@@ -189,15 +189,20 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 	}
 
+	oob_n := 0
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
+		oob_n += 1
 		handle_completed(op)
 	}
 
 	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
 
 	actual_timeout := compute_timeout(l, timeout, next_timeout)
+	if n > 0 || oob_n > 0 {
+		actual_timeout = 0
+	}
 
 	if actual_timeout > 0 {
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
@@ -211,15 +216,23 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			_exec(op)
 		}
 
+		oob_drained := false
 		for {
 			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 			if op == nil { break }
+			oob_drained = true
 			handle_completed(op)
 		}
 
 		// The drains can add timeouts, and `timeout_exec` only puts those in
 		// `l.timeouts` without posting anything
 		actual_timeout = compute_timeout(l, timeout, check_timeouts(l))
+		if oob_drained {
+			actual_timeout = 0
+		}
+		if actual_timeout == 0 {
+			sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+		}
 	}
 
 	for {
@@ -821,7 +834,7 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 }
 
 @(private="package")
-_wake_up :: proc(l: ^Event_Loop) {
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
 	if exchanged {
 		win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)
@@ -1537,7 +1550,7 @@ sendfile_exec :: proc(op: ^Operation) -> Op_Result {
 	op._impl.over = {} // Can be called multiple times.
 
 	if op.sendfile.nbytes == SEND_ENTIRE_FILE {
-		type, size, stat_err := stat(op.sendfile.file)
+		type, size, _, stat_err := stat(op.sendfile.file)
 		if stat_err != nil {
 			op.sendfile.err = stat_err
 			return .Done
@@ -1713,7 +1726,7 @@ open_exec :: proc(op: ^Operation) {
 stat_exec :: proc(op: ^Operation) {
 	assert(op.type == .Stat)
 	// No async way of doing this.
-	op.stat.type, op.stat.size, op.stat.err = stat(op.stat.handle)
+	op.stat.type, op.stat.size, op.stat.last_modified, op.stat.err = stat(op.stat.handle)
 }
 
 @(require_results)
@@ -1782,7 +1795,7 @@ internal_timeout_callback :: proc(op: ^Operation) {
 	}
 }
 
-stat :: proc(handle: Handle) -> (type: File_Type, size: i64, err: FS_Error) {
+stat :: proc(handle: Handle) -> (type: File_Type, size: i64, last_modified: time.Time, err: FS_Error) {
 	info: win.FILE_STANDARD_INFO
 	if !win.GetFileInformationByHandleEx(win.HANDLE(handle), .FileStandardInfo, &info, size_of(info)) {
 		err = FS_Error(win.GetLastError())
@@ -1790,6 +1803,13 @@ stat :: proc(handle: Handle) -> (type: File_Type, size: i64, err: FS_Error) {
 	}
 
 	size = i64(info.EndOfFile)
+
+	basic_info: win.FILE_BASIC_INFO
+	if win.GetFileInformationByHandleEx(win.HANDLE(handle), .FileBasicInfo, &basic_info, size_of(basic_info)) {
+		if basic_info.LastWriteTime > 0 {
+			last_modified = time.Time{_nsec = (i64(basic_info.LastWriteTime) - 116444736000000000) * 100}
+		}
+	}
 
 	if info.Directory {
 		type = .Directory
