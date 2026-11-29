@@ -6,6 +6,7 @@ import "core:net"
 import "core:time"
 import "core:sync"
 import "core:sync/chan"
+import "core:thread"
 
 // Error is the common error returned from all TLS calls.
 Error :: union #shared_nil {
@@ -82,6 +83,7 @@ Socket_State :: struct {
 	handshaked: bool,
 
 	done:         sync.Wait_Group,
+	workers:      [2]^thread.Thread,
 	tx_chan:      chan.Chan(Worker_Req),
 	tx_resp_chan: chan.Chan(Worker_Resp),
 	rx_chan:      chan.Chan(Worker_Req),
@@ -138,13 +140,11 @@ close :: proc(socket: ^Socket, max_close_wait := 100 * time.Millisecond) {
 		// we can wait, because the threads will error out.
 		sync.wait(&socket._state.done)
 	}
+	destroy_workers(socket)
 
 	socket.fd = net.TCP_Socket{}
 	clear_connection_secrets(&socket._state.secrets)
-	chan.destroy(socket._state.tx_chan)
-	chan.destroy(socket._state.tx_resp_chan)
-	chan.destroy(socket._state.rx_chan)
-	chan.destroy(socket._state.rx_resp_chan)
+	destroy_channels(socket)
 	socket._state.handshaked = false
 
 	// Restore the original error, or set it to Closed.
@@ -276,6 +276,24 @@ socket_set_error :: proc(socket: ^Socket, err: Error) -> Error {
 		}
 	}
 	return err
+}
+
+@(private)
+destroy_workers :: proc(socket: ^Socket) {
+	for &worker in socket._state.workers {
+		if worker != nil {
+			thread.destroy(worker)
+			worker = nil
+		}
+	}
+}
+
+@(private)
+destroy_channels :: proc(socket: ^Socket) {
+	chan.destroy(socket._state.tx_chan)
+	chan.destroy(socket._state.tx_resp_chan)
+	chan.destroy(socket._state.rx_chan)
+	chan.destroy(socket._state.rx_resp_chan)
 }
 
 @(private="file")

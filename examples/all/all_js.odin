@@ -37,6 +37,7 @@ package all
 @(require) import "core:crypto/argon2id"
 @(require) import "core:crypto/blake2b"
 @(require) import "core:crypto/blake2s"
+@(require) import "core:crypto/cert_store"
 @(require) import "core:crypto/chacha20"
 @(require) import "core:crypto/chacha20poly1305"
 @(require) import chash "core:crypto/hash"
