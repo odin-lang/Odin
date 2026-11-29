@@ -16,3 +16,4 @@ package all
 @(require) import "vendor:android/sync"
 @(require) import "vendor:egl"
 @(require) import "vendor:x11/xlib"
+@(require) import "vendor:x11/xrender"
