@@ -66,7 +66,7 @@ SPEED_PACKAGES="
 	crypto/x509_limbo
 "
 
-python3 tests/core/download_assets.py tests/core/assets
+./tests/core/download_assets.sh
 
 TEMP="$(mktemp -d)"
 trap 'rm -rf "$TEMP"' EXIT
