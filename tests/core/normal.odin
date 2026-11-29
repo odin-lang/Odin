@@ -47,6 +47,7 @@ download_assets :: proc "contextless" () {
 @(require) import "mem"
 @(require) import "nbio"
 @(require) import "net"
+@(require) import "net/http/server"
 @(require) import "odin"
 @(require) import "os"
 @(require) import "path/filepath"

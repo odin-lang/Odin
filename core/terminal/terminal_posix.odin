@@ -29,10 +29,17 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 
 		return false
 	} else {
+		_default_sigaction :: proc "contextless" () -> (dfl: posix.sigaction_t) {
+			dfl.sa_handler = auto_cast posix.SIG_DFL
+			posix.sigemptyset(&dfl.sa_mask)
+			return
+		}
+
 		if handler == nil {
 			if _termination_handler != nil {
-				posix.signal(.SIGINT,  auto_cast posix.SIG_DFL)
-				posix.signal(.SIGTERM, auto_cast posix.SIG_DFL)
+				dfl := _default_sigaction()
+				posix.sigaction(.SIGINT,  &dfl, nil)
+				posix.sigaction(.SIGTERM, &dfl, nil)
 			}
 
 			_termination_handler = nil
@@ -44,14 +51,17 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 			return false
 		}
 
-		int_ret  := posix.signal(.SIGINT,  _handler)
-		if int_ret == auto_cast posix.SIG_ERR {
+		sa: posix.sigaction_t
+		sa.sa_handler = _handler
+		posix.sigemptyset(&sa.sa_mask)
+
+		old_int: posix.sigaction_t
+		if posix.sigaction(.SIGINT, &sa, &old_int) != .OK {
 			return false
 		}
 
-		term_ret := posix.signal(.SIGTERM, _handler)
-		if term_ret == auto_cast posix.SIG_ERR {
-			posix.signal(.SIGINT, int_ret)
+		if posix.sigaction(.SIGTERM, &sa, nil) != .OK {
+			posix.sigaction(.SIGINT, &old_int, nil)
 			return false
 		}
 
@@ -63,7 +73,8 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 		_handler :: proc "c" (sig: posix.Signal) {
 			assert_contextless(_termination_handler != nil)
 			if !_termination_handler(_termination_handler_user_data) {
-				posix.signal(sig, auto_cast posix.SIG_DFL)
+				dfl := _default_sigaction()
+				posix.sigaction(sig, &dfl, nil)
 				posix.raise(sig)
 			}
 		}

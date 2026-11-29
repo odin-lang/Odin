@@ -74,14 +74,20 @@ Sock_Addr_Ip :: struct #raw_union {
 _Send :: struct {
 	endpoint: Sock_Addr_Ip,
 	msghdr:   linux.Msg_Hdr,
-	bufs:     Bufs,
+	bufs:     Bufs(3),
 }
 
 @(private="package")
 _Recv :: struct {
 	addr_out: Sock_Addr_Ip,
 	msghdr:   linux.Msg_Hdr,
-	bufs:     Bufs,
+	bufs:     Bufs(1),
+}
+
+#assert(size_of(Send) <= size_of(Stat))
+#assert(size_of(Recv) <= size_of(Stat))
+when size_of(int) == 8 && MAX_USER_ARGUMENTS == 4 {
+	#assert(size_of(Operation) == 384)
 }
 
 @(private="package")
@@ -136,9 +142,14 @@ _Stat :: struct {
 @(private="package")
 _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	params := uring.DEFAULT_PARAMS
-	params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER}
+	params.flags += {.SUBMIT_ALL, .SINGLE_ISSUER, .DEFER_TASKRUN}
 
 	uerr := uring.init(&l.ring, &params, QUEUE_SIZE)
+	if uerr == .EINVAL {
+		params = uring.DEFAULT_PARAMS
+		params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER}
+		uerr = uring.init(&l.ring, &params, QUEUE_SIZE)
+	}
 	if uerr != nil {
 		err = General_Error(uerr)
 		return
@@ -276,7 +287,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				}
 			}
 
-			if completed < len(cqes) { break }
+			if completed < len(cqes) && !uring.cq_ring_needs_flush(&l.ring) { break }
 
 			debug("more events ready than our results buffer handles, getting more")
 			wait = false
@@ -289,7 +300,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		for {
 			ts: linux.Time_Spec
 			ts.time_nsec = uint(timeout)
-			_, err := uring.submit(&l.ring, 0 if timeout == 0 else 1, nil if timeout < 0 else &ts)
+			_, err := uring.submit(&l.ring, 0 if timeout == 0 else 1, nil if timeout <= 0 else &ts)
 			#partial switch err {
 			case .NONE, .ETIME:
 			case .EINTR:
@@ -477,10 +488,16 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 _wake_up :: proc "contextless" (l: ^Event_Loop) {
 	one: u64 = 1
 	// Called from another thread or a signal handler, in which we can't use the uring.
-	n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])
-	// Shouldn't fail.
-	assert_contextless(err == nil)
-	assert_contextless(n == 8)
+	for {
+		n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])
+		if err == .EINTR {
+			continue
+		}
+		// Shouldn't fail.
+		assert_contextless(err == nil)
+		assert_contextless(n == 8)
+		break
+	}
 }
 
 @(private="package")
@@ -809,25 +826,39 @@ recv_exec :: proc(op: ^Operation) {
 	}
 
 	bufs, _ := bufs_to_process(&op.recv._impl.bufs, op.recv.bufs, op.recv.received)
-	op.recv._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
 
-	sock: linux.Fd
 	switch socket in op.recv.socket {
 	case TCP_Socket:
-		sock = linux.Fd(socket)
+		if len(bufs) == 1 {
+			enqueue(op, uring.recv(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				bufs[0],
+				{.NOSIGNAL},
+			))
+		} else {
+			op.recv._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
+			enqueue(op, uring.recvmsg(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				&op.recv._impl.msghdr,
+				{.NOSIGNAL},
+			))
+		}
 	case UDP_Socket:
-		sock = linux.Fd(socket)
+		op.recv._impl.msghdr.iov     = transmute([]linux.IO_Vec)bufs
 		op.recv._impl.msghdr.name    = &op.recv._impl.addr_out
 		op.recv._impl.msghdr.namelen = size_of(op.recv._impl.addr_out)
+		enqueue(op, uring.recvmsg(
+			&op.l.ring,
+			u64(uintptr(op)),
+			linux.Fd(socket),
+			&op.recv._impl.msghdr,
+			{.NOSIGNAL},
+		))
 	}
-
-	enqueue(op, uring.recvmsg(
-		&op.l.ring,
-		u64(uintptr(op)),
-		linux.Fd(sock),
-		&op.recv._impl.msghdr,
-		{.NOSIGNAL},
-	))
 	link_timeout(op, op.recv.expires)
 }
 
@@ -895,26 +926,40 @@ send_exec :: proc(op: ^Operation) {
 	}
 
 	bufs, _ := bufs_to_process(&op.send._impl.bufs, op.send.bufs, op.send.sent)
-	op.send._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
 
-	sock: linux.Fd
 	switch socket in op.send.socket {
 	case TCP_Socket:
-		sock = linux.Fd(socket)
+		if len(bufs) == 1 {
+			enqueue(op, uring.send(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				bufs[0],
+				{.NOSIGNAL},
+			))
+		} else {
+			op.send._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
+			enqueue(op, uring.sendmsg(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				&op.send._impl.msghdr,
+				{.NOSIGNAL},
+			))
+		}
 	case UDP_Socket:
-		sock = linux.Fd(socket)
+		op.send._impl.msghdr.iov     = transmute([]linux.IO_Vec)bufs
 		op.send._impl.endpoint       = endpoint_to_sockaddr_ip(op.send.endpoint)
 		op.send._impl.msghdr.name    = &op.send._impl.endpoint
 		op.send._impl.msghdr.namelen = size_of(op.send._impl.endpoint)
+		enqueue(op, uring.sendmsg(
+			&op.l.ring,
+			u64(uintptr(op)),
+			linux.Fd(socket),
+			&op.send._impl.msghdr,
+			{.NOSIGNAL},
+		))
 	}
-
-	enqueue(op, uring.sendmsg(
-		&op.l.ring,
-		u64(uintptr(op)),
-		sock,
-		&op.send._impl.msghdr,
-		{.NOSIGNAL},
-	))
 	link_timeout(op, op.send.expires)
 }
 

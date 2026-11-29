@@ -87,6 +87,7 @@ package all
 
 @(require) import "core:dynlib"
 @(require) import "core:net"
+@(require) import "core:net/http/server"
 
 @(require) import "core:encoding/base32"
 @(require) import "core:encoding/base64"

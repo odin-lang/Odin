@@ -49,6 +49,12 @@ start of the program.
 */
 color_depth: Color_Depth
 
+/*
+Signal/Ctrl handler callback registered with `set_termination_handler`.
+
+Return `true` if the signal was handled (suppressing default termination), or `false` to fall
+through to the OS's default termination behavior.
+*/
 Termination_Handler :: #type proc "contextless" (user_data: rawptr) -> bool
 
 /*

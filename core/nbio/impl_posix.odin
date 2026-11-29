@@ -62,12 +62,12 @@ _Dial :: struct {}
 
 @(private="package")
 _Recv :: struct {
-	bufs: Bufs,
+	bufs: Bufs(1),
 }
 
 @(private="package")
 _Send :: struct {
-	bufs: Bufs,
+	bufs: Bufs(1),
 }
 
 @(private="package")

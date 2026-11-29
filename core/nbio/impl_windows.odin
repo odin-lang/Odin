@@ -101,7 +101,7 @@ _Write :: struct {}
 
 @(private="package")
 _Send :: struct {
-	bufs: Bufs,
+	bufs: Bufs(3),
 }
 
 @(private="package")
@@ -109,8 +109,10 @@ _Recv :: struct {
 	source:     win.SOCKADDR_STORAGE_LH,
 	source_len: win.INT,
 	flags:      win.DWORD,
-	bufs:       Bufs,
+	bufs:       Bufs(1),
 }
+
+#assert(size_of(Send) <= size_of(Recv))
 
 @(private="package")
 _Timeout :: struct {
@@ -205,7 +207,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	}
 
 	if actual_timeout > 0 {
-		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
+		sync.atomic_store_explicit(&l.state, .Sleeping, .Seq_Cst)
 
 		// There could be a race condition where we go sleeping at the same time as things get queued
 		// and a wakeup isn't done because the state is not .Sleeping yet.
@@ -658,7 +660,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 	_normalize_path :: proc(path: string, allocator := context.allocator) -> (fixed: string, allocated: bool) {
 		// An UNC path or relative, just replace slashes.
 		if strings.has_prefix(path, `\\`) || !filepath.is_abs(path) {
-			return strings.replace_all(path, `/`, `\`)
+			return strings.replace_all(path, `/`, `\`, allocator)
 		}
 
 		path_buf, err := make([]byte, len(PREFIX)+len(path)+1, allocator)

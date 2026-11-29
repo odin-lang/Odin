@@ -34,7 +34,6 @@ mpsc_enqueue :: proc "contextless" (mpscq: ^Multi_Producer_Single_Consumer, obj:
 	}
 
 	head := sync.atomic_add_explicit(&mpscq.head, 1, .Relaxed)
-	assert_contextless(mpscq.buffer[head & mpscq.mask] == nil)
 	rv := sync.atomic_exchange_explicit(&mpscq.buffer[head & mpscq.mask], obj, .Release)
 	assert_contextless(rv == nil)
 	return true

@@ -1,0 +1,1212 @@
+#+vet explicit-allocators
+package http_server
+
+import "base:intrinsics"
+import "base:runtime"
+
+import "core:encoding/json"
+import "core:log"
+import "core:mem"
+import "core:nbio"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+
+/*
+Sets the response `Content-Length` header value directly without allocating in `res.headers`.
+
+Must be called before sending starts and cannot be combined with `send_chunk`. Calls with
+`length <= 0` clear any previously set `Content-Length` and reset the fast-path length to `0`
+(responses without an explicit length automatically send `Content-Length: 0` when allowed).
+*/
+set_content_length_header :: proc(ctx: ^Ctx, length: int, loc := #caller_location) {
+	_headers_assert_writable(ctx.res.headers, loc)
+	headers_delete(&ctx.res.headers, .Content_Length, loc)
+	ctx.res._content_length = max(0, length)
+}
+
+/*
+Returns the outgoing response `Content-Type` from `res.headers` or the fast-path field set by
+`respond_plain`, `respond_html`, `respond_json`, or file-serving procedures.
+*/
+response_content_type :: proc(ctx: ^Ctx) -> (string, bool) {
+	if ct, ok := headers_get(ctx.res.headers, .Content_Type); ok {
+		return ct, true
+	}
+	if ctx.res._content_type != 0 {
+		return mime_to_content_type(Mime_Type(ctx.res._content_type - 1)), true
+	}
+	return "", false
+}
+
+/*
+Returns the outgoing response `Content-Length` from `res.headers` or the fast-path field set by
+`set_content_length_header` / `respond_*`.
+*/
+response_content_length :: proc(ctx: ^Ctx) -> (int, bool) {
+	if cl, ok := headers_get(ctx.res.headers, .Content_Length); ok {
+		val, valid := parse_int(cl)
+		return val, valid
+	}
+	if ctx.res._content_length > 0 {
+		return ctx.res._content_length, true
+	}
+	return 0, false
+}
+
+/*
+Parses the request's `Content-Length` header as a non-negative base-10 integer.
+
+Returns `(0, has = false, ok = true)` when the header is absent, or `(clen, has = true, ok)`
+when present (`ok == false` indicates an invalid or overflowing value).
+*/
+get_content_length_header :: proc(req: ^Request) -> (clen: int, has, ok: bool) {
+	clen_str, has_clen := headers_get(req.headers, .Content_Length)
+	if !has_clen {
+		ok = true
+		return
+	}
+	has = true
+
+	clen, ok = parse_int(clen_str)
+	return
+}
+
+// Sets the `Content-Range` response header for `size` total bytes.
+//
+// Pass `range = nil` to format `bytes */<size>` (used for `416 Range Not Satisfiable`), or
+// `range = {start, end}` (inclusive byte offsets) for `bytes <start>-<end>/<size>`.
+set_content_range_header :: proc(ctx: ^Ctx, range: Maybe([2]int), size: int, loc := #caller_location) {
+	b := strings.builder_make(0, 32, transaction_allocator(ctx))
+
+	strings.write_string(&b, "bytes ")
+	if r, has_range := range.?; has_range {
+		strings.write_int(&b, r.x)
+		strings.write_string(&b, "-")
+		strings.write_int(&b, r.y)
+	} else {
+		strings.write_string(&b, "*")
+	}
+	strings.write_string(&b, "/")
+	strings.write_int(&b, size)
+
+	set_header(ctx, .Content_Range, strings.to_string(b), loc)
+}
+
+/*
+Parsed HTTP `bytes=...` range specification.
+
+When `start == nil` and `end` is present, `end` is negative (`-suffix_length`) representing a
+suffix-byte-range request (`bytes=-N`). Otherwise both `start` and `end` (when set) are
+non-negative inclusive byte offsets.
+*/
+Range :: struct {
+	start: Maybe(int),
+	end:   Maybe(int),
+}
+
+/*
+Parses the request's `Range` header (`bytes=...`).
+
+Returns `ok = false` if absent, malformed, not using the `"bytes="` unit, or containing multiple
+comma-separated ranges (`multipart/byteranges` is not supported).
+*/
+get_range_header :: proc(req: ^Request) -> (range: Range, ok: bool) {
+	str := headers_get(req.headers, .Range) or_return
+
+	PREFIX :: "bytes="
+	if len(str) < len(PREFIX) || !_headers_eq(str[:len(PREFIX)], PREFIX) {
+		return
+	}
+	str = str[len(PREFIX):]
+
+	// RFC 9110 §14.2: Ignore multi-range requests (no multipart/byteranges support).
+	if strings.index_byte(str, ',') >= 0 {
+		return
+	}
+
+	start, dash, end := strings.partition(str, "-")
+	if len(dash) == 0 {
+		return
+	}
+
+	if len(end) != 0 {
+		range.end = parse_int(end) or_return
+	}
+
+	if len(start) == 0 {
+		if end, has_end := range.end.?; has_end {
+			range.end = -end
+			ok = true
+		}
+		return
+	}
+
+	range.start = parse_int(start) or_return
+	ok = true
+	return
+}
+
+/*
+Resolves a parsed `Range` against a resource of `size` bytes into `(offset, nbytes)`.
+
+Clamps `end` to `size - 1` and caps suffix lengths exceeding `size`. Returns `ok = false` when
+`size <= 0`, `start >= size`, `start > end`, or a suffix length is `0`.
+*/
+apply_range_to_size :: proc(range: Range, size: int) -> (offset, nbytes: int, ok: bool) {
+	if size <= 0 {
+		return
+	}
+
+	nbytes = size
+
+	start, has_start := range.start.?
+	if has_start {
+		assert(start >= 0)
+		if start >= nbytes {
+			return
+		}
+		offset  = start
+		nbytes -= start
+	}
+
+	if end, has_end := range.end.?; has_end {
+		if has_start {
+			assert(end >= 0)
+			if start > end {
+				return
+			}
+			end = min(end, size-1)
+			nbytes = end - start + 1
+		} else {
+			suffix_length := -end
+			assert(suffix_length >= 0)
+			if suffix_length == 0 {
+				return
+			}
+			if suffix_length < size {
+				offset = size - suffix_length
+				nbytes = suffix_length
+			}
+		}
+	}
+
+	ok = true
+	return
+}
+
+/* Returns `true` if the request expects a response body (`false` for `HEAD`). */
+wants_body :: proc(ctx: ^Ctx) -> bool {
+	return ctx.req.line.method != .Head
+}
+
+/*
+Sets response header `key` to `value`, overwriting any existing entry for `key`.
+
+Keeps zero-copy references to `key` and `value` until the response heading is written, so both
+must outlive the heading write (use literals, globals, `transaction_allocator`, or `temp_allocator`).
+Panics if called after sending has started.
+*/
+set_header :: proc {
+	set_header_string,
+	set_header_common,
+}
+
+set_header_string :: proc(ctx: ^Ctx, key, value: string, loc := #caller_location) -> mem.Allocator_Error {
+	return headers_set(&ctx.res.headers, key, value, loc)
+}
+
+set_header_common :: proc(ctx: ^Ctx, key: Common_Header, value: string, loc := #caller_location) -> mem.Allocator_Error {
+	return headers_set(&ctx.res.headers, key, value, loc)
+}
+
+/* Looks up the first request header matching `key` (case-insensitively). The returned slice is transaction-scoped. */
+get_header :: proc {
+	get_header_string,
+	get_header_common,
+}
+
+get_header_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
+	return headers_get(ctx.req.headers, key)
+}
+
+get_header_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
+	return headers_get(ctx.req.headers, key)
+}
+
+Cookie_Error :: enum {
+	None,
+	Invalid_Name,
+	Invalid_Value,
+	Invalid_Domain,
+	Invalid_Path,
+}
+
+Set_Cookie_Error :: union #shared_nil {
+	mem.Allocator_Error,
+	Cookie_Error,
+}
+
+@(private="file")
+_valid_cookie_field :: proc(s: string) -> bool {
+	for b in transmute([]byte)s {
+		if b < 0x20 || b == 0x7f || b == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+/*
+Appends a `Set-Cookie` response header formatted from `c` onto `transaction_allocator(ctx)`.
+
+Validates `c.name` as an HTTP token and rejects `;` or control characters in `name`, `value`,
+`domain`, and `path`. Safe to call multiple times to emit multiple cookies. `c.expires_gmt`
+(when non-zero) is written in GMT. Must be called before sending starts.
+*/
+set_cookie :: proc(ctx: ^Ctx, c: Cookie, loc := #caller_location) -> Set_Cookie_Error {
+	if !headers_valid_key(c.name) {
+		return Cookie_Error.Invalid_Name
+	}
+	if !_valid_cookie_field(c.value) {
+		return Cookie_Error.Invalid_Value
+	}
+	if c.domain != "" && !_valid_cookie_field(c.domain) {
+		return Cookie_Error.Invalid_Domain
+	}
+	if c.path != "" && !_valid_cookie_field(c.path) {
+		return Cookie_Error.Invalid_Path
+	}
+
+	b := strings.builder_make(0, 64, transaction_allocator(ctx)) or_return
+	strings.write_string(&b, c.name)
+	strings.write_byte(&b, '=')
+	strings.write_string(&b, c.value)
+
+	if c.domain != "" {
+		strings.write_string(&b, "; Domain=")
+		strings.write_string(&b, c.domain)
+	}
+
+	if c.expires_gmt != {} {
+		strings.write_string(&b, "; Expires=")
+		date_buf: [DATE_LENGTH]byte
+		date_write(date_buf[:], c.expires_gmt)
+		strings.write_bytes(&b, date_buf[:])
+	}
+
+	if a, ok := c.max_age_secs.(int); ok {
+		strings.write_string(&b, "; Max-Age=")
+		strings.write_int(&b, a)
+	}
+
+	if c.path != "" {
+		strings.write_string(&b, "; Path=")
+		strings.write_string(&b, c.path)
+	}
+
+	switch c.same_site {
+	case .None:        strings.write_string(&b, "; SameSite=None")
+	case .Lax:         strings.write_string(&b, "; SameSite=Lax")
+	case .Strict:      strings.write_string(&b, "; SameSite=Strict")
+	case .Unspecified:
+	}
+
+	if c.secure {
+		strings.write_string(&b, "; Secure")
+	}
+
+	if c.partitioned {
+		strings.write_string(&b, "; Partitioned")
+	}
+
+	if c.http_only {
+		strings.write_string(&b, "; HttpOnly")
+	}
+
+	return headers_add(&ctx.res.headers, .Set_Cookie, strings.to_string(b), loc)
+}
+
+@(private="file")
+_is_strong_etag :: proc(etag: string) -> bool {
+	return len(etag) >= 2 && etag[0] == '"' && etag[len(etag)-1] == '"'
+}
+
+@(private="file")
+_etag_opaque :: proc(etag: string) -> (opaque: string, ok: bool) {
+	s := etag
+	if strings.has_prefix(s, "W/") {
+		s = s[2:]
+	}
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return
+	}
+	if strings.index_byte(s[1:len(s)-1], '"') >= 0 {
+		return
+	}
+	return s, true
+}
+
+@(private="file")
+_if_none_match_matches :: proc(req: ^Request, res: ^Response) -> (has_header, matched: bool) {
+	res_opaque, has_res_etag := _etag_opaque(headers_get(res.headers, .ETag) or_else "")
+
+	iter := headers_get_all_iterator(&req.headers, .If_None_Match)
+	for raw in headers_get_all_iter(&iter) {
+		has_header = true
+		s := strings.trim(raw, " \t")
+		if s == "*" {
+			return true, true
+		}
+		if !has_res_etag {
+			continue
+		}
+
+		for {
+			s = strings.trim_left(s, " \t,")
+			if len(s) == 0 {
+				break
+			}
+
+			s = strings.trim_prefix(s, "W/")
+			if len(s) < 2 || s[0] != '"' {
+				_, _, s = strings.partition(s, ",")
+				continue
+			}
+
+			close_rel := strings.index_byte(s[1:], '"')
+			if close_rel < 0 {
+				break
+			}
+			cand_opaque := s[:close_rel+2]
+			s = strings.trim_left(s[close_rel+2:], " \t")
+			if len(s) > 0 && s[0] != ',' {
+				_, _, s = strings.partition(s, ",")
+				continue
+			}
+
+			if cand_opaque == res_opaque {
+				return true, true
+			}
+			s = strings.trim_prefix(s, ",")
+		}
+	}
+	return has_header, false
+}
+
+@(private="file")
+_response_last_modified :: proc(res: ^Response, last_modified: Maybe(time.Time)) -> (lm_time: time.Time, ok: bool) {
+	if lm_hdr, has_lm := headers_get(res.headers, .Last_Modified); has_lm {
+		return date_parse(lm_hdr)
+	}
+	lm_time = last_modified.? or_return
+	return lm_time, lm_time != {}
+}
+
+@(private="file")
+_is_not_modified :: proc(ctx: ^Ctx, last_modified: Maybe(time.Time)) -> bool {
+	if ctx.res.status != .OK {
+		return false
+	}
+	if ctx.req.line.method != .Get && ctx.req.line.method != .Head {
+		return false
+	}
+
+	// RFC 9110 §13.1.3: Ignore If-Modified-Since whenever If-None-Match is present.
+	if has_inm, inm_matched := _if_none_match_matches(&ctx.req, &ctx.res); has_inm {
+		return inm_matched
+	}
+
+	ims_str  := headers_get(ctx.req.headers, .If_Modified_Since) or_return
+	ims_time := date_parse(ims_str) or_return
+	lm_time  := _response_last_modified(&ctx.res, last_modified) or_return
+	return time.to_unix_seconds(lm_time) <= time.to_unix_seconds(ims_time)
+}
+
+@(private="file")
+_check_not_modified :: proc(ctx: ^Ctx, last_modified: Maybe(time.Time) = nil) -> bool {
+	if !_is_not_modified(ctx, last_modified) {
+		return false
+	}
+	ctx.res.status = .Not_Modified
+	respond(ctx)
+	return true
+}
+
+@(private="file")
+_if_range_matches :: proc(res: ^Response, condition: string, last_modified: Maybe(time.Time)) -> bool {
+	if len(condition) == 0 {
+		return false
+	}
+
+	if condition[0] == '"' || strings.has_prefix(condition, "W/") || strings.has_prefix(condition, "w/") {
+		if !_is_strong_etag(condition) {
+			return false
+		}
+
+		// User can set etag header in their handler and we will check it.
+		etag := headers_get(res.headers, .ETag) or_return
+		return _is_strong_etag(etag) && condition == etag
+	}
+
+	condition_time := date_parse(condition) or_return
+	lm_time := _response_last_modified(res, last_modified) or_return
+	return time.to_unix_seconds(condition_time) == time.to_unix_seconds(lm_time)
+}
+
+@(private="file")
+_apply_request_range :: proc(ctx: ^Ctx, size: int, last_modified: Maybe(time.Time) = nil) -> (offset, nbytes: int, responded: bool) {
+	nbytes = size
+
+	if ctx.res.status != .OK {
+		return
+	}
+
+	if accept_ranges, has_ar := headers_get(ctx.res.headers, .Accept_Ranges); has_ar {
+		// User can set this to none in their handler to disable our ranges functionality.
+		if _headers_eq(accept_ranges, "none") {
+			return
+		}
+	} else {
+		set_header(ctx, .Accept_Ranges, "bytes")
+	}
+
+	if ctx.req.line.method != .Get && ctx.req.line.method != .Head {
+		return
+	}
+
+	if condition, has_condition := headers_get(ctx.req.headers, .If_Range); has_condition {
+		if !_if_range_matches(&ctx.res, condition, last_modified) {
+			return
+		}
+	}
+
+	range, has_range := get_range_header(&ctx.req)
+	if !has_range {
+		return
+	}
+
+	range_ok: bool
+	if offset, nbytes, range_ok = apply_range_to_size(range, size); !range_ok {
+		ctx.res.status = .Range_Not_Satisfiable
+		set_content_range_header(ctx, nil, size)
+		respond(ctx)
+		return 0, 0, true
+	}
+
+	ctx.res.status = .Partial_Content
+	set_content_range_header(ctx, [2]int{offset, offset + max(0, nbytes - 1)}, size)
+	return offset, nbytes, false
+}
+
+@(private="file")
+_respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, last_modified: time.Time, mime: Maybe(Mime_Type) = nil) {
+	assert(size >= 0)
+
+	if !headers_has(c.res.headers, .Last_Modified) {
+		last_modified_buf, err := make([]byte, DATE_LENGTH, transaction_allocator(c))
+		if err != nil {
+			_connection_abort(c)
+			return
+		}
+		date_write(last_modified_buf, last_modified)
+		set_header(&c.ctx, .Last_Modified, string(last_modified_buf))
+	}
+
+	if _check_not_modified(&c.ctx, last_modified) {
+		return
+	}
+
+	if m, ok := mime.?; ok {
+		_set_default_content_type(&c.ctx, m)
+	}
+
+	offset, nbytes, responded := _apply_request_range(&c.ctx, size, last_modified)
+	if responded {
+		return
+	}
+
+	set_content_length_header(&c.ctx, nbytes)
+	if nbytes > 0 {
+		send_file(&c.ctx, file, offset, nbytes)
+	}
+	respond(&c.ctx)
+}
+
+// send_ procs are primitives which can be called multiple times
+// respond_ procs finalize the response, called once per response
+
+SEND_ENTIRE_FILE :: nbio.SEND_ENTIRE_FILE
+
+@(private="file")
+_prepare_send :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, ok: bool) {
+	max     = c.res.budget.max
+	timeout = c.res.budget.timeout
+	if max == 0 || timeout == 0 {
+		_connection_abort(c, skip_graceful = false)
+		return 0, 0, false
+	}
+	if timeout < 0 {
+		timeout = nbio.NO_TIMEOUT
+	}
+	c.res._sends    += 1
+	c.res._last_send = _now()
+	return max, timeout, true
+}
+
+_SMALL_BODY_COALESCE_LIMIT :: 1024
+
+@(private="file")
+_begin_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> bool {
+	c := _connection_of_context(ctx)
+	if err := _write_response_heading(ctx, extra_cap); err != nil {
+		_connection_abort(c)
+		return false
+	}
+	ctx.res._state = .Sending
+	return true
+}
+
+/*
+Streams `nbytes` from `file` starting at `offset` zero-copy, flushing the response heading first
+if not yet sent.
+
+Does not finalize the response — call `respond(ctx)` once all sends are issued. Skips the file
+body on `HEAD` requests and body-less statuses (still flushing headers and invoking `on_sent`).
+The caller must keep `file` open until `on_sent` runs or the response completes (typically via
+`response_defer`).
+*/
+send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = SEND_ENTIRE_FILE, on_sent: Send_Callback = nil) {
+	nbytes := nbytes
+	c := _connection_of_context(ctx)
+
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling, .Sending:
+	case .Sent:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+
+	will_send := _should_send_body(c) && (nbytes == SEND_ENTIRE_FILE || nbytes > 0)
+	if !will_send {
+		if ctx.res._state == .None || ctx.res._state == .Handling {
+			send_heading(ctx, on_sent)
+		} else if on_sent != nil {
+			on_sent(ctx, nil)
+		}
+		return
+	}
+
+	if ctx.res._state == .None || ctx.res._state == .Handling {
+		send_heading(ctx)
+		if ctx.res._state == .Error {
+			return
+		}
+	}
+
+	max, timeout, ok := _prepare_send(c)
+	if !ok {
+		return
+	}
+	if max >= 0 {
+		if nbytes == SEND_ENTIRE_FILE {
+			nbytes = max
+		} else if nbytes > max {
+			nbytes = max
+			c.res._state = .Error
+		}
+	}
+	nbio.sendfile_poly2(c.socket, file, c, on_sent, _on_send, offset=offset, nbytes=nbytes, timeout=timeout)
+}
+
+/*
+Asynchronously sends `bufs` to the client without finalizing the response (call `respond(ctx)` when
+done).
+
+Automatically writes and sends the response heading on the first call, skips body bytes on `HEAD`
+requests and body-less statuses, and coalesces small initial payloads (`<= _SMALL_BODY_COALESCE_LIMIT`).
+The outer `bufs` slice may be temporary, but the underlying byte slices are sent zero-copy (unless
+coalesced) and must remain valid until `on_sent` runs or the response finishes.
+*/
+send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
+	c := _connection_of_context(ctx)
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling:
+		if !_should_send_body(c) || len(bufs) == 0 {
+			if !_begin_heading(ctx) {
+				return
+			}
+			_do_send(c, {ctx.res._buf[:]}, on_sent)
+			return
+		}
+
+		total := 0
+		for b in bufs {
+			total += len(b)
+		}
+		if total <= _SMALL_BODY_COALESCE_LIMIT {
+			if !_begin_heading(ctx, extra_cap = total) {
+				return
+			}
+			heading_len := len(ctx.res._buf)
+			appended := true
+			for b in bufs {
+				if len(b) > 0 {
+					if _, err := append(&ctx.res._buf, ..b); err != nil {
+						appended = false
+						break
+					}
+				}
+			}
+			if appended {
+				_do_send(c, {ctx.res._buf[:]}, on_sent)
+				return
+			}
+			resize(&ctx.res._buf, heading_len)
+		} else if !_begin_heading(ctx) {
+			return
+		}
+
+		new_bufs := ([^][]byte)(intrinsics.alloca(size_of([]byte) * (len(bufs) + 1), align_of([]byte)))[:len(bufs)+1]
+		new_bufs[0] = ctx.res._buf[:]
+		copy(new_bufs[1:], bufs)
+		_do_send(c, new_bufs, on_sent)
+	case .Sending:
+		if !_should_send_body(c) || len(bufs) == 0 {
+			if on_sent != nil {
+				on_sent(ctx, nil)
+			}
+			return
+		}
+		_do_send(c, bufs, on_sent)
+	case .Sent:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+}
+
+_constraint_bufs :: proc(bufs: [][]byte, max: int) -> [][]byte {
+	total: int
+	for buf in bufs {
+		total += len(buf)
+	}
+
+	constrained := bufs
+	for n := total; n > max; {
+		last := &constrained[len(constrained)-1]
+		take := min(len(last), n-max)
+		last^ = last[:len(last)-take]
+		if len(last) == 0 {
+			constrained = constrained[:len(constrained)-1]
+		}
+		n -= take
+	}
+
+	return constrained
+}
+
+@(private)
+_do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
+	bufs := bufs
+	max, timeout, ok := _prepare_send(c)
+	if !ok {
+		return
+	}
+	if max > 0 {
+		total := 0
+		for buf in bufs {
+			total += len(buf)
+		}
+		if total > max {
+			bufs = _constraint_bufs(bufs, max)
+			c.res._state = .Error
+		}
+	}
+	nbio.send_poly2(c.socket, bufs, c, on_sent, _on_send, timeout=timeout)
+}
+
+@(private="file")
+_Chunk_Header :: struct {
+	buf:  [20]byte,
+	next: ^_Chunk_Header,
+}
+
+@(private="file")
+_Chunked_State :: struct {
+	inline_hdr: _Chunk_Header,
+	in_flight:  ^_Chunk_Header,
+	free:       ^_Chunk_Header,
+}
+
+@(private)
+_response_allows_body :: proc(c: ^Connection) -> bool {
+	if status_is_informational(c.res.status) || c.res.status == .No_Content || c.res.status == .Not_Modified {
+		return false
+	}
+	if status_is_success(c.res.status) && c.req.line.method == .Connect {
+		return false
+	}
+	return true
+}
+
+@(private="file")
+_should_send_body :: proc(c: ^Connection) -> bool {
+	return wants_body(&c.ctx) && _response_allows_body(c)
+}
+
+@(private="file")
+_begin_chunked :: proc(ctx: ^Ctx) -> ^_Chunked_State {
+	if state := context_get(ctx, _Chunked_State); state != nil {
+		return state
+	}
+
+	assert(ctx.res._state == .None || ctx.res._state == .Handling, "cannot begin chunked response after headers have been sent")
+	assert(ctx.res._content_length == 0 && !headers_has(ctx.res.headers, .Content_Length), "cannot use chunked encoding with Content-Length header")
+
+	c := _connection_of_context(ctx)
+	if _response_allows_body(c) && !headers_has(ctx.res.headers, .Transfer_Encoding) {
+		if err := set_header(ctx, .Transfer_Encoding, "chunked"); err != nil {
+			_connection_abort(c)
+			return nil
+		}
+	}
+
+	state, err := context_add(ctx, _Chunked_State{})
+	if err != nil {
+		_connection_abort(c)
+		return nil
+	}
+	state.free = &state.inline_hdr
+	return state
+}
+
+_write_chunk_header :: proc(dst: []byte, size: int) -> []byte {
+	assert(size > 0)
+	hex := strconv.write_int(dst[:len(dst)-2], i64(size), 16)
+	dst[len(hex)]   = '\r'
+	dst[len(hex)+1] = '\n'
+	return dst[:len(hex)+2]
+}
+
+@(private="file")
+_set_default_content_type :: proc(ctx: ^Ctx, mime: Mime_Type, loc := #caller_location) {
+	_headers_assert_writable(ctx.res.headers, loc)
+	if ctx.res._content_type == 0 && !headers_has(ctx.res.headers, .Content_Type) {
+		ctx.res._content_type = u8(mime) + 1
+	}
+}
+
+/*
+Finalizes the response. Call once per request after all `send` / `send_chunk` / `send_file` calls
+(or standalone to send just `res.status` and `res.headers`).
+
+Sends the response heading if not yet sent, emits the final `"0\r\n\r\n"` terminator when `send_chunk`
+was used, and transitions the connection to keep-alive or close once all in-flight sends complete.
+*/
+respond :: proc(ctx: ^Ctx) {
+	c := _connection_of_context(ctx)
+	is_chunked := context_get(ctx, _Chunked_State) != nil
+
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling, .Sending:
+		if is_chunked && _should_send_body(c) {
+			send(ctx, {transmute([]byte)string("0\r\n\r\n")})
+		} else if ctx.res._state != .Sending {
+			send_heading(ctx)
+		}
+		if ctx.res._state == .Error {
+			return
+		}
+	case .Sent:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+
+	ctx.res._state = .Sent
+	_check_send_done(c)
+}
+
+/*
+Sets `Content-Length`, sends `bytes` (if non-empty and allowed for the request/status), and
+finalizes the response.
+
+`bytes` is sent zero-copy asynchronously (unless coalesced when `<= _SMALL_BODY_COALESCE_LIMIT`),
+so its backing memory must stay valid until the response finishes (do not pass stack buffers or
+prematurely freed memory; use literals, globals, `transaction_allocator`, or `temp_allocator`).
+*/
+respond_bytes :: proc(ctx: ^Ctx, bytes: []byte) {
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling:
+	case .Sent, .Sending:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+
+	set_content_length_header(ctx, len(bytes))
+	if len(bytes) > 0 {
+		send(ctx, {bytes})
+	}
+	respond(ctx)
+}
+
+/*
+Sets `Content-Type: text/plain; charset=utf-8` (if unset) and responds with `text` via `respond_bytes`.
+`text` must outlive the async send (do not pass stack buffers or prematurely freed memory).
+*/
+respond_plain :: proc(ctx: ^Ctx, text: string) {
+	_set_default_content_type(ctx, .Plain)
+	respond_bytes(ctx, transmute([]byte)text)
+}
+
+/*
+Sets `Content-Type: text/html; charset=utf-8` (if unset) and responds with `html` via `respond_bytes`.
+`html` must outlive the async send (do not pass stack buffers or prematurely freed memory).
+*/
+respond_html :: proc(ctx: ^Ctx, html: string) {
+	_set_default_content_type(ctx, .Html)
+	respond_bytes(ctx, transmute([]byte)html)
+}
+
+/*
+Marshals `v` as JSON into the transaction arena and sends the response with `Content-Type: application/json` (if unset).
+Buffering the serialized JSON sets an exact `Content-Length` and returns any marshal error before headers are sent.
+For custom streaming or incremental formatting without buffering the whole payload, write into a reusable
+`strings.Builder` (or buffer) and emit chunks with `send_chunk(..., on_sent)`, or build into `transaction_allocator`
+with `strings.to_writer` and finish with `respond_bytes`.
+*/
+respond_json :: proc(ctx: ^Ctx, v: any, opt: json.Marshal_Options = {}, loc := #caller_location) -> json.Marshal_Error {
+	data := json.marshal(v, opt, transaction_allocator(ctx), loc) or_return
+	_set_default_content_type(ctx, .Json, loc)
+	respond_bytes(ctx, data)
+	return nil
+}
+
+/*
+Streams HTTP/1.1 `Transfer-Encoding: chunked` body data.
+
+`bufs` are sent zero-copy (underlying memory must remain valid until `on_sent` runs or the response
+completes; the outer `bufs` slice itself may be temporary). Chunk headers are pooled per response and
+recycled lazily whenever `res._sends == 0` (O(1) memory for sequential `on_sent` streaming and
+O(max_burst) memory for bursty streams that drain between bursts). Pass `on_sent` for async
+backpressure so a producer can wait for the previous chunk to drain before generating or reusing buffers.
+Streaming loops should check `wants_body(ctx)` to avoid generating bodies for `HEAD`.
+*/
+send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
+	if ctx.res._state == .Error {
+		return
+	}
+
+	c := _connection_of_context(ctx)
+	state := _begin_chunked(ctx)
+	if state == nil {
+		return
+	}
+
+	total, non_empty := 0, 0
+	for buf in bufs {
+		if len(buf) > 0 {
+			total += len(buf)
+			non_empty += 1
+		}
+	}
+
+	// Never emit a 0-length terminating chunk mid-stream; still flush headers or invoke `on_sent`.
+	if total == 0 || !_should_send_body(c) {
+		send(ctx, nil, on_sent)
+		return
+	}
+
+	if ctx.res._sends == 0 {
+		for state.in_flight != nil {
+			node := state.in_flight
+			state.in_flight = node.next
+			node.next = state.free
+			state.free = node
+		}
+	}
+
+	node := state.free
+	if node != nil {
+		state.free = node.next
+	} else {
+		alloc_err: runtime.Allocator_Error
+		node, alloc_err = new(_Chunk_Header, transaction_allocator(ctx))
+		if alloc_err != nil {
+			_connection_abort(c)
+			return
+		}
+	}
+	node.next = state.in_flight
+	state.in_flight = node
+
+	hdr := _write_chunk_header(node.buf[:], total)
+
+	framed_bufs := ([^][]byte)(intrinsics.alloca(size_of([]byte) * (non_empty + 2), align_of([]byte)))[:non_empty + 2]
+	framed_bufs[0] = hdr
+	idx := 1
+	for buf in bufs {
+		if len(buf) > 0 {
+			framed_bufs[idx] = buf
+			idx += 1
+		}
+	}
+	framed_bufs[idx] = transmute([]byte)string("\r\n")
+
+	send(ctx, framed_bufs, on_sent)
+}
+
+/*
+Flushes the response status line and headers without sending a body or finalizing the response.
+
+Useful for protocol upgrades (`.Switching_Protocols` followed by `connection_detach` or `Scanner`)
+or streaming handlers that want headers sent before body chunks are ready.
+*/
+send_heading :: proc(ctx: ^Ctx, on_sent: Send_Callback = nil) {
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling:
+		if !_begin_heading(ctx) {
+			return
+		}
+		_do_send(_connection_of_context(ctx), {ctx.res._buf[:]}, on_sent)
+	case .Sent, .Sending:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+}
+
+@(private="file")
+_redirect_to_trailing_slash :: proc(c: ^Connection) {
+	allocator := transaction_allocator(c)
+	path_part, qmark, query_part := strings.partition(c.req.line.target, "?")
+	trimmed_lead := strings.trim_left(path_part, "/\\")
+
+	b := strings.builder_make(0, len(c.req.line.target) + 2, allocator)
+	strings.write_byte(&b, '/')
+	strings.write_string(&b, trimmed_lead)
+	if len(trimmed_lead) > 0 {
+		strings.write_byte(&b, '/')
+	}
+	if qmark != "" {
+		strings.write_byte(&b, '?')
+		strings.write_string(&b, query_part)
+	}
+
+	c.res.status = .Temporary_Redirect
+	set_header(&c.ctx, .Location, strings.to_string(b))
+	respond(&c.ctx)
+}
+
+@(private="file")
+_respond_handle :: proc(c: ^Connection, file: nbio.Handle, redirect_if_dir: bool, mime: Maybe(Mime_Type) = nil) {
+	nbio.stat_poly3(file, c, redirect_if_dir, mime, on_stat)
+
+	on_stat :: proc(op: ^nbio.Operation, c: ^Connection, redirect_if_dir: bool, mime: Maybe(Mime_Type)) {
+		context.temp_allocator = temp_allocator(c)
+
+		if op.stat.err != nil {
+			log.errorf("http[t=%v][c=%v]: msg=\"failed to stat\", err=%v", _td.id, c.socket, op.stat.err)
+			c.res.status = .Not_Found
+			respond(&c.ctx)
+			return
+		}
+
+		if op.stat.type == .Directory && redirect_if_dir {
+			_redirect_to_trailing_slash(c)
+			return
+		}
+
+		if op.stat.type != .Regular || op.stat.size < 0 || op.stat.size > i64(max(int)) {
+			c.res.status = .Not_Found
+			respond(&c.ctx)
+			return
+		}
+
+		_respond_handle_with_size(c, op.stat.handle, int(op.stat.size), op.stat.last_modified, mime)
+	}
+}
+
+/*
+Serves an already-open `nbio.Handle`, supporting conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`)
+and `Range` / `If-Range` requests, responding with `404 Not Found` if stat fails or the handle is not a regular file.
+
+Pre-set `Content-Type`, `Accept-Ranges: none`, `ETag`, or `Last-Modified` before calling to override defaults.
+The handle must remain open until `response_defer` runs (never close it right after calling `respond_handle`).
+*/
+respond_handle :: proc(ctx: ^Ctx, file: nbio.Handle) {
+	_respond_handle(_connection_of_context(ctx), file, redirect_if_dir = false)
+}
+
+/*
+Associates `file` with the current thread's `nbio` event loop, sets `Content-Type` from `os.name(file)`
+(if unset and recognized), and serves it via `respond_handle`.
+
+The file must remain open until `response_defer` runs — do not close it with `defer os.close(file)`
+in the handler.
+*/
+respond_file :: proc(ctx: ^Ctx, file: ^os.File) -> nbio.Association_Error {
+	handle := nbio.associate_handle(os.fd(file)) or_return
+	m, has_mime := mime_from_extension(os.name(file))
+	_respond_handle(_connection_of_context(ctx), handle, redirect_if_dir = false, mime = has_mime ? m : nil)
+	return nil
+}
+
+@(private="file")
+_respond_file_path :: proc(c: ^Connection, file: string, dir := nbio.CWD, redirect_if_dir := false) {
+	nbio.open_poly2(file, c, redirect_if_dir, on_open, dir=dir)
+
+	on_open :: proc(op: ^nbio.Operation, c: ^Connection, redirect_if_dir: bool) {
+		context.temp_allocator = temp_allocator(c)
+
+		if op.open.err != nil {
+			c.res.status = .Not_Found
+			respond(&c.ctx)
+			return
+		}
+
+		if def_err := response_defer(&c.ctx, op.open.handle, proc(_: ^Ctx, handle: nbio.Handle) {
+			nbio.close(handle)
+		}); def_err != nil {
+			nbio.close(op.open.handle)
+			_connection_abort(c)
+			return
+		}
+
+		m, has_mime := mime_from_extension(op.open.path)
+		_respond_handle(c, op.open.handle, redirect_if_dir, has_mime ? m : nil)
+	}
+}
+
+/*
+Asynchronously opens `file` (relative to `dir`), detects `Content-Type` from its extension if unset,
+and serves it with conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`) and
+`Range` / `If-Range` support (closing the opened handle automatically via `response_defer`).
+
+Responds with `404 Not Found` if opening fails or the target is not a regular file.
+`file` must stay valid until `nbio.open` completes (use a literal, global, `transaction_allocator`,
+or `temp_allocator`).
+*/
+respond_file_path :: proc(ctx: ^Ctx, file: string, dir := nbio.CWD) {
+	_respond_file_path(_connection_of_context(ctx), file, dir = dir, redirect_if_dir = false)
+}
+
+/*
+Responds with the given content, automatically setting `Content-Type` from `file`'s extension if not already set.
+Supports conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`) and `Range` / `If-Range`
+requests (disable ranges with `Accept-Ranges: none`, or pre-set `ETag` / `Last-Modified` before calling).
+Useful when serving files embedded at compile time with `#load(path)`.
+*/
+respond_file_content :: proc(ctx: ^Ctx, file: string, content: []byte) {
+	if _check_not_modified(ctx) {
+		return
+	}
+
+	if mime, ok := mime_from_extension(file); ok {
+		_set_default_content_type(ctx, mime)
+	}
+
+	offset, nbytes, responded := _apply_request_range(ctx, len(content))
+	if responded {
+		return
+	}
+
+	respond_bytes(ctx, content[offset:offset+nbytes])
+}
+
+_resolve_dir_path :: proc(target, path: string, allocator: runtime.Allocator) -> (resolved: string, is_dir_redirect: bool, ok: bool) {
+	if path == "" {
+		return "", true, true
+	}
+	if path[0] != '/' {
+		return
+	}
+
+	rel := path[1:]
+
+	// Reject decoded ASCII control characters (including NUL/CR/LF) and DEL,
+	// backslashes (Windows path separators), and colons (drive letters / NTFS alternate data streams).
+	for b in transmute([]byte)rel {
+		if b < 0x20 || b == 0x7f || b == '\\' || b == ':' {
+			return
+		}
+	}
+
+	rem := rel
+	for seg in strings.split_iterator(&rem, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return
+		}
+	}
+
+	clean_target: string
+	if target == "/" {
+		clean_target = "/"
+	} else {
+		clean_target = strings.trim_prefix(strings.trim_right(target, "/"), "./")
+		if clean_target == "." {
+			clean_target = ""
+		}
+	}
+	wants_index := len(rel) == 0 || rel[len(rel)-1] == '/'
+
+	b := strings.builder_make(0, len(clean_target) + 1 + len(rel) + len("index.html"), allocator)
+	if clean_target != "" {
+		strings.write_string(&b, clean_target)
+		if clean_target != "/" {
+			strings.write_byte(&b, '/')
+		}
+	}
+	strings.write_string(&b, rel)
+	if wants_index {
+		strings.write_string(&b, "index.html")
+	}
+
+	return strings.to_string(b), false, true
+}
+
+/*
+Serves a static file from `target` (optionally relative to `dir`) for the already percent-decoded request `path`
+(such as `route_suffix(ctx)` from a wildcard route). Redirects bare-prefix (`""`) and directory paths without a
+trailing slash using `307 Temporary Redirect`. Symlinks inside `target` are followed.
+*/
+respond_dir :: proc(ctx: ^Ctx, target, path: string, dir := nbio.CWD) {
+	c := _connection_of_context(ctx)
+	without_query, _, _ := strings.partition(ctx.req.line.target, "?")
+	// Reject percent-encoded slashes on the raw request target: decoding turns %2f into a '/'
+	// directory separator, whereas browsers still treat %2f as part of a single path segment
+	// (breaking relative URL resolution on directory redirects).
+	if strings.contains(without_query, "%2f") || strings.contains(without_query, "%2F") {
+		ctx.res.status = .Not_Found
+		respond(ctx)
+		return
+	}
+
+	resolved, is_dir_redirect, ok := _resolve_dir_path(target, path, transaction_allocator(ctx))
+	if !ok {
+		ctx.res.status = .Not_Found
+		respond(ctx)
+		return
+	}
+	if is_dir_redirect {
+		_redirect_to_trailing_slash(c)
+		return
+	}
+
+	has_trailing_slash := len(path) > 0 && path[len(path)-1] == '/'
+	_respond_file_path(c, resolved, dir = dir, redirect_if_dir = !has_trailing_slash)
+}
