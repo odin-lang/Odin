@@ -477,7 +477,13 @@ foreign xrender {
 	**Outputs**
 	- A Picture tied to the drawable.
 	*/
-	RenderCreatePicture :: proc(dpy: ^xlib.Display, drawable: xlib.Drawable, format: ^XRenderPictFormat, valuemask: XCreatePictFlags, attributes: ^XRenderPictureAttributes) -> Picture ---
+	RenderCreatePicture :: proc(
+		dpy: ^xlib.Display,
+		drawable: xlib.Drawable,
+		format: ^XRenderPictFormat,
+		valuemask: XCreatePictFlags,
+		attributes: ^XRenderPictureAttributes
+		) -> Picture ---
 
 	/*
 	Free allocated structures for a Picture.
@@ -551,7 +557,21 @@ foreign xrender {
 	- width: Maximum composition width
 	- height: Maximum composition height
 	*/
-	RenderComposite :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, mask: Picture, dst: Picture, src_x: i32, src_y: i32, mask_x: i32, mask_y: i32, dst_x: i32, dst_y: i32, width: u32, height: u32) ---
+	RenderComposite :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		mask: Picture,
+		dst: Picture,
+		src_x: i32,
+		src_y: i32,
+		mask_x: i32,
+		mask_y: i32,
+		dst_x: i32,
+		dst_y: i32,
+		width: u32,
+		height: u32
+		) ---
 
 	/*
 	Create a Glyph Set.
@@ -630,7 +650,20 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString8 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u8, nchar: i32) ---
+	RenderCompositeString8 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		glyphset: GlyphSet,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		string: [^]u8,
+		nchar: i32
+		) ---
 
 	/*
 	Draw a 16-bit character string into a Picture.
@@ -649,7 +682,20 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString16 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u16, nchar: i32) ---
+	RenderCompositeString16 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		glyphset: GlyphSet,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		string: [^]u16,
+		nchar: i32
+		) ---
 
 	/*
 	Draw a 32-bit character string into a Picture.
@@ -668,7 +714,20 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString32 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u32, nchar: i32) ---
+	RenderCompositeString32 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		glyphset: GlyphSet,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		string: [^]u32,
+		nchar: i32
+		) ---
 
 	/*
 	Draw several 8-bit Glyph Elements into a Picture.
@@ -686,7 +745,19 @@ foreign xrender {
 	- elts: Glyph Elements array to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText8 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt8, nelt: i32) ---
+	RenderCompositeText8 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		elts: [^]XGlyphElt8,
+		nelt: i32
+		) ---
 
 	/*
 	Draw several 16-bit Glyph Elements into a Picture.
@@ -704,7 +775,19 @@ foreign xrender {
 	- elts: Glyph Elements array to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText16 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt16, nelt: i32) ---
+	RenderCompositeText16 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		elts: [^]XGlyphElt16,
+		nelt: i32
+		) ---
 
 	/*
 	Draw several 32-bit Glyph Elements into a Picture.
@@ -722,7 +805,19 @@ foreign xrender {
 	- elts: Glyph Elements to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText32 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt32, nelt: i32) ---
+	RenderCompositeText32 :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		elts: [^]XGlyphElt32,
+		nelt: i32
+		) ---
 
 	/*
 	Fill a Rectangle with the given color.
@@ -766,7 +861,17 @@ foreign xrender {
 	- traps: Array of Trapezoids to clip with
 	- ntrap: `traps` Array size
 	*/
-	RenderCompositeTrapezoids :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, traps: [^]XTrapezoid, ntrap: i32) ---
+	RenderCompositeTrapezoids :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		traps: [^]XTrapezoid,
+		ntrap: i32
+		) ---
 
 	/*
 	Combine two Pictures using a bunch of Triangles as the mask.
@@ -782,7 +887,17 @@ foreign xrender {
 	- triangles: Array of Triangles to clip with
 	- ntriangle: `triangles` array size
 	*/
-	RenderCompositeTriangles :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, triangles: [^]XTriangle, ntriangle: i32) ---
+	RenderCompositeTriangles :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		triangles: [^]XTriangle,
+		ntriangle: i32
+		) ---
 
 	/*
 	Combine two Pictures using a Triangle Strip as the mask.
@@ -798,7 +913,17 @@ foreign xrender {
 	- points: Array of Points to create Triangles with
 	- npoint: `points` array size
 	*/
-	RenderCompositeTriStrip :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, points: [^]XPointFixed, npoint: i32) ---
+	RenderCompositeTriStrip :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		points: [^]XPointFixed,
+		npoint: i32
+		) ---
 
 	/*
 	Combine two Pictures using a Triangle Fan as the mask.
@@ -814,7 +939,17 @@ foreign xrender {
 	- points: Array of Points to create Triangles with
 	- npoint: `points` array size
 	*/
-	RenderCompositeTriFan :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, points: [^]XPointFixed, npoint: i32) ---
+	RenderCompositeTriFan :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		points: [^]XPointFixed,
+		npoint: i32
+		) ---
 
 	/*
 	Combine two Pictures using a Polygon as the mask.
@@ -833,7 +968,20 @@ foreign xrender {
 	- npoints: `points` array size
 	- winding: Unused
 	*/
-	RenderCompositeDoublePoly :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, fpoints: [^]XPointDouble, npoints: i32, winding: i32) ---
+	RenderCompositeDoublePoly :: proc(
+		dpy: ^xlib.Display,
+		op: PictOp,
+		src: Picture,
+		dst: Picture,
+		maskFormat: ^XRenderPictFormat,
+		xSrc: i32,
+		ySrc: i32,
+		xDst: i32,
+		yDst: i32,
+		fpoints: [^]XPointDouble,
+		npoints: i32,
+		winding: i32
+		) ---
 
 	/*
 	Parse a color string.
