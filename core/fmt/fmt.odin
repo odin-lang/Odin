@@ -2076,7 +2076,7 @@ fmt_bit_set :: proc(fi: ^Info, v: any, name: string = "", verb: rune = 'v') {
 		do_byte_swap := is_bit_set_different_endian_to_platform(info.underlying)
 
 		as_arg := verb == 'b' || verb == 'o' || verb == 'd' || verb == 'i' || verb == 'z' || verb == 'x' || verb == 'X'
-		if as_arg && !fi.width_set {
+		if (verb == 'b') && !fi.width_set {
 			fi.width_set = true
 			fi.width = int(bit_size)
 			fi.zero = true
