@@ -13,13 +13,13 @@ PictStandardFormat :: enum i32 {
 	/* 8-bit RGB with Alpha. */
 	ARGB32 = 0,
 	/* 8-bit RGB. */
-	RGB24 = 1,
+	RGB24  = 1,
 	/* 8-bit Alpha map. */
-	A8 = 2,
+	A8     = 2,
 	/* 4-bit Alpha map. */
-	A4 = 3,
+	A4     = 3,
 	/* 1-bit Alpha map. */
-	A1 = 4,
+	A1     = 4,
 }
 
 /*
@@ -32,22 +32,22 @@ PictStandardFormat :: enum i32 {
  If any of redMask, greenMask or blueMask are zero, all other masks are zero.
  */
 XRenderDirectFormat :: struct {
-    /* Red component binary displacement. */
-    red: i16,
-    /* Red component bit mask. */
-    red_mask: i16,
-    /* Green component binary displacement. */
-    green: i16,
-    /* Green component bit mask. */
-    green_mask: i16,
-    /* Blue component binary displacement. */
-    blue: i16,
-    /* Blue component bit mask. */
-    blue_mask: i16,
-    /* Alpha component binary displacement. */
-    alpha: i16,
-    /* Alpha component bit mask. */
-    alpha_mask: i16,
+	/* Red component binary displacement. */
+	red:        i16,
+	/* Red component bit mask. */
+	red_mask:   i16,
+	/* Green component binary displacement. */
+	green:      i16,
+	/* Green component bit mask. */
+	green_mask: i16,
+	/* Blue component binary displacement. */
+	blue:       i16,
+	/* Blue component bit mask. */
+	blue_mask:  i16,
+	/* Alpha component binary displacement. */
+	alpha:      i16,
+	/* Alpha component bit mask. */
+	alpha_mask: i16,
 }
 
 /*
@@ -59,89 +59,89 @@ XRenderDirectFormat :: struct {
  * Indexed: Has a Colormap and it's DirectFormat structure is filled with zeros.
  */
 XRenderPictFormat :: struct {
-    /** XID of this structure server instance. */
-    id: PictFormat,
-    /** Color management type. */
-    type: PictType,
-    /** Pixel bit depth. */
-    depth: i32,
-    /** Color component description. */
-    direct: XRenderDirectFormat,
-    /** XID of the map of indexed colors on the server. */
-    colormap: xlib.Colormap,
+	/** XID of this structure server instance. */
+	id:       PictFormat,
+	/** Color management type. */
+	type:     PictType,
+	/** Pixel bit depth. */
+	depth:    i32,
+	/** Color component description. */
+	direct:   XRenderDirectFormat,
+	/** XID of the map of indexed colors on the server. */
+	colormap: xlib.Colormap,
 }
 
 /* XRenderPictFormat template field masks. */
-XPictFormatTemplateFlags :: distinct bit_set[XPictFormatTemplateFlag; c.ulong]
+XPictFormatTemplateFlags :: distinct bit_set[XPictFormatTemplateFlag;c.ulong]
 XPictFormatTemplateFlag :: enum c.ulong {
 	/* Include ID field. */
-	PictFormatID = 0,
+	PictFormatID        = 0,
 	/* Include Type field. */
-	PictFormatType = 1,
+	PictFormatType      = 1,
 	/* Include Depth field. */
-	PictFormatDepth = 2,
+	PictFormatDepth     = 2,
 	/*<--- XRenderPictFormat->direct fields. */
 
 	/* Include Direct->Red field. */
-	PictFormatRed = 3,
+	PictFormatRed       = 3,
 	/* Include Direct->RedMask field. */
-	PictFormatRedMask = 4,
+	PictFormatRedMask   = 4,
 	/* Include Direct->Green field. */
-	PictFormatGreen = 5,
+	PictFormatGreen     = 5,
 	/* Include Direct->GreenMask field. */
 	PictFormatGreenMask = 6,
 	/* Include Direct->Blue field. */
-	PictFormatBlue = 7,
+	PictFormatBlue      = 7,
 	/* Include Direct->BlueMask field. */
-	PictFormatBlueMask = 8,
+	PictFormatBlueMask  = 8,
 	/* Include Direct->Alpha field. */
-	PictFormatAlpha = 9,
+	PictFormatAlpha     = 9,
 	/* Include Direct->AlphaMask field. */
 	PictFormatAlphaMask = 10,
 
 	/* Include Colormap field. */
-	PictFormatColormap = 11,
+	PictFormatColormap  = 11,
 }
 
 /*
 Picture rendering attributes.
 */
 XRenderPictureAttributes :: struct {
-    /* How to repeat the picture. */
-    repeat: i32,
+	/* How to repeat the picture. */
+	repeat:             i32,
 
-    /* A replacement alpha-map. Must be a pixmap-containing Picture. */
-    alpha_map: Picture,
-    /* Horizontal displacement of the replacement alpha-map. */
-    alpha_x_origin: i32,
-    /* Vertical displacement of the replacement alpha-map. */
-    alpha_y_origin: i32,
+	/* A replacement alpha-map. Must be a pixmap-containing Picture. */
+	alpha_map:          Picture,
+	/* Horizontal displacement of the replacement alpha-map. */
+	alpha_x_origin:     i32,
+	/* Vertical displacement of the replacement alpha-map. */
+	alpha_y_origin:     i32,
 
-    /* Horizontal displacement of the clip mask. */
-    clip_x_origin: i32,
-    /* Vertical displacement of the clip mask. */
-    clip_y_origin: i32,
-    /* A r/w restriction to the drawable. */
-    clip_mask: xlib.Pixmap,
+	/* Horizontal displacement of the clip mask. */
+	clip_x_origin:      i32,
+	/* Vertical displacement of the clip mask. */
+	clip_y_origin:      i32,
+	/* A r/w restriction to the drawable. */
+	clip_mask:          xlib.Pixmap,
 
-    /*
-    Whether to receive GraphicsExpose events.
-    Marked as: ignored field.
-    */
-    graphics_exposures: b32,
-    /* How to clip pixels on subwindow overlap. */
-    subwindow_mode: i32,
-    /* Alpha mask generation mode. */
-    poly_edge: i32,
-    /* Alpha value rasterization mode. */
-    poly_mode: i32,
-    /*
-    Dithering mode.
-    Marked asL ignored field.
-    */
-    dither: xlib.Atom,
-    /* Treat alpha channels independently. */
-    component_alpha: b32,
+	/*
+	Whether to receive GraphicsExpose events.
+	Marked as: ignored field.
+	*/
+	graphics_exposures: b32,
+	/* How to clip pixels on subwindow overlap. */
+	subwindow_mode:     i32,
+	/* Alpha mask generation mode. */
+	poly_edge:          i32,
+	/* Alpha value rasterization mode. */
+	poly_mode:          i32,
+	/*
+	Dithering mode.
+	Marked as an ignored field.
+	*/
+	dither:             xlib.Atom,
+	/* Treat alpha channels independently. */
+	component_alpha:    b32,
 }
 
 /*
@@ -150,14 +150,14 @@ Values are in the range from 0 to 65535 inclusive, scaled down to the right hard
 Colors must be premultiplied by alpha by the client in all cases but gradient operations.
 */
 XRenderColor :: struct {
-    /* Red color channel. */
-    red: u16,
-    /* Green color channel. */
-    green: u16,
-    /* Blue color channel. */
-    blue: u16,
-    /* Alpha color channel. */
-    alpha: u16,
+	/* Red color channel. */
+	red:   u16,
+	/* Green color channel. */
+	green: u16,
+	/* Blue color channel. */
+	blue:  u16,
+	/* Alpha color channel. */
+	alpha: u16,
 }
 
 /*
@@ -165,20 +165,20 @@ Glyph positioning and sizing information.
 A glyph is positioned by taking the requested position and substracting the center offset.
 */
 XGlyphInfo :: struct {
-    /* Glyph width. */
-    width: u16,
-    /* Glyph height. */
-    height: u16,
+	/* Glyph width. */
+	width:  u16,
+	/* Glyph height. */
+	height: u16,
 
-    /* Horizontal Glyph center offset relative to the upper-left corner. */
-    x: i16,
-    /* Vertical Glyph center offset relative to the upper-left corner. */
-    y: i16,
+	/* Horizontal Glyph center offset relative to the upper-left corner. */
+	x:      i16,
+	/* Vertical Glyph center offset relative to the upper-left corner. */
+	y:      i16,
 
-    /* Horizontal margin to the next Glyph. */
-    x_off: i16,
-    /* Vertical margin to the next Glyph. */
-    y_off: i16,
+	/* Horizontal margin to the next Glyph. */
+	x_off:  i16,
+	/* Vertical margin to the next Glyph. */
+	y_off:  i16,
 }
 
 /*
@@ -189,50 +189,50 @@ While selecting the right element type, you should use as a reference the larges
 
 /* 8-bit Glyph Element. */
 XGlyphElt8 :: struct {
-    /* Set of available glyphs. */
-    glyphset: GlyphSet,
+	/* Set of available glyphs. */
+	glyphset: GlyphSet,
 
-    /* 8-bit glyph id array. */
-    chars: [^]u8,
-    /* Glyph array size. */
-    nchars: i32,
+	/* 8-bit glyph id array. */
+	chars:    [^]u8,
+	/* Glyph array size. */
+	nchars:   i32,
 
-    /* Horizontal offset. */
-    x_off: i32,
-    /* Vertical offset. */
-    y_off: i32,
+	/* Horizontal offset. */
+	x_off:    i32,
+	/* Vertical offset. */
+	y_off:    i32,
 }
 
 /* 16-bit Glyph Element. */
 XGlyphElt16 :: struct {
-    /* Set of available glyphs. */
-    glyphset: GlyphSet,
+	/* Set of available glyphs. */
+	glyphset: GlyphSet,
 
-    /* 16-bit glyph id array. */
-    chars: [^]u16,
-    /* Glyph array size. */
-    nchars: i32,
+	/* 16-bit glyph id array. */
+	chars:    [^]u16,
+	/* Glyph array size. */
+	nchars:   i32,
 
-    /* Horizontal offset. */
-    x_off: i32,
-    /* Vertical offset. */
-    y_off: i32,
+	/* Horizontal offset. */
+	x_off:    i32,
+	/* Vertical offset. */
+	y_off:    i32,
 }
 
 /* 32-bit Glyph Element. */
 XGlyphElt32 :: struct {
-    /* Set of available glyphs. */
-    glyphset: GlyphSet,
+	/* Set of available glyphs. */
+	glyphset: GlyphSet,
 
-    /* 32-bit glyph id array. */
-    chars: [^]u32,
-    /* Glyph array size. */
-    nchars: i32,
+	/* 32-bit glyph id array. */
+	chars:    [^]u32,
+	/* Glyph array size. */
+	nchars:   i32,
 
-    /* Horizontal offset. */
-    x_off: i32,
-    /* Vertical offset. */
-    y_off: i32,
+	/* Horizontal offset. */
+	x_off:    i32,
+	/* Vertical offset. */
+	y_off:    i32,
 }
 
 /* Utility number types. */
@@ -249,17 +249,17 @@ XDoubleToFixed :: #force_inline proc(f: XDouble) -> XFixed {
 
 /* Turn XFixed into XDouble. */
 XFixedToDouble :: #force_inline proc(f: XFixed) -> XDouble {
-	return XDouble(f / 65536)
+	return XDouble(f) / 65536
 }
 
 /* Point coordinates stored as floats. */
 XPointDouble :: struct {
-    x, y: XDouble,
+	x, y: XDouble,
 }
 
 /* Point coordinates as integers. */
 XPointFixed :: struct {
-    x, y: XFixed,
+	x, y: XFixed,
 }
 
 /* Line described by two points. */
@@ -269,23 +269,23 @@ XLineFixed :: struct {
 
 /* Triangle described by it's vertices. */
 XTriangle :: struct {
-    p1, p2, p3: XPointFixed,
+	p1, p2, p3: XPointFixed,
 }
 
 /* Circle described by it's center point and a radius. */
 XCircle :: struct {
-    x: XFixed,
-    y: XFixed,
-    radius: XFixed,
-} ;
+	x:      XFixed,
+	y:      XFixed,
+	radius: XFixed,
+}
 
 /*
 A trapezoid.
 * Deprecated: Use XTrap instead.
 */
 XTrapezoid :: struct {
-    top, bottom: XFixed,
-    left, right: XLineFixed,
+	top, bottom: XFixed,
+	left, right: XLineFixed,
 }
 
 /* A transform matrix. */
@@ -295,30 +295,30 @@ XTransform :: struct {
 
 /* Group filters and filter aliases. */
 XFilters :: struct {
-    /* Filter names count. */
-    nfilter: i32,
-    /* Filter names array. */
-    filter: [^]cstring,
-    /* Aliases array count. */
-    nalias: i32,
-    /** Array of «Index in .filter of the aliased filter or 0xffff». */
-    alias: [^]i16,
+	/* Filter names count. */
+	nfilter: i32,
+	/* Filter names array. */
+	filter:  [^]cstring,
+	/* Aliases array count. */
+	nalias:  i32,
+	/** Array of «Index in .filter of the aliased filter or 0xffff». */
+	alias:   [^]i16,
 }
 
 /* The value of an indexed color. */
 XIndexValue :: struct {
-    /* Index ID. */
-    pixel: c.ulong,
-    /* Color components. */
-    red, green, blue, alpha: u16,
+	/* Index ID. */
+	pixel:                   c.ulong,
+	/* Color components. */
+	red, green, blue, alpha: u16,
 }
 
 /* A single cursor frame. */
 XAnimCursor :: struct {
-    /* Existing cursor. */
-    cursor: xlib.Cursor,
-    /* Animation delay. */
-    delay: c.ulong,
+	/* Existing cursor. */
+	cursor: xlib.Cursor,
+	/* Animation delay. */
+	delay:  c.ulong,
 }
 
 /* An horizontal line. */
@@ -328,27 +328,27 @@ XSpanFix :: struct {
 
 /* A trapezoid defined by two lines. */
 XTrap :: struct {
-    top, bottom: XSpanFix,
+	top, bottom: XSpanFix,
 }
 
 /* Linear gradient shape. */
 XLinearGradient :: struct {
-    p1, p2: XPointFixed,
+	p1, p2: XPointFixed,
 }
 
 /* Radial gradient shape. */
 XRadialGradient :: struct {
-     inner, outer: XCircle,
+	inner, outer: XCircle,
 }
 
 /* Conical gradient shape. */
 XConicalGradient :: struct {
-    center: XPointFixed,
-    /* in degrees */
-    angle: XFixed,
+	center: XPointFixed,
+	/* in degrees */
+	angle:  XFixed,
 }
 
-@(default_calling_convention="c", link_prefix="X")
+@(default_calling_convention = "c", link_prefix = "X")
 foreign xrender {
 	/*
 	Ask for the Render extension presence and its base numbers.
@@ -369,7 +369,7 @@ foreign xrender {
 	**Inputs**
 	- dpy: Connection to the X server
 	- major_versionp: out-param - Extension's major version
-	- minor_versionp: out-param - Extension's major version
+	- minor_versionp: out-param - Extension's minor version
 
 	**Outputs**
 	- Status "1" on success.
@@ -477,13 +477,7 @@ foreign xrender {
 	**Outputs**
 	- A Picture tied to the drawable.
 	*/
-	RenderCreatePicture :: proc(
-		dpy:        ^xlib.Display,
-		drawable:   xlib.Drawable,
-        format:     ^XRenderPictFormat,
-        valuemask:  XCreatePictFlags,
-        attributes: ^XRenderPictureAttributes
-		) -> Picture ---
+	RenderCreatePicture :: proc(dpy: ^xlib.Display, drawable: xlib.Drawable, format: ^XRenderPictFormat, valuemask: XCreatePictFlags, attributes: ^XRenderPictureAttributes) -> Picture ---
 
 	/*
 	Free allocated structures for a Picture.
@@ -504,7 +498,7 @@ foreign xrender {
 	- valuemask: `attributes` fields mask to use
 	- attributes: Desired attributes for the Picture
 	*/
-	RenderChangePicture :: proc(dpy: ^xlib.Display, picture: Picture, valuemask: c.ulong, attributes: ^XRenderPictureAttributes) ---
+	RenderChangePicture :: proc(dpy: ^xlib.Display, picture: Picture, valuemask: XCreatePictFlags, attributes: ^XRenderPictureAttributes) ---
 
 	/*
 	Change a Picture's clip mask to the specified rectangles.
@@ -517,14 +511,7 @@ foreign xrender {
 	- rects: Array of rectangles to clip with
 	- n: `rects` array size
 	*/
-	RenderSetPictureClipRectangles :: proc(
-		dpy:      ^xlib.Display,
-		picture:  Picture,
-		x_origin: i32,
-        y_origin: i32,
-        rects:    [^]xlib.XRectangle,
-        n:        i32
-		) ---
+	RenderSetPictureClipRectangles :: proc(dpy: ^xlib.Display, picture: Picture, x_origin: i32, y_origin: i32, rects: [^]xlib.XRectangle, n: i32) ---
 
 	/*
 	Change a Picture's clip mask to the specified Region.
@@ -564,21 +551,7 @@ foreign xrender {
 	- width: Maximum composition width
 	- height: Maximum composition height
 	*/
-	RenderComposite :: proc(
-		dpy:    ^xlib.Display,
-		op:     PictOp,
-		src:    Picture,
-		mask:   Picture,
-        dst:    Picture,
-        src_x:  i32,
-        src_y:  i32,
-        mask_x: i32,
-        mask_y: i32,
-        dst_x:  i32,
-        dst_y:  i32,
-        width:  u32,
-        height: u32
-		) ---
+	RenderComposite :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, mask: Picture, dst: Picture, src_x: i32, src_y: i32, mask_x: i32, mask_y: i32, dst_x: i32, dst_y: i32, width: u32, height: u32) ---
 
 	/*
 	Create a Glyph Set.
@@ -602,7 +575,7 @@ foreign xrender {
 	**Outputs**
 	- A GlyphSet identical to `existing`.
 	*/
-	 RenderReferenceGlyphSet :: proc(dpy: ^xlib.Display, existing: GlyphSet) -> GlyphSet ---
+	RenderReferenceGlyphSet :: proc(dpy: ^xlib.Display, existing: GlyphSet) -> GlyphSet ---
 
 	/*
 	Free allocated structures for a GlyphSet.
@@ -627,15 +600,7 @@ foreign xrender {
 	- images: Byte array containing the Glyphs graphics
 	- nbyte_images: Size of the `images` byte array
 	*/
-	RenderAddGlyphs :: proc(
-		dpy:          ^xlib.Display,
-		glyphset:     GlyphSet,
-		gids:         [^]Glyph,
-        glyphs:       [^]XGlyphInfo,
-        nglyphs:      i32,
-        images:       [^]u8,
-        nbyte_images: i32
-		) ---
+	RenderAddGlyphs :: proc(dpy: ^xlib.Display, glyphset: GlyphSet, gids: [^]Glyph, glyphs: [^]XGlyphInfo, nglyphs: i32, images: [^]u8, nbyte_images: i32) ---
 
 	/*
 	Free allocated Glyphs.
@@ -665,20 +630,7 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString8 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        glyphset:   GlyphSet,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        string:     [^]u8,
-        nchar:      i32
-		) ---
+	RenderCompositeString8 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u8, nchar: i32) ---
 
 	/*
 	Draw a 16-bit character string into a Picture.
@@ -697,20 +649,7 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString16 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        glyphset:   GlyphSet,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        string:     [^]u16,
-        nchar:      i32
-		) ---
+	RenderCompositeString16 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u16, nchar: i32) ---
 
 	/*
 	Draw a 32-bit character string into a Picture.
@@ -729,20 +668,7 @@ foreign xrender {
 	- string: String to clip to
 	- nchar: String length
 	*/
-	RenderCompositeString32 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        glyphset:   GlyphSet,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        string:     [^]u32,
-        nchar:      i32
-		) ---
+	RenderCompositeString32 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, glyphset: GlyphSet, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, string: [^]u32, nchar: i32) ---
 
 	/*
 	Draw several 8-bit Glyph Elements into a Picture.
@@ -760,19 +686,7 @@ foreign xrender {
 	- elts: Glyph Elements array to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText8 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        elts:       [^]XGlyphElt8,
-        nelt:       i32
-		) ---
+	RenderCompositeText8 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt8, nelt: i32) ---
 
 	/*
 	Draw several 16-bit Glyph Elements into a Picture.
@@ -790,19 +704,7 @@ foreign xrender {
 	- elts: Glyph Elements array to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText16 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        elts:       [^]XGlyphElt16,
-        nelt:       i32
-		) ---
+	RenderCompositeText16 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt16, nelt: i32) ---
 
 	/*
 	Draw several 32-bit Glyph Elements into a Picture.
@@ -820,19 +722,7 @@ foreign xrender {
 	- elts: Glyph Elements to clip with
 	- nelt: Glyph Elements array size
 	*/
-	RenderCompositeText32 :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        elts:       [^]XGlyphElt32,
-        nelt:       i32
-		) ---
+	RenderCompositeText32 :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, elts: [^]XGlyphElt32, nelt: i32) ---
 
 	/*
 	Fill a Rectangle with the given color.
@@ -847,16 +737,7 @@ foreign xrender {
 	- width: Rectangle width
 	- height: Rectangle height
 	*/
-	RenderFillRectangle :: proc(
-		dpy:    ^xlib.Display,
-		op:     PictOp,
-		dst:    Picture,
-        color:  ^XRenderColor,
-        x:      i32,
-        y:      i32,
-        width:  u32,
-        height: u32
-		) ---
+	RenderFillRectangle :: proc(dpy: ^xlib.Display, op: PictOp, dst: Picture, color: ^XRenderColor, x: i32, y: i32, width: u32, height: u32) ---
 
 	/*
 	Fill a bunch of Rectangle with the given color.
@@ -869,14 +750,7 @@ foreign xrender {
 	- rectangles: Array of Rectangles to fill
 	- n_rects: `rectangles` array size
 	*/
-	RenderFillRectangles :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		dst:        Picture,
-        color:      ^XRenderColor,
-        rectangles: [^]xlib.XRectangle,
-        n_rects:    i32
-		) ---
+	RenderFillRectangles :: proc(dpy: ^xlib.Display, op: PictOp, dst: Picture, color: ^XRenderColor, rectangles: [^]xlib.XRectangle, n_rects: i32) ---
 
 	/*
 	Combine two Pictures using a bunch of Trapezoids as the mask.
@@ -892,17 +766,7 @@ foreign xrender {
 	- traps: Array of Trapezoids to clip with
 	- ntrap: `traps` Array size
 	*/
-	RenderCompositeTrapezoids :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        traps:      [^]XTrapezoid,
-        ntrap:      i32
-		) ---
+	RenderCompositeTrapezoids :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, traps: [^]XTrapezoid, ntrap: i32) ---
 
 	/*
 	Combine two Pictures using a bunch of Triangles as the mask.
@@ -918,17 +782,7 @@ foreign xrender {
 	- triangles: Array of Triangles to clip with
 	- ntriangle: `triangles` array size
 	*/
-	RenderCompositeTriangles :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        triangles: [^]XTriangle,
-        ntriangle: i32
-		) ---
+	RenderCompositeTriangles :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, triangles: [^]XTriangle, ntriangle: i32) ---
 
 	/*
 	Combine two Pictures using a Triangle Strip as the mask.
@@ -944,17 +798,7 @@ foreign xrender {
 	- points: Array of Points to create Triangles with
 	- npoint: `points` array size
 	*/
-	RenderCompositeTriStrip :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        points:     [^]XPointFixed,
-        npoint:     i32
-		) ---
+	RenderCompositeTriStrip :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, points: [^]XPointFixed, npoint: i32) ---
 
 	/*
 	Combine two Pictures using a Triangle Fan as the mask.
@@ -970,17 +814,7 @@ foreign xrender {
 	- points: Array of Points to create Triangles with
 	- npoint: `points` array size
 	*/
-	RenderCompositeTriFan :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        points:     [^]XPointFixed,
-        npoint:     i32
-		) ---
+	RenderCompositeTriFan :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, points: [^]XPointFixed, npoint: i32) ---
 
 	/*
 	Combine two Pictures using a Polygon as the mask.
@@ -999,20 +833,7 @@ foreign xrender {
 	- npoints: `points` array size
 	- winding: Unused
 	*/
-	RenderCompositeDoublePoly :: proc(
-		dpy:        ^xlib.Display,
-		op:         PictOp,
-		src:        Picture,
-		dst:        Picture,
-        maskFormat: ^XRenderPictFormat,
-        xSrc:       i32,
-        ySrc:       i32,
-        xDst:       i32,
-        yDst:       i32,
-        fpoints:    [^]XPointDouble,
-        npoints:    i32,
-        winding:    i32
-		) ---
+	RenderCompositeDoublePoly :: proc(dpy: ^xlib.Display, op: PictOp, src: Picture, dst: Picture, maskFormat: ^XRenderPictFormat, xSrc: i32, ySrc: i32, xDst: i32, yDst: i32, fpoints: [^]XPointDouble, npoints: i32, winding: i32) ---
 
 	/*
 	Parse a color string.
@@ -1045,13 +866,13 @@ foreign xrender {
 	Ask for Filters applicable to some Drawable.
 
 	**Inputs**
-	@param dpy Connection to the X server.
-	@param[in] drawable Target Drawable.
+	- dpy: Connection to the X server
+	- drawable: Target Drawable
 
 	**Outputs**
 	- Available Filters and Aliases.
 	*/
-	RenderQueryFilters :: proc(dpy: ^xlib.Display, drawable: xlib.Drawable) -> XFilters ---
+	RenderQueryFilters :: proc(dpy: ^xlib.Display, drawable: xlib.Drawable) -> ^XFilters ---
 
 	/*
 	Set the current filter of a Picture.
@@ -1117,13 +938,7 @@ foreign xrender {
 	**Outputs**
 	- A Picture filled with a Linear Gradient.
 	*/
-	RenderCreateLinearGradient :: proc(
-		dpy:      ^xlib.Display,
-		gradient: ^XLinearGradient,
-		stops:    [^]XFixed,
-		colors:   [^]XRenderColor,
-		nstops:   i32
-		) -> Picture ---
+	RenderCreateLinearGradient :: proc(dpy: ^xlib.Display, gradient: ^XLinearGradient, stops: [^]XFixed, colors: [^]XRenderColor, nstops: i32) -> Picture ---
 
 	/*
 	Create a Picture filled with a Radial Gradient.
@@ -1135,15 +950,10 @@ foreign xrender {
 	- colors: Stop colors
 	- nstops: Stops count
 
-	@return A Picture filled with a Radial Gradient.
+	**Outputs**
+	- A Picture filled with a Radial Gradient.
 	*/
-	RenderCreateRadialGradient :: proc(
-		dpy:      ^xlib.Display,
-		gradient: ^XRadialGradient,
-		stops:    [^]XFixed,
-		colors:   [^]XRenderColor,
-		nstops:   i32
-		) -> Picture ---
+	RenderCreateRadialGradient :: proc(dpy: ^xlib.Display, gradient: ^XRadialGradient, stops: [^]XFixed, colors: [^]XRenderColor, nstops: i32) -> Picture ---
 
 	/*
 	Create a Picture filled with a Conical Gradient.
@@ -1158,12 +968,6 @@ foreign xrender {
 	**Outputs**
 	- A Picture filled with a Conical Gradient.
 	*/
-	RenderCreateConicalGradient :: proc(
-		dpy:      ^xlib.Display,
-        gradient: XConicalGradient,
-        stops:    [^]XFixed,
-        colors:   [^]XRenderColor,
-        nstops:   i32
-		) -> Picture ---
+	RenderCreateConicalGradient :: proc(dpy: ^xlib.Display, gradient: ^XConicalGradient, stops: [^]XFixed, colors: [^]XRenderColor, nstops: i32) -> Picture ---
 
 }
