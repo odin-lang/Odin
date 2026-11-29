@@ -77,12 +77,14 @@ https_get :: proc(host, path: string, store: ^cert_store.Store) -> (resp: Respon
 		log.infof("%s: can't connect (%v), skipping", host, dial_err)
 		return
 	}
-	defer net.close(tcp)
 	connected = true
 	_ = net.set_option(tcp, .Receive_Timeout, 30 * time.Second)
 
 	sock: tls.Socket
-	tls.client_handshake(&sock, tcp, host, store, []tls.Alpn_Protocols{.Http_1_1}) or_return
+	if err = tls.client_handshake(&sock, tcp, host, store, []tls.Alpn_Protocols{.Http_1_1}); err != nil {
+		net.close(tcp)
+		return
+	}
 	defer tls.close(&sock)
 
 	request := fmt.tprintf("GET %s HTTP/1.1\r\nHost: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", path, host)
