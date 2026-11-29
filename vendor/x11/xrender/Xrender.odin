@@ -59,15 +59,15 @@ XRenderDirectFormat :: struct {
  * Indexed: Has a Colormap and it's DirectFormat structure is filled with zeros.
  */
 XRenderPictFormat :: struct {
-	/** XID of this structure server instance. */
+	/* XID of this structure server instance. */
 	id:       PictFormat,
-	/** Color management type. */
+	/* Color management type. */
 	type:     PictType,
-	/** Pixel bit depth. */
+	/* Pixel bit depth. */
 	depth:    i32,
-	/** Color component description. */
+	/* Color component description. */
 	direct:   XRenderDirectFormat,
-	/** XID of the map of indexed colors on the server. */
+	/* XID of the map of indexed colors on the server. */
 	colormap: xlib.Colormap,
 }
 
@@ -126,7 +126,7 @@ XRenderPictureAttributes :: struct {
 
 	/*
 	Whether to receive GraphicsExpose events.
-	Marked as: ignored field.
+	Marked as an ignored field.
 	*/
 	graphics_exposures: b32,
 	/* How to clip pixels on subwindow overlap. */
@@ -301,7 +301,7 @@ XFilters :: struct {
 	filter:  [^]cstring,
 	/* Aliases array count. */
 	nalias:  i32,
-	/** Array of «Index in .filter of the aliased filter or 0xffff». */
+	/* Array of indices into `filter` of each alias's filter, or 0xffff. */
 	alias:   [^]i16,
 }
 
@@ -372,9 +372,9 @@ foreign xrender {
 	- minor_versionp: out-param - Extension's minor version
 
 	**Outputs**
-	- Status "1" on success.
+	- `true` on success.
 	*/
-	RenderQueryVersion :: proc(dpy: ^xlib.Display, major_versionp: ^i32, minor_versionp: ^i32) -> xlib.Status ---
+	RenderQueryVersion :: proc(dpy: ^xlib.Display, major_versionp: ^i32, minor_versionp: ^i32) -> b32 ---
 
 	/*
 	Check for and cache compatible picture formats.
@@ -383,9 +383,9 @@ foreign xrender {
 	- dpy: Connection to the X server
 
 	**Output**
-	- Status "1" on success.
+	- `true` on success.
 	*/
-	RenderQueryFormats :: proc(dpy: ^xlib.Display) -> xlib.Status ---
+	RenderQueryFormats :: proc(dpy: ^xlib.Display) -> b32 ---
 
 	/*
 	Ask for the current subpixel order of a screen.
@@ -462,7 +462,7 @@ foreign xrender {
 	**Outputs**
 	- An array of XIndexValue.
 	*/
-	RenderQueryPictIndexValues :: proc(dpy: ^xlib.Display, format: ^XRenderPictFormat, num: ^i32) -> ^XIndexValue ---
+	RenderQueryPictIndexValues :: proc(dpy: ^xlib.Display, format: ^XRenderPictFormat, num: ^i32) -> [^]XIndexValue ---
 
 	/*
 	Creates a Picture for a drawable.
@@ -512,8 +512,8 @@ foreign xrender {
 	**Inputs**
 	- dpy: Connection to the X server
 	- picture: Target Picture
-	- xOrigin: Horizontal mask origin
-	- yOrigin: Vertical mask origin
+	- x_origin: Horizontal mask origin
+	- y_origin: Vertical mask origin
 	- rects: Array of rectangles to clip with
 	- n: `rects` array size
 	*/
@@ -628,7 +628,7 @@ foreign xrender {
 	**Inputs**
 	- dpy: Connection to the X server
 	- glyphset: GlyphSet storing the Glyphs
-	- gids: Identifier array of the Glyphs to dellocate
+	- gids: Identifier array of the Glyphs to deallocate
 	- nglyphs: Glyph count
 	*/
 	RenderFreeGlyphs :: proc(dpy: ^xlib.Display, glyphset: GlyphSet, gids: [^]Glyph, nglyphs: i32) ---
@@ -992,15 +992,15 @@ foreign xrender {
 	- def: out-param - Parsing result
 
 	**Outputs**
-	- Status «1» on success.
+	- `true` on success.
 	*/
-	RenderParseColor :: proc(dpy: ^xlib.Display, spec: cstring, def: ^XRenderColor) -> xlib.Status ---
+	RenderParseColor :: proc(dpy: ^xlib.Display, spec: cstring, def: ^XRenderColor) -> b32 ---
 
 	/*
 	Creates a cursor looking like a Picture.
 
 	**Inputs**
-	- dpy Connection to the X server
+	- dpy: Connection to the X server
 	- source: Picture defining the cursor look
 	- x: Horizontal offset
 	- y: Vertical offset
@@ -1024,7 +1024,7 @@ foreign xrender {
 
 	/*
 	Set the current filter of a Picture.
-	On Picture creation, the «Nearest» filter is set by default.
+	On Picture creation, the `Nearest` filter is set by default.
 
 	**Inputs**
 	- dpy: Connection to the X server
