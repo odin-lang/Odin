@@ -13,6 +13,29 @@ import "core:unicode"
 import "core:unicode/utf8"
 import "core:unicode/utf16"
 
+/*
+Marshal a value into JSON (or JSON5/SJSON).
+
+Control key names and output with struct field tags:
+	- `json:"name"`      writes the key as "name".
+	- `json:"-"`         skips the field.
+	- `json:"omitempty"` omits the field when nil or empty.
+
+See `Marshal_Options` for formatting options. When `pretty` is
+enabled for JSON5 or SJSON, `jsoncomment:"text"` writes `// text` above the
+field.
+*/
+marshal_into :: proc {
+	marshal_into_bytes,
+	marshal_into_builder,
+	marshal_into_writer,
+}
+
+marshal :: marshal_into
+
+marshal_to_builder :: marshal_into_builder
+marshal_to_writer  :: marshal_into_writer
+
 Marshal_Data_Error :: enum {
 	None,
 	Unsupported_Type,
@@ -146,13 +169,10 @@ register_user_marshaler :: proc(id: typeid, marshaler: User_Marshaler) -> Regist
 	return .None
 }
 
-// Struct field tags: `json:"name"` sets the key, `json:"-"` skips the field, and `omitempty` after the name
-// (`json:",omitempty"` keeps the field's own name) leaves the field out when it is nil or empty:
-// a nil pointer, procedure, `any`, `typeid` or union, or an empty string, slice, dynamic array, map or `bit_set`.
-//  Numbers, bools, enums, fixed arrays and structs are always written. With `pretty`, JSON5 and MJSON write a
-// `jsoncomment:"text"` tag above its field as `//` lines.
+// Marshal the given value into a JSON byte stream (allocated using the given allocator).
+// See docs on the `marshal_into` proc group for more info.
 @(require_results)
-marshal :: proc(v: any, opt: Marshal_Options = {}, allocator := context.allocator, loc := #caller_location) -> (data: []byte, err: Marshal_Error) {
+marshal_into_bytes :: proc(v: any, opt: Marshal_Options = {}, allocator := context.allocator, loc := #caller_location) -> (data: []byte, err: Marshal_Error) {
 	b := strings.builder_make(allocator, loc)
 	defer if err != nil {
 		strings.builder_destroy(&b)
@@ -170,7 +190,9 @@ marshal :: proc(v: any, opt: Marshal_Options = {}, allocator := context.allocato
 	return data, nil
 }
 
-marshal_to_builder :: proc(b: ^strings.Builder, v: any, opt: Marshal_Options = {}) -> Marshal_Error {
+// Marshal the given value into a JSON byte stream written to the given builder.
+// See docs on the `marshal_into` proc group for more info.
+marshal_into_builder :: proc(b: ^strings.Builder, v: any, opt: Marshal_Options = {}) -> Marshal_Error {
 	err := marshal_to_writer(strings.to_writer(b), v, opt)
 	if err == io.Error.Short_Write {
 		return runtime.Allocator_Error.Out_Of_Memory
@@ -178,7 +200,9 @@ marshal_to_builder :: proc(b: ^strings.Builder, v: any, opt: Marshal_Options = {
 	return err
 }
 
-marshal_to_writer :: proc(w: io.Writer, v: any, opt: Marshal_Options = {}) -> (err: Marshal_Error) {
+// Marshal the given value into a JSON byte stream written to the given writer.
+// See docs on the `marshal_into` proc group for more info.
+marshal_into_writer :: proc(w: io.Writer, v: any, opt: Marshal_Options = {}) -> (err: Marshal_Error) {
 	opt := opt
 	return _marshal_to_writer(w, v, &opt)
 }
