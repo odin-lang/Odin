@@ -482,7 +482,7 @@ foreign xrender {
 		drawable: xlib.Drawable,
 		format: ^XRenderPictFormat,
 		valuemask: XCreatePictFlags,
-		attributes: ^XRenderPictureAttributes
+		attributes: ^XRenderPictureAttributes,
 		) -> Picture ---
 
 	/*
@@ -570,7 +570,7 @@ foreign xrender {
 		dst_x: i32,
 		dst_y: i32,
 		width: u32,
-		height: u32
+		height: u32,
 		) ---
 
 	/*
@@ -662,7 +662,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		string: [^]u8,
-		nchar: i32
+		nchar: i32,
 		) ---
 
 	/*
@@ -694,7 +694,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		string: [^]u16,
-		nchar: i32
+		nchar: i32,
 		) ---
 
 	/*
@@ -726,7 +726,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		string: [^]u32,
-		nchar: i32
+		nchar: i32,
 		) ---
 
 	/*
@@ -756,7 +756,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		elts: [^]XGlyphElt8,
-		nelt: i32
+		nelt: i32,
 		) ---
 
 	/*
@@ -786,7 +786,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		elts: [^]XGlyphElt16,
-		nelt: i32
+		nelt: i32,
 		) ---
 
 	/*
@@ -816,7 +816,7 @@ foreign xrender {
 		xDst: i32,
 		yDst: i32,
 		elts: [^]XGlyphElt32,
-		nelt: i32
+		nelt: i32,
 		) ---
 
 	/*
@@ -870,7 +870,7 @@ foreign xrender {
 		xSrc: i32,
 		ySrc: i32,
 		traps: [^]XTrapezoid,
-		ntrap: i32
+		ntrap: i32,
 		) ---
 
 	/*
@@ -896,7 +896,7 @@ foreign xrender {
 		xSrc: i32,
 		ySrc: i32,
 		triangles: [^]XTriangle,
-		ntriangle: i32
+		ntriangle: i32,
 		) ---
 
 	/*
@@ -922,7 +922,7 @@ foreign xrender {
 		xSrc: i32,
 		ySrc: i32,
 		points: [^]XPointFixed,
-		npoint: i32
+		npoint: i32,
 		) ---
 
 	/*
@@ -948,7 +948,7 @@ foreign xrender {
 		xSrc: i32,
 		ySrc: i32,
 		points: [^]XPointFixed,
-		npoint: i32
+		npoint: i32,
 		) ---
 
 	/*
@@ -980,7 +980,7 @@ foreign xrender {
 		yDst: i32,
 		fpoints: [^]XPointDouble,
 		npoints: i32,
-		winding: i32
+		winding: i32,
 		) ---
 
 	/*
