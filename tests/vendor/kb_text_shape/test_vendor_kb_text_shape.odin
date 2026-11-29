@@ -159,7 +159,7 @@ text_properties :: proc(t: ^testing.T) {
 
 read_font :: proc(t: ^testing.T, path: string) -> (data: []byte, ok: bool) {
 	bytes, err := os.read_entire_file(path, context.temp_allocator)
-	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.py to fetch the test assets", path) {
+	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.sh or .bat to fetch the test assets", path) {
 		return
 	}
 	return bytes, true

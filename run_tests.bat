@@ -49,6 +49,9 @@ if not defined ODIN_TESTS_NO_CLANG (
 ..\..\odin test . -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address || exit /b
 @popd
 
+@rem Test fixture download
+call tests\core\download_assets.bat || exit /b
+
 @rem Normal Core library tests
 @pushd tests\core
 ..\..\odin test normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address -define:JSON_MAX_DEPTH=64 %SLIM_DEFINE% || exit /b

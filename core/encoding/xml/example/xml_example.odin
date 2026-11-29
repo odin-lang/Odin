@@ -59,7 +59,7 @@ example :: proc() {
 	if errs[0] != .None {
 		fmt.eprintf("Load/Parse error: %v\n", errs[0])
 		if errs[0] == .File_Error {
-			fmt.eprintln("\"unicode.xml\" not found. Did you run \"tests\\download_assets.py\"?")
+			fmt.eprintln("\"unicode.xml\" not found. Did you run \"tests/core/download_assets.sh\" or \".bat\"?")
 		}
 		return
 	}
