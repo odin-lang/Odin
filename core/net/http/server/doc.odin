@@ -5,7 +5,7 @@
 // per-request memory automatically, and applies default size and timeout limits.
 //
 // You can run the package directly to serve files from the current working directory:
-// 	odin run $(odin root)/core/net/http/server
+// 	odin run core:net/http/server
 //
 // **Quick Start**:
 //

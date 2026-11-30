@@ -8,7 +8,7 @@ import "core:terminal"
 /*
 Serves the current working directory.
 
-You can run this with `odin run $(odin root)/core/net/http/server` from anywhere to serve some files.
+You can run this with `odin run core:net/http/server` from anywhere to serve some files.
 */
 @(private)
 main :: proc() {
