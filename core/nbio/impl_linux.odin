@@ -436,9 +436,10 @@ _create_socket :: proc(
 	err: Create_Socket_Error,
 ) {
 	socket = net.create_socket(family, protocol) or_return
-	// NOTE: this doesn't seem needed with io uring.
-	// defer if err != nil { net.close(socket) }
-	// net.set_blocking(socket, false) or_return
+	if berr := net.set_blocking(socket, false); berr != nil {
+		net.close(socket)
+		return nil, .Invalid_Argument
+	}
 	return
 }
 
@@ -480,7 +481,15 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 
 @(private="package")
 _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Error {
-	// Works by default.
+	if err := net.set_blocking(socket, false); err != nil {
+		switch err {
+		case .None:                unreachable()
+		case .Network_Unreachable: return .Network_Unreachable
+		case .Invalid_Argument:    return .Invalid_Handle
+		case .Unknown:             fallthrough
+		case:                      return Association_Error(net.last_platform_error())
+		}
+	}
 	return nil
 }
 
@@ -688,7 +697,7 @@ accept_exec :: proc(op: ^Operation) {
 		linux.Fd(op.accept.socket),
 		&op.accept._impl.sockaddr,
 		&op.accept._impl.sockaddr_len,
-		{},
+		{.NONBLOCK},
 	))
 	link_timeout(op, op.accept.expires)
 }
@@ -708,7 +717,6 @@ accept_callback :: proc(op: ^Operation, res: i32) {
 	}
 
 	op.accept.client = TCP_Socket(res)
-	// net.set_blocking(net.TCP_Socket(op.accept.client), false)
 	op.accept.client_endpoint = sockaddr_storage_to_endpoint_any(&op.accept._impl.sockaddr)
 }
 
@@ -1128,14 +1136,13 @@ poll_callback :: proc(op: ^Operation, res: i32) {
 `sendfile` is implemented with 2 splices over a pipe.
 
 Splice A: from file to pipe
-Splice B: from pipe to socket (optionally linked to a timeout)
+Splice B: from pipe to socket (non-blocking)
 
-The splices are hard-linked which means A completes before B.
-B could get an `EWOULDBLOCK`, which is when the remote end has not read enough of the socket data yet.
-In that case we enqueue a poll on the socket and continue when that completes.
-A shouldn't get `EWOULDBLOCK`, but as a cautionary measure we handle it.
-
-The timeout is either linked to the splice B op, or the poll op, either of these is also always in progress in the kernel.
+The splices are hard-linked which means A completes before B in a single submission.
+Because the socket is non-blocking, B does not block waiting on the peer: if the socket buffer is
+full it immediately returns `EAGAIN`, and we enqueue a poll on the socket linked to the timeout
+and continue when it becomes writable.
+A shouldn't get `EAGAIN` unless the pipe is still full, in which case B will drain it.
 */
 sendfile_exec :: proc(op: ^Operation, splice := true) {
 	assert(op.type == .Send_File)
@@ -1228,8 +1235,6 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		splice_op._impl.sqe.flags += {.IO_HARDLINK}
 	}
 	enqueue(op, b, b_added)
-
-	link_timeout(op, op.sendfile.expires)
 }
 
 @(require_results)
@@ -1240,20 +1245,16 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 		errno := linux.Errno(-res)
 		#partial switch errno {
 		case .EAGAIN:
-			// Splice A (from file to pipe) would block, this means the buffer is full and it first needs
-			// to be sent over the socket by splice B (from pipe to socket).
-			// So we don't do anything here, once a splice B completes a new splice A will be created.
+			// Splice A (from file to pipe) would block because the pipe is full; the hardlinked
+			// splice B will drain it to the socket, so keep this helper op alive for the next chunk.
+			return false
 
 		case:
-			// Splice A (from file to pipe) error, we need to close the pipes, cancel the pending splice B,
-			// and call the callback with the error.
-
+			// Splice A (from file to pipe) error, close the pipe and fail the hardlinked splice B.
 			debug("sendfile helper splice error, closing pipe")
 
 			close(op._splice.pipe)
 
-			// This is nil if this is a cancel originating from the sendfile.
-			// This is not nil if it is an actual error that happened on this splice.
 			sendfile_op := op._splice.sendfile
 			if sendfile_op != nil {
 				debug("sendfile helper splice error, cancelling main sendfile")
@@ -1262,9 +1263,8 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 				sendfile_op.sendfile._impl.splice = nil
 				sendfile_op.sendfile.err = FS_Error(errno)
 			}
+			return true
 		}
-
-		return true
 	}
 
 	op._splice.written += int(res)
@@ -1326,32 +1326,33 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 		}
 	}
 
-	if op.sendfile.err != nil {
-		debug("sendfile error")
-
-		if op.sendfile._impl.pipe > 0 {
-			close(op.sendfile._impl.pipe)
+	if op.sendfile.err == nil {
+		op.sendfile.sent += int(res)
+		if op.sendfile.sent < op.sendfile._impl.len {
+			debug("sendfile not completely done yet")
+			if op.sendfile.progress_updates && op._impl.removal == nil {
+				op.cb(op)
+			}
+			if op.sendfile.err == nil && op.sendfile.sent < op.sendfile.nbytes && op._impl.removal == nil {
+				sendfile_exec(op)
+				return false
+			}
 		}
-
-		splice_op := op.sendfile._impl.splice
-		if splice_op != nil {
-			assert(splice_op.type == ._Splice)
-			splice_op._splice.sendfile = nil
-			_remove(splice_op)
-		}
-
-		return true
 	}
 
-	op.sendfile.sent += int(res)
-	if op.sendfile.sent < op.sendfile._impl.len {
-		debug("sendfile not completely done yet")
-		sendfile_exec(op)
-		if op.sendfile.progress_updates { op.cb(op) }
-		return false
+	if op.sendfile._impl.pipe > 0 {
+		close(op.sendfile._impl.pipe)
+	}
+	if splice_op := op.sendfile._impl.splice; splice_op != nil {
+		assert(splice_op.type == ._Splice)
+		close(splice_op._splice.pipe)
+		if !splice_op.detached {
+			pool.put(&op.l.operation_pool, splice_op)
+		}
+		op.sendfile._impl.splice = nil
 	}
 
-	debug("sendfile completely done")
+	debug("sendfile done")
 	return true
 }
 

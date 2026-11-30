@@ -963,7 +963,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				op.sendfile.err = posix_tcp_send_error()
 				if op.sendfile.err == .Would_Block {
 					op.sendfile.err = nil
-					if op.sendfile.progress_updates { op.cb(op) }
+					if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+						op.cb(op)
+					}
+					if op.sendfile.err != nil || op.sendfile.sent >= op.sendfile.nbytes || .Removed in op._impl.flags {
+						return .Done
+					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
 					link_timeout(op, op.sendfile.expires)
 					return .Pending
@@ -1018,7 +1023,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		op.sendfile.sent += n
 
 		if op.sendfile.sent < op.sendfile.nbytes {
-			if op.sendfile.progress_updates { op.cb(op) }
+			if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+				op.cb(op)
+			}
+			if op.sendfile.err != nil || op.sendfile.sent >= op.sendfile.nbytes || .Removed in op._impl.flags {
+				return .Done
+			}
 			return sendfile_exec_emulated(op)
 		}
 

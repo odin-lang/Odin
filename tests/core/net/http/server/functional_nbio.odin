@@ -401,7 +401,7 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 			type     = .Send_File,
 			sendfile = {err = nbio.FS_Error.EOF},
 		}
-		http._on_send(&op, c, nil)
+		http._on_sendfile(&op, c, nil, 0)
 
 		testing.expect_value(t, active_connection_count(&env.thread), 1)
 		testing.expect(t, c.curr_recv != nil, "expected connection_close to arm drain recv on non-dead-socket error")

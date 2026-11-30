@@ -4,11 +4,13 @@ package http_server
 import "base:intrinsics"
 import "base:runtime"
 
+import "core:container/queue"
 import "core:encoding/json"
 import "core:log"
 import "core:mem"
 import "core:nbio"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -546,19 +548,131 @@ _respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, 
 SEND_ENTIRE_FILE :: nbio.SEND_ENTIRE_FILE
 
 @(private="file")
-_prepare_send :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, ok: bool) {
+_Send_Queue :: queue.Queue(_Pending_Send)
+
+@(private="file")
+_Pending_Bufs :: struct {
+	bufs: [4][]byte,
+	len:  int,
+}
+
+@(private="file")
+_Pending_File :: struct {
+	file:   nbio.Handle,
+	offset: int,
+	nbytes: int,
+}
+
+@(private)
+_Pending_Send :: struct {
+	on_sent: Send_Callback,
+	kind:    union {
+		_Pending_Bufs,
+		[][]byte,
+		_Pending_File,
+	},
+}
+
+@(private="file")
+_enqueue_send :: proc(c: ^Connection, pending: _Pending_Send) {
+	q := context_get(&c.ctx, _Send_Queue)
+	if q == nil {
+		err: runtime.Allocator_Error
+		q, err = context_add(&c.ctx, _Send_Queue{})
+		if err != nil || queue.init(q, capacity = 4, allocator = transaction_allocator(c)) != nil {
+			_connection_abort(c)
+			return
+		}
+	}
+	if _, err := queue.push_back(q, pending); err != nil {
+		_connection_abort(c)
+		return
+	}
+	c.res._sends += 1
+}
+
+@(private)
+_dequeue_send :: proc(c: ^Connection) -> (pending: _Pending_Send, ok: bool) {
+	q := context_get(&c.ctx, _Send_Queue)
+	if q == nil || queue.len(q^) == 0 {
+		return {}, false
+	}
+	return queue.pop_front(q), true
+}
+
+@(private)
+_prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, err: Send_Error, ok: bool) {
 	max     = c.res.budget.max
 	timeout = c.res.budget.timeout
 	if max == 0 || timeout == 0 {
-		_connection_abort(c, skip_graceful = false)
-		return 0, 0, false
+		c.res._state = .Error
+		if timeout == 0 {
+			err = nbio.TCP_Send_Error.Timeout
+		}
+		return 0, 0, err, false
 	}
 	if timeout < 0 {
 		timeout = nbio.NO_TIMEOUT
 	}
-	c.res._sends    += 1
 	c.res._last_send = _now()
-	return max, timeout, true
+	return max, timeout, nil, true
+}
+
+@(private)
+_dispatch_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
+	bufs := bufs
+	max, timeout, derr, prepared := _prepare_dispatch(c)
+	if !prepared {
+		return derr, false
+	}
+	if max > 0 {
+		total := 0
+		for buf in bufs {
+			total += len(buf)
+		}
+		if total > max {
+			bufs = _constraint_bufs(bufs, max)
+			c.res._state = .Error
+		}
+	}
+	nbio.send_poly2(c.socket, bufs, c, on_sent, _on_send, all=false, timeout=timeout)
+	return nil, true
+}
+
+@(private)
+_dispatch_sendfile :: proc(c: ^Connection, file: nbio.Handle, offset, nbytes: int, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
+	nbytes := nbytes
+	max, timeout, derr, prepared := _prepare_dispatch(c)
+	if !prepared {
+		return derr, false
+	}
+	if max >= 0 {
+		if nbytes == SEND_ENTIRE_FILE {
+			nbytes = max
+		} else if nbytes > max {
+			nbytes = max
+			c.res._state = .Error
+		}
+	}
+	nbio.sendfile_poly3(
+		c.socket, file,
+		c, on_sent, c.res.sent, _on_sendfile,
+		offset=offset, nbytes=nbytes, progress_updates=true, timeout=timeout,
+	)
+	return nil, true
+}
+
+@(private)
+_dispatch_pending :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_Error, ok: bool) {
+	switch &k in pending.kind {
+	case _Pending_Bufs:
+		return _dispatch_send(c, k.bufs[:k.len], pending.on_sent)
+	case [][]byte:
+		return _dispatch_send(c, k, pending.on_sent)
+	case _Pending_File:
+		return _dispatch_sendfile(c, k.file, k.offset, k.nbytes, pending.on_sent)
+	}
+	unreachable()
 }
 
 _SMALL_BODY_COALESCE_LIMIT :: 1024
@@ -584,7 +698,6 @@ The caller must keep `file` open until `on_sent` runs or the response completes 
 `response_defer`).
 */
 send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = SEND_ENTIRE_FILE, on_sent: Send_Callback = nil) {
-	nbytes := nbytes
 	c := _connection_of_context(ctx)
 
 	switch ctx.res._state {
@@ -614,19 +727,21 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 		}
 	}
 
-	max, timeout, ok := _prepare_send(c)
-	if !ok {
+	if c.res.budget.max == 0 || c.res.budget.timeout == 0 {
+		_connection_abort(c, skip_graceful = false)
 		return
 	}
-	if max >= 0 {
-		if nbytes == SEND_ENTIRE_FILE {
-			nbytes = max
-		} else if nbytes > max {
-			nbytes = max
-			c.res._state = .Error
-		}
+
+	if c.res._sends > 0 {
+		_enqueue_send(c, _Pending_Send{
+			on_sent = on_sent,
+			kind    = _Pending_File{file = file, offset = offset, nbytes = nbytes},
+		})
+		return
 	}
-	nbio.sendfile_poly2(c.socket, file, c, on_sent, _on_send, offset=offset, nbytes=nbytes, timeout=timeout)
+
+	c.res._sends += 1
+	_dispatch_sendfile(c, file, offset, nbytes, on_sent)
 }
 
 /*
@@ -720,22 +835,31 @@ _constraint_bufs :: proc(bufs: [][]byte, max: int) -> [][]byte {
 
 @(private)
 _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
-	bufs := bufs
-	max, timeout, ok := _prepare_send(c)
-	if !ok {
+	if c.res.budget.max == 0 || c.res.budget.timeout == 0 {
+		_connection_abort(c, skip_graceful = false)
 		return
 	}
-	if max > 0 {
-		total := 0
-		for buf in bufs {
-			total += len(buf)
+
+	if c.res._sends > 0 {
+		pending := _Pending_Send{on_sent = on_sent}
+		if len(bufs) <= 4 {
+			pb := _Pending_Bufs{len = len(bufs)}
+			copy(pb.bufs[:], bufs)
+			pending.kind = pb
+		} else {
+			bufs_copy, alloc_err := slice.clone(bufs, transaction_allocator(c))
+			if alloc_err != nil {
+				_connection_abort(c)
+				return
+			}
+			pending.kind = bufs_copy
 		}
-		if total > max {
-			bufs = _constraint_bufs(bufs, max)
-			c.res._state = .Error
-		}
+		_enqueue_send(c, pending)
+		return
 	}
-	nbio.send_poly2(c.socket, bufs, c, on_sent, _on_send, timeout=timeout)
+
+	c.res._sends += 1
+	_dispatch_send(c, bufs, on_sent)
 }
 
 @(private="file")

@@ -10,6 +10,7 @@ import "core:log"
 import "core:nbio"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -1358,56 +1359,110 @@ _send_error_skip_graceful_close :: proc(err: Send_Error) -> bool {
 
 _on_send :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback) {
 	context.temp_allocator = temp_allocator(c)
+	assert(op.type == .Send)
 
-	sent: int
-	err: nbio.Send_File_Error
-	#partial switch op.type {
-	case .Send:
-		sent = op.send.sent
-		if op.send.err != nil {
-			err = op.send.err.(nbio.TCP_Send_Error)
+	// Make sure the buffers given to the send are still not poisoned.
+	// Hard to catch without it because there is no direct use after the `send` call.
+	total := 0
+	for buf in op.send.bufs {
+		assert(sanitizer.address_region_is_poisoned(buf) == nil)
+		total += len(buf)
+	}
+
+	err: Send_Error
+	if op.send.err != nil {
+		err = op.send.err.(nbio.TCP_Send_Error)
+	}
+
+	if op.send.sent > 0 {
+		budget_update(&c.res.budget, op.send.sent, _since(c.res._last_send))
+		c.res.sent += op.send.sent
+	}
+
+	if err == nil && op.send.sent < total {
+		if op.send.sent == 0 {
+			err = nbio.TCP_Send_Error.Connection_Closed
+		} else {
+			derr, ok := _dispatch_send(c, slice.advance_slices(op.send.bufs, op.send.sent), on_sent)
+			if ok {
+				return
+			}
+			err = derr
 		}
+	}
 
-		// Make sure the buffers given to the send are still not poisoned.
-		// Hard to catch without it because there is no direct use after the `send` call.
-		for buf in op.send.bufs {
-			assert(sanitizer.address_region_is_poisoned(buf) == nil)
+	_finish_send(c, on_sent, err)
+}
+
+_on_sendfile :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback, base_sent: int) {
+	context.temp_allocator = temp_allocator(c)
+	assert(op.type == .Send_File)
+
+	delta := (base_sent + op.sendfile.sent) - c.res.sent
+	if delta > 0 {
+		budget_update(&c.res.budget, delta, _since(c.res._last_send))
+		c.res.sent += delta
+	}
+
+	// Progress update: op is still running in nbio. Refresh deadline or stop if budget exhausted.
+	if op.sendfile.err == nil && op.sendfile.sent < op.sendfile.nbytes {
+		if delta > 0 {
+			_, timeout, derr, ok := _prepare_dispatch(c)
+			if !ok {
+				op.sendfile.err    = derr
+				op.sendfile.nbytes = op.sendfile.sent
+				return
+			}
+			if timeout != nbio.NO_TIMEOUT {
+				op.sendfile.expires = time.time_add(c.res._last_send, timeout)
+			}
 		}
-
-	case .Send_File:
-		sent = op.sendfile.sent
-		err  = op.sendfile.err
-	case:
-		unimplemented("_on_send type")
-	}
-
-	if sent > 0 {
-		budget_update(&c.res.budget, sent, _since(c.res._last_send))
-	}
-
-	if err != nil {
-		c.res._state = .Error
-	}
-
-	c.res._sends -= 1
-	c.res.sent  += sent
-
-	should_check  := c.res._state == .Sent || c.res._state == .Error
-	skip_graceful := _send_error_skip_graceful_close(err)
-
-	if !should_check {
-		if on_sent != nil { on_sent(&c.ctx, err) }
 		return
 	}
 
-	if on_sent != nil {
-		destroy_flag: _Destroy_Flag
-		_destroy_flag_push(c, &destroy_flag)
+	_finish_send(c, on_sent, op.sendfile.err)
+}
 
-		on_sent(&c.ctx, err)
-		if _destroy_flag_pop(c, &destroy_flag) {
-			return
+@(private="file")
+_finish_send :: proc(c: ^Connection, on_sent: Send_Callback, err: Send_Error) {
+	err := err
+	if err != nil {
+		c.res._state = .Error
+	}
+	skip_graceful := _send_error_skip_graceful_close(err)
+
+	cb := on_sent
+	for {
+		c.res._sends -= 1
+		had_queued := c.res._sends > 0
+
+		if cb != nil {
+			destroy_flag: _Destroy_Flag
+			_destroy_flag_push(c, &destroy_flag)
+
+			cb(&c.ctx, err)
+			if _destroy_flag_pop(c, &destroy_flag) {
+				return
+			}
 		}
+
+		if !had_queued {
+			break
+		}
+		pending, has_pending := _dequeue_send(c)
+		if !has_pending {
+			break
+		}
+
+		if c.res._state != .Error {
+			derr, ok := _dispatch_pending(c, &pending)
+			if ok {
+				return
+			}
+			err = derr
+			skip_graceful = _send_error_skip_graceful_close(err)
+		}
+		cb = pending.on_sent
 	}
 
 	_check_send_done(c, skip_graceful)

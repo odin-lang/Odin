@@ -1447,6 +1447,17 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	bufs, _  := bufs_to_process(&op.send._impl.bufs, op.send.bufs, op.send.sent)
+	if !op.send.all && op.send.expires != {} {
+		rem := mem.Megabyte
+		for &buf, i in bufs {
+			if len(buf) >= rem {
+				buf  = buf[:rem]
+				bufs = bufs[:i+1]
+				break
+			}
+			rem -= len(buf)
+		}
+	}
 	win_bufs := ([^]win.WSABUF)(intrinsics.alloca(size_of(win.WSABUF) * len(bufs), align_of(win.WSABUF)))
 	for buf, i in bufs {
 		assert(i64(len(buf)) < i64(max(u32)))
@@ -1567,10 +1578,11 @@ sendfile_exec :: proc(op: ^Operation) -> Op_Result {
 
 	op._impl.over.OffsetFull = u64(op.sendfile.offset) + u64(op.sendfile.sent)
 
+	max_chunk := mem.Megabyte if op.sendfile.progress_updates else MAX_RW
 	if !win.TransmitFile(
 		win.SOCKET(op.sendfile.socket),
 		win.HANDLE(op.sendfile.file),
-		u32(min(op.sendfile.nbytes - op.sendfile.sent, MAX_RW)),
+		u32(min(op.sendfile.nbytes - op.sendfile.sent, max_chunk)),
 		0,
 		&op._impl.over,
 		nil,
@@ -1615,11 +1627,16 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.sendfile.sent += n
 	if op.sendfile.sent < op.sendfile.nbytes {
+		if op.sendfile.progress_updates && op._impl.timeout != (^Operation)(REMOVED) {
+			op.cb(op)
+		}
+		if op.sendfile.err != nil || op.sendfile.sent >= op.sendfile.nbytes || op._impl.timeout == (^Operation)(REMOVED) {
+			return .Done
+		}
 		switch sendfile_exec(op) {
 		case .Done:
 			return sendfile_callback(op)
 		case .Pending:
-			if op.sendfile.progress_updates { op.cb(op) }
 			return .Pending
 		}
 	}
@@ -1748,6 +1765,11 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 }
 
 link_timeout :: proc(op: ^Operation, expires: time.Time) {
+	if op._impl.timeout != nil && op._impl.timeout != (^Operation)(REMOVED) {
+		op._impl.timeout.timeout._impl.target = nil
+		_remove(op._impl.timeout)
+		op._impl.timeout = nil
+	}
 	if expires == {} {
 		return
 	}

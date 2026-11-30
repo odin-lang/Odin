@@ -9,7 +9,9 @@ import c "core:c/libc"
 import "core:fmt"
 import "core:io"
 import "core:mem"
+import "core:nbio"
 import "core:net"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -733,4 +735,183 @@ test_streaming_body_backpressure_zero_copy :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, server_track.current_memory_allocated, 0)
 	testing.expect_value(t, len(server_track.bad_free_array), 0)
+}
+
+@(test)
+test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
+
+	PAYLOAD_SIZE :: 6 * mem.Megabyte
+	CHUNK_SIZE   :: 128 * mem.Kilobyte
+	NUM_CHUNKS   :: PAYLOAD_SIZE / CHUNK_SIZE
+
+	payload := make([]byte, PAYLOAD_SIZE, context.allocator)
+	defer delete(payload)
+	write_test_pattern(payload, 0)
+
+	tmp_dir, _ := os.temp_dir(context.temp_allocator)
+	file_path, _ := os.join_path({tmp_dir, "odin-http-large-slow-test.bin"}, context.temp_allocator)
+	write_err := os.write_entire_file(file_path, payload)
+	if !testing.expect_value(t, write_err, nil) {
+		return
+	}
+	defer _ = os.remove(file_path)
+
+	Route_State :: struct {
+		payload:   []byte,
+		file_path: string,
+	}
+	rs := Route_State{
+		payload   = payload,
+		file_path = file_path,
+	}
+
+	r: http.Router
+	defer http.router_destroy(r)
+
+	// Overlapping send_chunk burst + respond() without waiting for on_sent.
+	// Shrink SO_SNDBUF to force real short writes and backpressure even on loopback.
+	http.route_get(&r, "/burst-chunked", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
+		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
+		s := (^Route_State)(ud)
+		for i in 0..<NUM_CHUNKS {
+			off := i * CHUNK_SIZE
+			http.send_chunk(ctx, {s.payload[off:off+CHUNK_SIZE]})
+		}
+		http.respond(ctx)
+	}))
+
+	// Large single respond_bytes transfer.
+	http.route_get(&r, "/large-bytes", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
+		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
+		s := (^Route_State)(ud)
+		http.respond_bytes(ctx, s.payload)
+	}))
+
+	// Large send_file (respond_file_path overlaps send_heading + sendfile).
+	http.route_get(&r, "/large-file", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
+		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
+		s := (^Route_State)(ud)
+		http.respond_file_path(ctx, s.file_path)
+	}))
+
+	// 48 MiB queued send_file stream (exceeds even Linux's 32 MiB loopback tcp_rmem) to test stall timeout.
+	STALL_REPEATS :: 8
+	http.route_get(&r, "/stall-file", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
+		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
+		s := (^Route_State)(ud)
+		f, err := os.open(s.file_path)
+		if err != nil {
+			ctx.res.status = .Internal_Server_Error
+			http.respond(ctx)
+			return
+		}
+		handle, aerr := nbio.associate_handle(os.fd(f))
+		if aerr != nil {
+			os.close(f)
+			ctx.res.status = .Internal_Server_Error
+			http.respond(ctx)
+			return
+		}
+		http.response_defer(ctx, f, proc(_: ^http.Ctx, f: ^os.File) { os.close(f) })
+		http.set_content_length_header(ctx, PAYLOAD_SIZE * STALL_REPEATS)
+		for _ in 0..<STALL_REPEATS {
+			http.send_file(ctx, handle, 0, PAYLOAD_SIZE)
+		}
+		http.respond(ctx)
+	}))
+
+	// Tight 200ms response min timeout (above 500 B/s min_rate) so any response taking >200ms
+	// would fail unless incremental budget/deadline refreshes work properly.
+	ts: Test_Server
+	port, ok := start_test_server(t, &ts, {
+		thread_count = 1,
+		response_limits = {
+			min      = 200 * time.Millisecond,
+			min_rate = 500,
+			rate_add = time.Second,
+		},
+		handlers = {http.router(&r)},
+	})
+	if !ok { return }
+	defer stop_test_server(t, &ts)
+
+	Throttled_Result :: struct {
+		using base:     Stream_Hash_Result,
+		since_sleep:    int,
+		sleep_interval: int,
+		sleep_dur:      time.Duration,
+	}
+
+	curl_write_throttled :: proc "c" (contents: [^]byte, size: c.size_t, nmemb: c.size_t, userp: rawptr) -> c.size_t {
+		r := (^Throttled_Result)(userp)
+		n := curl_write_hash(contents, size, nmemb, &r.base)
+		r.since_sleep += int(n)
+		if r.sleep_interval > 0 && r.since_sleep >= r.sleep_interval {
+			r.since_sleep = 0
+			time.sleep(r.sleep_dur)
+		}
+		return n
+	}
+
+	handle := curl.easy_init()
+	if !testing.expect(t, handle != nil, "curl.easy_init failed") { return }
+	defer curl.easy_cleanup(handle)
+
+	expected_hash := expected_pattern_hash(PAYLOAD_SIZE)
+
+	// 1-3. Throttled (>200ms min timeout) transfers succeed for overlapping send_chunk burst,
+	// large respond_bytes, and large respond_file_path.
+	for route in ([3]string{"burst-chunked", "large-bytes", "large-file"}) {
+		curl.easy_reset(handle)
+		res := Throttled_Result{
+			base           = {hash = FNV1A_OFFSET},
+			sleep_interval = 128 * mem.Kilobyte,
+			sleep_dur      = 10 * time.Millisecond,
+		}
+		url := fmt.ctprintf("http://127.0.0.1:%d/%s", port, route)
+		start := time.now()
+		res.setopt_ok =
+			curl.easy_setopt(handle, .URL, url) == .E_OK &&
+			curl.easy_setopt(handle, .HTTPGET, c.long(1)) == .E_OK &&
+			curl.easy_setopt(handle, .WRITEFUNCTION, curl_write_throttled) == .E_OK &&
+			curl.easy_setopt(handle, .WRITEDATA, &res) == .E_OK
+		if res.setopt_ok {
+			res.perform_err = curl.easy_perform(handle)
+			res.getinfo_err = curl.easy_getinfo(handle, .RESPONSE_CODE, &res.status)
+		}
+		elapsed := time.since(start)
+		expect_stream_hash(t, route, &res.base, PAYLOAD_SIZE, expected_hash)
+		testing.expectf(t, elapsed > 300 * time.Millisecond, "expected throttled %s to exceed 200ms min timeout, took %v", route, elapsed)
+	}
+
+	// 4. Stalled client on /stall-file is disconnected shortly after the 200ms min timeout (no credit hoarding).
+	{
+		sock, derr := net.dial_tcp(net.Endpoint{net.IP4_Loopback, port})
+		if testing.expect_value(t, derr, nil) {
+			defer net.close(sock)
+			_ = net.set_option(sock, .Receive_Buffer_Size, 32 * 1024)
+			_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
+
+			req := transmute([]byte)string("GET /stall-file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+			_, serr := net.send_tcp(sock, req)
+			testing.expect_value(t, serr, nil)
+
+			// Read one small buffer, then stall completely past 200ms so the server times out the sendfile.
+			buf: [4096]byte
+			rn, rerr := net.recv_tcp(sock, buf[:])
+			testing.expect(t, rerr == nil && rn > 0, "expected initial response bytes before stall")
+
+			time.sleep(600 * time.Millisecond)
+
+			// Drain whatever remained in kernel buffers and verify connection was cut short of full 48 MiB.
+			total := rn
+			for {
+				n, err := net.recv_tcp(sock, buf[:])
+				if n > 0 { total += n }
+				if n == 0 || err != nil { break }
+			}
+			testing.expectf(t, total < PAYLOAD_SIZE * STALL_REPEATS, "expected stalled client to be cut off before full %d bytes, got %d", PAYLOAD_SIZE * STALL_REPEATS, total)
+		}
+	}
 }
