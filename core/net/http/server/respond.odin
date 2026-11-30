@@ -592,23 +592,25 @@ _Pending_Send :: struct {
 	on_sent: Send_Callback,
 	kind:    union {
 		_Pending_Bufs,
-		[][]byte,
 		_Pending_File,
 	},
 }
 
 @(private="file")
-_enqueue_send :: proc(c: ^Connection, pending: _Pending_Send) -> bool {
+_reserve_send_queue :: proc(c: ^Connection, count: int) -> ^_Send_Queue {
 	q := context_get(&c.ctx, _Send_Queue)
 	if q == nil {
 		err: runtime.Allocator_Error
 		q, err = context_add(&c.ctx, _Send_Queue{})
-		if err != nil || queue.init(q, capacity = 4, allocator = transaction_allocator(c)) != nil {
-			return false
+		if err != nil || queue.init(q, capacity = max(4, count), allocator = transaction_allocator(c)) != nil {
+			return nil
 		}
+		return q
 	}
-	_, err := queue.push_back(q, pending)
-	return err == nil
+	if queue.reserve(q, count) != nil {
+		return nil
+	}
+	return q
 }
 
 @(private="file")
@@ -703,8 +705,6 @@ _dispatch_front :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_E
 	switch &k in pending.kind {
 	case _Pending_Bufs:
 		return _dispatch_bufs(c, k.bufs[:k.len], pending.on_sent)
-	case [][]byte:
-		return _dispatch_bufs(c, k, pending.on_sent)
 	case _Pending_File:
 		max, timeout, derr, prepared := _prepare_dispatch(c)
 		if !prepared {
@@ -737,13 +737,6 @@ _advance_pending :: proc(pending: ^_Pending_Send, sent: int) -> bool {
 		k.len = len(rem)
 		copy(k.bufs[:], rem)
 		return k.len > 0
-	case [][]byte:
-		rem := slice.advance_slices(k, sent)
-		for len(rem) > 0 && len(rem[0]) == 0 {
-			rem = rem[1:]
-		}
-		k = rem
-		return len(k) > 0
 	case _Pending_File:
 		k.offset += sent
 		k.nbytes -= sent
@@ -810,16 +803,17 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 	}
 
 	was_idle := c.res._sends == 0
-	if !_enqueue_send(c, _Pending_Send{
-		on_sent = on_sent,
-		kind    = _Pending_File{file = file, offset = offset, nbytes = nbytes},
-	}) {
+	q := _reserve_send_queue(c, 1)
+	if q == nil {
 		_connection_abort(c)
 		return
 	}
+	queue.push_back(q, _Pending_Send{
+		on_sent = on_sent,
+		kind    = _Pending_File{file = file, offset = offset, nbytes = nbytes},
+	})
 	c.res._sends += 1
 	if was_idle {
-		q := context_get(&c.ctx, _Send_Queue)
 		if derr, ok := _dispatch_front(c, queue.front_ptr(q)); !ok {
 			_finish_send(c, on_sent, derr)
 		}
@@ -938,29 +932,25 @@ _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 		}
 	}
 
+	assert(len(bufs) > 0)
 	was_idle := c.res._sends == 0
-	pending := _Pending_Send{on_sent = on_sent}
-	if len(bufs) <= 4 {
-		pb := _Pending_Bufs{len = len(bufs)}
-		copy(pb.bufs[:], bufs)
-		pending.kind = pb
-	} else {
-		bufs_copy, alloc_err := slice.clone(bufs, transaction_allocator(c))
-		if alloc_err != nil {
-			_connection_abort(c)
-			return
-		}
-		pending.kind = bufs_copy
-	}
-	if !_enqueue_send(c, pending) {
+	q := _reserve_send_queue(c, (len(bufs) + 3) / 4)
+	if q == nil {
 		_connection_abort(c)
 		return
 	}
-	c.res._sends += 1
+	for i := 0; i < len(bufs); i += 4 {
+		end := min(i + 4, len(bufs))
+		pb := _Pending_Bufs{len = end - i}
+		copy(pb.bufs[:], bufs[i:end])
+		cb := on_sent if end == len(bufs) else nil
+		queue.push_back(q, _Pending_Send{on_sent = cb, kind = pb})
+		c.res._sends += 1
+	}
 	if was_idle {
-		q := context_get(&c.ctx, _Send_Queue)
-		if derr, ok := _dispatch_front(c, queue.front_ptr(q)); !ok {
-			_finish_send(c, on_sent, derr)
+		front := queue.front_ptr(q)
+		if derr, ok := _dispatch_front(c, front); !ok {
+			_finish_send(c, front.on_sent, derr)
 		}
 	}
 }
