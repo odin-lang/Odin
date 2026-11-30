@@ -59,12 +59,20 @@ test_budget_update :: proc(t: ^testing.T) {
 			output       = {transferred = 400, total = time.Second, max = -1, timeout = 19 * time.Second + 800 * time.Millisecond},
 		},
 		{
-			description  = "4. Meets min rate, timeout is consumed but extended by rate_add",
-			input_budget = {transferred = 0, total = 0, max = -1, timeout = 20 * time.Second},
+			description  = "4. Meets min rate from partially drained bucket, timeout refills by net credit",
+			input_budget = {transferred = 0, total = 5 * time.Second, max = -1, timeout = 15 * time.Second},
 			input_limits = {min = 20 * time.Second, min_rate = 500, rate_add = time.Second},
 			transferred  = 1000, // Grants +2 seconds, consumed 1 second. Net +1.
 			dur          = time.Second,
-			output       = {transferred = 1000, total = time.Second, max = -1, timeout = 21 * time.Second},
+			output       = {transferred = 1000, total = 6 * time.Second, max = -1, timeout = 16 * time.Second},
+		},
+		{
+			description  = "4b. Large fast burst cannot bank credit beyond min",
+			input_budget = {transferred = 0, total = 0, max = 10 * mem.Megabyte, timeout = 20 * time.Second},
+			input_limits = {max_size = 10 * mem.Megabyte, min = 20 * time.Second, min_rate = 500, rate_add = time.Second},
+			transferred  = 9_900_000,
+			dur          = 10 * time.Millisecond,
+			output       = {transferred = 9_900_000, total = 10 * time.Millisecond, max = 10 * mem.Megabyte - 9_900_000, timeout = 20 * time.Second},
 		},
 		{
 			description  = "5. Timeout completely consumed (hits zero and returns)",
@@ -83,12 +91,12 @@ test_budget_update :: proc(t: ^testing.T) {
 			output       = {transferred = 5000, total = 35 * time.Second, max = -1, timeout = 5 * time.Second},
 		},
 		{
-			description  = "7. Immediate transfer (dur=0) skips rate check and grants fractional time",
-			input_budget = {transferred = 0, total = 0, max = -1, timeout = 20 * time.Second},
+			description  = "7. Immediate transfer (dur=0) grants fractional time up to min",
+			input_budget = {transferred = 0, total = 0, max = -1, timeout = 15 * time.Second},
 			input_limits = {min = 20 * time.Second, min_rate = 500, rate_add = time.Second},
 			transferred  = 100,
 			dur          = 0,
-			output       = {transferred = 100, total = 0, max = -1, timeout = 20 * time.Second + 200 * time.Millisecond},
+			output       = {transferred = 100, total = 0, max = -1, timeout = 15 * time.Second + 200 * time.Millisecond},
 		},
 		{
 			description  = "8. Absolute max perfectly exhausted (timeout goes to 0)",
@@ -178,6 +186,13 @@ test_per_request_and_response_limits_overrides :: proc(t: ^testing.T) {
 	testing.expect_value(t, req.budget.limits, &l_override)
 	testing.expect_value(t, req.budget.max, 4000)
 	testing.expect_value(t, req.budget.timeout, 9 * time.Second)
+
+	// Large prior transfer cannot push recomputed timeout above limits.min.
+	req.budget.transferred = 10 * mem.Megabyte
+	req.budget.total = time.Second
+	l_no_max := http.Limits{min = 10 * time.Second, min_rate = 500, rate_add = time.Second}
+	http.request_set_limits(&req, &l_no_max)
+	testing.expect_value(t, req.budget.timeout, 10 * time.Second)
 
 	// Overriding to a smaller max_size than already transferred floors max at 0.
 	l_small := http.Limits{max_size = 500, min = 5 * time.Second, max = 4 * time.Second}

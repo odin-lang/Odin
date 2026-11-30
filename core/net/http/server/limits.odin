@@ -14,13 +14,13 @@ those constraints.
 Limits :: struct {
 	// The maximum amount of bytes to potentially transfer.
 	max_size: int,
-	// The minimum time after which a client may be disconnected.
+	// The minimum time after which a client may be disconnected (also caps banked `rate_add` credit).
 	min:      time.Duration,
 	// The absolute maximum time the client may take.
 	max:      time.Duration,
 	// The minimum flow rate (bytes per second) a client must hold.
 	min_rate: int,
-	// Every `min_rate` bytes transferred adds this amount of time to the allowed timeout (up to `max`).
+	// Every `min_rate` bytes transferred refills this amount of timeout (capped at `min`, and bounded by `max`).
 	rate_add: time.Duration,
 }
 
@@ -120,7 +120,12 @@ budget_set_limits :: proc(b: ^Budget, l: ^Limits) {
 	if limits.min > 0 {
 		timeout = limits.min - b.total
 		if limits.min_rate > 0 && limits.rate_add > 0 && b.transferred > 0 {
-			timeout += time.Duration((f64(b.transferred) / f64(limits.min_rate)) * f64(limits.rate_add))
+			add := (f64(b.transferred) / f64(limits.min_rate)) * f64(limits.rate_add)
+			if add >= f64(limits.min) - f64(timeout) {
+				timeout = limits.min
+			} else {
+				timeout += time.Duration(add)
+			}
 		}
 	} else {
 		timeout = limits.max - b.total
@@ -151,7 +156,12 @@ budget_update :: proc(b: ^Budget, transferred: int, dur: time.Duration) {
 		b.timeout -= dur
 
 		if l.min_rate > 0 && l.rate_add > 0 {
-			b.timeout += time.Duration((f64(transferred) / f64(l.min_rate)) * f64(l.rate_add))
+			add := (f64(transferred) / f64(l.min_rate)) * f64(l.rate_add)
+			if add >= f64(l.min) - f64(b.timeout) {
+				b.timeout = l.min
+			} else {
+				b.timeout += time.Duration(add)
+			}
 		}
 
 		if b.timeout <= 0 {
