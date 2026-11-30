@@ -579,7 +579,7 @@ _encode_map :: proc(e: Encoder, m: Map) -> (err: Encode_Error) {
 	}
 
 	// Sort lexicographic on the bytes of the key.
-	slice.sort_by_cmp(entries, proc(a, b: Map_Entry_With_Key) -> slice.Ordering {
+	slice.cold_sort_by_cmp(entries, proc(a, b: Map_Entry_With_Key) -> slice.Ordering {
 		return slice.Ordering(bytes.compare(a.encoded_key, b.encoded_key))
 	})
 

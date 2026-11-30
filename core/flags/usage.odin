@@ -201,7 +201,7 @@ write_usage :: proc(
 		append(&visible_flags, flag)
 	}
 
-	slice.sort_by_cmp(visible_flags[:], sort_flags)
+	slice.cold_sort_by_cmp(visible_flags[:], sort_flags)
 
 	// All the flags have been figured out now.
 

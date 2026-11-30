@@ -150,9 +150,9 @@ write_directory :: proc(sw: ^Writer, dir: string, prefix := "", options: Entry_O
 		_group_walked(sw, setup, &entry) or_return
 	}
 	if sw.options.solid_order == .Extension {
-		slice.sort_by(solid, _less_by_extension)
+		slice.cold_sort_by(solid, _less_by_extension)
 	} else {
-		slice.sort_by(solid, _less_by_group)
+		slice.cold_sort_by(solid, _less_by_group)
 	}
 	for &entry in solid {
 		pick := &entry.pick if entry.stream else nil

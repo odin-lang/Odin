@@ -1012,7 +1012,7 @@ _glob :: proc(dir, pattern: string, matches: ^[dynamic]string, allocator := cont
 		e = read_err
 		return
 	}
-	slice.sort_by(fis, proc(a, b: File_Info) -> bool {
+	slice.cold_sort_by(fis, proc(a, b: File_Info) -> bool {
 		return a.name < b.name
 	})
 	defer file_info_slice_delete(fis, allocator)

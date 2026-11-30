@@ -460,7 +460,7 @@ write_log_messages :: proc(w: io.Writer, log_messages: ^[dynamic]Log_Message) {
 	// Because each thread has its own messenger channel, log messages
 	// arrive in chunks that are in-order, but when they're merged with the
 	// logs from other threads, they become out-of-order.
-	slice.stable_sort_by(log_messages^[:], proc(a, b: Log_Message) -> bool {
+	slice.cold_sort_by(log_messages^[:], proc(a, b: Log_Message) -> bool {
 		return time.diff(a.time, b.time) > 0
 	})
 
@@ -594,7 +594,7 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 		fmt.assertf(it.p != nil, "Test %s.%s has <nil> procedure.", it.pkg, it.name)
 	}
 
-	slice.sort_by(internal_tests, proc(a, b: Internal_Test) -> bool {
+	slice.cold_sort_by(internal_tests, proc(a, b: Internal_Test) -> bool {
 		if a.pkg == b.pkg {
 			return a.name < b.name
 		} else {
@@ -1299,7 +1299,7 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 			fmt.assertf(alloc_error == nil, "Error appending to sorted failed test reasons: %v", alloc_error)
 		}
 
-		slice.sort(sorted_failed_test_reasons[:])
+		slice.cold_sort(sorted_failed_test_reasons[:])
 
 		for test_index in sorted_failed_test_reasons {
 			#no_bounds_check fail_reason := failed_test_reason_map[test_index]

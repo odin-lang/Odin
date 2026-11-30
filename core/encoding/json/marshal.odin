@@ -450,9 +450,9 @@ _marshal_to_writer :: proc(w: io.Writer, v: any, opt: ^Marshal_Options) -> (err:
 				}
 
 				switch {
-				case !is_int:        slice.sort_by(sorted[:], proc(i, j: Entry) -> bool { return i.key < j.key })
-				case key_int.signed: slice.sort_by(sorted[:], proc(i, j: Entry) -> bool { return i128(i.num) < i128(j.num) })
-				case:                slice.sort_by(sorted[:], proc(i, j: Entry) -> bool { return i.num < j.num })
+				case !is_int:        slice.cold_sort_by(sorted[:], proc(i, j: Entry) -> bool { return i.key < j.key })
+				case key_int.signed: slice.cold_sort_by(sorted[:], proc(i, j: Entry) -> bool { return i128(i.num) < i128(j.num) })
+				case:                slice.cold_sort_by(sorted[:], proc(i, j: Entry) -> bool { return i.num < j.num })
 				}
 
 				for s, i in sorted {

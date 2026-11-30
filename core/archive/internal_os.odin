@@ -45,7 +45,7 @@ _walk_create :: proc(w: ^Walk, dir: string, prefix := "", sorted := false, alloc
 		info := os.file_info_clone(entry.info, allocator) or_return
 		_walk_keep(w, entry.name, info) or_return
 	}
-	slice.sort_by(w.entries[:], proc(a, b: Walked_Entry) -> bool {
+	slice.cold_sort_by(w.entries[:], proc(a, b: Walked_Entry) -> bool {
 		return a.name < b.name
 	})
 	return w.err
