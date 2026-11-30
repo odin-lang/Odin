@@ -16,6 +16,9 @@ the elements: `len` reports the number of elements, `less` compares two
 elements, and `swap` exchanges two elements. The underlying data lives in
 `collection`.
 
+`less` must be a strict weak order. In particular `less(it, i, i)` must be `false`: use `<`, never `<=`.
+With any other `less`, the result is a permutation of the elements in no particular order.
+
 Use `slice_interface` to obtain an `Interface` for a slice, or
 `reverse_interface` to wrap an `Interface` so that it is ordered in reverse.
 */
@@ -592,6 +595,9 @@ The comparator `f` is called with two elements and must return a negative
 number if the first is less than the second, `0` if they are equal, and a
 positive number otherwise.
 
+`f(x, x)` must return `0`, and `f` must order the elements consistently.
+With any other `f`, the result is a permutation of `array` in no particular order.
+
 Inputs:
 - array: The slice to sort.
 - f: The comparator used to order the elements.
@@ -698,6 +704,9 @@ The comparator `f` is called with two elements and must return a negative
 number if the first is less than the second, `0` if they are equal, and a
 positive number otherwise.
 
+`f(x, x)` must return `0`, and `f` must order the elements consistently.
+With any other `f`, the result is a permutation of `array` in no particular order.
+
 Inputs:
 - array: The slice to sort.
 - f: The comparator used to order the elements.
@@ -762,6 +771,9 @@ The comparator `f` is called with two elements and must return a negative
 number if the first is less than the second, `0` if they are equal, and a
 positive number otherwise.
 
+`f(x, x)` must return `0`, and `f` must order the elements consistently.
+With any other `f`, the result is a permutation of `array` in no particular order.
+
 Inputs:
 - array: The slice to sort.
 - f: The comparator used to order the elements.
@@ -815,6 +827,9 @@ Sorts a slice in place using heap sort, ordered by the given comparator.
 The comparator `f` is called with two elements and must return a negative
 number if the first is less than the second, `0` if they are equal, and a
 positive number otherwise.
+
+`f(x, x)` must return `0`, and `f` must order the elements consistently.
+With any other `f`, the result is a permutation of `array` in no particular order.
 
 Inputs:
 - array: The slice to sort.
