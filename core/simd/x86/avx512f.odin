@@ -7188,9 +7188,7 @@ _mm_mmask_i64gather_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, o
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srlv_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_srlv_epi32 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
-	b := simd.lanes_lt(transmute(simd.u32x16)count, simd.u32x16(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x16)count, simd.u32x16(0))
-	return transmute(__m512i)simd.select(b, simd.shr(transmute(simd.u32x16)a, c), simd.u32x16(0))
+	return transmute(__m512i)llvm_vpsrlvd(transmute(simd.i32x16)a, transmute(simd.i32x16)count)
 }
 
 // Shift packed 64-bit integers in `a` right by the amount specified by
@@ -7199,9 +7197,7 @@ _mm512_srlv_epi32 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m5
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srlv_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_srlv_epi64 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
-	b := simd.lanes_lt(transmute(simd.u64x8)count, simd.u64x8(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x8)count, simd.u64x8(0))
-	return transmute(__m512i)simd.select(b, simd.shr(transmute(simd.u64x8)a, c), simd.u64x8(0))
+	return llvm_vpsrlvq(a, count)
 }
 
 // Shift packed 32-bit integers in `a` left by the amount specified by
@@ -7210,9 +7206,7 @@ _mm512_srlv_epi64 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m5
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sllv_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_sllv_epi32 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
-	b := simd.lanes_lt(transmute(simd.u32x16)count, simd.u32x16(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x16)count, simd.u32x16(0))
-	return transmute(__m512i)simd.select(b, simd.shl(transmute(simd.u32x16)a, c), simd.u32x16(0))
+	return transmute(__m512i)llvm_vpsllvd(transmute(simd.i32x16)a, transmute(simd.i32x16)count)
 }
 
 // Shift packed 64-bit integers in `a` left by the amount specified by
@@ -7221,9 +7215,7 @@ _mm512_sllv_epi32 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m5
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sllv_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_sllv_epi64 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
-	b := simd.lanes_lt(transmute(simd.u64x8)count, simd.u64x8(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x8)count, simd.u64x8(0))
-	return transmute(__m512i)simd.select(b, simd.shl(transmute(simd.u64x8)a, c), simd.u64x8(0))
+	return llvm_vpsllvq(a, count)
 }
 
 // Compute the bitwise AND of 512 bits (representing integer data) in `a` and `b`, and store the result in `dst`.
@@ -8182,6 +8174,10 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.psra.q.512")                 llvm_vpsraq              :: proc(a: simd.i64x8, count: simd.i64x2) -> simd.i64x8 ---
 	@(link_name="llvm.x86.avx512.psra.q.256")                 llvm_vpsraq256           :: proc(a: simd.i64x4, count: simd.i64x2) -> simd.i64x4 ---
 	@(link_name="llvm.x86.avx512.psra.q.128")                 llvm_vpsraq128           :: proc(a: simd.i64x2, count: simd.i64x2) -> simd.i64x2 ---
+	@(link_name="llvm.x86.avx512.psllv.d.512")                llvm_vpsllvd             :: proc(a: simd.i32x16, b: simd.i32x16) -> simd.i32x16 ---
+	@(link_name="llvm.x86.avx512.psrlv.d.512")                llvm_vpsrlvd             :: proc(a: simd.i32x16, b: simd.i32x16) -> simd.i32x16 ---
+	@(link_name="llvm.x86.avx512.psllv.q.512")                llvm_vpsllvq             :: proc(a: simd.i64x8, b: simd.i64x8) -> simd.i64x8 ---
+	@(link_name="llvm.x86.avx512.psrlv.q.512")                llvm_vpsrlvq             :: proc(a: simd.i64x8, b: simd.i64x8) -> simd.i64x8 ---
 	@(link_name="llvm.x86.avx512.vpermilvar.ps.512")          llvm_vpermilps           :: proc(a: simd.f32x16, b: simd.i32x16) -> simd.f32x16 ---
 	@(link_name="llvm.x86.avx512.vpermilvar.pd.512")          llvm_vpermilpd           :: proc(a: simd.f64x8, b: simd.i64x8) -> simd.f64x8 ---
 	@(link_name="llvm.x86.avx512.permvar.si.512")             llvm_vpermd              :: proc(a: simd.i32x16, idx: simd.i32x16) -> simd.i32x16 ---
