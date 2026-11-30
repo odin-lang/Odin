@@ -415,6 +415,53 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 		testing.expect(t, completed, "timed out waiting for graceful connection_close drain to finish")
 		testing.expect_value(t, active_connection_count(&env.thread), 0)
 	}
+
+	// 4. Dropped queued send after max_size truncation (state == .Error, err == nil) receives a non-nil error
+	// while still preserving graceful connection_close drain.
+	{
+		accepted, peer, ok := nbio_make_tcp_pair(t, listen_sock, endpoint)
+		if !ok { return }
+		peer_closed := false
+		defer if !peer_closed {
+			nbio_close_socket(peer)
+		}
+
+		c := test_conn_push(t, &env, socket = accepted)
+		c.res._state = .Sending
+		c.res._sends = 1
+
+		Queued_Cb_State :: struct {
+			called: bool,
+			err:    http.Send_Error,
+		}
+		cb_state, _ := http.context_add(&c.ctx, Queued_Cb_State{})
+		http.send(&c.ctx, {transmute([]byte)string("dropped")}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			st := http.context_get(ctx, Queued_Cb_State)
+			st.called = true
+			st.err    = err
+		})
+		testing.expect_value(t, c.res._sends, 2)
+
+		// Simulate prior truncated send completing with op.send.err == nil after setting .Error.
+		c.res._state = .Error
+		op := nbio.Operation{type = .Send}
+		http._on_send(&op, c, nil)
+
+		testing.expect(t, cb_state.called, "expected dropped queued send callback to be invoked")
+		testing.expect_value(t, cb_state.err, http.Send_Error(nbio.TCP_Send_Error.Connection_Closed))
+		testing.expect_value(t, c.res._sends, 0)
+		testing.expect_value(t, active_connection_count(&env.thread), 1)
+		testing.expect(t, c.curr_recv != nil, "expected graceful connection_close drain after max_size truncation")
+
+		nbio_close_socket(peer)
+		peer_closed = true
+
+		completed := nbio_tick_until(2 * time.Second, &env.thread, proc(th: ^http.Thread) -> bool {
+			return active_connection_count(th) == 0
+		})
+		testing.expect(t, completed, "timed out waiting for graceful connection_close drain to finish")
+		testing.expect_value(t, active_connection_count(&env.thread), 0)
+	}
 }
 
 @(test)

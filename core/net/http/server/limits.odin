@@ -26,8 +26,8 @@ Limits :: struct {
 
 // Default limits for receiving headers, this is intentionally permissive.
 //
-// Allow at least 20 seconds to receive the headers. If the client sends data, increase the timeout
-// by 1 second for every 500 bytes received. But do not allow more than 40 seconds in total.
+// Allow at least 20 seconds to receive the headers. If the client sends data, refill the timeout
+// by 1 second for every 500 bytes received (capped at 20 seconds). Do not allow more than 40 seconds in total.
 // Only accept up to 64 KiB of data containing the request line and headers.
 @(rodata)
 DEFAULT_HEADERS_LIMITS := Limits{
@@ -40,8 +40,8 @@ DEFAULT_HEADERS_LIMITS := Limits{
 
 // Default limits for receiving bodies, this is intentionally permissive.
 //
-// Allow at least 20 seconds to receive the body. If the client sends data, increase the timeout
-// by 1 second for every 500 bytes received. Up to 10 MiB total, with no absolute duration limit.
+// Allow at least 20 seconds to receive the body. If the client sends data, refill the timeout
+// by 1 second for every 500 bytes received (capped at 20 seconds). Up to 10 MiB total, with no absolute duration limit.
 @(rodata)
 DEFAULT_BODY_LIMITS := Limits{
 	max_size = 10 * mem.Megabyte,
@@ -53,8 +53,8 @@ DEFAULT_BODY_LIMITS := Limits{
 
 // Default limits for sending responses, this is intentionally permissive.
 //
-// Allow at least 20 seconds to read the body. If the client receives data, increase the timeout
-// by 1 second for every 500 bytes sent. With no total limit (client may receive 500b/s indefinitely).
+// Allow at least 20 seconds to read the body. If the client receives data, refill the timeout
+// by 1 second for every 500 bytes sent (capped at 20 seconds). With no total limit (client may receive 500b/s indefinitely).
 @(rodata)
 DEFAULT_SEND_LIMITS := Limits{
 	max_size = 0, // No max response size.

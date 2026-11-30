@@ -1,8 +1,11 @@
 package test_core_net_http_server
 
 import "core:encoding/json"
+import "core:mem"
+import "core:nbio"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import http "core:net/http/server"
 
@@ -342,6 +345,25 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(wire, "Connection: close\r\n"), "expected Connection: close on HTTP/1.0")
 		testing.expect(t, strings.has_suffix(wire, "\r\n\r\nraw10"), "expected raw unframed body without chunked framing on HTTP/1.0")
 	}
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+		c.req.line.version = {1, 0}
+		c.res._state = .Sending
+		c.res.budget.max = -1
+
+		Empty_Flag :: distinct ^bool
+		empty_cb_called := false
+		http.context_add(&c.ctx, Empty_Flag(&empty_cb_called))
+		sends_before := c.res._sends
+		http.send_chunk(&c.ctx, {{}}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			if err == nil {
+				(^bool)(http.context_get(ctx, Empty_Flag)^)^ = true
+			}
+		})
+		testing.expect(t, empty_cb_called, "expected empty HTTP/1.0 send_chunk to invoke on_sent")
+		testing.expect_value(t, c.res._sends, sends_before)
+	}
 
 	// 2. 304 Not Modified omits Content-Length: 0; 204 No Content suppresses body & Transfer-Encoding: chunked.
 	{
@@ -391,6 +413,36 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		testing.expect(t, !strings.contains(wire, "999"), "unexpected stale Content-Length")
 		testing.expect(t, !strings.contains(wire, "X-Stale"), "unexpected stale response header")
 		testing.expect(t, !strings.contains(wire, "application/json"), "unexpected stale Content-Type")
+	}
+
+	// 4. _send_chunk_limit derives piece size from response timeout & min_rate, clamped to [64 KiB, 1 MiB],
+	// and disables chunking when no rate-extended timeout is active.
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		// Unlimited timeout -> no chunking.
+		testing.expect_value(t, http._send_chunk_limit(c, nbio.NO_TIMEOUT), max(int))
+
+		// Fixed timeout with no min_rate -> no chunking.
+		l_fixed := http.Limits{min = 10 * time.Second}
+		c.res.budget.limits = &l_fixed
+		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), max(int))
+
+		// Low min_rate (default 500 B/s over 20s -> 5 KB target) clamps up to 64 KiB floor.
+		l_low := http.Limits{min = 20 * time.Second, min_rate = 500, rate_add = time.Second}
+		c.res.budget.limits = &l_low
+		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 64 * mem.Kilobyte)
+
+		// Mid min_rate (50 KiB/s over 10s -> half = 250 KiB) scales proportionally.
+		l_mid := http.Limits{min = 10 * time.Second, min_rate = 50 * mem.Kilobyte, rate_add = time.Second}
+		c.res.budget.limits = &l_mid
+		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), 250 * mem.Kilobyte)
+
+		// High min_rate (10 MiB/s over 10s -> half = 50 MiB) caps at 1 MiB.
+		l_high := http.Limits{min = 10 * time.Second, min_rate = 10 * mem.Megabyte, rate_add = time.Second}
+		c.res.budget.limits = &l_high
+		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), mem.Megabyte)
 	}
 }
 

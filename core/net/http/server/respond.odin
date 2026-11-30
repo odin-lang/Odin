@@ -547,7 +547,31 @@ _respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, 
 
 SEND_ENTIRE_FILE :: nbio.SEND_ENTIRE_FILE
 
+// Bounds for per-op send/sendfile chunking when a rate-extended response timeout is active.
 @(private="file")
+_MIN_SEND_CHUNK :: 64 * mem.Kilobyte
+@(private="file")
+_MAX_SEND_CHUNK :: mem.Megabyte
+
+_send_chunk_limit :: proc(c: ^Connection, timeout: time.Duration) -> int {
+	if timeout == nbio.NO_TIMEOUT {
+		return max(int)
+	}
+	l := c.res.budget.limits
+	if l == nil || l.min <= 0 || l.min_rate <= 0 || l.rate_add <= 0 {
+		// Fixed deadline without rate refill cannot be extended by chunking.
+		return max(int)
+	}
+	// Target half the current timeout at the minimum allowed rate so slow clients near min_rate
+	// finish a piece before timing out, clamped to [64 KiB, 1 MiB] to bound overhead and bursts.
+	bytes := (f64(timeout) * 0.5 / f64(l.rate_add)) * f64(l.min_rate)
+	if bytes >= f64(_MAX_SEND_CHUNK) {
+		return _MAX_SEND_CHUNK
+	}
+	return max(_MIN_SEND_CHUNK, int(bytes))
+}
+
+@(private)
 _Send_Queue :: queue.Queue(_Pending_Send)
 
 @(private="file")
@@ -574,33 +598,20 @@ _Pending_Send :: struct {
 }
 
 @(private="file")
-_enqueue_send :: proc(c: ^Connection, pending: _Pending_Send) {
+_enqueue_send :: proc(c: ^Connection, pending: _Pending_Send) -> bool {
 	q := context_get(&c.ctx, _Send_Queue)
 	if q == nil {
 		err: runtime.Allocator_Error
 		q, err = context_add(&c.ctx, _Send_Queue{})
 		if err != nil || queue.init(q, capacity = 4, allocator = transaction_allocator(c)) != nil {
-			_connection_abort(c)
-			return
+			return false
 		}
 	}
-	if _, err := queue.push_back(q, pending); err != nil {
-		_connection_abort(c)
-		return
-	}
-	c.res._sends += 1
+	_, err := queue.push_back(q, pending)
+	return err == nil
 }
 
-@(private)
-_dequeue_send :: proc(c: ^Connection) -> (pending: _Pending_Send, ok: bool) {
-	q := context_get(&c.ctx, _Send_Queue)
-	if q == nil || queue.len(q^) == 0 {
-		return {}, false
-	}
-	return queue.pop_front(q), true
-}
-
-@(private)
+@(private="file")
 _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, err: Send_Error, ok: bool) {
 	max     = c.res.budget.max
 	timeout = c.res.budget.timeout
@@ -619,58 +630,124 @@ _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, 
 }
 
 @(private)
-_dispatch_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
-	bufs := bufs
+_dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
 	max, timeout, derr, prepared := _prepare_dispatch(c)
 	if !prepared {
 		return derr, false
 	}
-	if max > 0 {
-		total := 0
-		for buf in bufs {
-			total += len(buf)
-		}
-		if total > max {
-			bufs = _constraint_bufs(bufs, max)
+
+	total := 0
+	for buf in bufs {
+		total += len(buf)
+	}
+
+	chunk_limit := _send_chunk_limit(c, timeout)
+	limit := chunk_limit
+	truncated := false
+	if max > 0 && max < total && max <= chunk_limit {
+		limit = max
+		truncated = true
+	}
+
+	send_bufs := bufs
+	if total > limit {
+		buf_copy := ([^][]byte)(intrinsics.alloca(size_of([]byte) * len(bufs), align_of([]byte)))[:len(bufs)]
+		copy(buf_copy, bufs)
+		send_bufs = _constraint_bufs(buf_copy, limit)
+		if truncated {
 			c.res._state = .Error
 		}
 	}
-	nbio.send_poly2(c.socket, bufs, c, on_sent, _on_send, all=false, timeout=timeout)
+
+	nbio.send_poly2(c.socket, send_bufs, c, on_sent, _on_send, all=false, timeout=timeout)
 	return nil, true
 }
 
-@(private)
-_dispatch_sendfile :: proc(c: ^Connection, file: nbio.Handle, offset, nbytes: int, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
-	nbytes := nbytes
-	max, timeout, derr, prepared := _prepare_dispatch(c)
-	if !prepared {
-		return derr, false
+@(private="file")
+_on_sendfile_stat :: proc(op: ^nbio.Operation, c: ^Connection) {
+	context.temp_allocator = temp_allocator(c)
+	q := context_get(&c.ctx, _Send_Queue)
+	front := queue.front_ptr(q)
+	f := &front.kind.(_Pending_File)
+
+	if op.stat.err != nil {
+		_finish_send(c, front.on_sent, op.stat.err)
+		return
 	}
-	if max >= 0 {
-		if nbytes == SEND_ENTIRE_FILE {
-			nbytes = max
-		} else if nbytes > max {
-			nbytes = max
-			c.res._state = .Error
-		}
+	if op.stat.type != .Regular {
+		_finish_send(c, front.on_sent, nbio.FS_Error.Invalid_Argument)
+		return
 	}
-	nbio.sendfile_poly3(
-		c.socket, file,
-		c, on_sent, c.res.sent, _on_sendfile,
-		offset=offset, nbytes=nbytes, progress_updates=true, timeout=timeout,
-	)
-	return nil, true
+	remaining := op.stat.size - i64(f.offset)
+	if remaining < 0 || remaining > i64(max(int)) {
+		_finish_send(c, front.on_sent, nbio.FS_Error.Invalid_Argument)
+		return
+	}
+	if remaining == 0 {
+		_finish_send(c, front.on_sent, nil)
+		return
+	}
+	f.nbytes = int(remaining)
+
+	if c.res._state == .Error {
+		_finish_send(c, front.on_sent, nbio.TCP_Send_Error.Connection_Closed, skip_graceful_override = false)
+		return
+	}
+	if derr, ok := _dispatch_front(c, front); !ok {
+		_finish_send(c, front.on_sent, derr if derr != nil else nbio.TCP_Send_Error.Connection_Closed, skip_graceful_override = _send_error_skip_graceful_close(derr))
+	}
 }
 
 @(private)
-_dispatch_pending :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_Error, ok: bool) {
+_dispatch_front :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_Error, ok: bool) {
 	switch &k in pending.kind {
 	case _Pending_Bufs:
-		return _dispatch_send(c, k.bufs[:k.len], pending.on_sent)
+		return _dispatch_bufs(c, k.bufs[:k.len], pending.on_sent)
 	case [][]byte:
-		return _dispatch_send(c, k, pending.on_sent)
+		return _dispatch_bufs(c, k, pending.on_sent)
 	case _Pending_File:
-		return _dispatch_sendfile(c, k.file, k.offset, k.nbytes, pending.on_sent)
+		max, timeout, derr, prepared := _prepare_dispatch(c)
+		if !prepared {
+			return derr, false
+		}
+		if k.nbytes == SEND_ENTIRE_FILE {
+			nbio.stat_poly(k.file, c, _on_sendfile_stat)
+			return nil, true
+		}
+		chunk_limit := _send_chunk_limit(c, timeout)
+		chunk := min(k.nbytes, chunk_limit)
+		if max > 0 && max < k.nbytes && max <= chunk_limit {
+			chunk = max
+			c.res._state = .Error
+		}
+		nbio.sendfile_poly2(c.socket, k.file, c, pending.on_sent, _on_send, offset=k.offset, nbytes=chunk, timeout=timeout)
+		return nil, true
+	}
+	unreachable()
+}
+
+@(private)
+_advance_pending :: proc(pending: ^_Pending_Send, sent: int) -> bool {
+	switch &k in pending.kind {
+	case _Pending_Bufs:
+		rem := slice.advance_slices(k.bufs[:k.len], sent)
+		for len(rem) > 0 && len(rem[0]) == 0 {
+			rem = rem[1:]
+		}
+		k.len = len(rem)
+		copy(k.bufs[:], rem)
+		return k.len > 0
+	case [][]byte:
+		rem := slice.advance_slices(k, sent)
+		for len(rem) > 0 && len(rem[0]) == 0 {
+			rem = rem[1:]
+		}
+		k = rem
+		return len(k) > 0
+	case _Pending_File:
+		k.offset += sent
+		k.nbytes -= sent
+		return k.nbytes > 0
 	}
 	unreachable()
 }
@@ -732,16 +809,21 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 		return
 	}
 
-	if c.res._sends > 0 {
-		_enqueue_send(c, _Pending_Send{
-			on_sent = on_sent,
-			kind    = _Pending_File{file = file, offset = offset, nbytes = nbytes},
-		})
+	was_idle := c.res._sends == 0
+	if !_enqueue_send(c, _Pending_Send{
+		on_sent = on_sent,
+		kind    = _Pending_File{file = file, offset = offset, nbytes = nbytes},
+	}) {
+		_connection_abort(c)
 		return
 	}
-
 	c.res._sends += 1
-	_dispatch_sendfile(c, file, offset, nbytes, on_sent)
+	if was_idle {
+		q := context_get(&c.ctx, _Send_Queue)
+		if derr, ok := _dispatch_front(c, queue.front_ptr(q)); !ok {
+			_finish_send(c, on_sent, derr)
+		}
+	}
 }
 
 /*
@@ -840,26 +922,47 @@ _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 		return
 	}
 
-	if c.res._sends > 0 {
-		pending := _Pending_Send{on_sent = on_sent}
-		if len(bufs) <= 4 {
-			pb := _Pending_Bufs{len = len(bufs)}
-			copy(pb.bufs[:], bufs)
-			pending.kind = pb
-		} else {
-			bufs_copy, alloc_err := slice.clone(bufs, transaction_allocator(c))
-			if alloc_err != nil {
-				_connection_abort(c)
-				return
-			}
-			pending.kind = bufs_copy
+	// Fast path: idle connection and payload can never need chunking (no queue allocation).
+	if c.res._sends == 0 {
+		total := 0
+		for buf in bufs {
+			total += len(buf)
 		}
-		_enqueue_send(c, pending)
-		return
+		timeout := c.res.budget.timeout if c.res.budget.timeout >= 0 else nbio.NO_TIMEOUT
+		if _send_chunk_limit(c, timeout) == max(int) || total <= _MIN_SEND_CHUNK {
+			c.res._sends = 1
+			if derr, ok := _dispatch_bufs(c, bufs, on_sent); !ok {
+				_finish_send(c, on_sent, derr)
+			}
+			return
+		}
 	}
 
+	was_idle := c.res._sends == 0
+	pending := _Pending_Send{on_sent = on_sent}
+	if len(bufs) <= 4 {
+		pb := _Pending_Bufs{len = len(bufs)}
+		copy(pb.bufs[:], bufs)
+		pending.kind = pb
+	} else {
+		bufs_copy, alloc_err := slice.clone(bufs, transaction_allocator(c))
+		if alloc_err != nil {
+			_connection_abort(c)
+			return
+		}
+		pending.kind = bufs_copy
+	}
+	if !_enqueue_send(c, pending) {
+		_connection_abort(c)
+		return
+	}
 	c.res._sends += 1
-	_dispatch_send(c, bufs, on_sent)
+	if was_idle {
+		q := context_get(&c.ctx, _Send_Queue)
+		if derr, ok := _dispatch_front(c, queue.front_ptr(q)); !ok {
+			_finish_send(c, on_sent, derr)
+		}
+	}
 }
 
 @(private="file")
@@ -1048,24 +1151,28 @@ send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 	}
 
 	c := _connection_of_context(ctx)
-	// Never send Transfer-Encoding to HTTP/1.0 clients; stream raw close-delimited bytes.
-	if c.req.line.version == {1, 0} {
-		assert(ctx.res._content_length == 0 && !headers_has(ctx.res.headers, .Content_Length), "cannot use chunked encoding with Content-Length header")
-		send(ctx, bufs, on_sent)
-		return
-	}
-
-	state := _begin_chunked(ctx)
-	if state == nil {
-		return
-	}
-
 	total, non_empty := 0, 0
 	for buf in bufs {
 		if len(buf) > 0 {
 			total += len(buf)
 			non_empty += 1
 		}
+	}
+
+	// Never send Transfer-Encoding to HTTP/1.0 clients; stream raw close-delimited bytes.
+	if c.req.line.version == {1, 0} {
+		assert(ctx.res._content_length == 0 && !headers_has(ctx.res.headers, .Content_Length), "cannot use chunked encoding with Content-Length header")
+		if total == 0 || !_should_send_body(c) {
+			send(ctx, nil, on_sent)
+		} else {
+			send(ctx, bufs, on_sent)
+		}
+		return
+	}
+
+	state := _begin_chunked(ctx)
+	if state == nil {
+		return
 	}
 
 	// Never emit a 0-length terminating chunk mid-stream; still flush headers or invoke `on_sent`.

@@ -800,7 +800,7 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 	http.route_get(&r, "/stall-file", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
 		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
 		s := (^Route_State)(ud)
-		f, err := os.open(s.file_path)
+		f, err := os.open(s.file_path, {.Read, .Non_Blocking})
 		if err != nil {
 			ctx.res.status = .Internal_Server_Error
 			http.respond(ctx)
@@ -901,6 +901,7 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			buf: [4096]byte
 			rn, rerr := net.recv_tcp(sock, buf[:])
 			testing.expect(t, rerr == nil && rn > 0, "expected initial response bytes before stall")
+			testing.expect(t, strings.has_prefix(string(buf[:rn]), "HTTP/1.1 200 OK\r\n"), "expected 200 OK from /stall-file")
 
 			time.sleep(600 * time.Millisecond)
 
