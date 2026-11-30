@@ -125,22 +125,22 @@ test_marshalling :: proc(t: ^testing.T) {
 		testing.expect_value(t, diagnosis, `{
 	"no": null,
 	"mat": [
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0
 	],
 	"neg": -69,
 	"nos": undefined,
@@ -148,22 +148,22 @@ test_marshalling :: proc(t: ^testing.T) {
 	"pos": 1212,
 	"str": "Hellope",
 	"vec": [
-		2.0000,
-		2.0000,
-		2.0000,
-		2.0000
+		2.0,
+		2.0,
+		2.0,
+		2.0
 	],
 	"yes": true,
 	"comp": [
-		32.0000,
-		33.0000
+		32.0,
+		33.0
 	],
 	"cstr": "Hellnope",
 	"quat": [
-		17.0000,
-		18.0000,
-		19.0000,
-		16.0000
+		17.0,
+		18.0,
+		19.0,
+		16.0
 	],
 	"child": {
 		"dyn": [
@@ -209,7 +209,7 @@ test_marshalling :: proc(t: ^testing.T) {
 	"smallest": 3(h'0f951a9fd3c158afdff08ab8df'),
 	"important": "!",
 	"onetwenty": 12345,
-	"renamed :)": 123123.12500000,
+	"renamed :)": 123123.125,
 	"small_onetwenty": -18446744073709551615
 }`)
 
@@ -609,15 +609,15 @@ test_decode_floats :: proc(t: ^testing.T) {
 	expect_float(t, "\xf9\x04\x00", f16(0.00006103515625))
 	expect_float(t, "\xf9\xc4\x00", f16(-4.0))
 	expect_float(t, "\xfb\xc0\x10\x66\x66\x66\x66\x66\x66", f64(-4.1))
-	expect_decoding(t, "\xf9\x7c\x00", "+Inf", f16)
+	expect_decoding(t, "\xf9\x7c\x00", "Infinity", f16)
 	expect_decoding(t, "\xf9\x7e\x00", "NaN", f16)
-	expect_decoding(t, "\xf9\xfc\x00", "-Inf", f16)
-	expect_decoding(t, "\xfa\x7f\x80\x00\x00", "+Inf", f32)
+	expect_decoding(t, "\xf9\xfc\x00", "-Infinity", f16)
+	expect_decoding(t, "\xfa\x7f\x80\x00\x00", "Infinity", f32)
 	expect_decoding(t, "\xfa\x7f\xc0\x00\x00", "NaN", f32)
-	expect_decoding(t, "\xfa\xff\x80\x00\x00", "-Inf", f32)
-	expect_decoding(t, "\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00", "+Inf", f64)
+	expect_decoding(t, "\xfa\xff\x80\x00\x00", "-Infinity", f32)
+	expect_decoding(t, "\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00", "Infinity", f64)
 	expect_decoding(t, "\xfb\x7f\xf8\x00\x00\x00\x00\x00\x00", "NaN", f64)
-	expect_decoding(t, "\xfb\xff\xf0\x00\x00\x00\x00\x00\x00", "-Inf", f64)
+	expect_decoding(t, "\xfb\xff\xf0\x00\x00\x00\x00\x00\x00", "-Infinity", f64)
 }
 
 @(test)
@@ -662,7 +662,7 @@ test_decode_strings :: proc(t: ^testing.T) {
 	expect_decoding(t, "\x60", `""`, ^cbor.Text)
 	expect_decoding(t, "\x61\x61", `"a"`, ^cbor.Text)
 	expect_decoding(t, "\x64\x49\x45\x54\x46", `"IETF"`, ^cbor.Text)
-	expect_decoding(t, "\x62\x22\x5c", `""\"`, ^cbor.Text)
+	expect_decoding(t, "\x62\x22\x5c", `"\"\\"`, ^cbor.Text)
 	expect_decoding(t, "\x62\xc3\xbc", `"ü"`, ^cbor.Text)
 	expect_decoding(t, "\x63\xe6\xb0\xb4", `"水"`, ^cbor.Text)
 	expect_decoding(t, "\x64\xf0\x90\x85\x91", `"𐅑"`, ^cbor.Text)
@@ -846,7 +846,7 @@ test_decode_tags :: proc(t: ^testing.T) {
 	expect_tag(t, "\xc3\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00", cbor.TAG_NEGATIVE_BIG_NR, "3(h'010000000000000000')")
 
 	expect_tag(t, "\xc1\x1a\x51\x4b\x67\xb0", cbor.TAG_EPOCH_TIME_NR, "1(1363896240)")
-	expect_tag(t, "\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00", cbor.TAG_EPOCH_TIME_NR, "1(1363896240.5000000000000000)")
+	expect_tag(t, "\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00", cbor.TAG_EPOCH_TIME_NR, "1(1363896240.5)")
 	expect_tag(t, "\xd8\x18\x45\x64\x49\x45\x54\x46", cbor.TAG_CBOR_NR, "24(h'6449455446')")
 }
 
@@ -1050,19 +1050,20 @@ test_unmarshal_epoch_time_range :: proc(t: ^testing.T) {
 
 @(test)
 test_big_tags :: proc(t: ^testing.T) {
-	expect_big_tag(t, "0", "\xc2\x40")
-	expect_big_tag(t, "1", "\xc2\x41\x01")
+	expect_big_tag(t, "0", "\x00")
+	expect_big_tag(t, "1", "\x01")
+	expect_big_tag(t, "18446744073709551615", "\x1b\xff\xff\xff\xff\xff\xff\xff\xff")
 	expect_big_tag(t, "18446744073709551616", "\xc2\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00")
 	expect_big_tag(t, "-18446744073709551617", "\xc3\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00")
-	expect_big_tag(t, "-18446744073709551616", "\xc3\x48\xff\xff\xff\xff\xff\xff\xff\xff")
-	expect_big_tag(t, "-1", "\xc3\x40")
-	expect_big_tag(t, "-2", "\xc3\x41\x01")
-	expect_big_tag(t, "-255", "\xc3\x41\xfe")
-	expect_big_tag(t, "-256", "\xc3\x41\xff")
-	expect_big_tag(t, "-257", "\xc3\x42\x01\x00")
-	expect_big_tag(t, "-512", "\xc3\x42\x01\xff")
-	expect_big_tag(t, "-65536", "\xc3\x42\xff\xff")
-	expect_big_tag(t, "-16777216", "\xc3\x43\xff\xff\xff")
+	expect_big_tag(t, "-18446744073709551616", "\x3b\xff\xff\xff\xff\xff\xff\xff\xff")
+	expect_big_tag(t, "-1", "\x20")
+	expect_big_tag(t, "-2", "\x21")
+	expect_big_tag(t, "-255", "\x38\xfe")
+	expect_big_tag(t, "-256", "\x38\xff")
+	expect_big_tag(t, "-257", "\x39\x01\x00")
+	expect_big_tag(t, "-512", "\x39\x01\xff")
+	expect_big_tag(t, "-65536", "\x39\xff\xff")
+	expect_big_tag(t, "-16777216", "\x3a\x00\xff\xff\xff")
 }
 
 @(test)
