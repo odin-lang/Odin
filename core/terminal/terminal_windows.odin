@@ -78,11 +78,16 @@ _fini_terminal :: proc "contextless" () {
 }
 
 @(private="file")
+_termination_lock: windows.SRWLOCK
+@(private="file")
 _termination_handler: Termination_Handler
 @(private="file")
 _termination_handler_user_data: rawptr
 
 _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr) -> bool {
+	windows.AcquireSRWLockExclusive(&_termination_lock)
+	defer windows.ReleaseSRWLockExclusive(&_termination_lock)
+
 	if handler == nil {
 		if _termination_handler != nil {
 			_ = windows.SetConsoleCtrlHandler(_handler, windows.FALSE)
@@ -97,16 +102,30 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 		return false
 	}
 
+	_termination_handler = handler
+	_termination_handler_user_data = user_data
 	ok := bool(windows.SetConsoleCtrlHandler(_handler, windows.TRUE))
-	if ok {
-		_termination_handler = handler
-		_termination_handler_user_data = user_data
+	if !ok {
+		_termination_handler = nil
+		_termination_handler_user_data = nil
 	}
 
 	return ok
 
-	_handler :: proc "system" (_: windows.DWORD) -> windows.BOOL {
-		assert_contextless(_termination_handler != nil)
-		return windows.BOOL(_termination_handler(_termination_handler_user_data))
+	_handler :: proc "system" (ctrl_type: windows.DWORD) -> windows.BOOL {
+		windows.AcquireSRWLockExclusive(&_termination_lock)
+		handled := _termination_handler != nil && _termination_handler(_termination_handler_user_data)
+		windows.ReleaseSRWLockExclusive(&_termination_lock)
+
+		if handled {
+			switch ctrl_type {
+			case windows.CTRL_CLOSE_EVENT, windows.CTRL_LOGOFF_EVENT, windows.CTRL_SHUTDOWN_EVENT:
+				// Windows terminates the process as soon as this handler returns; sleep so the
+				// main thread gets Windows' grace period to exit cleanly.
+				windows.Sleep(windows.INFINITE)
+			}
+		}
+
+		return windows.BOOL(handled)
 	}
 }

@@ -22,6 +22,12 @@ _fini_terminal :: proc "contextless" () { }
 _termination_handler: Termination_Handler
 @(private="file")
 _termination_handler_user_data: rawptr
+when !ODIN_NO_CRT {
+	@(private="file")
+	_old_sigint: posix.sigaction_t
+	@(private="file")
+	_old_sigterm: posix.sigaction_t
+}
 
 _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr) -> bool {
 	when ODIN_NO_CRT {
@@ -37,9 +43,10 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 
 		if handler == nil {
 			if _termination_handler != nil {
-				dfl := _default_sigaction()
-				posix.sigaction(.SIGINT,  &dfl, nil)
-				posix.sigaction(.SIGTERM, &dfl, nil)
+				posix.sigaction(.SIGINT,  &_old_sigint,  nil)
+				posix.sigaction(.SIGTERM, &_old_sigterm, nil)
+				_old_sigint  = {}
+				_old_sigterm = {}
 			}
 
 			_termination_handler = nil
@@ -51,28 +58,37 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 			return false
 		}
 
+		_termination_handler_user_data = user_data
+		_termination_handler           = handler
+
 		sa: posix.sigaction_t
 		sa.sa_handler = _handler
+		sa.sa_flags   = {.RESTART}
 		posix.sigemptyset(&sa.sa_mask)
 
 		old_int: posix.sigaction_t
 		if posix.sigaction(.SIGINT, &sa, &old_int) != .OK {
+			_termination_handler = nil
+			_termination_handler_user_data = nil
 			return false
 		}
 
-		if posix.sigaction(.SIGTERM, &sa, nil) != .OK {
+		old_term: posix.sigaction_t
+		if posix.sigaction(.SIGTERM, &sa, &old_term) != .OK {
 			posix.sigaction(.SIGINT, &old_int, nil)
+			_termination_handler = nil
+			_termination_handler_user_data = nil
 			return false
 		}
 
-		_termination_handler = handler
-		_termination_handler_user_data = user_data
+		_old_sigint  = old_int
+		_old_sigterm = old_term
 
 		return true
 
 		_handler :: proc "c" (sig: posix.Signal) {
-			assert_contextless(_termination_handler != nil)
-			if !_termination_handler(_termination_handler_user_data) {
+			h := _termination_handler
+			if h == nil || !h(_termination_handler_user_data) {
 				dfl := _default_sigaction()
 				posix.sigaction(sig, &dfl, nil)
 				posix.raise(sig)
