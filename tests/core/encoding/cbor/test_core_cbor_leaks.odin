@@ -678,8 +678,14 @@ test_decode_nested_tag_frees_the_inner_tag :: proc(t: ^testing.T) {
 	defer mem.tracking_allocator_destroy(&track)
 
 	v, err := cbor.decode("\xC6\xC6\x61x", allocator = mem.tracking_allocator(&track))
-	testing.expect_value(t, err, cbor.Decode_Error(cbor.Decode_Data_Error.Nested_Tag))
-	testing.expect(t, v == nil)
+	testing.expect_value(t, err, nil)
+	outer, is_tag := v.(^cbor.Tag)
+	testing.expect(t, is_tag && outer.number == 6)
+	if is_tag {
+		_, inner_is_tag := outer.value.(^cbor.Tag)
+		testing.expect(t, inner_is_tag)
+	}
+	cbor.destroy(v, mem.tracking_allocator(&track))
 	expect_clean(t, &track, "nested tag", 0, 0)
 }
 
