@@ -53,7 +53,14 @@ import "base:intrinsics"
 	and each segment then sorts by one permutation.
 	Where few items cross, a merge swaps those over and merges them in by one permutation too (hodgepodge_sparse_merge).
 	Either way every item moves at most once, along the permutation's cycles, fetched ahead (hodgepodge_follow_cycles).
-	At -o:size, element types of one size and alignment share one body (Sort_Shared_Item).
+	At -o:size, element types of one size and alignment share one body (Sort_Shared_Item), and rotations, which only
+	move items, share one at every level.
+
+	## Cold sorts
+	Every element type and comparator compiles its own copy of the sort, and a copy is large.
+	The cold sorts (hodgepodge_cold_sort) are a small part of it: insertion in blocks, then merges through the buffer,
+	or by a split and a rotation where neither side fits it.
+	They are as fast on up to 64 items and slower from a few hundred on; core's own sorts use them.
 
 	## Stability
 	For a comparator that is a strict weak order, equal items keep their input order.
@@ -161,7 +168,8 @@ Sort_Indices_Less_With_Data :: struct($E: typeid) {
 }
 
 // At -o:size, elements are sorted as a stand-in of the same size and alignment, through a small per-type comparison.
-// Every element type with that size and alignment then shares one body.
+// Every element type with that size and alignment then shares one body. Rotations, which only move items, use it at
+// every level.
 Sort_Shared_Item :: struct($N: int, $W: typeid) {
 	words: [N]W,
 }
@@ -242,20 +250,16 @@ hodgepodge_sort_indices :: proc(data: []$E, indices: []int, call: $P, $KIND: Sor
 
 hodgepodge_sort_shared :: proc(data: []$E, call: $P, $KIND: Sort_Kind) {
 	when size_of(E)%8 == 0 && align_of(E) == 8 && align_of(u64) == 8 {
-		W     :: u64
-		SHARE :: true
+		W :: u64
 	} else when size_of(E)%4 == 0 && align_of(E) == 4 && align_of(u32) == 4 {
-		W     :: u32
-		SHARE :: true
+		W :: u32
 	} else when size_of(E)%2 == 0 && align_of(E) == 2 && align_of(u16) == 2 {
-		W     :: u16
-		SHARE :: true
+		W :: u16
 	} else {
-		W     :: u8
-		SHARE :: align_of(E) == 1
+		W :: u8
 	}
 
-	when !SHARE {
+	when align_of(W) != align_of(E) {
 		hodgepodge_sort_typed(data, call, KIND)
 	} else {
 		Item :: Sort_Shared_Item(size_of(E)/size_of(W), W)
@@ -316,6 +320,123 @@ hodgepodge_sort_typed :: proc(data: []$E, call: $P, $KIND: Sort_Kind) #no_bounds
 		}
 	}
 	hodgepodge_buffered_sort(data, call, KIND)
+}
+
+// The cold sorts: insertion in blocks, then merges of neighbouring blocks, a small part of the code of the sorts above
+// and slower on large inputs.
+hodgepodge_cold_sort :: #force_no_inline proc(data: []$E, call: $P, $KIND: Sort_Kind) #no_bounds_check {
+	when size_of(E) != 0 {
+		n := len(data)
+		sorted := 1
+		for sorted < n && !hodgepodge_greater(data[sorted-1], data[sorted], call, KIND) {
+			sorted += 1
+		}
+		if sorted >= n {
+			return
+		}
+
+		for lo := 0; lo < n; lo += HODGEPODGE_BLOCK {
+			hodgepodge_insertion_sort(data[lo:builtin.min(lo+HODGEPODGE_BLOCK, n)], call, KIND)
+		}
+
+		swap: [builtin.max(HODGEPODGE_SWAP_BYTES/size_of(E), 1)]E = ---
+		for block := HODGEPODGE_BLOCK; block < n; block *= 2 {
+			for lo := 0; lo+block < n; lo += block*2 {
+				hodgepodge_cold_merge(data[lo:builtin.min(lo+block*2, n)], swap[:], block, call, KIND)
+			}
+		}
+	}
+}
+
+// Merges `a[:mid]` and `a[mid:]`: through `s` where the shorter side fits it, from the end that side is on.
+// Otherwise it splits both sides where the merge would, rotates the middle parts past each other, and merges each half.
+hodgepodge_cold_merge :: proc(a, s: []$E, mid: int, call: $P, $KIND: Sort_Kind) #no_bounds_check {
+	n := len(a)
+	if mid == 0 || mid == n || !hodgepodge_greater(a[mid-1], a[mid], call, KIND) {
+		return
+	}
+
+	left  := mid
+	right := n - mid
+	switch {
+	case left <= right && left <= len(s):
+		copy(s[:left], a[:mid])
+		i, j, k := 0, mid, 0
+		for i < left && j < n {
+			take_right := hodgepodge_greater(s[i], a[j], call, KIND)
+			a[k] = a[j] if take_right else s[i]
+			j += int(take_right)
+			i += int(!take_right)
+			k += 1
+		}
+		copy(a[k:], s[i:left])
+
+	case right <= len(s):
+		copy(s[:right], a[mid:])
+		i, j, k := mid-1, right-1, n-1
+		for i >= 0 && j >= 0 {
+			take_left := hodgepodge_greater(a[i], s[j], call, KIND)
+			a[k] = a[i] if take_left else s[j]
+			i -= int(take_left)
+			j -= int(!take_left)
+			k -= 1
+		}
+		copy(a[:j+1], s[:j+1])
+
+	case left >= right:
+		// The middle item of the left side goes in front of the right side's items not less than it.
+		pivot := left/2
+		lo, hi := mid, n
+		for lo < hi {
+			m := lo + (hi-lo)/2
+			if hodgepodge_greater(a[pivot], a[m], call, KIND) {
+				lo = m+1
+			} else {
+				hi = m
+			}
+		}
+		hodgepodge_cold_rotate(a[pivot:lo], s, mid-pivot)
+		split := pivot + lo-mid
+		hodgepodge_cold_merge(a[:split], s, pivot, call, KIND)
+		hodgepodge_cold_merge(a[split:], s, mid-pivot, call, KIND)
+
+	case:
+		// The middle item of the right side goes behind the left side's items not greater than it.
+		pivot := mid + right/2
+		lo, hi := 0, mid
+		for lo < hi {
+			m := lo + (hi-lo)/2
+			if hodgepodge_greater(a[m], a[pivot], call, KIND) {
+				hi = m
+			} else {
+				lo = m+1
+			}
+		}
+		hodgepodge_cold_rotate(a[lo:pivot], s, mid-lo)
+		split := lo + pivot-mid
+		hodgepodge_cold_merge(a[:split], s, lo, call, KIND)
+		hodgepodge_cold_merge(a[split:], s, mid-lo, call, KIND)
+	}
+}
+
+// Rotates `a` so that `a[left:]` comes before `a[:left]`: through `s` where either part fits it, otherwise by three
+// reversals.
+hodgepodge_cold_rotate :: proc(a, s: []$E, left: int) {
+	right := len(a) - left
+	switch {
+	case left <= right && left <= len(s):
+		copy(s[:left], a[:left])
+		copy(a[:right], a[left:])
+		copy(a[right:], s[:left])
+	case right <= len(s):
+		copy(s[:right], a[left:])
+		copy(a[right:], a[:left])
+		copy(a[:right], s[:right])
+	case:
+		hodgepodge_reverse(a[:left])
+		hodgepodge_reverse(a[left:])
+		hodgepodge_reverse(a)
+	}
 }
 
 hodgepodge_large_buffered_sort :: #force_no_inline proc(data: []$E, call: $P, $KIND: Sort_Kind) #no_bounds_check {
@@ -1057,8 +1178,28 @@ hodgepodge_tail_merge :: proc(a, s: []$E, start_block: int, call: $P, $KIND: Sor
 	}
 }
 
-// Rotates `a` so that `a[left:]` comes before `a[:left]`.
-hodgepodge_trinity_rotation :: proc(a, s: []$E, left: int) #no_bounds_check {
+// Rotates `a` so that `a[left:]` comes before `a[:left]`. A rotation only moves items: element types of one size and
+// alignment share one body, through words of that alignment as in hodgepodge_sort_shared.
+hodgepodge_trinity_rotation :: proc(a, s: []$E, left: int) {
+	when size_of(E)%8 == 0 && align_of(E) == 8 && align_of(u64) == 8 {
+		W :: u64
+	} else when size_of(E)%4 == 0 && align_of(E) == 4 && align_of(u32) == 4 {
+		W :: u32
+	} else when size_of(E)%2 == 0 && align_of(E) == 2 && align_of(u16) == 2 {
+		W :: u16
+	} else {
+		W :: u8
+	}
+
+	when align_of(W) == align_of(E) {
+		Item :: Sort_Shared_Item(size_of(E)/size_of(W), W)
+		hodgepodge_trinity_rotate_items(transmute([]Item)a, transmute([]Item)s, left)
+	} else {
+		hodgepodge_trinity_rotate_items(a, s, left)
+	}
+}
+
+hodgepodge_trinity_rotate_items :: proc(a, s: []$E, left: int) #no_bounds_check {
 	n         := len(a)
 	right     := n - left
 	swap_size := builtin.min(len(s), 65536)

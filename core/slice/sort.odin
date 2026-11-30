@@ -83,6 +83,21 @@ sort_with_indices :: proc(data: $T/[]$E, allocator := context.allocator, loc := 
 	return
 }
 
+// cold_sort, cold_sort_by, and cold_sort_by_cmp sort like sort, sort_by, and sort_by_cmp with a small part of their
+// code, and more slowly on large inputs: for sorts that rarely run, or only on a few items.
+// Equal elements keep their original order
+cold_sort :: proc(data: $T/[]$E) where ORD(E) {
+	hodgepodge_cold_sort(([]E)(data), struct{}{}, .Ordered)
+}
+
+cold_sort_by :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool) {
+	hodgepodge_cold_sort(([]E)(data), less, .Less)
+}
+
+cold_sort_by_cmp :: proc(data: $T/[]$E, cmp: proc(i, j: E) -> Ordering) {
+	hodgepodge_cold_sort(([]E)(data), cmp, .Cmp)
+}
+
 // sort_by sorts a slice with a given procedure to test whether two values are ordered "i < j"
 // Equal elements keep their original order
 sort_by :: proc{
