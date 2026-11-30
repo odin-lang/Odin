@@ -143,7 +143,11 @@ get_range_header :: proc(req: ^Request) -> (range: Range, ok: bool) {
 		return
 	}
 
-	range.start = parse_int(start) or_return
+	start_val := parse_int(start) or_return
+	if end_val, has_end := range.end.?; has_end && start_val > end_val {
+		return
+	}
+	range.start = start_val
 	ok = true
 	return
 }

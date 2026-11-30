@@ -801,6 +801,7 @@ test_range_requests_with_curl :: proc(t: ^testing.T) {
 		{"content_suffix",   "/content",  .Get,  "bytes=-3",       "",                               206, "bytes", "bytes 7-9/10", "789"},
 		{"content_neg_zero", "/content",  .Get,  "bytes=-0",       "",                               416, "bytes", "bytes */10",   ""},
 		{"content_oob",      "/content",  .Get,  "bytes=20-30",    "",                               416, "bytes", "bytes */10",   ""},
+		{"content_inverted", "/content",  .Get,  "bytes=5-3",      "",                               200, "bytes", "",             CONTENT},
 		{"content_multi",    "/content",  .Get,  "bytes=0-1, 4-5", "",                               200, "bytes", "",             CONTENT},
 		{"etag_match",       "/content",  .Get,  "bytes=2-5",      `"v1"`,                           206, "bytes", "bytes 2-5/10", "2345"},
 		{"etag_mismatch",    "/content",  .Get,  "bytes=2-5",      `"v2"`,                           200, "bytes", "",             CONTENT},

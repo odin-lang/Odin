@@ -293,6 +293,7 @@ test_range_header_and_apply :: proc(t: ^testing.T) {
 	// Ignored / invalid Range headers.
 	for bad in ([?]string{
 		"bytes=0-1, 2-3",
+		"bytes=5-3",
 		"items=0-5",
 		"bytes=-",
 		"bytes=abc-def",
