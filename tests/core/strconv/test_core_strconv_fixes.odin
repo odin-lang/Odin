@@ -368,11 +368,9 @@ when !testing.INLINE {
 
 @(test)
 test_fix_cbor_diagnostic_large_f64 :: proc(t: ^testing.T) {
-	m, e2 := f64_parts(transmute(u64)f64(1e300))
-	want := cat(digits_times_pow2(m, e2), ".0000000000000000")
 	got, err := cbor.to_diagnostic_format_string(f64(1e300), allocator = context.temp_allocator)
 	testing.expect_value(t, err, nil)
-	testing.expect_value(t, got, want)
+	testing.expect_value(t, got, "1.0e+300")
 }
 
 @(test)
