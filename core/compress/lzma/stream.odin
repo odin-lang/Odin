@@ -3,6 +3,7 @@ package compress_lzma
 import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
+import "core:hash"
 import "core:io"
 
 decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
@@ -116,6 +117,9 @@ writer_write :: proc(lw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if lw.input_size >= 0 && i64(len(p)) > lw.input_size - lw.total_in {
 		return 0, General_Error.Size_Mismatch
 	}
+	if lw.kind == .Lzip {
+		lw.crc32 = hash.crc32(p, lw.crc32)
+	}
 	mf := &lw.state.encoder.mf
 	for n < len(p) {
 		if mf_room(mf) == 0 {
@@ -158,6 +162,13 @@ writer_finish :: proc(lw: ^Writer) -> (err: Error) {
 		for !e.finished {
 			writer_step(lw) or_return
 		}
+	}
+	if lw.kind == .Lzip {
+		trailer := lzip_trailer(lw.crc32, lw.total_in, lw.flushed + LZIP_TRAILER_SIZE)
+		if _, write_err := io.write_full(lw.w, trailer[:]); write_err != nil {
+			return write_err
+		}
+		lw.flushed += LZIP_TRAILER_SIZE
 	}
 	lw.finished = true
 	return compress.report_progress(lw.options, lw.total_in, lw.flushed, lw.total_in, lw.flushed)
@@ -232,50 +243,38 @@ stream_init :: proc(r: ^Reader, z: ^compress.Context, kind: Stream_Kind, props: 
 			return LZMA_Error.Invalid_Properties
 		}
 	case .LZMA2:
+	case .Lzip:
+		decoder_init(&r.decoder, LZIP_PROPERTIES, LZIP_LC_LP) or_return
+		lzip_member_begin(&r.decoder, z, &r.lzip, 0) or_return
+		props.dict_size = r.decoder.dict_size
 	}
 	if options.max_output_size > 0 && size > options.max_output_size {
 		return General_Error.Output_Too_Short
 	}
 	r.size = size
 
-	dict := int(min(u64(max(props.dict_size, DICT_SIZE_MIN)), u64(max(int) / 2)))
-	keep, capacity := dict, 0
-	if size >= 0 && size <= dict {
-		keep, capacity = size, size
-	} else {
-		step := options.chunk_size if options.chunk_size > 0 else CHUNK_SIZE
-		step  = min(max(step, dict / 4), max(int) - dict)
-		capacity = dict + step
-	}
+	window_plan(r, props.dict_size) or_return
 	if options.buffer != nil {
-		if len(options.buffer) < capacity && (capacity == keep || len(options.buffer) <= keep) {
-			return General_Error.Memory_Limit_Exceeded
-		}
-		capacity = min(capacity, len(options.buffer))
 		raw := runtime.Raw_Dynamic_Array{data = raw_data(options.buffer), len = 0, cap = len(options.buffer), allocator = runtime.nil_allocator()}
 		r.window = transmute([dynamic]u8)raw
 	} else {
-		if capacity > compress.memory_limit(options) {
-			return General_Error.Memory_Limit_Exceeded
-		}
 		r.window.allocator = allocator
 		r.owns_window      = true
 	}
-	r.keep = keep
 
-	end := max(int)
+	r.out.buf = &r.window
+	r.out.end = max(int)
 	switch {
-	case size >= 0:                  end = size
-	case options.max_output_size > 0: end = options.max_output_size
+	case size >= 0:                  r.out.end = size
+	case options.max_output_size > 0: r.out.end = options.max_output_size
 	}
-	r.out = Output{buf = &r.window, limit = capacity, end = end}
 
 	input_size := compress.input_size(z)
 	bound      := -1
 	if input_size >= 0 && input_size < max(int) / compress.LZMA_EXPANSION_MAX {
 		bound = input_size * compress.LZMA_EXPANSION_MAX
 	}
-	reservation := min(compress.output_reservation(size, bound, input_size), capacity)
+	reservation := min(compress.output_reservation(size, bound, input_size), r.out.limit)
 	if non_zero_resize(&r.window, reservation) != nil {
 		non_zero_resize(&r.window, 0)
 	}
@@ -288,7 +287,32 @@ stream_init :: proc(r: ^Reader, z: ^compress.Context, kind: Stream_Kind, props: 
 	case .LZMA2:
 		decoder_init(&r.decoder, Properties{lc = LZMA2_LCLP_MAX, dict_size = props.dict_size}) or_return
 		r.lzma2.need_init = LZMA2_CONTROL_RESET_DICT
+	case .Lzip:
 	}
+	return nil
+}
+
+@(private)
+window_plan :: proc(r: ^Reader, dict_size: u32) -> (err: Error) {
+	dict := int(min(u64(max(dict_size, DICT_SIZE_MIN)), u64(max(int) / 2)))
+	keep, capacity := dict, 0
+	if r.size >= 0 && r.size <= dict {
+		keep, capacity = r.size, r.size
+	} else {
+		step := r.options.chunk_size if r.options.chunk_size > 0 else CHUNK_SIZE
+		step  = min(max(step, dict / 4), max(int) - dict)
+		capacity = dict + step
+	}
+	if buffer := r.options.buffer; buffer != nil {
+		if len(buffer) < capacity && (capacity == keep || len(buffer) <= keep) {
+			return General_Error.Memory_Limit_Exceeded
+		}
+		capacity = min(capacity, len(buffer))
+	} else if capacity > compress.memory_limit(r.options) {
+		return General_Error.Memory_Limit_Exceeded
+	}
+	r.keep      = keep
+	r.out.limit = capacity
 	return nil
 }
 
@@ -311,15 +335,22 @@ stream_fill :: proc(r: ^Reader) -> (err: Error) {
 		if !r.done && (o.written < o.limit || (o.base + o.written == out_pos && r.decoder.consumed == consumed)) {
 			return General_Error.Size_Mismatch if r.size >= 0 else General_Error.Output_Too_Short
 		}
-	case .Alone, .Raw:
+	case .Alone, .Raw, .Lzip:
 		target := r.size if r.size >= 0 else o.end
 		packed := -1
+		start  := o.written
 		eos    := decode_segment(&r.decoder, r.z, o, target, &packed) or_return
+		if r.kind == .Lzip {
+			r.lzip.crc32 = hash.crc32(r.window[start:o.written], r.lzip.crc32)
+		}
 		if !eos && o.base + o.written < target && o.written >= o.limit {
 			if o.base + o.written == out_pos && r.decoder.consumed == consumed {
 				return General_Error.Size_Mismatch if r.size >= 0 else General_Error.Output_Too_Short
 			}
 			return nil
+		}
+		if r.kind == .Lzip {
+			return lzip_stream_next(r, eos)
 		}
 		r.done = true
 		return lzma_finish(&r.decoder, r.z, o, r.size, eos)
@@ -376,7 +407,7 @@ writer_create :: proc(lw: ^Writer, w: io.Writer, kind: Stream_Kind, lzma_options
 		expected = u64(input_size)
 	}
 	opts := normalize_options(lzma_options, size, lzma2) or_return
-	if kind == .Alone && input_size < 0 {
+	if kind == .Lzip || (kind == .Alone && input_size < 0) {
 		opts.end_marker = true
 	}
 	threshold := u64(LZMA2_UNPACK_CHUNK_MAX if lzma2 else CODE_BLOCK_UNPACK) + WRITER_LOOKAHEAD
@@ -420,9 +451,13 @@ writer_create :: proc(lw: ^Writer, w: io.Writer, kind: Stream_Kind, lzma_options
 
 	e := &state.encoder
 	e.rc = Range_Encoder{buf = raw_data(state.out), cap = len(state.out), grow = &state.out, limit = max(int)}
-	if kind == .Alone {
+	#partial switch kind {
+	case .Alone:
 		write_header(state.out[:], props, expected)
 		e.rc.pos = HEADER_SIZE
+	case .Lzip:
+		lzip_write_header(state.out[:], props.dict_size)
+		e.rc.pos = LZIP_HEADER_SIZE
 	}
 	encoder_create(e, opts, expected, lzma2) or_return
 

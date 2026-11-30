@@ -12,7 +12,7 @@ Build it with `odin build core/archive/tar/example -out:otar`, then run:
 	                                      with the default options, unless the archive exists
 	otar -help                            shows the usage
 
-An archive to read may be compressed with gzip, bzip2, LZ4, LZMA or XZ. tar stores its members
+An archive to read may be compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ. tar stores its members
 uncompressed, so the method listed for every member is the whole archive's, and only that
 compression has a checksum `test` can check. `create` writes an uncompressed pax archive.
 `core:archive/tar` can't update an archive, so there is no `update` command.

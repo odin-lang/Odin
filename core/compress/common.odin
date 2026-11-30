@@ -86,6 +86,7 @@ Stream_Format :: enum u8 {
 	LZ4_Frame,
 	XZ,
 	LZMA_Alone,
+	Lzip,
 }
 
 LZMA_ALONE_HEADER_SIZE    :: 13
@@ -127,6 +128,7 @@ Error :: union #shared_nil {
 	PPMd_Error,
 	BCJ2_Error,
 	XZ_Error,
+	LZIP_Error,
 	io.Error,
 	runtime.Allocator_Error,
 }
@@ -247,6 +249,18 @@ XZ_Error :: enum {
 	Footer_Mismatch,
 	Data_After_End,
 	Input_Too_Large,
+}
+
+LZIP_Error :: enum {
+	None = 0,
+	Invalid_Magic,
+	Unsupported_Version,
+	Invalid_Dictionary_Size,
+	Invalid_Marker,
+	Empty_Member,
+	Data_CRC_Invalid,
+	Data_Size_Invalid,
+	Member_Size_Invalid,
 }
 
 ZLIB_Error :: enum {

@@ -71,6 +71,7 @@ Method :: enum u16 {
 	PPMd_H,    // PPMd variant H, as 7z uses it
 	PPMd_I,    // PPMd variant I, revision 1, as zip uses it
 	LZ4,
+	Lzip,
 }
 
 // A 7z filter applied before compression: delta, a branch converter (BCJ) or a byte swap

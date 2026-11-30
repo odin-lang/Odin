@@ -1,7 +1,7 @@
 // An implementation of the LZMA and LZMA2 compression methods
 //
-// Reads and writes `.lzma` files, raw LZMA streams as stored in 7z and zip (method 14),
-// and raw LZMA2 streams as used by xz and 7z.
+// Reads and writes `.lzma` and `.lz` (lzip) files, raw LZMA streams as stored in 7z and zip
+// (method 14), and raw LZMA2 streams as used by xz and 7z.
 // It is a port of Igor Pavlov's public domain LZMA SDK, and the encoder's output is byte-identical to the SDK's.
 package compress_lzma
 
@@ -24,6 +24,9 @@ package compress_lzma
 
 	The level presets and the `.lzma` dictionary size rounding follow xz by Lasse Collin:
 		https://tukaani.org/xz/
+
+	The lzip format follows the lzip 1.26 manual by Antonio Diaz Diaz:
+		https://www.nongnu.org/lzip/manual/lzip_manual.html#File-format
 */
 
 import "base:runtime"
@@ -33,8 +36,26 @@ import "core:io"
 Error         :: compress.Error
 General_Error :: compress.General_Error
 LZMA_Error    :: compress.LZMA_Error
+LZIP_Error    :: compress.LZIP_Error
 
 CHUNK_SIZE :: 256 * 1024
+
+LZIP_HEADER_SIZE   :: 6
+LZIP_TRAILER_SIZE  :: size_of(Lzip_Trailer)
+LZIP_VERSION       :: 1
+LZIP_DICT_SIZE_MAX :: 1 << 29
+LZIP_PROPERTIES    :: Properties{lc = 3, lp = 0, pb = 2}
+LZIP_LC_LP         :: int(LZIP_PROPERTIES.lc) + int(LZIP_PROPERTIES.lp)
+
+@(rodata)
+LZIP_MAGIC := [4]u8{'L', 'Z', 'I', 'P'}
+
+Lzip_Trailer :: struct #packed {
+	crc32:       u32le,
+	data_size:   u64le,
+	member_size: u64le,
+}
+#assert(size_of(Lzip_Trailer) == 20)
 
 Reader :: struct {
 	z:           ^compress.Context,
@@ -51,6 +72,7 @@ Reader :: struct {
 	options:     compress.Options,
 	allocator:   runtime.Allocator,
 	total_in:    i64,
+	lzip:        Lzip_Member,
 	err:         Error,
 }
 
@@ -67,6 +89,7 @@ Writer :: struct {
 	options:    compress.Options,
 	allocator:  runtime.Allocator,
 	err:        Error,
+	crc32:      u32,
 	owns_block: bool,
 	finished:   bool,
 }
@@ -82,6 +105,16 @@ Stream_Kind :: enum u8 {
 	Alone,
 	Raw,
 	LZMA2,
+	Lzip,
+}
+
+@(private)
+Lzip_Member :: struct {
+	crc32:      u32,
+	data_start: int,
+	start_in:   i64,
+	count:      int,
+	empty:      bool,
 }
 
 @(private)

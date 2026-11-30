@@ -469,7 +469,7 @@ test_stream_memory :: proc(t: ^testing.T) {
 	for size, i in sizes {
 		want_crc[i] = hash.crc32(payload[:size])
 	}
-	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ}) {
+	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ, .Lzip}) {
 		packed: [2][dynamic]u8
 		defer for &p in packed {
 			delete(p)
@@ -493,7 +493,7 @@ test_stream_memory :: proc(t: ^testing.T) {
 test_stream_trailer :: proc(t: ^testing.T) {
 	payload := stream_payload(3 * STREAM_MEMBER_SIZE)
 	defer delete(payload)
-	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .XZ}) {
+	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .XZ, .Lzip}) {
 		packed := stream_archive(t, method, payload)
 		defer delete(packed)
 		if !testing.expectf(t, len(packed) > 16, "%v: %d bytes", method, len(packed)) {
@@ -504,6 +504,7 @@ test_stream_trailer :: proc(t: ^testing.T) {
 		case .BZip2:   packed[len(packed) - 2] ~= 0x01
 		case .LZ4:     packed[len(packed) - 1] ~= 0x01
 		case .XZ:      packed[len(packed) - 12] ~= 0x01
+		case .Lzip:    packed[len(packed) - 20] ~= 0x01
 		}
 		for source in ([?]Source_Kind{.Bytes, .Stream, .Non_Seekable}) {
 			reader: bytes.Reader
@@ -1262,7 +1263,7 @@ stream_archive :: proc(t: ^testing.T, method: archive.Method, payload: []u8) -> 
 	wrap    := method == .LZ4 || method == .LZMA || method == .XZ
 	options := tar.Writer_Options{compression = .Store if wrap else method}
 	if !wrap {
-		options.level = 1
+		options.level = 0 if method == .Lzip else 1
 	}
 	out := strings.builder_make()
 	tw: tar.Writer

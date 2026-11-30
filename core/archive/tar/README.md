@@ -24,7 +24,7 @@ read_texts :: proc(path: string) -> (err: tar.Error) {
 - From a path, a byte slice or any `io.Stream`; one that can't seek, such as a pipe, is read in a single forward pass
 - V7, ustar, GNU and star headers, with pax global and local records
 - GNU long names and link targets; GNU and pax sparse files, whose holes read as zeros
-- gzip, bzip2, LZ4 (frame), LZMA (`.lzma`) and XZ compression, detected from the content
+- gzip, bzip2, LZ4 (frame), LZMA (`.lzma`), lzip and XZ compression, detected from the content
 - Regular files, directories, symlinks, hard links, devices and named pipes
 - `extract_current` writes a member to an `io.Writer` or into a `[dynamic]u8`, and `open_current` streams it through an `io.Reader`; `find` looks one up by path for `extract` or `open_member`
 - The reader has one position, shared by its iterators, `find`, `extract` and `open_member`
@@ -47,7 +47,7 @@ pack :: proc(path: string) -> (err: tar.Error) {
 ```
 
 - To a path or any `io.Stream`, as pax (the default), ustar or GNU
-- Compressed with gzip, bzip2, LZ4, LZMA or XZ, or not at all
+- Compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ, or not at all
 - Members from a byte slice or an `io.Reader`, and whole directory trees with `write_directory`; a reader of unknown size is read into memory first
 - `deterministic` writes reproducible archives; `no_sync` skips the syncs to disk
 - At a path, the archive is written to `<archive>-temp` and `commit` puts it in place; `close` without `commit` discards it

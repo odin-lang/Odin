@@ -173,6 +173,7 @@ Decoder :: struct {
 	remain:     u32,
 	processed:  u32,
 	check_dict: u32,
+	marker:     u32,
 	consumed:   i64,
 }
 
@@ -278,9 +279,9 @@ progress_finish :: proc(d: ^Decoder, o: ^Output) -> (err: Error) {
 }
 
 @(private)
-lzma_finish :: proc(d: ^Decoder, z: ^compress.Context, o: ^Output, size: int, eos: bool) -> (err: Error) {
+lzma_finish :: proc(d: ^Decoder, z: ^compress.Context, o: ^Output, size: int, eos: bool, ignore_code := false) -> (err: Error) {
 	if eos {
-		if d.code != 0 {
+		if d.code != 0 && !ignore_code {
 			return LZMA_Error.Corrupt_Range_Coder
 		}
 		if size >= 0 && o.base + o.written != size {
@@ -295,7 +296,7 @@ lzma_finish :: proc(d: ^Decoder, z: ^compress.Context, o: ^Output, size: int, eo
 	if size >= 0 && d.code == 0 {
 		return nil
 	}
-	if decode_end_marker(d, z) or_return {
+	if decode_end_marker(d, z, ignore_code) or_return {
 		return nil
 	}
 	return overflow
@@ -863,7 +864,8 @@ decode_real :: proc(d: ^Decoder, rc_ptr: ^Rc, o: ^Output, limit, safe: int, $CHE
 		if state >= NUM_STATES {
 			distance := decode_distance(&rc, probs, length, CHECKED)
 			if distance == 0xFFFF_FFFF {
-				length = 0
+				d.marker = length
+				length   = 0
 				state -= NUM_STATES
 				eos    = true
 				break
@@ -907,7 +909,7 @@ decode_real :: proc(d: ^Decoder, rc_ptr: ^Rc, o: ^Output, limit, safe: int, $CHE
 }
 
 @(private)
-decode_end_marker :: proc(d: ^Decoder, z: ^compress.Context) -> (ok: bool, err: Error) {
+decode_end_marker :: proc(d: ^Decoder, z: ^compress.Context, ignore_code: bool) -> (ok: bool, err: Error) {
 	if !compress.is_memory_context(z) {
 		if refill_err := compress.refill_window(z, REQUIRED_INPUT_MAX); refill_err != nil && !input_ended(refill_err) {
 			return false, refill_err
@@ -926,10 +928,11 @@ decode_end_marker :: proc(d: ^Decoder, z: ^compress.Context) -> (ok: bool, err: 
 	length   := decode_len(&rc, probs[LEN_CODER:], pos_state, true)
 	distance := decode_distance(&rc, probs, length, true)
 	rc_normalize(&rc, true)
-	if rc.overrun || distance != 0xFFFF_FFFF || rc.code != 0 {
+	if rc.overrun || distance != 0xFFFF_FFFF || (rc.code != 0 && !ignore_code) {
 		return false, nil
 	}
 	z.window = z.window[rc.pos:]
 	d.consumed += i64(rc.pos)
+	d.marker    = length
 	return true, nil
 }
