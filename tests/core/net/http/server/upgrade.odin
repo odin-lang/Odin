@@ -736,6 +736,7 @@ test_keepalive_deferred_lifo_and_next_request :: proc(t: ^testing.T) {
 
 	c.req.line              = {method = .Get, target = "/", version = {1, 1}}
 	c.req.has_consumed_body = true
+	http.set_content_length_header(&c.ctx, 0)
 	c.res._state            = .Sent
 	c.res._sends            = 0
 	// Keep scanner pumping so _serve_connection's scan_line doesn't arm an nbio.recv on the mock socket.
@@ -800,6 +801,7 @@ test_response_defer_with_user_data :: proc(t: ^testing.T) {
 	defer http._connection_destroy(c)
 	c.req.line              = {method = .Get, target = "/", version = {1, 1}}
 	c.req.has_consumed_body = true
+	http.set_content_length_header(&c.ctx, 0)
 	c.res._state            = .Sent
 	c.res._sends            = 0
 	c.scanner.is_pumping    = true

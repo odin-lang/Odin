@@ -13,6 +13,9 @@ import http "core:net/http/server"
 
 @(private="file")
 finish_mock_response :: proc(c: ^http.Connection, pending_sends := 0) {
+	if c.res._content_length == 0 {
+		http.set_content_length_header(&c.ctx, 0)
+	}
 	http._write_response_heading(&c.ctx)
 	c.res._state = .Sending
 	c.res._sends = i32(pending_sends)
@@ -485,6 +488,8 @@ test_validate_headers_smuggling_defenses :: proc(t: ^testing.T) {
 	cases := []Validate_Case{
 		{"valid HTTP/1.1 with Content-Length",                  {1, 1}, {{"Host", "localhost"}, {"Content-Length", "42"}},                                   true},
 		{"valid HTTP/1.1 with single case-insensitive chunked", {1, 1}, {{"Host", "localhost"}, {"Transfer-Encoding", "CHUNKED"}},                           true},
+		{"valid HTTP/1.0 without Host",                         {1, 0}, {},                                                                                  true},
+		{"reject duplicate Host on HTTP/1.0",                   {1, 0}, {{"Host", "a"}, {"Host", "b"}},                                                      false},
 		{"reject missing Host",                                 {1, 1}, {{"Content-Length", "0"}},                                                           false},
 		{"reject duplicate Host",                               {1, 1}, {{"Host", "a"}, {"Host", "b"}},                                                      false},
 		{"reject both Transfer-Encoding and Content-Length",    {1, 1}, {{"Host", "localhost"}, {"Transfer-Encoding", "chunked"}, {"Content-Length", "5"}},  false},
@@ -578,6 +583,7 @@ test_unconsumed_and_inflight_body_keepalive :: proc(t: ^testing.T) {
 				}
 				if !is_partial {
 					state.body_finished = true
+					http.set_content_length_header(ctx, 0)
 					state.must_close_1 = http._response_must_close(c)
 					finish_mock_response(c, 0)
 				}

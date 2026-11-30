@@ -525,6 +525,7 @@ test_subrouter_middleware_user_data_preserved :: proc(t: ^testing.T) {
 		st := (^Mw_State)(user_data)
 		st.inner_called = true
 		ctx.res.status  = .OK
+		http.set_content_length_header(ctx, 0)
 		http._write_response_heading(ctx)
 		ctx.res._state = .Sent
 	}))

@@ -915,6 +915,33 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 		http.respond_bytes(ctx, payload)
 	})
 
+	http.route_get(&r, "/unframed-send", proc(ctx: ^http.Ctx) {
+		http.send(ctx, {transmute([]byte)string("hello ")})
+		http.send(ctx, {transmute([]byte)string("world")})
+		http.respond(ctx)
+	})
+
+	http.route_get(&r, "/unframed-file", http.handler(&st, proc(ud: rawptr, ctx: ^http.Ctx) {
+		s := (^State)(ud)
+		nbio.open_poly(s.full_path, ctx, proc(op: ^nbio.Operation, ctx: ^http.Ctx) {
+			context.temp_allocator = http.temp_allocator(ctx)
+			if op.open.err != nil {
+				ctx.res.status = .Internal_Server_Error
+				http.respond(ctx)
+				return
+			}
+			http.response_defer(ctx, op.open.handle, proc(_: ^http.Ctx, h: nbio.Handle) { nbio.close(h) })
+			http.send_file(ctx, op.open.handle)
+			http.respond(ctx)
+		})
+	}))
+
+	http.route_get(&r, "/chunked", proc(ctx: ^http.Ctx) {
+		http.send_chunk(ctx, {transmute([]byte)string("part1-")})
+		http.send_chunk(ctx, {transmute([]byte)string("part2")})
+		http.respond(ctx)
+	})
+
 	ts: Test_Server
 	port, ok := start_test_server(t, &ts, {handlers = {http.router(&r)}})
 	if !ok { return }
@@ -979,6 +1006,33 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 	n7, closed7 := raw_exchange(endpoint, "GET /truncated HTTP/1.1\r\nHost: localhost\r\n\r\n", buf[:])
 	testing.expect(t, n7 <= 100, "expected truncated response <= 100 bytes")
 	testing.expect(t, closed7, "expected connection closed after response_limits.max_size truncation")
+
+	// 5. Unframed send and send_file(SEND_ENTIRE_FILE) close-delimit without Content-Length: 0.
+	n8, closed8 := raw_exchange(endpoint, "GET /unframed-send HTTP/1.1\r\nHost: localhost\r\n\r\n", buf[:])
+	resp8 := string(buf[:n8])
+	testing.expect(t, closed8, "expected unframed send to close connection")
+	testing.expect(t, strings.has_prefix(resp8, "HTTP/1.1 200 OK\r\n"), "expected 200 OK for unframed send")
+	testing.expect(t, !strings.contains(resp8, "Content-Length:"), "unexpected Content-Length on unframed send")
+	testing.expect(t, strings.contains(resp8, "Connection: close\r\n"), "expected Connection: close on unframed send")
+	testing.expect(t, strings.has_suffix(resp8, "\r\n\r\nhello world"), "expected unframed send body")
+
+	n9, closed9 := raw_exchange(endpoint, "GET /unframed-file HTTP/1.1\r\nHost: localhost\r\n\r\n", buf[:])
+	resp9 := string(buf[:n9])
+	testing.expect(t, closed9, "expected unframed send_file to close connection")
+	testing.expect(t, strings.has_prefix(resp9, "HTTP/1.1 200 OK\r\n"), "expected 200 OK for unframed send_file")
+	testing.expect(t, !strings.contains(resp9, "Content-Length:"), "unexpected Content-Length on unframed send_file")
+	testing.expect(t, strings.contains(resp9, "Connection: close\r\n"), "expected Connection: close on unframed send_file")
+	testing.expect(t, strings.has_suffix(resp9, "\r\n\r\nentire-file-payload"), "expected full file body from unframed send_file")
+
+	// 6. HTTP/1.0 without Host works and send_chunk emits raw close-delimited body (no Transfer-Encoding).
+	n10, closed10 := raw_exchange(endpoint, "GET /chunked HTTP/1.0\r\n\r\n", buf[:])
+	resp10 := string(buf[:n10])
+	testing.expect(t, closed10, "expected HTTP/1.0 chunked response to close connection")
+	testing.expect(t, strings.has_prefix(resp10, "HTTP/1.1 200 OK\r\n"), "expected 200 OK for HTTP/1.0 without Host")
+	testing.expect(t, !strings.contains(resp10, "Transfer-Encoding:"), "unexpected Transfer-Encoding on HTTP/1.0 response")
+	testing.expect(t, !strings.contains(resp10, "Content-Length:"), "unexpected Content-Length on HTTP/1.0 send_chunk response")
+	testing.expect(t, strings.contains(resp10, "Connection: close\r\n"), "expected Connection: close on HTTP/1.0 response")
+	testing.expect(t, strings.has_suffix(resp10, "\r\n\r\npart1-part2"), "expected raw unframed body on HTTP/1.0 send_chunk")
 
 	stop_test_server(t, &ts)
 

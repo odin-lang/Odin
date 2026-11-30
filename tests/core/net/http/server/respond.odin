@@ -280,7 +280,7 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 	test_env_init(&env, with_connections = true)
 	defer test_env_destroy(&env)
 
-	// 1. set_content_length_header(ctx, 0) clears prior Content-Length and response_content_type/length work for both fast-path and map headers.
+	// 1. set_content_length_header(ctx, 0) sets explicit 0; length < 0 clears back to unset.
 	{
 		c := test_conn_push(t, &env, mock_handling = true)
 		defer test_conn_destroy_pooled(c)
@@ -289,19 +289,58 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		cl1, ok1 := http.response_content_length(&c.ctx)
 		testing.expect(t, ok1 && cl1 == 50)
 		http.set_content_length_header(&c.ctx, 0)
-		_, ok2 := http.response_content_length(&c.ctx)
-		testing.expect(t, !ok2)
+		cl2, ok2 := http.response_content_length(&c.ctx)
+		testing.expect(t, ok2 && cl2 == 0)
+		http.set_content_length_header(&c.ctx, -1)
+		_, ok2b := http.response_content_length(&c.ctx)
+		testing.expect(t, !ok2b)
 
 		http.set_header(&c.ctx, .Content_Length, "75")
 		cl3, ok3 := http.response_content_length(&c.ctx)
 		testing.expect(t, ok3 && cl3 == 75)
-		http.set_content_length_header(&c.ctx, 0)
+		http.set_content_length_header(&c.ctx, -1)
 		_, ok4 := http.response_content_length(&c.ctx)
 		testing.expect(t, !ok4)
 
 		http.set_header(&c.ctx, .Content_Type, "application/custom")
 		ct, ct_ok := http.response_content_type(&c.ctx)
 		testing.expect(t, ct_ok && ct == "application/custom")
+	}
+
+	// 1b. Unframed send close-delimits (no Content-Length, Connection: close); empty respond emits Content-Length: 0;
+	// HTTP/1.0 send_chunk writes raw close-delimited body without Transfer-Encoding or terminator.
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		http.send(&c.ctx, {transmute([]byte)string("unframed")})
+		wire := string(c.res._buf[:])
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "expected unframed send to omit Content-Length")
+		testing.expect(t, strings.contains(wire, "Connection: close\r\n"), "expected unframed send to emit Connection: close")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\nunframed"), "expected unframed body bytes")
+	}
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+		c.req.has_consumed_body = true
+
+		http.respond(&c.ctx)
+		wire := string(c.res._buf[:])
+		testing.expect(t, strings.contains(wire, "Content-Length: 0\r\n"), "expected empty respond to emit Content-Length: 0")
+		testing.expect(t, !strings.contains(wire, "Connection: close"), "expected empty respond to keep connection alive")
+	}
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+		c.req.line.version = {1, 0}
+
+		http.send_chunk(&c.ctx, {transmute([]byte)string("raw10")})
+		http.respond(&c.ctx)
+		wire := string(c.res._buf[:])
+		testing.expect(t, !strings.contains(wire, "Transfer-Encoding:"), "unexpected Transfer-Encoding on HTTP/1.0")
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "unexpected Content-Length on HTTP/1.0 send_chunk")
+		testing.expect(t, strings.contains(wire, "Connection: close\r\n"), "expected Connection: close on HTTP/1.0")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\nraw10"), "expected raw unframed body without chunked framing on HTTP/1.0")
 	}
 
 	// 2. 304 Not Modified omits Content-Length: 0; 204 No Content suppresses body & Transfer-Encoding: chunked.

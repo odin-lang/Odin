@@ -350,7 +350,7 @@ Response :: struct {
 	_buf:            [dynamic]byte,
 	_deferred:       [dynamic]_Deferred,
 	_last_send:      time.Time,
-	_content_length: int,
+	_content_length: int, // 0 = unset, otherwise length + 1
 	_sends:          i32,
 	_state:          enum u8 {
 		None,
@@ -1049,9 +1049,9 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 			}
 		}
 
-		// RFC 7230 5.4: A server MUST respond with a 400 (Bad Request) status code to any
-		// HTTP/1.1 request message that lacks a Host header field.
-		if host_n != 1 {
+		// RFC 9112 §3.2: A server MUST respond with a 400 (Bad Request) status code to any
+		// HTTP/1.1 request message that lacks a Host header field, or any request with multiple Host headers.
+		if host_n > 1 || (c.req.line.version == {1, 1} && host_n != 1) {
 			return false
 		}
 	}
@@ -1287,17 +1287,11 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 		append_str(&res._buf, "\r\n") or_return
 	}
 
-	if _response_allows_body(c) {
-		if !headers_has(res.headers, .Content_Length) && !headers_has(res.headers, .Transfer_Encoding) {
-			if res._content_length > 0 {
-				append_str(&res._buf, "Content-Length: ") or_return
-				buf: [20]byte
-				append_str(&res._buf, strconv.write_int(buf[:], i64(res._content_length), 10)) or_return
-				append_str(&res._buf, "\r\n") or_return
-			} else {
-				append_str(&res._buf, "Content-Length: 0\r\n") or_return
-			}
-		}
+	if _response_allows_body(c) && res._content_length > 0 && !headers_has(res.headers, .Content_Length) && !headers_has(res.headers, .Transfer_Encoding) {
+		append_str(&res._buf, "Content-Length: ") or_return
+		buf: [20]byte
+		append_str(&res._buf, strconv.write_int(buf[:], i64(res._content_length - 1), 10)) or_return
+		append_str(&res._buf, "\r\n") or_return
 	}
 
 	if res._content_type != 0 && !headers_has(res.headers, .Content_Type) {
@@ -1447,6 +1441,11 @@ _response_must_close :: proc(c: ^Connection) -> bool {
 	// HTTP 1.0 does not have persistent connections.
 	line := c.req.line
 	if line.version == {1, 0} {
+		return true
+	}
+
+	// A body-allowing response with neither Content-Length nor Transfer-Encoding is close-delimited (RFC 9112 §6.3).
+	if _response_allows_body(c) && !_response_has_framing(&c.res) {
 		return true
 	}
 

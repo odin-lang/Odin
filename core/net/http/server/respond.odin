@@ -17,13 +17,15 @@ import "core:time"
 Sets the response `Content-Length` header value directly without allocating in `res.headers`.
 
 Must be called before sending starts and cannot be combined with `send_chunk`. Calls with
-`length <= 0` clear any previously set `Content-Length` and reset the fast-path length to `0`
-(responses without an explicit length automatically send `Content-Length: 0` when allowed).
+`length < 0` clear any previously set `Content-Length` back to unset (responses finalized via
+`respond` without a body automatically send `Content-Length: 0` when allowed; streaming `send` /
+`send_file` without framing close-delimit the response).
 */
 set_content_length_header :: proc(ctx: ^Ctx, length: int, loc := #caller_location) {
 	_headers_assert_writable(ctx.res.headers, loc)
 	headers_delete(&ctx.res.headers, .Content_Length, loc)
-	ctx.res._content_length = max(0, length)
+	assert(length < max(int), "Content-Length overflow", loc)
+	ctx.res._content_length = length >= 0 ? length + 1 : 0
 }
 
 /*
@@ -50,7 +52,7 @@ response_content_length :: proc(ctx: ^Ctx) -> (int, bool) {
 		return val, valid
 	}
 	if ctx.res._content_length > 0 {
-		return ctx.res._content_length, true
+		return ctx.res._content_length - 1, true
 	}
 	return 0, false
 }
@@ -750,6 +752,11 @@ _Chunked_State :: struct {
 }
 
 @(private)
+_response_has_framing :: proc(res: ^Response) -> bool {
+	return res._content_length > 0 || headers_has(res.headers, .Content_Length) || headers_has(res.headers, .Transfer_Encoding)
+}
+
+@(private)
 _response_allows_body :: proc(c: ^Connection) -> bool {
 	if status_is_informational(c.res.status) || c.res.status == .No_Content || c.res.status == .Not_Modified {
 		return false
@@ -825,6 +832,9 @@ respond :: proc(ctx: ^Ctx) {
 		if is_chunked && _should_send_body(c) {
 			send(ctx, {transmute([]byte)string("0\r\n\r\n")})
 		} else if ctx.res._state != .Sending {
+			if _response_allows_body(c) && !_response_has_framing(&ctx.res) {
+				ctx.res._content_length = 1 // Content-Length: 0 for body-less finalize.
+			}
 			send_heading(ctx)
 		}
 		if ctx.res._state == .Error {
@@ -914,6 +924,13 @@ send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 	}
 
 	c := _connection_of_context(ctx)
+	// Never send Transfer-Encoding to HTTP/1.0 clients; stream raw close-delimited bytes.
+	if c.req.line.version == {1, 0} {
+		assert(ctx.res._content_length == 0 && !headers_has(ctx.res.headers, .Content_Length), "cannot use chunked encoding with Content-Length header")
+		send(ctx, bufs, on_sent)
+		return
+	}
+
 	state := _begin_chunked(ctx)
 	if state == nil {
 		return
