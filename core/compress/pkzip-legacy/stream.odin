@@ -4,6 +4,27 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+/*
+Decompresses Shrink (zip method 1) to a writer, a step at a time
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress once per step (default: {})
+- allocator: For the code tables, the window and a stream's read buffer, freed before returning
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if the size is unknown or an option negative, `.Output_Too_Short`
+  if the size exceeds `options.max_output_size`, `.Memory_Limit_Exceeded` if the memory needed
+  exceeds `options.max_memory` or `options.buffer` is too small, `.Stream_Too_Short`,
+  `.Size_Mismatch` if a code runs past the size, a `PKZIP_Legacy_Error` for invalid data,
+  `.Canceled`, `w`'s error, the input stream's error, an allocation error, or `nil`
+*/
 unshrink_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -11,6 +32,24 @@ unshrink_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_s
 	return _reader_drain(&r, w)
 }
 
+/*
+Decompresses Reduce (zip methods 2 to 5) to a writer, a step at a time
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- factor: The compression factor, 1 to 4 for methods 2 to 5
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress once per step (default: {})
+- allocator: For the follower sets, the window and a stream's read buffer, freed before
+  returning (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `factor` is out of range, else as `unshrink_to_writer`
+*/
 expand_to_writer :: proc(w: io.Writer, z: ^compress.Context, factor: int, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -18,6 +57,24 @@ expand_to_writer :: proc(w: io.Writer, z: ^compress.Context, factor: int, expect
 	return _reader_drain(&r, w)
 }
 
+/*
+Decompresses Implode (zip method 6) to a writer, a step at a time
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- implode_options: The window size and literal coding, from the zip entry's flags
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress once per step (default: {})
+- allocator: For the trees, the window and a stream's read buffer, freed before returning
+  (default: context.allocator)
+
+Returns:
+- err: As `unshrink_to_writer`
+*/
 explode_to_writer :: proc(w: io.Writer, z: ^compress.Context, implode_options: Implode_Options, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -25,24 +82,91 @@ explode_to_writer :: proc(w: io.Writer, z: ^compress.Context, implode_options: I
 	return _reader_drain(&r, w)
 }
 
+/*
+Sets up a `Reader` that decompresses Shrink (zip method 1) as it is read
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first, and destroyed on error
+- z: The input; it must stay valid while the reader is used
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress (default: {})
+- allocator: For the code tables, the window and a stream's read buffer, freed by
+  `reader_destroy` (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if the size is unknown or an option negative, `.Output_Too_Short`
+  if the size exceeds `options.max_output_size`, `.Memory_Limit_Exceeded` if the memory needed
+  exceeds `options.max_memory` or `options.buffer` is too small, an allocation error, or `nil`
+*/
 reader_init_unshrink :: proc(r: ^Reader, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = _reader_begin(r, z, .Shrink, 0, {}, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Sets up a `Reader` that decompresses Reduce (zip methods 2 to 5) as it is read
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first, and destroyed on error
+- z: The input; it must stay valid while the reader is used
+- factor: The compression factor, 1 to 4 for methods 2 to 5
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress (default: {})
+- allocator: For the follower sets, the window and a stream's read buffer, freed by
+  `reader_destroy` (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `factor` is out of range, else as `reader_init_unshrink`
+*/
 reader_init_expand :: proc(r: ^Reader, z: ^compress.Context, factor: int, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = _reader_begin(r, z, .Reduce, factor, {}, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Sets up a `Reader` that decompresses Implode (zip method 6) as it is read
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first, and destroyed on error
+- z: The input; it must stay valid while the reader is used
+- implode_options: The window size and literal coding, from the zip entry's flags
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the window, and reports
+  progress (default: {})
+- allocator: For the trees, the window and a stream's read buffer, freed by `reader_destroy`
+  (default: context.allocator)
+
+Returns:
+- err: As `reader_init_unshrink`
+*/
 reader_init_explode :: proc(r: ^Reader, z: ^compress.Context, implode_options: Implode_Options, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = _reader_begin(r, z, .Implode, 0, implode_options, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Decompresses into a buffer
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` once all data has been read, a decoding error once the bytes before it have been
+  returned, or `nil`
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	for n < len(p) {
@@ -73,12 +197,16 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` as an `io.Stream` that reads and destroys it; errors that aren't `io.Error`s
+// read as `.Unknown`
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = _reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s decoder state, its window unless it is `options.buffer`, and a stream's read
+// buffer; its `compress.Context` is left alone
 reader_destroy :: proc(r: ^Reader) {
 	if r.shrink != nil {
 		free(r.shrink, r.allocator)
@@ -116,6 +244,9 @@ _reader_begin :: proc(r: ^Reader, z: ^compress.Context, method: Reader_Method, f
 	r.allocator = allocator
 	r.total_in  = -1
 	r.base      = i64(len(z.window)) + i64(z.num_bits / 8)
+	defer if err != nil {
+		reader_destroy(r)
+	}
 	check_options(options) or_return
 	if method == .Reduce && (factor < 1 || factor > 4) {
 		return General_Error.Incompatible_Options

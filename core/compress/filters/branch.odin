@@ -2,18 +2,52 @@ package compress_filters
 
 import "base:intrinsics"
 
+/*
+Sets up a branch converter's state
+
+Inputs:
+- state: The state to reset
+- arch: The instruction set to convert
+- start_offset: The stream offset of the first byte, a multiple of `BRANCH_ALIGNMENT[arch]`
+  (default: 0)
+
+Returns:
+- `false` if `arch` is out of range or `start_offset` is misaligned, else `true`
+*/
 branch_init :: proc "contextless" (state: ^Branch_State, arch: Branch_Arch, start_offset: u32 = 0) -> bool {
-	if start_offset % u32(BRANCH_ALIGNMENT[arch]) != 0 {
+	if arch > max(Branch_Arch) || start_offset % u32(BRANCH_ALIGNMENT[arch]) != 0 {
 		return false
 	}
 	state^ = {arch = arch, pc = start_offset}
 	return true
 }
 
+/*
+Converts the branch targets in `data` from relative to absolute addresses, in place
+
+Inputs:
+- state: The converter, set up with `branch_init`
+- data: The next bytes of the stream
+
+Returns:
+- processed: How many leading bytes are done; pass the rest again at the start of the next call,
+  or leave them as they are at the end of the stream
+*/
 branch_encode :: proc "contextless" (state: ^Branch_State, data: []u8) -> (processed: int) {
 	return branch_convert(state, data, true)
 }
 
+/*
+Converts the branch targets in `data` back from absolute to relative addresses, in place
+
+Inputs:
+- state: The converter, set up with `branch_init`
+- data: The next bytes of the stream
+
+Returns:
+- processed: How many leading bytes are done; pass the rest again at the start of the next call,
+  or leave them as they are at the end of the stream
+*/
 branch_decode :: proc "contextless" (state: ^Branch_State, data: []u8) -> (processed: int) {
 	return branch_convert(state, data, false)
 }

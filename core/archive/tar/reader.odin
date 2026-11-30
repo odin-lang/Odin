@@ -20,7 +20,7 @@ extract_current :: proc{extract_current_to_writer, extract_current_to_dynamic}
 extract :: proc{extract_to_writer, extract_to_dynamic}
 
 /*
-Opens a tar archive held in memory, plain or compressed with gzip, bzip2, LZ4, LZMA or XZ
+Opens a tar archive held in memory, plain or compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ
 
 *Allocates Using Provided Allocator*
 
@@ -60,12 +60,14 @@ open_from_bytes :: proc(r: ^Reader, data: []u8, options := compress.Options{}, a
 		_start_decoder(r, .LZMA) or_return
 	case .XZ:
 		_start_decoder(r, .XZ) or_return
+	case .Lzip:
+		_start_decoder(r, .Lzip) or_return
 	}
 	return
 }
 
 /*
-Opens a tar archive from a stream, plain or compressed with gzip, bzip2, LZ4, LZMA or XZ
+Opens a tar archive from a stream, plain or compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ
 
 *Allocates Using Provided Allocator*
 
@@ -125,6 +127,8 @@ open_from_stream :: proc(r: ^Reader, s: io.Stream, options := compress.Options{}
 		_start_decoder(r, .LZMA) or_return
 	case .XZ:
 		_start_decoder(r, .XZ) or_return
+	case .Lzip:
+		_start_decoder(r, .Lzip) or_return
 	}
 	return
 }
@@ -553,6 +557,8 @@ _start_decoder :: proc(r: ^Reader, method: archive.Method) -> (err: Error) {
 		decoder_err = lz4.frame_reader_init(&r.lz4_reader, &r.ctx, -1, r.options, nil, r.allocator)
 	case .LZMA:
 		decoder_err = lzma.reader_init(&r.lzma_reader, &r.ctx, -1, r.options, r.allocator)
+	case .Lzip:
+		decoder_err = lzma.reader_init_lzip(&r.lzma_reader, &r.ctx, -1, r.options, r.allocator)
 	case .XZ:
 		decoder_err = xz.reader_init(&r.xz_reader, &r.ctx, {}, -1, r.options, r.allocator)
 	case:
@@ -577,7 +583,7 @@ _decoder_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: compress.Error) {
 		return bzip2.reader_read(&r.bzip2_reader, p)
 	case .LZ4:
 		return lz4.frame_reader_read(&r.lz4_reader, p)
-	case .LZMA:
+	case .LZMA, .Lzip:
 		return lzma.reader_read(&r.lzma_reader, p)
 	case .XZ:
 		return xz.reader_read(&r.xz_reader, p)
@@ -594,7 +600,7 @@ _destroy_decoder :: proc(r: ^Reader) {
 		bzip2.reader_destroy(&r.bzip2_reader)
 	case .LZ4:
 		lz4.frame_reader_destroy(&r.lz4_reader)
-	case .LZMA:
+	case .LZMA, .Lzip:
 		lzma.reader_destroy(&r.lzma_reader)
 	case .XZ:
 		xz.reader_destroy(&r.xz_reader)

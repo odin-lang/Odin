@@ -2,26 +2,66 @@ package compress_pkzip_legacy
 
 import "core:compress"
 
+// Decompresses Reduce (zip methods 2 to 5) from a byte slice or a `compress.Context` into a
+// dynamic array
 expand :: proc{expand_from_bytes, expand_from_context}
 
+/*
+Decompresses Reduce (zip methods 2 to 5) from a byte slice into a dynamic array
+
+Matches reaching back before the start of the output copy zeros.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- factor: The compression factor, 1 to 4 for methods 2 to 5
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `expand_from_context`
+*/
 expand_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, factor: int, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return expand_from_context(&ctx, factor, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses Reduce (zip methods 2 to 5) from a `compress.Context` into its output
+
+Matches reaching back before the start of the output copy zeros.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- factor: The compression factor, 1 to 4 for methods 2 to 5
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `z.output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil, `factor` out of range, the size unknown or an
+  option negative, `.Output_Too_Short` if the size exceeds `options.max_output_size` or
+  `COMPRESS_OUTPUT_ALLOCATE_MAX`, `.Stream_Too_Short`, `.Size_Mismatch` if a match runs past the
+  size, a `PKZIP_Legacy_Error` for invalid data, `.Canceled`, the input stream's error, an
+  allocation error, or `nil`
+*/
 expand_from_context :: proc(z: ^compress.Context, factor: int, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil || factor < 1 || factor > 4 {
 		return General_Error.Incompatible_Options
 	}
 
+	defer z.bytes_written = i64(len(z.output))
 	expected := output_limit(z, expected_output_size, options, compress.REDUCE_EXPANSION_MAX, 0) or_return
 	if expected == 0 {
 		return nil
 	}
-
-	defer z.bytes_written = i64(len(z.output))
 
 	p: Output_Progress
 	progress_begin(&p, z, expected, options)

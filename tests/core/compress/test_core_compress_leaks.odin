@@ -108,6 +108,41 @@ test_leak_shoco_oom :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_leak_legacy_reader_init_oom :: proc(t: ^testing.T) {
+	@(static) input := [?]u8{0x00, 0x01, 0x02, 0x03}
+	leak_oom_sweep(t, "unshrink reader", proc(allocator: runtime.Allocator) -> compress.Error {
+		data := input[:]
+		ctx  := compress.init_context(&data)
+		r: pkzip_legacy.Reader
+		err := pkzip_legacy.reader_init_unshrink(&r, &ctx, 1000, allocator = allocator)
+		if err == nil {
+			pkzip_legacy.reader_destroy(&r)
+		}
+		return err
+	})
+	leak_oom_sweep(t, "expand reader", proc(allocator: runtime.Allocator) -> compress.Error {
+		data := input[:]
+		ctx  := compress.init_context(&data)
+		r: pkzip_legacy.Reader
+		err := pkzip_legacy.reader_init_expand(&r, &ctx, 4, 1000, allocator = allocator)
+		if err == nil {
+			pkzip_legacy.reader_destroy(&r)
+		}
+		return err
+	})
+	leak_oom_sweep(t, "explode reader", proc(allocator: runtime.Allocator) -> compress.Error {
+		data := input[:]
+		ctx  := compress.init_context(&data)
+		r: pkzip_legacy.Reader
+		err := pkzip_legacy.reader_init_explode(&r, &ctx, {}, 1000, allocator = allocator)
+		if err == nil {
+			pkzip_legacy.reader_destroy(&r)
+		}
+		return err
+	})
+}
+
+@(test)
 test_leak_writer_init_oom :: proc(t: ^testing.T) {
 	leak_oom_sweep(t, "deflate zlib writer", proc(allocator: runtime.Allocator) -> compress.Error {
 		b: bytes.Buffer

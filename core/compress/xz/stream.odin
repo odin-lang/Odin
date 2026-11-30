@@ -8,6 +8,23 @@ import "core:encoding/endian"
 import "core:hash"
 import "core:io"
 
+/*
+Decompresses a .xz file from a `compress.Context` to a writer as it reads it
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: The output
+- z: The input; it is left open
+- flags: Decoder options (default: {})
+- expected_output_size: The decompressed size if known, or -1 (default: -1)
+- options: Limits and progress callback, see `compress.Options`; `options.buffer` is each
+  block's LZMA2 window (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `reader_init` and `reader_read`, the writer's error, or `nil`
+*/
 decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, flags := Decode_Flags{}, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -29,6 +46,25 @@ decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, flags := Decode
 	}
 }
 
+/*
+Sets up a `Reader` that decodes a .xz file from a `compress.Context`, and reads its stream header
+
+Concatenated streams and the stream padding between them decode as one.
+
+Inputs:
+- r: The reader to set up; `reader_destroy` it when done
+- z: The input; it must stay valid while `r` is used, and is left open
+- flags: Decoder options (default: {})
+- expected_output_size: The decompressed size if known, or -1 (default: -1)
+- options: Limits and progress callback, see `compress.Options`; `options.buffer` is each
+  block's LZMA2 window (default: {})
+- allocator: What `reader_read` allocates each block's decoder with (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is invalid, `.Output_Too_Short` if
+  `expected_output_size` exceeds `max_output_size`, `.Stream_Too_Short`, an `XZ_Error` for a bad
+  stream header, the input's error, or `nil`
+*/
 reader_init :: proc(r: ^Reader, z: ^compress.Context, flags := Decode_Flags{}, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r^ = {}
 	r.z         = z
@@ -48,6 +84,19 @@ reader_init :: proc(r: ^Reader, z: ^compress.Context, flags := Decode_Flags{}, e
 	return _stream_header(r)
 }
 
+/*
+Reads decompressed bytes into `p`
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: How many bytes were read
+- err: `.EOF` at the end, `.Size_Mismatch` if the output isn't `expected_output_size`,
+  `.Output_Too_Short` past `max_output_size`, `.Stream_Too_Short`, an `XZ_Error` or LZMA error for
+  corrupt data, `.Canceled`, the input's error, or `nil`; an error sticks
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	limit    := i64(r.options.max_output_size) if r.options.max_output_size > 0 else -1
@@ -113,12 +162,14 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` in an `io.Stream` that supports read and destroy
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = _reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s decoder state; its `compress.Context` is left open
 reader_destroy :: proc(r: ^Reader) {
 	_end_block(r)
 	sha2.reset(&r.index_hash)
@@ -128,6 +179,25 @@ reader_destroy :: proc(r: ^Reader) {
 	r.done = true
 }
 
+/*
+Sets up a `Writer` that encodes what is written to it as a .xz file, and writes the stream header
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- xw: The writer to set up; `writer_destroy` it when done
+- w: The output; it must stay open while `xw` is used
+- level: The level, used when `xz_options.lzma2.dict_size` is 0 (default: .Default)
+- xz_options: The encoder settings (default: {})
+- options: Limits and progress callback, see `compress.Options`; `options.buffer` is each
+  block's LZMA2 window (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is invalid, `XZ_Error.Invalid_Filter_Chain`,
+  `.Memory_Limit_Exceeded`, the output's error, an allocation error, or `nil`; the writer is
+  destroyed on error
+*/
 writer_init :: proc(xw: ^Writer, w: io.Writer, level := Level.Default, xz_options := Options{}, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	xw^ = {}
 	xw.w                 = w
@@ -150,6 +220,18 @@ writer_init :: proc(xw: ^Writer, w: io.Writer, level := Level.Default, xz_option
 	return _writer_put(xw, header[:])
 }
 
+/*
+Compresses `p`, ending a block and starting the next each `block_size` bytes
+
+Inputs:
+- xw: The writer
+- p: The data to compress
+
+Returns:
+- n: How many bytes of `p` were taken
+- err: `.Closed` after `writer_finish`, the output's error, `.Canceled`, the encoder's or an
+  allocation error, an earlier error, or `nil`; an error sticks
+*/
 writer_write :: proc(xw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if xw.err != nil {
 		return 0, xw.err
@@ -202,6 +284,15 @@ writer_write :: proc(xw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Ends the last block and writes the index and stream footer; later calls do nothing
+
+Inputs:
+- xw: The writer; its output is left open
+
+Returns:
+- err: The output's error, `.Canceled`, an earlier error, an allocation error, or `nil`
+*/
 writer_finish :: proc(xw: ^Writer) -> (err: Error) {
 	if xw.err != nil {
 		return xw.err
@@ -243,12 +334,14 @@ writer_finish :: proc(xw: ^Writer) -> (err: Error) {
 	return compress.report_progress(xw.options, xw.total_in, xw.total_out, xw.total_in, xw.total_out)
 }
 
+// Wraps a `Writer` in an `io.Stream` that supports write, destroy, and close as `writer_finish`
 writer_to_stream :: proc(xw: ^Writer) -> (s: io.Stream) {
 	s.data      = xw
 	s.procedure = _writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s encoder state without finishing the file; call `writer_finish` first
 writer_destroy :: proc(xw: ^Writer) {
 	_writer_drop_block(xw)
 	delete(xw.records)
@@ -340,7 +433,6 @@ _writer_index_put :: proc(xw: ^Writer, data: []u8, crc: ^u32, size: ^i64) -> (er
 _writer_open_block :: proc(xw: ^Writer) -> (err: Error) {
 	inner := xw.options
 	inner.max_output_size   = 0
-	inner.buffer            = nil
 	inner.progress          = nil
 	inner.progress_data     = nil
 	inner.progress_interval = 0
@@ -677,7 +769,6 @@ _start_block :: proc(r: ^Reader, first: u8) -> (err: Error) {
 	}
 	inner := r.options
 	inner.max_output_size   = 0
-	inner.buffer            = nil
 	inner.progress          = nil
 	inner.progress_data     = nil
 	inner.progress_interval = 0

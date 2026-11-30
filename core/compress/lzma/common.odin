@@ -1,7 +1,7 @@
 // An implementation of the LZMA and LZMA2 compression methods
 //
-// Reads and writes `.lzma` files, raw LZMA streams as stored in 7z and zip (method 14),
-// and raw LZMA2 streams as used by xz and 7z.
+// Reads and writes `.lzma` and `.lz` (lzip) files, raw LZMA streams as stored in 7z and zip
+// (method 14), and raw LZMA2 streams as used by xz and 7z.
 // It is a port of Igor Pavlov's public domain LZMA SDK, and the encoder's output is byte-identical to the SDK's.
 package compress_lzma
 
@@ -24,18 +24,45 @@ package compress_lzma
 
 	The level presets and the `.lzma` dictionary size rounding follow xz by Lasse Collin:
 		https://tukaani.org/xz/
+
+	The lzip format follows the lzip 1.26 manual by Antonio Diaz Diaz:
+		https://www.nongnu.org/lzip/manual/lzip_manual.html#File-format
 */
 
 import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// The `core:compress` error types this package returns
 Error         :: compress.Error
 General_Error :: compress.General_Error
 LZMA_Error    :: compress.LZMA_Error
+LZIP_Error    :: compress.LZIP_Error
 
+// The output a `Reader` decodes per step on top of its dictionary when
+// `compress.Options.chunk_size` is 0; at least a quarter of the dictionary is used
 CHUNK_SIZE :: 256 * 1024
 
+// The lzip format's sizes, version, largest dictionary and fixed literal and position bits
+LZIP_HEADER_SIZE   :: 6        // Magic, version and coded dictionary size
+LZIP_TRAILER_SIZE  :: size_of(Lzip_Trailer)
+LZIP_VERSION       :: 1
+LZIP_DICT_SIZE_MAX :: 1 << 29  // 512 MiB
+LZIP_PROPERTIES    :: Properties{lc = 3, lp = 0, pb = 2}
+LZIP_LC_LP         :: int(LZIP_PROPERTIES.lc) + int(LZIP_PROPERTIES.lp)
+
+@(rodata)
+LZIP_MAGIC := [4]u8{'L', 'Z', 'I', 'P'}
+
+// The trailer that ends each lzip member
+Lzip_Trailer :: struct #packed {
+	crc32:       u32le, // Of the member's uncompressed data
+	data_size:   u64le, // Uncompressed size
+	member_size: u64le, // The whole member's size, header and trailer included
+}
+#assert(size_of(Lzip_Trailer) == 20)
+
+// A streaming decoder of `.lzma`, raw LZMA, LZMA2 or lzip; set up by a `reader_init` proc
 Reader :: struct {
 	z:           ^compress.Context,
 	decoder:     Decoder,
@@ -51,9 +78,11 @@ Reader :: struct {
 	options:     compress.Options,
 	allocator:   runtime.Allocator,
 	total_in:    i64,
+	lzip:        Lzip_Member,
 	err:         Error,
 }
 
+// A streaming encoder to an `io.Writer`; set up by a `writer_init` proc
 Writer :: struct {
 	w:          io.Writer,
 	state:      ^Writer_State,
@@ -67,6 +96,7 @@ Writer :: struct {
 	options:    compress.Options,
 	allocator:  runtime.Allocator,
 	err:        Error,
+	crc32:      u32,
 	owns_block: bool,
 	finished:   bool,
 }
@@ -82,6 +112,16 @@ Stream_Kind :: enum u8 {
 	Alone,
 	Raw,
 	LZMA2,
+	Lzip,
+}
+
+@(private)
+Lzip_Member :: struct {
+	crc32:      u32,
+	data_start: int,
+	start_in:   i64,
+	count:      int,
+	empty:      bool,
 }
 
 @(private)
@@ -94,30 +134,36 @@ Output_Progress :: struct {
 	mark:      int,
 }
 
+// The probability tables `decompress_lzma2_append` reuses across calls; set up with
+// `lzma2_decoder_init`
 LZMA2_Decoder :: struct {
 	probs:     []u16,
 	allocator: runtime.Allocator,
 }
 
+// An LZMA stream's parameters, as its 5 properties bytes store them
 Properties :: struct {
-	lc:        u8,
-	lp:        u8,
-	pb:        u8,
+	lc:        u8,  // Literal context bits, up to `LC_MAX`
+	lp:        u8,  // Literal position bits, up to `LP_MAX`
+	pb:        u8,  // Position bits, up to `PB_MAX`
 	dict_size: u32,
 }
 
+// lc 3, lp 0, pb 2 and an 8 MiB dictionary
 DEFAULT_PROPERTIES :: Properties{lc = 3, lp = 0, pb = 2, dict_size = 8 << 20}
 
-PROPERTIES_SIZE     :: 5
-HEADER_SIZE         :: PROPERTIES_SIZE + 8
-UNKNOWN_SIZE        :: max(u64)
-DICT_SIZE_MIN       :: 1 << 12
+// Sizes and limits of the LZMA and LZMA2 formats
+PROPERTIES_SIZE     :: 5                    // The lc/lp/pb byte and the dictionary size
+HEADER_SIZE         :: PROPERTIES_SIZE + 8  // A `.lzma` header: properties and uncompressed size
+UNKNOWN_SIZE        :: max(u64)             // A `.lzma` header's uncompressed size when not known
+DICT_SIZE_MIN       :: 1 << 12              // Smaller dictionaries are raised to this
 LC_MAX              :: 8
 LP_MAX              :: 4
 PB_MAX              :: 4
-LZMA2_LCLP_MAX      :: 4
-LZMA2_DICT_PROP_MAX :: 40
+LZMA2_LCLP_MAX      :: 4                    // LZMA2's limit on lc + lp
+LZMA2_DICT_PROP_MAX :: 40                   // The largest LZMA2 dictionary byte, for 4 GiB - 1
 
+// The encoder's match finder: hash chains or binary trees, hashing 2 to 5 bytes
 Match_Finder_Kind :: enum u8 {
 	HC4,
 	HC5,
@@ -127,18 +173,20 @@ Match_Finder_Kind :: enum u8 {
 	BT5,
 }
 
+// The encoder's settings; `level_options` gives a level's
 Options :: struct {
-	lc:           u8,
-	lp:           u8,
-	pb:           u8,
-	dict_size:    u32,
-	fast:         bool,
-	nice_len:     u32,
-	depth:        u32,
+	lc:           u8,                 // Literal context bits; lc + lp is at most 4 for LZMA2
+	lp:           u8,                 // Literal position bits
+	pb:           u8,                 // Position bits
+	dict_size:    u32,                // Cut to the input size, but not below `DICT_SIZE_MIN`
+	fast:         bool,               // The SDK's fast parser instead of its optimal one
+	nice_len:     u32,                // A match this long ends the search; clamped to 5..=273
+	depth:        u32,                // Match finder search depth; 0 picks one from `nice_len`
 	match_finder: Match_Finder_Kind,
-	end_marker:   bool,
+	end_marker:   bool,               // End with an end marker; ignored for LZMA2
 }
 
+// A preset as in xz, from 0 (fastest) to 9 (best)
 Level :: enum i32 {
 	Level_0 = 0,
 	Level_1 = 1,
@@ -496,6 +544,17 @@ LZMA2_PACK_CHUNK_MAX          :: 1 << 16
 @(private)
 LZMA2_COPY_CHUNK_MAX          :: 1 << 16
 
+/*
+Decodes an LZMA stream's 5 properties bytes, as `.lzma`, 7z and zip store them
+
+Inputs:
+- data: The bytes; only the first `PROPERTIES_SIZE` are read
+
+Returns:
+- props: The properties
+- err: `.Stream_Too_Short` if `data` is short, `.Invalid_Properties` if the first byte is above
+  224, or `nil`
+*/
 decode_properties :: proc "contextless" (data: []u8) -> (props: Properties, err: Error) {
 	if len(data) < PROPERTIES_SIZE {
 		return {}, General_Error.Stream_Too_Short
@@ -512,6 +571,7 @@ decode_properties :: proc "contextless" (data: []u8) -> (props: Properties, err:
 	return
 }
 
+// Encodes properties as an LZMA stream's 5 properties bytes; they must be within the `_MAX` limits
 encode_properties :: proc "contextless" (props: Properties) -> (data: [PROPERTIES_SIZE]u8) {
 	data[0] = (props.pb * 5 + props.lp) * 9 + props.lc
 	data[1] = u8(props.dict_size)
@@ -521,6 +581,17 @@ encode_properties :: proc "contextless" (props: Properties) -> (data: [PROPERTIE
 	return
 }
 
+/*
+Decodes an LZMA2 dictionary byte, as 7z and xz store it
+
+Inputs:
+- prop: An even one means `1 << (prop / 2 + 12)` bytes, an odd one 1.5 times the one below it,
+  and 40 means 4 GiB - 1
+
+Returns:
+- dict_size: The dictionary size
+- err: `.Invalid_Properties` if `prop` is above `LZMA2_DICT_PROP_MAX`, or `nil`
+*/
 lzma2_dict_size :: proc "contextless" (prop: u8) -> (dict_size: u32, err: Error) {
 	if prop > LZMA2_DICT_PROP_MAX {
 		return 0, LZMA_Error.Invalid_Properties
@@ -531,6 +602,7 @@ lzma2_dict_size :: proc "contextless" (prop: u8) -> (dict_size: u32, err: Error)
 	return (2 | u32(prop & 1)) << (prop / 2 + 11), nil
 }
 
+// Returns the smallest LZMA2 dictionary byte whose size holds `dict_size`
 lzma2_dict_prop :: proc "contextless" (dict_size: u32) -> (prop: u8) {
 	for prop = 0; prop < LZMA2_DICT_PROP_MAX; prop += 1 {
 		if size, _ := lzma2_dict_size(prop); size >= dict_size {

@@ -3,6 +3,24 @@ package compress_filters
 import "core:compress"
 import "core:io"
 
+/*
+Sets up a `Reader` that runs a filter over what it reads from `source`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader to set up
+- source: The input; it must stay open while `r` is used
+- filter: The filter to run
+- direction: Whether to undo or apply the filter (default: .Decode)
+- options: `chunk_size` sets the buffer size (0 means `FILTER_CHUNK_SIZE`), or `buffer`, at least
+  `FILTER_BUFFER_MIN` bytes, replaces it; `max_memory` caps it (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` for an invalid filter, direction or option, `.Memory_Limit_Exceeded`,
+  an allocation error, or `nil`
+*/
 reader_init :: proc(r: ^Reader, source: io.Reader, filter: Filter, direction := Direction.Decode, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r^ = {}
 	r.source    = source
@@ -13,6 +31,17 @@ reader_init :: proc(r: ^Reader, source: io.Reader, filter: Filter, direction := 
 	return nil
 }
 
+/*
+Reads filtered bytes into `p`
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: How many bytes were read
+- err: `.EOF` at the end of the input, the source's error, or `nil`; an error sticks
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	for n < len(p) {
 		if r.start < r.ready {
@@ -38,12 +67,14 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` in an `io.Stream` that supports read and destroy
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = _reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s buffer, unless the caller supplied it; the source is left open
 reader_destroy :: proc(r: ^Reader) {
 	if r.owns_buffer {
 		delete(r.buffer, r.allocator)
@@ -55,6 +86,24 @@ reader_destroy :: proc(r: ^Reader) {
 	r.end         = 0
 }
 
+/*
+Sets up a `Writer` that runs a filter over what is written to it and writes the result to `w`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- fw: The writer to set up
+- w: The output; it must stay open while `fw` is used
+- filter: The filter to run
+- direction: Whether to apply or undo the filter (default: .Encode)
+- options: `chunk_size` sets the buffer size (0 means `FILTER_CHUNK_SIZE`), or `buffer`, at least
+  `FILTER_BUFFER_MIN` bytes, replaces it; `max_memory` caps it (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` for an invalid filter, direction or option, `.Memory_Limit_Exceeded`,
+  an allocation error, or `nil`
+*/
 writer_init :: proc(fw: ^Writer, w: io.Writer, filter: Filter, direction := Direction.Encode, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	fw^ = {}
 	fw.w         = w
@@ -65,6 +114,17 @@ writer_init :: proc(fw: ^Writer, w: io.Writer, filter: Filter, direction := Dire
 	return nil
 }
 
+/*
+Filters `p` and writes the result once the buffer fills
+
+Inputs:
+- fw: The writer
+- p: The bytes to write
+
+Returns:
+- n: How many bytes of `p` were taken
+- err: `.Closed` after `writer_finish`, the output's error, or `nil`; an error sticks
+*/
 writer_write :: proc(fw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if fw.err != nil {
 		return 0, fw.err
@@ -91,6 +151,15 @@ writer_write :: proc(fw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Filters and writes what is still buffered; later calls do nothing
+
+Inputs:
+- fw: The writer; its output is left open
+
+Returns:
+- err: The output's error, an earlier error, or `nil`
+*/
 writer_finish :: proc(fw: ^Writer) -> (err: Error) {
 	if fw.err != nil {
 		return fw.err
@@ -110,12 +179,15 @@ writer_finish :: proc(fw: ^Writer) -> (err: Error) {
 	return nil
 }
 
+// Wraps a `Writer` in an `io.Stream` that supports write, destroy, and close as `writer_finish`
 writer_to_stream :: proc(fw: ^Writer) -> (s: io.Stream) {
 	s.data      = fw
 	s.procedure = _writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s buffer, unless the caller supplied it, without writing what it holds; call
+// `writer_finish` first
 writer_destroy :: proc(fw: ^Writer) {
 	if fw.owns_buffer {
 		delete(fw.buffer, fw.allocator)

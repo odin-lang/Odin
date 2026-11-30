@@ -2,26 +2,66 @@ package compress_pkzip_legacy
 
 import "core:compress"
 
+// Decompresses Implode (zip method 6) from a byte slice or a `compress.Context` into a dynamic
+// array
 explode :: proc{explode_from_bytes, explode_from_context}
 
+/*
+Decompresses Implode (zip method 6) from a byte slice into a dynamic array
+
+Matches reaching back before the start of the output copy zeros.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- implode_options: The window size and literal coding, from the zip entry's flags
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `explode_from_context`
+*/
 explode_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, implode_options: Implode_Options, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return explode_from_context(&ctx, implode_options, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses Implode (zip method 6) from a `compress.Context` into its output
+
+Matches reaching back before the start of the output copy zeros.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- implode_options: The window size and literal coding, from the zip entry's flags
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `z.output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil, the size unknown or an option negative,
+  `.Output_Too_Short` if the size exceeds `options.max_output_size` or
+  `COMPRESS_OUTPUT_ALLOCATE_MAX`, `.Stream_Too_Short`, `.Size_Mismatch` if a match runs past the
+  size, a `PKZIP_Legacy_Error` for invalid data, `.Canceled`, the input stream's error, an
+  allocation error, or `nil`
+*/
 explode_from_context :: proc(z: ^compress.Context, implode_options: Implode_Options, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
 		return General_Error.Incompatible_Options
 	}
 
+	defer z.bytes_written = i64(len(z.output))
 	expected := output_limit(z, expected_output_size, options, compress.IMPLODE_EXPANSION_MAX, 0) or_return
 	if expected == 0 {
 		return nil
 	}
-
-	defer z.bytes_written = i64(len(z.output))
 
 	p: Output_Progress
 	progress_begin(&p, z, expected, options)

@@ -1,6 +1,15 @@
 /*
-Deflate compression and decompression implementation, following RFC 1950 (zlib), RFC 1951 (DEFLATE),
-and RFC 1952 (gzip).
+Deflate compression and decompression, following RFC 1950 (zlib), RFC 1951 (DEFLATE) and
+RFC 1952 (gzip), plus raw Deflate64.
+
+- `compress_raw`, `compress_zlib`, `compress_gzip` and `compress_raw64` compress a byte slice into
+  a slice or a dynamic array; `Deflate_Level` trades speed for size
+- `writer_init` sets up a `Writer` that compresses to an `io.Writer` as data is written
+- `decompress_raw`, `decompress_zlib`, `decompress_gzip` and `decompress_raw64` decompress into
+  memory; the `_to_writer` procs stream the output to an `io.Writer` instead
+- `reader_init` sets up a `Reader` that decompresses as it is read
+- A gzip file's members are decompressed one after another
+- `compress.Options` caps the output size and working memory, and reports progress
 
 This is a hardened, extended, and optimized port of Micha Mettke's `sinfl.h` + `sdefl.h`,
 which we based this work on, with thanks.
@@ -25,44 +34,61 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
-// `SMALL_INPUT_OPTIMIZATIONS` improves compression on inputs smaller than about 1kiB,
+// `SMALL_INPUT_OPTIMIZATION` improves compression on inputs smaller than about 1kiB,
 // at the cost of compression speed, especially on Apple silicon, so it's not enabled by default.
 SMALL_INPUT_OPTIMIZATION :: #config(SMALL_INPUT_OPTIMIZATION, false)
 
+// The `core:compress` error types, under the names this package uses
 Error         :: compress.Error
 General_Error :: compress.General_Error
 Deflate_Error :: compress.Deflate_Error
 ZLIB_Error    :: compress.ZLIB_Error
 GZIP_Error    :: compress.GZIP_Error
 
+// The largest stored block's payload
 DEFLATE_RAW_BLOCK_SIZE :: 65535
+// The most input bytes one compressed block covers
 DEFLATE_BLOCK_MAX      :: DEFLATE_RAW_BLOCK_SIZE
+// The largest input size `compress_raw_bound` accepts
 DEFLATE_INPUT_MAX      :: max(int) - (max(int) >> 8)
+// The in-memory compressors move their window forward once their position reaches this
 DEFLATE_SLIDE_SIZE     :: 1 << 30
+// The input past a block's end a `Writer` waits for before compressing the block, unless flushed
 DEFLATE_LOOKAHEAD      :: DEFLATE_MATCH_MIN + 1
+// The input a `Writer` buffers on top of its history when `Options.chunk_size` is zero
 DEFLATE_CHUNK_SIZE     :: 256 * 1024
 
+// Deflate's farthest match distance, and the history window it implies
 DEFLATE_DISTANCE_MAX     :: 1 << 15
 DEFLATE_WINDOW_SIZE      :: DEFLATE_DISTANCE_MAX
 DEFLATE_WINDOW_MASK      :: DEFLATE_WINDOW_SIZE - 1
 
+// The match finder's hash table, and how far its 16-bit positions shift back once they
+// reach `DEFLATE_HASH_SLIDE_AT` past the hash base
 DEFLATE_HASH_BITS        :: 15
 DEFLATE_HASH_SIZE        :: 1 << DEFLATE_HASH_BITS
 DEFLATE_HASH_MASK        :: DEFLATE_HASH_SIZE - 1
 DEFLATE_HASH_SLIDE       :: 32000
 DEFLATE_HASH_SLIDE_AT    :: DEFLATE_WINDOW_SIZE - 1 + DEFLATE_HASH_SLIDE
 
+// The shortest match the hash match finder takes, and the shortest `.Level_10` takes
 DEFLATE_MATCH_MIN        :: 4
 DEFLATE_MATCH3_MIN       :: 3
+// The most literal runs and matches one block can hold
 DEFLATE_SEQUENCE_SIZE    :: 2 * DEFLATE_BLOCK_MAX / (DEFLATE_MATCH3_MIN + 1) + 3
 
+// `.Level_10`'s 3-byte match finder: its hash table, the farthest match it takes, and the
+// bits a 3-byte match must save over its literals
 DEFLATE_HASH3_BITS       :: 12
 DEFLATE_HASH3_SIZE       :: 1 << DEFLATE_HASH3_BITS
 DEFLATE_MATCH3_DISTANCE  :: 4096
 DEFLATE_MATCH3_MARGIN    :: 2
 
+// The most pieces `.Level_10` considers splitting a block into
 DEFLATE_SPLIT_SEGMENTS   :: 16
 
+// Deflate64's distances, window, match lengths and match finder; lengths above
+// `DEFLATE64_LONG_MATCH` take the 16-extra-bit length code
 DEFLATE64_DISTANCE_MAX   :: 1 << 16
 DEFLATE64_WINDOW_SIZE    :: DEFLATE64_DISTANCE_MAX
 DEFLATE64_WINDOW_MASK    :: DEFLATE64_WINDOW_SIZE - 1
@@ -74,50 +100,58 @@ DEFLATE64_HASH_SIZE      :: 1 << DEFLATE64_HASH_BITS
 DEFLATE64_HASH_SLIDE     :: 1 << 30
 DEFLATE64_HASH_SLIDE_AT  :: DEFLATE64_WINDOW_SIZE - 1 + DEFLATE64_HASH_SLIDE
 
+// The sizes of the literal/length, distance and code length alphabets
 DEFLATE_LITERAL_SYMBOLS  :: 288
 DEFLATE_DISTANCE_SYMBOLS :: 32
 DEFLATE_PRECODE_SYMBOLS  :: 19
 
+// A compression level; out of range values are clamped
 Deflate_Level :: enum i32 {
-	Stored  = 0,
-	Level_1 = 1,
+	Stored  = 0,   // Stored blocks only
+	Level_1 = 1,   // Greedy, one hash candidate per position
 	Level_2 = 2,
 	Level_3 = 3,
 	Level_4 = 4,
 	Level_5 = 5,
-	Level_6 = 6,
+	Level_6 = 6,   // The first lazy matching level
 	Level_7 = 7,
 	Level_8 = 8,
 	Level_9  = 9,
-	Level_10 = 10,
+	Level_10 = 10, // Adds 3-byte matches and splits blocks
 	Fastest  = Level_1,
 	Default  = Level_6,
 	Best     = Level_10,
 }
 
+// The lowest level that tries a match at the next position before taking one
 DEFLATE_LEVEL_LAZY :: Deflate_Level.Level_6
 
+// How often each symbol occurs in a block
 Deflate_Frequency :: struct {
 	literal:  [DEFLATE_LITERAL_SYMBOLS]u32,
 	distance: [DEFLATE_DISTANCE_SYMBOLS]u32,
 }
+// Each symbol's Huffman code, bit-reversed for output
 Deflate_Code_Words :: struct {
 	literal:  [DEFLATE_LITERAL_SYMBOLS]u32,
 	distance: [DEFLATE_DISTANCE_SYMBOLS]u32,
 }
+// Each symbol's Huffman code length, 0 if unused
 Deflate_Lengths :: struct {
 	literal:  [DEFLATE_LITERAL_SYMBOLS]u8,
 	distance: [DEFLATE_DISTANCE_SYMBOLS]u8,
 }
+// A block's Huffman codes
 Deflate_Codes :: struct {
 	words:   Deflate_Code_Words,
 	lengths: Deflate_Lengths,
 }
+// A literal run, with its start position in `distance`, or a match, with its distance negated
 Deflate_Sequence :: struct {
 	distance, length: i32,
 }
 
-// This struct is ~400kiB: allocate it with `new` rather than on the stack.
+// The Deflate slice compressors' state; it's ~400kiB: allocate it with `new` rather than on the stack.
 Deflate :: struct {
 	bit_buffer:    u64,
 	bit_count:     i32,
@@ -134,7 +168,7 @@ Deflate :: struct {
 	hash3_head:     [DEFLATE_HASH3_SIZE]u16,
 }
 
-// This struct is ~800kiB: allocate it with `new` rather than on the stack.
+// The Deflate64 slice compressor's state; it's ~800kiB: allocate it with `new` rather than on the stack.
 Deflate64 :: struct {
 	bit_buffer:    u64,
 	bit_count:     i32,
@@ -151,55 +185,69 @@ Deflate64 :: struct {
 	hash3_head:     [DEFLATE_HASH3_SIZE]u32,
 }
 
+// The match finder's empty hash entry
 DEFLATE_NO_POSITION              :: -1
+// Deflate's longest match
 DEFLATE_MATCH_MAX                :: 258
+// From `.Level_9`, a match this long cuts the lazy search's chain to a quarter
 DEFLATE_GOOD_MATCH               :: 32
+// The longest code length Deflate allows
 DEFLATE_CODE_LENGTH_MAX          :: 15
+// The Huffman builder packs a symbol in the low `DEFLATE_SYMBOL_BITS` bits, a count above them
 DEFLATE_SYMBOL_BITS              :: u32(10)
 DEFLATE_SYMBOL_MASK              :: (u32(1) << DEFLATE_SYMBOL_BITS) - u32(1)
+// The longest code lengths the compressor gives each alphabet
 DEFLATE_LITERAL_MAX_CODE_LENGTH  :: 14
 DEFLATE_DISTANCE_MAX_CODE_LENGTH :: 15
 DEFLATE_PRECODE_MAX_CODE_LENGTH  :: 7
+// The end-of-block symbol
 DEFLATE_END_OF_BLOCK             :: 256
 
+// The buckets the Huffman builder's counting sort uses for the largest alphabet
 DEFLATE_COUNT_MAX :: ((DEFLATE_LITERAL_SYMBOLS + 3) / 4 + 3) &~ 3
 
+// What a dynamic block's header sends
 Deflate_Symbol_Count :: struct {
-	items:     i32,
-	literals:  i32,
-	distances: i32,
+	items:     i32, // Entries in the run-length coded code lengths
+	literals:  i32, // Literal/length code lengths, HLIT + 257
+	distances: i32, // Distance code lengths, HDIST + 1
 }
 
+// A match's length and distance symbols
 Deflate_Match_Codes :: struct {
-	length_slot, length_code:      i32,
-	distance_code, distance_extra: i32,
+	length_slot, length_code:      i32, // Length symbol minus 257, and the symbol
+	distance_code, distance_extra: i32, // Distance symbol, and its extra bits
 }
 
+// A compressed block's type
 Deflate_Block_Type :: enum {
 	Stored,
 	Dynamic,
 	Fixed,
 }
 
+// A match the match finder found
 Deflate_Match :: struct {
 	distance: i32,
 	length:   i32,
 }
 
+// The stream a `Writer` writes or a `Reader` reads: raw Deflate, zlib, gzip or raw Deflate64
 Format :: enum u8 {Raw, Zlib, Gzip, Raw64}
 
+// Compresses to an `io.Writer` as data comes in; set one up with `writer_init`
 Writer :: struct {
 	w:           io.Writer,
 	state:       ^Deflate,
 	state64:     ^Deflate64,
-	window:      []u8,
-	out:         []u8,
-	filled:      int,
-	out_len:     int,
-	total:       i64,
-	flushed:     i64,
-	digest:      u32,
-	err:         Error,
+	window:      []u8,              // Input, with the history before it
+	out:         []u8,              // Compressed output not yet written
+	filled:      int,               // Bytes used in `window`
+	out_len:     int,               // Bytes used in `out`
+	total:       i64,               // Input bytes taken
+	flushed:     i64,               // Output bytes written
+	digest:      u32,               // The zlib or gzip checksum so far
+	err:         Error,             // The first error, returned by every later call
 	allocator:   runtime.Allocator,
 	options:     compress.Options,
 	level:       Deflate_Level,
@@ -208,9 +256,13 @@ Writer :: struct {
 	owns_window: bool,
 }
 
+// The signature of `compress_raw_to_slice`, `compress_zlib_to_slice` and `compress_gzip_to_slice`
 Deflate_To_Slice   :: #type proc(s: ^Deflate,   output, input: []u8, level: Deflate_Level, options: compress.Options) -> (written: int, err: Error)
+// The signature of `compress_raw64_to_slice`
 Deflate64_To_Slice :: #type proc(s: ^Deflate64, output, input: []u8, level: Deflate_Level, options: compress.Options) -> (written: int, err: Error)
 
+// Decode table sizes: a 7-bit precode table, and 10-bit literal/length and 8-bit distance tables
+// with their sub-tables; a code of one symbol or none fills its other entries with the `BAD` ones
 INFLATE_PRECODE_TABLE_SIZE  :: 128
 INFLATE_LITERAL_TABLE_SIZE :: 1334
 INFLATE_DISTANCE_TABLE_SIZE  :: 402
@@ -218,125 +270,145 @@ INFLATE_BAD_LITERAL        :: 286
 INFLATE_BAD_DISTANCE       :: 31
 INFLATE64_BAD_DISTANCE     :: 32
 
+// Flags in a decode table entry
 INFLATE_ENTRY_LITERAL     :: u32(1) << 31
 INFLATE_ENTRY_END         :: u32(1) << 15
-INFLATE_ENTRY_LONG        :: u32(1) << 14
-INFLATE_ENTRY_EXCEPTIONAL :: u32(1) << 7
+INFLATE_ENTRY_LONG        :: u32(1) << 14 // A Deflate64 length with 16 extra bits
+INFLATE_ENTRY_EXCEPTIONAL :: u32(1) << 7  // End of block, sub-table, long length or invalid symbol
 INFLATE_ENTRY_SUBTABLE    :: u32(1) << 6
 
+// The alphabet a decode table is built for
 Inflate_Table_Kind :: enum u8 {Precode, Literal, Literal64, Distance, Distance64}
 
+// The smallest output reserved up front, and the cap on a gzip trailer's size taken as a hint
 INFLATE_INITIAL_SIZE_MIN    :: 256
 INFLATE_INITIAL_SIZE_MAX    :: 16 * 1024 * 1024
+// For match distances 2 to 7, how far each 8-byte store of the repeated pattern advances
 INFLATE_PATTERN_STRIDE      := [8]u8{0, 8, 8, 6, 8, 5, 6, 7}
+// The output room the fast decoding loop needs, and a wide match copy needs past its end
 INFLATE_FAST_MARGIN         :: 2 + DEFLATE_MATCH_MAX + 16 * 3
 INFLATE_COPY_MARGIN         :: 16 * 3
+// The output a streaming decoder produces per step when `Options.chunk_size` is zero
 INFLATE_CHUNK_SIZE          :: 256 * 1024
 
+// The size of a zlib header, CMF and FLG
 ZLIB_HEADER_SIZE :: 2
 
+// The checksum a decoder keeps over its output
 Inflate_Checksum :: enum u8 {None, Adler32, CRC32}
 
+// A decoder's bit reader
 Inflate :: struct {
 	input:      []u8,
 	position:   int,
-	checkpoint: int,
-	base:       i64,
+	checkpoint: int,              // The output position at the last refill that didn't run past the input
+	base:       i64,              // The stream offset of `input[0]`
 	bit_buffer: u64,
 	bit_count:  i32,
-	input_err:  io.Error,
+	input_err:  io.Error,         // The input stream's error, reported if the data runs short
 	eof:        bool,
 	ctx:        ^compress.Context,
 }
 
+// Where a decoder stopped
 Inflate_State :: enum u8 {Header, Stored, Copy, Fixed, Dynamic, Block, Done}
 
+// A decoder's progress reporting
 Inflate_Progress :: struct {
 	options:   compress.Options,
-	bytes_in:  i64,
-	start:     i64,
+	bytes_in:  i64, // Input consumed before the current decoder
+	start:     i64, // The current member's output offset
 	total_in:  i64,
 	total_out: i64,
-	next:      i64,
+	next:      i64, // The output position of the next progress call
 }
 
+// A decoder's tables and state, kept between steps when streaming
 Inflate_Decoder :: struct {
 	literals:     [INFLATE_LITERAL_TABLE_SIZE]u32,
 	distances:    [INFLATE_DISTANCE_TABLE_SIZE]u32,
 	s:            Inflate,
-	stored:       int,
-	mark:         int,
+	stored:       int,                // Bytes left in a stored block
+	mark:         int,                // The output position of the next progress call
 	progress:     ^Inflate_Progress,
-	last:         i32,
+	last:         i32,                // The current block is the last
 	state:        Inflate_State,
-	fixed_loaded: bool,
+	fixed_loaded: bool,               // The fixed code's tables are loaded
 }
 
+// Decompresses as it is read; set one up with `reader_init`
 Reader :: struct {
 	decoder:     Inflate_Decoder,
 	z:           ^compress.Context,
-	window:      []u8,
-	written:     int,
-	flushed:     int,
-	high_water:  int,
+	window:      []u8,              // Output, with the history before it
+	written:     int,               // Bytes decoded into `window`
+	flushed:     int,               // Bytes of `window` already read
+	high_water:  int,               // `window` slides once `written` reaches this
 	history:     int,
-	limit:       i64,
-	declared:    i64,
-	total:       i64,
-	member:      i64,
+	limit:       i64,               // The most output allowed, or -1
+	declared:    i64,               // The expected output size, or -1
+	total:       i64,               // Bytes decoded
+	member:      i64,               // Bytes decoded in the current gzip member
 	progress:    Inflate_Progress,
-	err:         Error,
+	err:         Error,             // The first error, returned by every later read
 	allocator:   runtime.Allocator,
-	digest:      u32,
+	digest:      u32,               // The zlib or gzip checksum so far
 	format:      Format,
 	done:        bool,
 	owns_window: bool,
 }
 
+// The state of a decode table being built
 Inflate_Table_Builder :: struct {
-	length: i32,
-	count:  i32,
-	word:   i32,
-	code:   u32,
-	sorted: []i16,
+	length: i32,   // The code length being placed
+	count:  i32,   // Codes left of that length
+	word:   i32,   // The next code, bit-reversed, as a table index
+	code:   u32,   // The next code, left-aligned; arm64 only
+	sorted: []i16, // Symbols left to place, by code length
 }
 
 @(rodata, private)
 INFLATE_ONE_HOT := [32]u8{16 = 1}
 
+// A gzip member's ID1 and ID2 bytes, read as a `u16le`
 Gzip_Magic :: enum u16le {
 	GZIP = 0x8b << 8 | 0x1f,
 }
 
+// A gzip member's fixed 10-byte header
 Gzip_Header :: struct #packed {
 	magic:              Gzip_Magic,
 	compression_method: Gzip_Compression,
 	flags:              Gzip_Header_Flags,
-	modification_time:  u32le,
+	modification_time:  u32le,                  // Unix time, 0 if unknown
 	xfl:                Gzip_Compression_Flags,
 	os:                 Gzip_OS,
 }
 #assert(size_of(Gzip_Header) == 10)
 
+// A gzip member's trailer
 Gzip_Trailer :: struct #packed {
-	crc32: u32le,
-	size:  u32le,
+	crc32: u32le, // The uncompressed data's CRC-32
+	size:  u32le, // The uncompressed size modulo 2^32
 }
 #assert(size_of(Gzip_Trailer) == 8)
 
+// A gzip header's FLG bits
 Gzip_Header_Flag :: enum u8 {
 	// Order is important
-	text       = 0,
-	header_crc = 1,
-	extra      = 2,
-	name       = 3,
-	comment    = 4,
+	text       = 0, // The data is probably text
+	header_crc = 1, // The header ends with its CRC-32's low 16 bits
+	extra      = 2, // An extra field follows the fixed header
+	name       = 3, // A zero-terminated file name follows
+	comment    = 4, // A zero-terminated comment follows
 	reserved_1 = 5,
 	reserved_2 = 6,
 	reserved_3 = 7,
 }
+// A gzip header's FLG byte
 Gzip_Header_Flags :: distinct bit_set[Gzip_Header_Flag; u8]
 
+// The file system a gzip member was made on; the decoder reads values from `_Unknown` up as `.Unknown`
 Gzip_OS :: enum u8 {
 	FAT          = 0,
 	Amiga        = 1,
@@ -355,6 +427,7 @@ Gzip_OS :: enum u8 {
 	_Unknown     = 14,
 	Unknown      = 255,
 }
+// A readable name for each `Gzip_OS`
 GZIP_OS_NAME :: #sparse[Gzip_OS]string{
 	._Unknown     = "",
 	.FAT          = "FAT",
@@ -374,51 +447,65 @@ GZIP_OS_NAME :: #sparse[Gzip_OS]string{
 	.Unknown      = "Unknown",
 }
 
+// A gzip header's compression method, CM
 Gzip_Compression :: enum u8 {
 	DEFLATE = 8,
 }
 
+// A gzip header's XFL byte, which the compressor sets from its level
 Gzip_Compression_Flags :: enum u8 {
 	Maximum_Compression = 2,
 	Fastest_Compression = 4,
 }
 
+// The largest size a gzip trailer can record
 GZIP_MAX_PAYLOAD_SIZE :: i64(max(u32le))
+// The longest gzip file name or comment the decoder reads, its terminating zero included
 GZIP_STRING_MAX       :: 1024
 
+// The order a dynamic block's header sends the code length code lengths in
 @(rodata)
 DEFLATE_PRECODE_ORDER := [19]u8{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
 
+// The extra bits after each code length symbol
 @(rodata)
 DEFLATE_PRECODE_EXTRA_BITS := [19]u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7}
 
+// Each length symbol's base length, from symbol 257
 @(rodata)
 DEFLATE_LENGTH_BASE := [29]i16{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43,
 	51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
 
+// Each length symbol's extra bits, from symbol 257
 @(rodata)
 DEFLATE_LENGTH_EXTRA_BITS := [29]u8{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
 	3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
 
+// Each Deflate64 length symbol's base length, from symbol 257
 @(rodata)
 DEFLATE64_LENGTH_BASE := [29]i16{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43,
 	51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 3}
 
+// Each Deflate64 length symbol's extra bits, from symbol 257
 @(rodata)
 DEFLATE64_LENGTH_EXTRA_BITS := [29]u8{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
 	3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16}
 
+// Each distance symbol's base distance; the last two are Deflate64's
 @(rodata)
 DEFLATE_DISTANCE_BASE := [32]u16{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257,
 	385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153}
 
+// Each distance symbol's extra bits; the last two are Deflate64's
 @(rodata)
 DEFLATE_DISTANCE_EXTRA_BITS := [32]u8{0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
 	7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14}
 
+// For each extra bit count, the largest distance its even distance symbol covers
 @(rodata)
 DEFLATE_DISTANCE_EXTRA_MAX := [15]u16{0, 6, 12, 24, 48, 96, 192, 384, 768, 1536, 3072, 6144, 12288, 24576, 49152}
 
+// Each match length's length symbol minus 257
 @(rodata)
 DEFLATE_LENGTH_SLOT := [258 + 1]u8{
 	0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 12,
@@ -438,9 +525,11 @@ DEFLATE_LENGTH_SLOT := [258 + 1]u8{
 	27, 27, 28,
 }
 
+// For each level, the match length that ends the search for a longer one
 @(rodata)
 DEFLATE_LEVEL_NICE := [11]u16{0, 8, 10, 14, 24, 30, 48, 65, 96, 130, 258}
 
+// The fixed literal/length code, bit-reversed for output
 @(rodata)
 DEFLATE_FIXED_LITERAL_CODE := [288]u16{
 	0x00c, 0x08c, 0x04c, 0x0cc, 0x02c, 0x0ac, 0x06c, 0x0ec, 0x01c, 0x09c, 0x05c, 0x0dc,
@@ -469,6 +558,7 @@ DEFLATE_FIXED_LITERAL_CODE := [288]u16{
 	0x014, 0x054, 0x034, 0x074, 0x003, 0x083, 0x043, 0x0c3, 0x023, 0x0a3, 0x063, 0x0e3,
 }
 
+// The fixed literal/length code's lengths
 @(rodata)
 DEFLATE_FIXED_LITERAL_LENGTH := [288]u8{
 	8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
@@ -485,178 +575,11 @@ DEFLATE_FIXED_LITERAL_LENGTH := [288]u8{
 	7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8,
 }
 
+// The fixed distance code, bit-reversed for output; every code is 5 bits
 @(rodata)
 DEFLATE_FIXED_DISTANCE_CODE := [32]u16{
 	0x00, 0x10, 0x08, 0x18, 0x04, 0x14, 0x0c, 0x1c, 0x02, 0x12, 0x0a, 0x1a, 0x06, 0x16, 0x0e, 0x1e,
 	0x01, 0x11, 0x09, 0x19, 0x05, 0x15, 0x0d, 0x1d, 0x03, 0x13, 0x0b, 0x1b, 0x07, 0x17, 0x0f, 0x1f,
-}
-
-@(rodata)
-INFLATE_FIXED_LITERALS := [1024]u32{
-	0x01000007, 0x00500008, 0x00100008, 0x01180008, 0x01100007, 0x00700008, 0x00300008, 0x00c00009,
-	0x01080007, 0x00600008, 0x00200008, 0x00a00009, 0x00000008, 0x00800008, 0x00400008, 0x00e00009,
-	0x01040007, 0x00580008, 0x00180008, 0x00900009, 0x01140007, 0x00780008, 0x00380008, 0x00d00009,
-	0x010c0007, 0x00680008, 0x00280008, 0x00b00009, 0x00080008, 0x00880008, 0x00480008, 0x00f00009,
-	0x01020007, 0x00540008, 0x00140008, 0x011c0008, 0x01120007, 0x00740008, 0x00340008, 0x00c80009,
-	0x010a0007, 0x00640008, 0x00240008, 0x00a80009, 0x00040008, 0x00840008, 0x00440008, 0x00e80009,
-	0x01060007, 0x005c0008, 0x001c0008, 0x00980009, 0x01160007, 0x007c0008, 0x003c0008, 0x00d80009,
-	0x010e0007, 0x006c0008, 0x002c0008, 0x00b80009, 0x000c0008, 0x008c0008, 0x004c0008, 0x00f80009,
-	0x01010007, 0x00520008, 0x00120008, 0x011a0008, 0x01110007, 0x00720008, 0x00320008, 0x00c40009,
-	0x01090007, 0x00620008, 0x00220008, 0x00a40009, 0x00020008, 0x00820008, 0x00420008, 0x00e40009,
-	0x01050007, 0x005a0008, 0x001a0008, 0x00940009, 0x01150007, 0x007a0008, 0x003a0008, 0x00d40009,
-	0x010d0007, 0x006a0008, 0x002a0008, 0x00b40009, 0x000a0008, 0x008a0008, 0x004a0008, 0x00f40009,
-	0x01030007, 0x00560008, 0x00160008, 0x011e0008, 0x01130007, 0x00760008, 0x00360008, 0x00cc0009,
-	0x010b0007, 0x00660008, 0x00260008, 0x00ac0009, 0x00060008, 0x00860008, 0x00460008, 0x00ec0009,
-	0x01070007, 0x005e0008, 0x001e0008, 0x009c0009, 0x01170007, 0x007e0008, 0x003e0008, 0x00dc0009,
-	0x010f0007, 0x006e0008, 0x002e0008, 0x00bc0009, 0x000e0008, 0x008e0008, 0x004e0008, 0x00fc0009,
-	0x01000007, 0x00510008, 0x00110008, 0x01190008, 0x01100007, 0x00710008, 0x00310008, 0x00c20009,
-	0x01080007, 0x00610008, 0x00210008, 0x00a20009, 0x00010008, 0x00810008, 0x00410008, 0x00e20009,
-	0x01040007, 0x00590008, 0x00190008, 0x00920009, 0x01140007, 0x00790008, 0x00390008, 0x00d20009,
-	0x010c0007, 0x00690008, 0x00290008, 0x00b20009, 0x00090008, 0x00890008, 0x00490008, 0x00f20009,
-	0x01020007, 0x00550008, 0x00150008, 0x011d0008, 0x01120007, 0x00750008, 0x00350008, 0x00ca0009,
-	0x010a0007, 0x00650008, 0x00250008, 0x00aa0009, 0x00050008, 0x00850008, 0x00450008, 0x00ea0009,
-	0x01060007, 0x005d0008, 0x001d0008, 0x009a0009, 0x01160007, 0x007d0008, 0x003d0008, 0x00da0009,
-	0x010e0007, 0x006d0008, 0x002d0008, 0x00ba0009, 0x000d0008, 0x008d0008, 0x004d0008, 0x00fa0009,
-	0x01010007, 0x00530008, 0x00130008, 0x011b0008, 0x01110007, 0x00730008, 0x00330008, 0x00c60009,
-	0x01090007, 0x00630008, 0x00230008, 0x00a60009, 0x00030008, 0x00830008, 0x00430008, 0x00e60009,
-	0x01050007, 0x005b0008, 0x001b0008, 0x00960009, 0x01150007, 0x007b0008, 0x003b0008, 0x00d60009,
-	0x010d0007, 0x006b0008, 0x002b0008, 0x00b60009, 0x000b0008, 0x008b0008, 0x004b0008, 0x00f60009,
-	0x01030007, 0x00570008, 0x00170008, 0x011f0008, 0x01130007, 0x00770008, 0x00370008, 0x00ce0009,
-	0x010b0007, 0x00670008, 0x00270008, 0x00ae0009, 0x00070008, 0x00870008, 0x00470008, 0x00ee0009,
-	0x01070007, 0x005f0008, 0x001f0008, 0x009e0009, 0x01170007, 0x007f0008, 0x003f0008, 0x00de0009,
-	0x010f0007, 0x006f0008, 0x002f0008, 0x00be0009, 0x000f0008, 0x008f0008, 0x004f0008, 0x00fe0009,
-	0x01000007, 0x00500008, 0x00100008, 0x01180008, 0x01100007, 0x00700008, 0x00300008, 0x00c10009,
-	0x01080007, 0x00600008, 0x00200008, 0x00a10009, 0x00000008, 0x00800008, 0x00400008, 0x00e10009,
-	0x01040007, 0x00580008, 0x00180008, 0x00910009, 0x01140007, 0x00780008, 0x00380008, 0x00d10009,
-	0x010c0007, 0x00680008, 0x00280008, 0x00b10009, 0x00080008, 0x00880008, 0x00480008, 0x00f10009,
-	0x01020007, 0x00540008, 0x00140008, 0x011c0008, 0x01120007, 0x00740008, 0x00340008, 0x00c90009,
-	0x010a0007, 0x00640008, 0x00240008, 0x00a90009, 0x00040008, 0x00840008, 0x00440008, 0x00e90009,
-	0x01060007, 0x005c0008, 0x001c0008, 0x00990009, 0x01160007, 0x007c0008, 0x003c0008, 0x00d90009,
-	0x010e0007, 0x006c0008, 0x002c0008, 0x00b90009, 0x000c0008, 0x008c0008, 0x004c0008, 0x00f90009,
-	0x01010007, 0x00520008, 0x00120008, 0x011a0008, 0x01110007, 0x00720008, 0x00320008, 0x00c50009,
-	0x01090007, 0x00620008, 0x00220008, 0x00a50009, 0x00020008, 0x00820008, 0x00420008, 0x00e50009,
-	0x01050007, 0x005a0008, 0x001a0008, 0x00950009, 0x01150007, 0x007a0008, 0x003a0008, 0x00d50009,
-	0x010d0007, 0x006a0008, 0x002a0008, 0x00b50009, 0x000a0008, 0x008a0008, 0x004a0008, 0x00f50009,
-	0x01030007, 0x00560008, 0x00160008, 0x011e0008, 0x01130007, 0x00760008, 0x00360008, 0x00cd0009,
-	0x010b0007, 0x00660008, 0x00260008, 0x00ad0009, 0x00060008, 0x00860008, 0x00460008, 0x00ed0009,
-	0x01070007, 0x005e0008, 0x001e0008, 0x009d0009, 0x01170007, 0x007e0008, 0x003e0008, 0x00dd0009,
-	0x010f0007, 0x006e0008, 0x002e0008, 0x00bd0009, 0x000e0008, 0x008e0008, 0x004e0008, 0x00fd0009,
-	0x01000007, 0x00510008, 0x00110008, 0x01190008, 0x01100007, 0x00710008, 0x00310008, 0x00c30009,
-	0x01080007, 0x00610008, 0x00210008, 0x00a30009, 0x00010008, 0x00810008, 0x00410008, 0x00e30009,
-	0x01040007, 0x00590008, 0x00190008, 0x00930009, 0x01140007, 0x00790008, 0x00390008, 0x00d30009,
-	0x010c0007, 0x00690008, 0x00290008, 0x00b30009, 0x00090008, 0x00890008, 0x00490008, 0x00f30009,
-	0x01020007, 0x00550008, 0x00150008, 0x011d0008, 0x01120007, 0x00750008, 0x00350008, 0x00cb0009,
-	0x010a0007, 0x00650008, 0x00250008, 0x00ab0009, 0x00050008, 0x00850008, 0x00450008, 0x00eb0009,
-	0x01060007, 0x005d0008, 0x001d0008, 0x009b0009, 0x01160007, 0x007d0008, 0x003d0008, 0x00db0009,
-	0x010e0007, 0x006d0008, 0x002d0008, 0x00bb0009, 0x000d0008, 0x008d0008, 0x004d0008, 0x00fb0009,
-	0x01010007, 0x00530008, 0x00130008, 0x011b0008, 0x01110007, 0x00730008, 0x00330008, 0x00c70009,
-	0x01090007, 0x00630008, 0x00230008, 0x00a70009, 0x00030008, 0x00830008, 0x00430008, 0x00e70009,
-	0x01050007, 0x005b0008, 0x001b0008, 0x00970009, 0x01150007, 0x007b0008, 0x003b0008, 0x00d70009,
-	0x010d0007, 0x006b0008, 0x002b0008, 0x00b70009, 0x000b0008, 0x008b0008, 0x004b0008, 0x00f70009,
-	0x01030007, 0x00570008, 0x00170008, 0x011f0008, 0x01130007, 0x00770008, 0x00370008, 0x00cf0009,
-	0x010b0007, 0x00670008, 0x00270008, 0x00af0009, 0x00070008, 0x00870008, 0x00470008, 0x00ef0009,
-	0x01070007, 0x005f0008, 0x001f0008, 0x009f0009, 0x01170007, 0x007f0008, 0x003f0008, 0x00df0009,
-	0x010f0007, 0x006f0008, 0x002f0008, 0x00bf0009, 0x000f0008, 0x008f0008, 0x004f0008, 0x00ff0009,
-	0x01000007, 0x00500008, 0x00100008, 0x01180008, 0x01100007, 0x00700008, 0x00300008, 0x00c00009,
-	0x01080007, 0x00600008, 0x00200008, 0x00a00009, 0x00000008, 0x00800008, 0x00400008, 0x00e00009,
-	0x01040007, 0x00580008, 0x00180008, 0x00900009, 0x01140007, 0x00780008, 0x00380008, 0x00d00009,
-	0x010c0007, 0x00680008, 0x00280008, 0x00b00009, 0x00080008, 0x00880008, 0x00480008, 0x00f00009,
-	0x01020007, 0x00540008, 0x00140008, 0x011c0008, 0x01120007, 0x00740008, 0x00340008, 0x00c80009,
-	0x010a0007, 0x00640008, 0x00240008, 0x00a80009, 0x00040008, 0x00840008, 0x00440008, 0x00e80009,
-	0x01060007, 0x005c0008, 0x001c0008, 0x00980009, 0x01160007, 0x007c0008, 0x003c0008, 0x00d80009,
-	0x010e0007, 0x006c0008, 0x002c0008, 0x00b80009, 0x000c0008, 0x008c0008, 0x004c0008, 0x00f80009,
-	0x01010007, 0x00520008, 0x00120008, 0x011a0008, 0x01110007, 0x00720008, 0x00320008, 0x00c40009,
-	0x01090007, 0x00620008, 0x00220008, 0x00a40009, 0x00020008, 0x00820008, 0x00420008, 0x00e40009,
-	0x01050007, 0x005a0008, 0x001a0008, 0x00940009, 0x01150007, 0x007a0008, 0x003a0008, 0x00d40009,
-	0x010d0007, 0x006a0008, 0x002a0008, 0x00b40009, 0x000a0008, 0x008a0008, 0x004a0008, 0x00f40009,
-	0x01030007, 0x00560008, 0x00160008, 0x011e0008, 0x01130007, 0x00760008, 0x00360008, 0x00cc0009,
-	0x010b0007, 0x00660008, 0x00260008, 0x00ac0009, 0x00060008, 0x00860008, 0x00460008, 0x00ec0009,
-	0x01070007, 0x005e0008, 0x001e0008, 0x009c0009, 0x01170007, 0x007e0008, 0x003e0008, 0x00dc0009,
-	0x010f0007, 0x006e0008, 0x002e0008, 0x00bc0009, 0x000e0008, 0x008e0008, 0x004e0008, 0x00fc0009,
-	0x01000007, 0x00510008, 0x00110008, 0x01190008, 0x01100007, 0x00710008, 0x00310008, 0x00c20009,
-	0x01080007, 0x00610008, 0x00210008, 0x00a20009, 0x00010008, 0x00810008, 0x00410008, 0x00e20009,
-	0x01040007, 0x00590008, 0x00190008, 0x00920009, 0x01140007, 0x00790008, 0x00390008, 0x00d20009,
-	0x010c0007, 0x00690008, 0x00290008, 0x00b20009, 0x00090008, 0x00890008, 0x00490008, 0x00f20009,
-	0x01020007, 0x00550008, 0x00150008, 0x011d0008, 0x01120007, 0x00750008, 0x00350008, 0x00ca0009,
-	0x010a0007, 0x00650008, 0x00250008, 0x00aa0009, 0x00050008, 0x00850008, 0x00450008, 0x00ea0009,
-	0x01060007, 0x005d0008, 0x001d0008, 0x009a0009, 0x01160007, 0x007d0008, 0x003d0008, 0x00da0009,
-	0x010e0007, 0x006d0008, 0x002d0008, 0x00ba0009, 0x000d0008, 0x008d0008, 0x004d0008, 0x00fa0009,
-	0x01010007, 0x00530008, 0x00130008, 0x011b0008, 0x01110007, 0x00730008, 0x00330008, 0x00c60009,
-	0x01090007, 0x00630008, 0x00230008, 0x00a60009, 0x00030008, 0x00830008, 0x00430008, 0x00e60009,
-	0x01050007, 0x005b0008, 0x001b0008, 0x00960009, 0x01150007, 0x007b0008, 0x003b0008, 0x00d60009,
-	0x010d0007, 0x006b0008, 0x002b0008, 0x00b60009, 0x000b0008, 0x008b0008, 0x004b0008, 0x00f60009,
-	0x01030007, 0x00570008, 0x00170008, 0x011f0008, 0x01130007, 0x00770008, 0x00370008, 0x00ce0009,
-	0x010b0007, 0x00670008, 0x00270008, 0x00ae0009, 0x00070008, 0x00870008, 0x00470008, 0x00ee0009,
-	0x01070007, 0x005f0008, 0x001f0008, 0x009e0009, 0x01170007, 0x007f0008, 0x003f0008, 0x00de0009,
-	0x010f0007, 0x006f0008, 0x002f0008, 0x00be0009, 0x000f0008, 0x008f0008, 0x004f0008, 0x00fe0009,
-	0x01000007, 0x00500008, 0x00100008, 0x01180008, 0x01100007, 0x00700008, 0x00300008, 0x00c10009,
-	0x01080007, 0x00600008, 0x00200008, 0x00a10009, 0x00000008, 0x00800008, 0x00400008, 0x00e10009,
-	0x01040007, 0x00580008, 0x00180008, 0x00910009, 0x01140007, 0x00780008, 0x00380008, 0x00d10009,
-	0x010c0007, 0x00680008, 0x00280008, 0x00b10009, 0x00080008, 0x00880008, 0x00480008, 0x00f10009,
-	0x01020007, 0x00540008, 0x00140008, 0x011c0008, 0x01120007, 0x00740008, 0x00340008, 0x00c90009,
-	0x010a0007, 0x00640008, 0x00240008, 0x00a90009, 0x00040008, 0x00840008, 0x00440008, 0x00e90009,
-	0x01060007, 0x005c0008, 0x001c0008, 0x00990009, 0x01160007, 0x007c0008, 0x003c0008, 0x00d90009,
-	0x010e0007, 0x006c0008, 0x002c0008, 0x00b90009, 0x000c0008, 0x008c0008, 0x004c0008, 0x00f90009,
-	0x01010007, 0x00520008, 0x00120008, 0x011a0008, 0x01110007, 0x00720008, 0x00320008, 0x00c50009,
-	0x01090007, 0x00620008, 0x00220008, 0x00a50009, 0x00020008, 0x00820008, 0x00420008, 0x00e50009,
-	0x01050007, 0x005a0008, 0x001a0008, 0x00950009, 0x01150007, 0x007a0008, 0x003a0008, 0x00d50009,
-	0x010d0007, 0x006a0008, 0x002a0008, 0x00b50009, 0x000a0008, 0x008a0008, 0x004a0008, 0x00f50009,
-	0x01030007, 0x00560008, 0x00160008, 0x011e0008, 0x01130007, 0x00760008, 0x00360008, 0x00cd0009,
-	0x010b0007, 0x00660008, 0x00260008, 0x00ad0009, 0x00060008, 0x00860008, 0x00460008, 0x00ed0009,
-	0x01070007, 0x005e0008, 0x001e0008, 0x009d0009, 0x01170007, 0x007e0008, 0x003e0008, 0x00dd0009,
-	0x010f0007, 0x006e0008, 0x002e0008, 0x00bd0009, 0x000e0008, 0x008e0008, 0x004e0008, 0x00fd0009,
-	0x01000007, 0x00510008, 0x00110008, 0x01190008, 0x01100007, 0x00710008, 0x00310008, 0x00c30009,
-	0x01080007, 0x00610008, 0x00210008, 0x00a30009, 0x00010008, 0x00810008, 0x00410008, 0x00e30009,
-	0x01040007, 0x00590008, 0x00190008, 0x00930009, 0x01140007, 0x00790008, 0x00390008, 0x00d30009,
-	0x010c0007, 0x00690008, 0x00290008, 0x00b30009, 0x00090008, 0x00890008, 0x00490008, 0x00f30009,
-	0x01020007, 0x00550008, 0x00150008, 0x011d0008, 0x01120007, 0x00750008, 0x00350008, 0x00cb0009,
-	0x010a0007, 0x00650008, 0x00250008, 0x00ab0009, 0x00050008, 0x00850008, 0x00450008, 0x00eb0009,
-	0x01060007, 0x005d0008, 0x001d0008, 0x009b0009, 0x01160007, 0x007d0008, 0x003d0008, 0x00db0009,
-	0x010e0007, 0x006d0008, 0x002d0008, 0x00bb0009, 0x000d0008, 0x008d0008, 0x004d0008, 0x00fb0009,
-	0x01010007, 0x00530008, 0x00130008, 0x011b0008, 0x01110007, 0x00730008, 0x00330008, 0x00c70009,
-	0x01090007, 0x00630008, 0x00230008, 0x00a70009, 0x00030008, 0x00830008, 0x00430008, 0x00e70009,
-	0x01050007, 0x005b0008, 0x001b0008, 0x00970009, 0x01150007, 0x007b0008, 0x003b0008, 0x00d70009,
-	0x010d0007, 0x006b0008, 0x002b0008, 0x00b70009, 0x000b0008, 0x008b0008, 0x004b0008, 0x00f70009,
-	0x01030007, 0x00570008, 0x00170008, 0x011f0008, 0x01130007, 0x00770008, 0x00370008, 0x00cf0009,
-	0x010b0007, 0x00670008, 0x00270008, 0x00af0009, 0x00070008, 0x00870008, 0x00470008, 0x00ef0009,
-	0x01070007, 0x005f0008, 0x001f0008, 0x009f0009, 0x01170007, 0x007f0008, 0x003f0008, 0x00df0009,
-	0x010f0007, 0x006f0008, 0x002f0008, 0x00bf0009, 0x000f0008, 0x008f0008, 0x004f0008, 0x00ff0009,
-}
-
-@(rodata)
-INFLATE_FIXED_DISTANCES := [256]u32{
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
-	0x00000005, 0x00100005, 0x00080005, 0x00180005, 0x00040005, 0x00140005, 0x000c0005, 0x001c0005,
-	0x00020005, 0x00120005, 0x000a0005, 0x001a0005, 0x00060005, 0x00160005, 0x000e0005, 0x001e0005,
-	0x00010005, 0x00110005, 0x00090005, 0x00190005, 0x00050005, 0x00150005, 0x000d0005, 0x001d0005,
-	0x00030005, 0x00130005, 0x000b0005, 0x001b0005, 0x00070005, 0x00170005, 0x000f0005, 0x001f0005,
 }
 
 @(rodata, private)

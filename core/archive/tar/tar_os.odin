@@ -12,7 +12,7 @@ open :: proc{open_from_path, open_from_bytes, open_from_stream}
 create :: proc{create_from_path, create_from_stream}
 
 /*
-Opens a tar archive file, plain or compressed with gzip, bzip2, LZ4, LZMA or XZ
+Opens a tar archive file, plain or compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ
 
 Unlike zip's and 7z's, the file isn't locked.
 

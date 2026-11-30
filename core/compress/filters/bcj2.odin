@@ -5,8 +5,20 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// Decodes BCJ2's four streams into a slice or a dynamic array
 bcj2_decode :: proc{bcj2_decode_to_slice, bcj2_decode_to_dynamic}
 
+/*
+Decodes BCJ2's four streams into a slice
+
+Inputs:
+- output: The decoded data; its length must be `len(main) + len(call) + len(jump)`
+- main, call, jump, rc: The four streams, as in `Bcj2_Streams`
+
+Returns:
+- err: `.Size_Mismatch` if `output` has the wrong length, `.Stream_Too_Short`,
+  `BCJ2_Error.Corrupt_Data`, or `nil`
+*/
 bcj2_decode_to_slice :: proc(output: []u8, main, call, jump, rc: []u8) -> (err: Error) {
 	rest := len(output) - len(main)
 	if rest < 0 || len(call) > rest || len(jump) != rest - len(call) {
@@ -15,6 +27,20 @@ bcj2_decode_to_slice :: proc(output: []u8, main, call, jump, rc: []u8) -> (err: 
 	return bcj2_decode_streams(output, main, call, jump, rc)
 }
 
+/*
+Decodes BCJ2's four streams into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The array to replace the contents of; it is emptied on error
+- main, call, jump, rc: The four streams, as in `Bcj2_Streams`
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil, `.Size_Mismatch` if the sizes overflow,
+  `.Stream_Too_Short`, `BCJ2_Error.Corrupt_Data`, an allocation error, or `nil`
+*/
 bcj2_decode_to_dynamic :: proc(output: ^[dynamic]u8, main, call, jump, rc: []u8, allocator := context.allocator) -> (err: Error) {
 	if output == nil {
 		return General_Error.Incompatible_Options
@@ -30,6 +56,23 @@ bcj2_decode_to_dynamic :: proc(output: ^[dynamic]u8, main, call, jump, rc: []u8,
 	return
 }
 
+/*
+Splits x86 code into BCJ2's four streams
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- streams: The arrays to replace the contents of; they are emptied on error
+- input: The data to encode
+- relat_limit: Calls and jumps further than this aren't converted, up to `BCJ2_RELAT_LIMIT_MAX`
+  (default: `BCJ2_RELAT_LIMIT_DEFAULT`)
+- file_size: Calls and jumps whose target lies past it aren't converted; -1 if unknown (default: -1)
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `streams` is nil or `relat_limit` too large, an allocation error,
+  or `nil`
+*/
 bcj2_encode :: proc(streams: ^Bcj2_Streams, input: []u8, relat_limit := BCJ2_RELAT_LIMIT_DEFAULT, file_size := i64(-1), allocator := context.allocator) -> (err: Error) {
 	if streams == nil || relat_limit > BCJ2_RELAT_LIMIT_MAX {
 		return General_Error.Incompatible_Options
@@ -49,6 +92,23 @@ bcj2_encode :: proc(streams: ^Bcj2_Streams, input: []u8, relat_limit := BCJ2_REL
 	return
 }
 
+/*
+Sets up a `Bcj2_Reader` that decodes BCJ2's four streams as it reads them
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader to set up
+- main, call, jump, rc: The four streams; they must stay open while `r` is used
+- options: `chunk_size` sets the main stream's buffer size (0 means `FILTER_CHUNK_SIZE`), or
+  `buffer`, at least `BCJ2_BUFFER_MIN` bytes, replaces all buffers; `max_memory` caps them
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` for an invalid option, `.Memory_Limit_Exceeded`, an allocation
+  error, or `nil`
+*/
 bcj2_reader_init :: proc(r: ^Bcj2_Reader, main, call, jump, rc: io.Reader, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r^ = {}
 	r.allocator = allocator
@@ -76,6 +136,20 @@ bcj2_reader_init :: proc(r: ^Bcj2_Reader, main, call, jump, rc: io.Reader, optio
 	return nil
 }
 
+/*
+Reads decoded bytes into `p`
+
+At the end of the main stream it checks that the other three streams are used up.
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: How many bytes were read
+- err: `.EOF` at the end, `.Stream_Too_Short`, `BCJ2_Error.Corrupt_Data`, a stream's error, or
+  `nil`; an error sticks
+*/
 bcj2_reader_read :: proc(r: ^Bcj2_Reader, p: []u8) -> (n: int, err: Error) {
 	for n < len(p) && r.err == nil && r.step != .Done {
 		switch r.step {
@@ -113,12 +187,14 @@ bcj2_reader_read :: proc(r: ^Bcj2_Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Bcj2_Reader` in an `io.Stream` that supports read and destroy
 bcj2_reader_to_stream :: proc(r: ^Bcj2_Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = _bcj2_reader_stream_proc
 	return
 }
 
+// Frees a `Bcj2_Reader`'s buffers, unless the caller supplied them; the streams are left open
 bcj2_reader_destroy :: proc(r: ^Bcj2_Reader) {
 	if r.owns_storage {
 		delete(r.storage, r.allocator)
@@ -128,6 +204,26 @@ bcj2_reader_destroy :: proc(r: ^Bcj2_Reader) {
 	r.inputs       = {}
 }
 
+/*
+Sets up a `Bcj2_Writer` that splits what is written to it into BCJ2's four streams
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- bw: The writer to set up
+- main, call, jump, rc: The four outputs; they must stay open while `bw` is used
+- relat_limit: Calls and jumps further than this aren't converted, up to `BCJ2_RELAT_LIMIT_MAX`
+  (default: `BCJ2_RELAT_LIMIT_DEFAULT`)
+- file_size: Calls and jumps whose target lies past it aren't converted; -1 if unknown (default: -1)
+- options: `chunk_size` sets the input and main buffer sizes (0 means `FILTER_CHUNK_SIZE`), or
+  `buffer`, at least `BCJ2_BUFFER_MIN` bytes, replaces all buffers; `max_memory` caps them
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `relat_limit` is too large or an option is invalid,
+  `.Memory_Limit_Exceeded`, an allocation error, or `nil`
+*/
 bcj2_writer_init :: proc(bw: ^Bcj2_Writer, main, call, jump, rc: io.Writer, relat_limit := BCJ2_RELAT_LIMIT_DEFAULT, file_size := i64(-1), options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	bw^ = {}
 	bw.allocator = allocator
@@ -165,6 +261,17 @@ bcj2_writer_init :: proc(bw: ^Bcj2_Writer, main, call, jump, rc: io.Writer, rela
 	return nil
 }
 
+/*
+Encodes `p`, writing to the four outputs as their buffers fill
+
+Inputs:
+- bw: The writer
+- p: The bytes to write
+
+Returns:
+- n: How many bytes of `p` were taken
+- err: `.Closed` after `bcj2_writer_finish`, an output's error, or `nil`; an error sticks
+*/
 bcj2_writer_write :: proc(bw: ^Bcj2_Writer, p: []u8) -> (n: int, err: Error) {
 	if bw.err != nil {
 		return 0, bw.err
@@ -187,6 +294,16 @@ bcj2_writer_write :: proc(bw: ^Bcj2_Writer, p: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Encodes what is still buffered, ends the rc stream and flushes all four outputs; later calls do
+nothing
+
+Inputs:
+- bw: The writer; its outputs are left open
+
+Returns:
+- err: An output's error, an earlier error, or `nil`
+*/
 bcj2_writer_finish :: proc(bw: ^Bcj2_Writer) -> (err: Error) {
 	if bw.err != nil {
 		return bw.err
@@ -208,12 +325,16 @@ bcj2_writer_finish :: proc(bw: ^Bcj2_Writer) -> (err: Error) {
 	return nil
 }
 
+// Wraps a `Bcj2_Writer` in an `io.Stream` that supports write, destroy, and close as
+// `bcj2_writer_finish`
 bcj2_writer_to_stream :: proc(bw: ^Bcj2_Writer) -> (s: io.Stream) {
 	s.data      = bw
 	s.procedure = _bcj2_writer_stream_proc
 	return
 }
 
+// Frees a `Bcj2_Writer`'s buffers, unless the caller supplied them, without writing what they hold;
+// call `bcj2_writer_finish` first
 bcj2_writer_destroy :: proc(bw: ^Bcj2_Writer) {
 	if bw.owns_storage {
 		delete(bw.storage, bw.allocator)
