@@ -1421,12 +1421,13 @@ font_info_string_id :: enum u32 {
 	LIGHT_BACKGROUND_PALETTE,
 	DARK_BACKGROUND_PALETTE,
 	VARIATIONS_POSTSCRIPT_NAME_PREFIX,
+	RESERVED,
 }
 
 // `font_info` and `font_info2` only have room for the strings up to TYPOGRAPHIC_SUBFAMILY (KBTS_FONT_INFO_STRING_ID_COUNT0).
 // The others can only be queried with LookupFontString.
 FONT_INFO_STRING_ID_COUNT0 :: int(font_info_string_id.TYPOGRAPHIC_SUBFAMILY) + 1
-FONT_INFO_STRING_ID_COUNT1 :: int(font_info_string_id.VARIATIONS_POSTSCRIPT_NAME_PREFIX) + 1
+FONT_INFO_STRING_ID_COUNT1 :: int(font_info_string_id.RESERVED) + 1
 
 variation_axis_flags :: distinct bit_set[variation_axis_flag; u16]
 variation_axis_flag :: enum u16 {

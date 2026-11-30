@@ -76,6 +76,7 @@ layout :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, int(kb.font_info_string_id.TYPOGRAPHIC_SUBFAMILY) + 1, kb.FONT_INFO_STRING_ID_COUNT0)
 	testing.expect_value(t, len(kb.font_info{}.Strings), kb.FONT_INFO_STRING_ID_COUNT0)
+	testing.expect_value(t, kb.FONT_INFO_STRING_ID_COUNT1, 27)
 	testing.expect_value(t, kb.version.CURRENT, kb.version._2_28)
 	testing.expect_value(t, kb.VARIATION_VALUE_UNSET, f32(-100000))
 }
