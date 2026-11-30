@@ -253,7 +253,7 @@ _status_strings: #sparse [Status]string = {
 }
 
 status_string :: proc(s: Status) -> string {
-	if s >= Status(0) && s <= max(Status) {
+	if s >= min(Status) && s <= max(Status) {
 		return _status_strings[s]
 	}
 
@@ -668,8 +668,8 @@ Intended for arena/temp allocators (such as `transaction_allocator` or `context.
 since undecoded keys and values alias `plain` while decoded ones are allocated with `allocator`.
 */
 body_url_encoded :: proc(plain: string, allocator := context.temp_allocator) -> (res: map[string]string, ok: bool) {
+	res.allocator = allocator
 	if len(plain) == 0 {
-		res.allocator = allocator
 		return res, true
 	}
 
@@ -682,10 +682,6 @@ body_url_encoded :: proc(plain: string, allocator := context.temp_allocator) -> 
 		}
 	}
 
-	count := 1 + strings.count(plain, "&")
-	alloc_err: runtime.Allocator_Error
-	res, alloc_err = make(map[string]string, count, allocator)
-	if alloc_err != nil { return }
 	defer if !ok {
 		for k, v in res {
 			free_if_alloc(k, plain_start, plain_end, allocator)
@@ -702,7 +698,11 @@ body_url_encoded :: proc(plain: string, allocator := context.temp_allocator) -> 
 			free_if_alloc(k, plain_start, plain_end, allocator)
 			return
 		}
-		res[k] = v
+		if _, alloc_err := map_insert(&res, k, v); alloc_err != nil {
+			free_if_alloc(k, plain_start, plain_end, allocator)
+			free_if_alloc(v, plain_start, plain_end, allocator)
+			return
+		}
 	}
 
 	return res, true
