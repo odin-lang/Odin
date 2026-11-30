@@ -40,7 +40,7 @@ gb_internal String get_default_microarchitecture() {
 		// x86-64-v2: (close to Nehalem) CMPXCHG16B, LAHF-SAHF, POPCNT, SSE3, SSE4.1, SSE4.2, SSSE3
 		// x86-64-v3: (close to Haswell) AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE
 		// x86-64-v4: AVX512F, AVX512BW, AVX512CD, AVX512DQ, AVX512VL
-		if (build_context.metrics.os == TargetOs_freestanding) {
+		if (build_context.metrics.os == TargetOs_freestanding || build_context.metrics.os == TargetOs_uefi) {
 			default_march = str_lit("x86-64");
 		} else {
 			default_march = str_lit("x86-64-v2");
@@ -3412,7 +3412,14 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 	bool has_args = false;
 	bool is_dll_main = false;
 	String name = str_lit("main");
-	if (build_context.metrics.os == TargetOs_windows && build_context.build_mode == BuildMode_DynamicLibrary) {
+	Type *t_result = t_i32;
+	if (build_context.metrics.os == TargetOs_uefi) {
+		name = str_lit("efi_main");
+		t_result = t_uint;
+		slice_init(&params->Tuple.variables, permanent_allocator(), 2);
+		params->Tuple.variables[0] = alloc_entity_param(nullptr, make_token_ident("image"),        t_rawptr, false, true);
+		params->Tuple.variables[1] = alloc_entity_param(nullptr, make_token_ident("system_table"), t_rawptr, false, true);
+	} else if (build_context.metrics.os == TargetOs_windows && build_context.build_mode == BuildMode_DynamicLibrary) {
 		is_dll_main = true;
 		name = str_lit("DllMain");
 		slice_init(&params->Tuple.variables, permanent_allocator(), 3);
@@ -3440,7 +3447,7 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 	}
 
 	slice_init(&results->Tuple.variables, permanent_allocator(), 1);
-	results->Tuple.variables[0] = alloc_entity_param(nullptr, blank_token, t_i32, false, true);
+	results->Tuple.variables[0] = alloc_entity_param(nullptr, blank_token, t_result, false, true);
 
 	Type *proc_type = alloc_type_proc(nullptr,
 		params, params->Tuple.variables.count,
@@ -3468,6 +3475,11 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 
 	if (build_context.metrics.os == TargetOs_wasi) {
 		lb_emit_runtime_call(p, "_wasi_setup_args", {});
+	} else if (build_context.metrics.os == TargetOs_uefi) {
+		auto setup_args = array_make<lbValue>(temporary_allocator(), 2);
+		setup_args[0] = {LLVMGetParam(p->value, 0), t_rawptr};
+		setup_args[1] = {LLVMGetParam(p->value, 1), t_rawptr};
+		lb_emit_runtime_call(p, "_uefi_setup", setup_args);
 	}
 
 	lbValue startup_runtime_value = {startup_runtime->value, startup_runtime->type};
@@ -3550,11 +3562,7 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 			lb_emit_call(p, cleanup_runtime_value, {}, ProcInlining_none, ProcTailing_none);
 		}
 
-		if (is_dll_main) {
-			LLVMBuildRet(p->builder, LLVMConstInt(lb_type(m, t_i32), 1, false));
-		} else {
-			LLVMBuildRet(p->builder, LLVMConstInt(lb_type(m, t_i32), 0, false));
-		}
+		LLVMBuildRet(p->builder, LLVMConstInt(lb_type(m, t_result), is_dll_main, false));
 	}
 
 	lb_end_procedure_body(p);
@@ -4181,6 +4189,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 					    link_name == "WinMain"        ||
 					    link_name == "wWinMain"       ||
 					    link_name == "mainCRTStartup" ||
+					    link_name == "efi_main"       ||
 					    link_name == "_start") {
 						already_has_entry_point = true;
 					}
