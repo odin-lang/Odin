@@ -921,6 +921,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 
 	defer if result == .Done && op.sendfile._impl.mapping != nil {
 		posix.munmap(raw_data(op.sendfile._impl.mapping), len(op.sendfile._impl.mapping))
+		op.sendfile._impl.mapping = nil
 	}
 
 	if op.sendfile.err != nil || .Done in op._impl.flags {
@@ -949,6 +950,10 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 						return .Done
 					}
 					op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
+					if op.sendfile.nbytes <= 0 {
+						op.sendfile.err = FS_Error.Invalid_Argument
+						return .Done
+					}
 				}
 			} else {
 				nbytes -= op.sendfile.sent
@@ -966,7 +971,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 					if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 						op.cb(op)
 					}
-					if op.sendfile.err != nil || op.sendfile.sent >= op.sendfile.nbytes || .Removed in op._impl.flags {
+					if .Removed in op._impl.flags {
 						return .Done
 					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
@@ -991,6 +996,10 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				return .Done
 			}
 			op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
+			if op.sendfile.nbytes <= 0 {
+				op.sendfile.err = FS_Error.Invalid_Argument
+				return .Done
+			}
 		}
 
 		if op.sendfile._impl.mapping == nil {
@@ -1026,7 +1035,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 			if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 				op.cb(op)
 			}
-			if op.sendfile.err != nil || op.sendfile.sent >= op.sendfile.nbytes || .Removed in op._impl.flags {
+			if .Removed in op._impl.flags {
 				return .Done
 			}
 			return sendfile_exec_emulated(op)

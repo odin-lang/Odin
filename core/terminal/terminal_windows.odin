@@ -78,39 +78,51 @@ _fini_terminal :: proc "contextless" () {
 }
 
 @(private="file")
+_termination_reg_lock: windows.SRWLOCK
+@(private="file")
 _termination_lock: windows.SRWLOCK
+@(private="file")
+_termination_registered: bool
 @(private="file")
 _termination_handler: Termination_Handler
 @(private="file")
 _termination_handler_user_data: rawptr
 
 _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr) -> bool {
-	windows.AcquireSRWLockExclusive(&_termination_lock)
-	defer windows.ReleaseSRWLockExclusive(&_termination_lock)
-
 	if handler == nil {
-		if _termination_handler != nil {
-			_ = windows.SetConsoleCtrlHandler(_handler, windows.FALSE)
-		}
-
+		// Only clear the callback under _termination_lock without calling
+		// SetConsoleCtrlHandler(..., FALSE): Windows' CtrlRoutine holds the internal console lock
+		// across _handler (including while sleeping on CTRL_CLOSE/LOGOFF/SHUTDOWN), so calling
+		// SetConsoleCtrlHandler during teardown would deadlock.
+		windows.AcquireSRWLockExclusive(&_termination_lock)
 		_termination_handler = nil
 		_termination_handler_user_data = nil
+		windows.ReleaseSRWLockExclusive(&_termination_lock)
 		return true
 	}
 
-	if _termination_handler != nil {
+	windows.AcquireSRWLockExclusive(&_termination_reg_lock)
+	defer windows.ReleaseSRWLockExclusive(&_termination_reg_lock)
+
+	windows.AcquireSRWLockExclusive(&_termination_lock)
+	already_set := _termination_handler != nil
+	windows.ReleaseSRWLockExclusive(&_termination_lock)
+	if already_set {
 		return false
 	}
 
-	_termination_handler = handler
-	_termination_handler_user_data = user_data
-	ok := bool(windows.SetConsoleCtrlHandler(_handler, windows.TRUE))
-	if !ok {
-		_termination_handler = nil
-		_termination_handler_user_data = nil
+	if !_termination_registered {
+		if !bool(windows.SetConsoleCtrlHandler(_handler, windows.TRUE)) {
+			return false
+		}
+		_termination_registered = true
 	}
 
-	return ok
+	windows.AcquireSRWLockExclusive(&_termination_lock)
+	_termination_handler = handler
+	_termination_handler_user_data = user_data
+	windows.ReleaseSRWLockExclusive(&_termination_lock)
+	return true
 
 	_handler :: proc "system" (ctrl_type: windows.DWORD) -> windows.BOOL {
 		windows.AcquireSRWLockExclusive(&_termination_lock)

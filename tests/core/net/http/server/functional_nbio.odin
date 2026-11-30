@@ -401,7 +401,7 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 			type     = .Send_File,
 			sendfile = {err = nbio.FS_Error.EOF},
 		}
-		http._on_sendfile(&op, c, nil, 0)
+		http._on_send(&op, c, nil)
 
 		testing.expect_value(t, active_connection_count(&env.thread), 1)
 		testing.expect(t, c.curr_recv != nil, "expected connection_close to arm drain recv on non-dead-socket error")
@@ -940,6 +940,24 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 		})
 	}))
 
+	http.route_get(&r, "/send-entire-under-max", http.handler(&st, proc(ud: rawptr, ctx: ^http.Ctx) {
+		@(static, rodata) LARGER_MAX := http.Limits{max_size = 1024, min = 5 * time.Second}
+		http.response_set_limits(&ctx.res, &LARGER_MAX)
+		s := (^State)(ud)
+		nbio.open_poly(s.full_path, ctx, proc(op: ^nbio.Operation, ctx: ^http.Ctx) {
+			context.temp_allocator = http.temp_allocator(ctx)
+			if op.open.err != nil {
+				ctx.res.status = .Internal_Server_Error
+				http.respond(ctx)
+				return
+			}
+			http.response_defer(ctx, op.open.handle, proc(_: ^http.Ctx, h: nbio.Handle) { nbio.close(h) })
+			http.set_content_length_header(ctx, 19)
+			http.send_file(ctx, op.open.handle)
+			http.respond(ctx)
+		})
+	}))
+
 	http.route_get(&r, "/chunked", proc(ctx: ^http.Ctx) {
 		http.send_chunk(ctx, {transmute([]byte)string("part1-")})
 		http.send_chunk(ctx, {transmute([]byte)string("part2")})
@@ -1037,6 +1055,13 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 	testing.expect(t, !strings.contains(resp10, "Content-Length:"), "unexpected Content-Length on HTTP/1.0 send_chunk response")
 	testing.expect(t, strings.contains(resp10, "Connection: close\r\n"), "expected Connection: close on HTTP/1.0 response")
 	testing.expect(t, strings.has_suffix(resp10, "\r\n\r\npart1-part2"), "expected raw unframed body on HTTP/1.0 send_chunk")
+
+	// 7. send_file(SEND_ENTIRE_FILE) when response_limits.max_size exceeds the file size sends only the actual file.
+	n11, closed11 := raw_exchange(endpoint, "GET /send-entire-under-max HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", buf[:])
+	resp11 := string(buf[:n11])
+	testing.expect(t, closed11, "expected send_file(SEND_ENTIRE_FILE) under max_size to complete cleanly")
+	testing.expect(t, strings.has_prefix(resp11, "HTTP/1.1 200 OK\r\n"), "expected 200 OK for send_file under max_size")
+	testing.expect(t, strings.has_suffix(resp11, "\r\n\r\nentire-file-payload"), "expected full file body under max_size")
 
 	stop_test_server(t, &ts)
 

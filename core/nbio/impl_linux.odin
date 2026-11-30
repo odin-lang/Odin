@@ -119,14 +119,15 @@ _Send_File :: struct {
 
 @(private="package")
 _Splice :: struct {
-	off:     int,
-	len:     int,
-	file:    Handle,
-	pipe:    Handle,
+	off:       int,
+	len:       int,
+	file:      Handle,
+	pipe:      Handle,
 
-	written: int,
+	written:   int,
 
-	sendfile: ^Operation,
+	sendfile:  ^Operation,
+	in_flight: bool,
 }
 
 @(private="package")
@@ -600,6 +601,7 @@ enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
 	assert(uintptr(op) & LINK_TIMEOUT_MASK == 0)
 	debug("enqueue", op.type)
 	if !ok {
+		op._impl.sqe = nil
 		warn("queueing for next tick because the ring is full, queue size may need increasing")
 		pok, _ := queue.push_back(&op.l.unqueued, op)
 		ensure(pok, "unqueued queue allocation failure")
@@ -1139,22 +1141,23 @@ Splice A: from file to pipe
 Splice B: from pipe to socket (non-blocking)
 
 The splices are hard-linked which means A completes before B in a single submission.
-Because the socket is non-blocking, B does not block waiting on the peer: if the socket buffer is
-full it immediately returns `EAGAIN`, and we enqueue a poll on the socket linked to the timeout
-and continue when it becomes writable.
+Because Linux's `sock_splice_write` ignores `SPLICE_F_NONBLOCK` and checks `O_NONBLOCK` on the
+socket instead, all sockets are non-blocking: if the socket send buffer is full, B immediately
+returns `EAGAIN` and we enqueue a poll on the socket linked to `op.sendfile.expires` to wait
+until it becomes writable (or times out).
 A shouldn't get `EAGAIN` unless the pipe is still full, in which case B will drain it.
 */
 sendfile_exec :: proc(op: ^Operation, splice := true) {
 	assert(op.type == .Send_File)
 
-	splice_done := !splice
-	if splice_op := op.sendfile._impl.splice; splice && splice_op != nil {
-		splice_done = splice_op._splice.written == splice_op._splice.len
+	if op.sendfile.err != nil {
+		handle_completed(op, 0)
+		return
 	}
 
 	debug("sendfile_exec")
 
-	if op.sendfile._impl.splice == nil {
+	if op.sendfile._impl.len == 0 {
 		// First stat for the file size.
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			debug("sendfile SEND_ENTIRE_FILE, doing stat")
@@ -1201,13 +1204,20 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 
 		op.sendfile._impl.splice = splice_op
 		op.sendfile._impl.pipe   = rw[0]
-		op.sendfile._impl.len    = op.sendfile.nbytes 
+		op.sendfile._impl.len    = op.sendfile.nbytes
+	}
+
+	splice_done := !splice
+	if splice_op := op.sendfile._impl.splice; splice_op == nil {
+		splice_done = true
+	} else if splice {
+		splice_done = splice_op._splice.in_flight || splice_op._splice.written == splice_op._splice.len
 	}
 
 	splice_op: ^Operation
 	if !splice_done {
 		splice_op = op.sendfile._impl.splice
-		enqueue(splice_op, uring.splice(
+		a, a_added := uring.splice(
 			&splice_op.l.ring,
 			u64(uintptr(splice_op)),
 			splice_op._splice.file,
@@ -1216,7 +1226,14 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 			-1,
 			u32(min(splice_op._splice.len - splice_op._splice.written, MAX_RW)),
 			{.NONBLOCK},
-		))
+		)
+		if !a_added {
+			// Queue main sendfile op so both splices retry together next tick.
+			enqueue(op, nil, false)
+			return
+		}
+		splice_op._impl.sqe = a
+		splice_op._splice.in_flight = true
 	}
 
 	b, b_added := uring.splice(
@@ -1240,6 +1257,13 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 @(require_results)
 splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 	assert(op.type == ._Splice)
+	op._splice.in_flight = false
+
+	sendfile_op := op._splice.sendfile
+	if sendfile_op == nil {
+		close(op._splice.pipe)
+		return true
+	}
 
 	if res < 0 {
 		errno := linux.Errno(-res)
@@ -1255,29 +1279,30 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			close(op._splice.pipe)
 
-			sendfile_op := op._splice.sendfile
-			if sendfile_op != nil {
-				debug("sendfile helper splice error, cancelling main sendfile")
-				assert(sendfile_op.type == .Send_File)
+			debug("sendfile helper splice error, cancelling main sendfile")
+			assert(sendfile_op.type == .Send_File)
 
-				sendfile_op.sendfile._impl.splice = nil
-				sendfile_op.sendfile.err = FS_Error(errno)
-			}
+			sendfile_op.sendfile._impl.splice = nil
+			sendfile_op.sendfile.err = FS_Error(errno)
 			return true
 		}
 	}
 
-	op._splice.written += int(res)
-
-	sendfile_op := op._splice.sendfile
-	if sendfile_op != nil {
-		if op._splice.written < sendfile_op.sendfile.nbytes {
-			return false
-		}
-
+	if res == 0 {
+		// Unexpected EOF (file truncated while sending).
+		close(op._splice.pipe)
+		assert(sendfile_op.type == .Send_File)
 		sendfile_op.sendfile._impl.splice = nil
+		sendfile_op.sendfile.err = FS_Error.EOF
+		return true
 	}
 
+	op._splice.written += int(res)
+	if op._splice.written < sendfile_op.sendfile._impl.len {
+		return false
+	}
+
+	sendfile_op.sendfile._impl.splice = nil
 	assert(op._splice.pipe > 0)
 	close(op._splice.pipe)
 
@@ -1299,7 +1324,8 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			debug("sendfile needs to poll")
 
-			poll_op := poll_poly(op.sendfile.socket, .Send, op, proc(poll_op: ^Operation, sendfile_op: ^Operation) {
+			poll_op := prep_poll(op.sendfile.socket, .Send, proc(poll_op: ^Operation) {
+				sendfile_op := (^Operation)(poll_op.user_data[0])
 				#partial switch poll_op.poll.result {
 				case .Ready:
 					// Do not enqueue a splice right away, we know there is at least one splice call worth of data in the kernel buffer.
@@ -1315,8 +1341,9 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 				debug("sendfile poll error")
 				handle_completed(sendfile_op, 0)
 			})
-
-			link_timeout(poll_op, op.sendfile.expires)
+			poll_op.user_data[0] = op
+			poll_op.poll.expires = op.sendfile.expires
+			exec(poll_op)
 			return false
 
 		case .ECANCELED:
@@ -1333,7 +1360,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 			if op.sendfile.progress_updates && op._impl.removal == nil {
 				op.cb(op)
 			}
-			if op.sendfile.err == nil && op.sendfile.sent < op.sendfile.nbytes && op._impl.removal == nil {
+			if op._impl.removal == nil {
 				sendfile_exec(op)
 				return false
 			}
@@ -1345,11 +1372,14 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 	}
 	if splice_op := op.sendfile._impl.splice; splice_op != nil {
 		assert(splice_op.type == ._Splice)
-		close(splice_op._splice.pipe)
-		if !splice_op.detached {
-			pool.put(&op.l.operation_pool, splice_op)
-		}
 		op.sendfile._impl.splice = nil
+		splice_op._splice.sendfile = nil
+		if !splice_op._splice.in_flight {
+			close(splice_op._splice.pipe)
+			if !splice_op.detached {
+				pool.put(&op.l.operation_pool, splice_op)
+			}
+		}
 	}
 
 	debug("sendfile done")
