@@ -112,6 +112,7 @@ test_conn_push :: proc(
 ) -> ^http.Connection {
 	c, err := xar.push(&env.thread.connections, http.Connection{socket = socket})
 	testing.expect_value(t, err, nil)
+	env.thread.active_connections += 1
 	test_conn_init(t, c, env, payload = payload, mock_send = mock_send, mock_handling = mock_handling)
 	return c
 }
@@ -128,6 +129,7 @@ active_connection_count :: proc(thread: ^http.Thread) -> (count: int) {
 	for _, _ in xar.freelist_iterate_by_ptr(&iter) {
 		count += 1
 	}
+	assert(count == thread.active_connections)
 	return
 }
 

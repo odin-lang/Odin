@@ -36,7 +36,7 @@ Server :: struct {
 	_shutdown_op:    ^nbio.Operation,
 	_has_event_loop: bool,
 	_owns_socket:    bool,
-	_serve_err:      General_Error,
+	_serve_err:      Serve_Error,
 }
 
 Endpoint :: nbio.Endpoint
@@ -84,15 +84,18 @@ Listen_Error :: union #shared_nil {
 	nbio.Listen_Error,
 }
 
+Serve_Error :: union #shared_nil {
+	General_Error,
+	nbio.Accept_Error,
+}
+
 Error :: intrinsics.type_merge(
 	Listen_Error,
-	union #shared_nil {
-		General_Error,
-	},
+	Serve_Error,
 )
 
 @(private="file")
-_server_record_err :: proc(s: ^Server, err: General_Error) {
+_server_record_err :: proc(s: ^Server, err: Serve_Error) {
 	if err == nil {
 		return
 	}
@@ -174,10 +177,11 @@ Thread :: struct {
 	curr_accept: ^nbio.Operation, // PERF: check if having multiple increases performance.
 	curr_date:   ^nbio.Operation,
 	id:          int,
-	connections: xar.Freelist_Array(Connection, 8),
-	date:             [DATE_LENGTH]byte,
-	free_arenas:      [BUCKETS]_Arena_Bucket,
-	arena_trim_ticks: u8,
+	connections:        xar.Freelist_Array(Connection, 8),
+	active_connections: int,
+	date:               [DATE_LENGTH]byte,
+	free_arenas:        [BUCKETS]_Arena_Bucket,
+	arena_trim_ticks:   u8,
 }
 
 /*
@@ -550,19 +554,16 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	nbio.remove(thread.curr_date)
 	thread.curr_date = nil
 
-	iter := xar.freelist_iterator(&thread.connections)
-	for c, _ in xar.freelist_iterate_by_ptr(&iter) {
-		if _connection_is_idle(c) {
-			_connection_destroy(c)
+	if thread.active_connections > 0 {
+		iter := xar.freelist_iterator(&thread.connections)
+		for c, _ in xar.freelist_iterate_by_ptr(&iter) {
+			if _connection_is_idle(c) {
+				_connection_destroy(c)
+			}
 		}
 	}
 
-	for {
-		iter = xar.freelist_iterator(&thread.connections)
-		if _, _, has_active := xar.freelist_iterate_by_ptr(&iter); !has_active {
-			break
-		}
-
+	for thread.active_connections > 0 {
 		err := nbio.tick()
 		free_all(context.temp_allocator)
 		if err != nil {
@@ -631,7 +632,10 @@ shutdown_async :: proc "contextless" (s: ^Server) -> bool {
 		return false
 	}
 	if op := sync.atomic_exchange(&s._shutdown_op, nil); op != nil {
-		return nbio.exec_urgent(op)
+		if nbio.exec_urgent(op) {
+			return true
+		}
+		sync.atomic_compare_exchange_strong(&s._shutdown_op, nil, op)
 	}
 	return false
 }
@@ -666,6 +670,8 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread) {
 			})
 		case .Invalid_Argument, .Unsupported_Socket, .Not_Listening:
 			log.errorf("http[t=%v]: msg=\"fatal accept error, stopping accept loop\", err=%v", thread.id, op.accept.err)
+			_server_record_err(thread.s, op.accept.err)
+			shutdown(thread.s)
 		}
 		return
 	}
@@ -681,6 +687,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread) {
 		nbio.close(op.accept.client)
 		return
 	}
+	thread.active_connections += 1
 
 	_ = net.set_option(c.socket, .TCP_Nodelay, true)
 	_serve_connection(c)
@@ -708,7 +715,7 @@ connection_close :: proc(c: ^Connection) {
 
 	nbio.shutdown(c.socket, .Send)
 
-	@(static) junk: [1024]byte
+	@(thread_local) junk: [1024]byte
 	c.req.budget.timeout = CONN_CLOSE_DELAY
 	c.scanner.last_recv_start = _now()
 	c.curr_recv = nbio.recv_poly(c.socket, {junk[:]}, c, on_recv, all=true, timeout=c.req.budget.timeout)
@@ -770,6 +777,8 @@ _connection_release :: proc(c: ^Connection) {
 	idx, ok := xar.linear_search(&_td.connections, c)
 	assert(ok)
 	xar.release(&_td.connections, idx)
+	_td.active_connections -= 1
+	assert(_td.active_connections >= 0)
 }
 
 @(private)
@@ -1114,7 +1123,7 @@ ownership and is responsible for closing it (`destroy` only closes sockets opene
 Always defer `destroy(&s)` to clean up worker threads, arenas, and event-loop references.
 Must be called on the same thread as `listen` (if called) and `destroy`.
 */
-serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: General_Error) {
+serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 	if socket != {} {
 		assert(s.socket == {}, "server is already listening on a socket")
 		s.socket = socket
@@ -1143,7 +1152,7 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: General_Error) 
 	headers_init_hash_secret()
 
 	if thread_err := _setup_threads(s); thread_err != nil {
-		return .Allocation_Failed
+		return General_Error.Allocation_Failed
 	}
 
 	sync.one_shot_event_signal(&s.serve)
@@ -1214,7 +1223,10 @@ listen_and_serve :: proc(s: ^Server) -> Error {
 	listen(s) or_return
 	defer destroy(s)
 	if err := serve(s); err != nil {
-		return err
+		switch serr in err {
+		case General_Error:     return serr
+		case nbio.Accept_Error: return serr
+		}
 	}
 	return nil
 }

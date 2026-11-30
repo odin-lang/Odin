@@ -75,7 +75,7 @@ Test_Server :: struct {
 	thread:      ^thread.Thread,
 	ready:       sync.One_Shot_Event,
 	listen_err:  http.Error,
-	serve_err:   http.General_Error,
+	serve_err:   http.Serve_Error,
 	finished_at: time.Time,
 }
 
@@ -211,7 +211,7 @@ test_accept_error_recovery_and_oom_cleanup :: proc(t: ^testing.T) {
 		nbio.tick(timeout = 0)
 	}
 
-	// 3. Permanent error (.Not_Listening) stops the accept loop cleanly.
+	// 3. Permanent error (.Not_Listening) stops the accept loop, records the error, and triggers shutdown.
 	{
 		op: nbio.Operation
 		op.accept.err = .Not_Listening
@@ -220,6 +220,10 @@ test_accept_error_recovery_and_oom_cleanup :: proc(t: ^testing.T) {
 		http._on_accept(&op, &thread)
 		context.logger = prev_logger
 		testing.expect(t, thread.curr_accept == nil, "expected fatal accept error not to re-arm accept")
+		testing.expect(t, sync.atomic_load(&s.shutting_down), "expected fatal accept error to trigger shutdown")
+		testing.expect_value(t, s._serve_err, http.Serve_Error(nbio.Accept_Error.Not_Listening))
+		sync.atomic_store(&s.shutting_down, false)
+		s._serve_err = nil
 	}
 
 	// 4. xar.push OOM closes accepted client socket (peer sees EOF) while keeping accept loop armed.
@@ -681,7 +685,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			allocator:            runtime.Allocator,
 			listen_err:           http.Error,
 			cleared_after_listen: bool,
-			serve_err:            http.General_Error,
+			serve_err:            http.Serve_Error,
 		}
 		res := Serve_Err_Result{allocator = context.allocator}
 
@@ -694,11 +698,11 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 				thread_count = 2,
 				handlers     = {http.handler_404},
 			})
-			s._serve_err = .Allocation_Failed
+			s._serve_err = http.General_Error.Allocation_Failed
 			res.listen_err = http.listen(&s)
 			res.cleared_after_listen = s._serve_err == nil
 			if res.listen_err == nil {
-				s._serve_err = .Allocation_Failed
+				s._serve_err = http.General_Error.Allocation_Failed
 				http.shutdown(&s)
 				res.serve_err = http.serve(&s)
 				http.destroy(&s)
@@ -709,7 +713,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 
 		testing.expect_value(t, res.listen_err, nil)
 		testing.expect(t, res.cleared_after_listen, "expected listen to clear stale _serve_err")
-		testing.expect_value(t, res.serve_err, http.General_Error.Allocation_Failed)
+		testing.expect_value(t, res.serve_err, http.Serve_Error(http.General_Error.Allocation_Failed))
 	}
 
 	// 5. Bring-your-own pre-bound socket via serve(&s, sock) populates s.endpoint and leaves socket open across destroy.
@@ -718,7 +722,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			allocator:      runtime.Allocator,
 			bound_port:     int,
 			server_port:    int,
-			serve_err:      http.General_Error,
+			serve_err:      http.Serve_Error,
 			socket_cleared: bool,
 			still_open:     bool,
 			loop_nil:       bool,
