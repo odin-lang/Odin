@@ -4,10 +4,14 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
 
+// Compresses a byte slice to a `.lzma` file, into a slice or a dynamic array
 compress       :: proc{compress_to_slice, compress_to_dynamic}
+// Compresses a byte slice to a raw LZMA stream, into a slice or a dynamic array
 compress_raw   :: proc{compress_raw_to_slice, compress_raw_to_dynamic}
+// Compresses a byte slice to a raw LZMA2 stream, into a slice or a dynamic array
 compress_lzma2 :: proc{compress_lzma2_to_slice, compress_lzma2_to_dynamic}
 
+// Returns the most bytes a `.lzma` file can take for an input size, or -1 if it's out of range
 compress_bound :: proc(length: int) -> int {
 	if length < 0 || length > (max(int) - HEADER_SIZE - COMPRESS_BOUND_SLACK) / 2 {
 		return -1
@@ -15,6 +19,7 @@ compress_bound :: proc(length: int) -> int {
 	return HEADER_SIZE + length * 2 + COMPRESS_BOUND_SLACK
 }
 
+// Returns the most bytes a raw LZMA stream can take for an input size, or -1 if it's out of range
 compress_raw_bound :: proc(length: int) -> int {
 	if length < 0 || length > (max(int) - COMPRESS_BOUND_SLACK) / 2 {
 		return -1
@@ -22,6 +27,7 @@ compress_raw_bound :: proc(length: int) -> int {
 	return length * 2 + COMPRESS_BOUND_SLACK
 }
 
+// Returns the most bytes a raw LZMA2 stream can take for an input size, or -1 if it's out of range
 compress_lzma2_bound :: proc(length: int) -> int {
 	if length < 0 || length > max(int) - length / 4096 - COMPRESS_BOUND_SLACK {
 		return -1
@@ -29,6 +35,8 @@ compress_lzma2_bound :: proc(length: int) -> int {
 	return length + length / 4096 + COMPRESS_BOUND_SLACK
 }
 
+// Returns the encoder settings for a level after xz's presets, clamping it to 0 through 9
+// and leaving out the end marker
 level_options :: proc(level := Level.Default) -> (options: Options) {
 	l := clamp(int(level), int(Level.Level_0), int(Level.Level_9))
 	options.lc           = DEFAULT_PROPERTIES.lc
@@ -42,6 +50,26 @@ level_options :: proc(level := Level.Default) -> (options: Options) {
 	return
 }
 
+/*
+Compresses a byte slice to a `.lzma` file into a slice
+
+The header records the input size, so the stream has no end marker. An `output` of at least
+`compress_bound(len(input))` bytes always fits.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- written: The compressed size
+- err: `.Output_Too_Short`, `.Memory_Limit_Exceeded`, `.Incompatible_Options` if an option is
+  negative, `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_slice :: proc(output, input: []u8, level := Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (written: int, err: Error) {
 	props: Properties
 	written, props = encode_to_slice(output, input, level_options(level), HEADER_SIZE, false, options, allocator) or_return
@@ -49,6 +77,26 @@ compress_to_slice :: proc(output, input: []u8, level := Level.Default, options: 
 	return written, nil
 }
 
+/*
+Compresses a byte slice to a `.lzma` file into a dynamic array
+
+The header records the input size, so the stream has no end marker.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Output_Too_Short` if the output limit is too small, `.Memory_Limit_Exceeded`,
+  `.Incompatible_Options` if `output` is nil or an option negative, `.Input_Too_Large`,
+  `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	if output == nil {
 		return General_Error.Incompatible_Options
@@ -63,10 +111,48 @@ compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.De
 	return nil
 }
 
+/*
+Compresses a byte slice to a raw LZMA stream into a slice, as 7z and zip store it
+
+An `output` of at least `compress_raw_bound(len(input))` bytes always fits.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- lzma_options: The encoder's settings; see `level_options`
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- written: The compressed size
+- props: The properties to store with the stream; the dictionary size is rounded up to an LZMA2 one
+- err: `.Invalid_Properties` if lc, lp, pb or the match finder is out of range, otherwise as
+  `compress_to_slice`
+*/
 compress_raw_to_slice :: proc(output, input: []u8, lzma_options: Options, options: compress.Options = {}, allocator := context.allocator) -> (written: int, props: Properties, err: Error) {
 	return encode_to_slice(output, input, lzma_options, 0, false, options, allocator)
 }
 
+/*
+Compresses a byte slice to a raw LZMA stream into a dynamic array, as 7z and zip store it
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- lzma_options: The encoder's settings; see `level_options`
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- props: The properties to store with the stream; the dictionary size is rounded up to an LZMA2 one
+- err: `.Invalid_Properties` if lc, lp, pb or the match finder is out of range, otherwise as
+  `compress_to_dynamic`
+*/
 compress_raw_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, lzma_options: Options, options: compress.Options = {}, allocator := context.allocator) -> (props: Properties, err: Error) {
 	if output == nil {
 		return {}, General_Error.Incompatible_Options
@@ -74,10 +160,46 @@ compress_raw_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, lzma_options:
 	return encode_to_dynamic(output, input, lzma_options, 0, false, options, allocator)
 }
 
+/*
+Compresses a byte slice to a raw LZMA2 stream into a slice, as xz and 7z store it
+
+An `output` of at least `compress_lzma2_bound(len(input))` bytes always fits.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- lzma_options: The encoder's settings, with lc + lp at most 4; see `level_options`
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- written: The compressed size
+- props: The stream's settings; `lzma2_dict_prop(props.dict_size)` is its dictionary byte
+- err: As `compress_raw_to_slice`
+*/
 compress_lzma2_to_slice :: proc(output, input: []u8, lzma_options: Options, options: compress.Options = {}, allocator := context.allocator) -> (written: int, props: Properties, err: Error) {
 	return encode_to_slice(output, input, lzma_options, 0, true, options, allocator)
 }
 
+/*
+Compresses a byte slice to a raw LZMA2 stream into a dynamic array, as xz and 7z store it
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- lzma_options: The encoder's settings, with lc + lp at most 4; see `level_options`
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- props: The stream's settings; `lzma2_dict_prop(props.dict_size)` is its dictionary byte
+- err: As `compress_raw_to_dynamic`
+*/
 compress_lzma2_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, lzma_options: Options, options: compress.Options = {}, allocator := context.allocator) -> (props: Properties, err: Error) {
 	if output == nil {
 		return {}, General_Error.Incompatible_Options
@@ -85,6 +207,25 @@ compress_lzma2_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, lzma_option
 	return encode_to_dynamic(output, input, lzma_options, 0, true, options, allocator)
 }
 
+/*
+Compresses a byte slice to a raw LZMA2 stream appended to a dynamic array
+
+Its bytes count towards `options.max_output_size` along with what `output` already holds.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Gets the compressed data appended; left as it was on error
+- input: The data to compress
+- lzma_options: The encoder's settings, with lc + lp at most 4; see `level_options`
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the encoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- props: The stream's settings; `lzma2_dict_prop(props.dict_size)` is its dictionary byte
+- err: As `compress_raw_to_dynamic`
+*/
 compress_lzma2_append :: proc(output: ^[dynamic]u8, input: []u8, lzma_options: Options, options: compress.Options = {}, allocator := context.allocator) -> (props: Properties, err: Error) {
 	if output == nil {
 		return {}, General_Error.Incompatible_Options

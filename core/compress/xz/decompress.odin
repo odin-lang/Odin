@@ -8,8 +8,30 @@ import "core:encoding/endian"
 import "core:hash"
 import "core:io"
 
+// Decompresses a .xz file from a buffer or a `compress.Context` into a dynamic array
 decompress :: proc{decompress_from_bytes, decompress_from_context}
 
+/*
+Decompresses a .xz file held in memory into a dynamic array
+
+Concatenated streams and the stream padding between them decode as one.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The array to replace the contents of
+- input: The .xz file
+- flags: Decoder options (default: {})
+- expected_output_size: The decompressed size if known, or -1 (default: -1)
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil or an option is invalid, `.Size_Mismatch` if the
+  output isn't `expected_output_size`, `.Output_Too_Short` past `max_output_size`,
+  `.Stream_Too_Short`, an `XZ_Error` or LZMA error for corrupt data, `.Memory_Limit_Exceeded`,
+  `.Canceled`, an allocation error, or `nil`
+*/
 decompress_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, flags := Decode_Flags{}, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if output == nil {
@@ -43,6 +65,25 @@ decompress_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, flags := Decode
 	return
 }
 
+/*
+Decompresses a .xz file from a `compress.Context` into its output array
+
+A stream's context is read to the end into memory first, within `max_memory`; use `reader_init`
+or `decompress_to_writer` to decode while reading.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` must be set
+- flags: Decoder options (default: {})
+- expected_output_size: The decompressed size if known, or -1 (default: -1)
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `decompress_from_bytes`, `.Incompatible_Options` if `z.output` is nil, or the input
+  stream's error
+*/
 decompress_from_context :: proc(z: ^compress.Context, flags := Decode_Flags{}, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	if z.output == nil {
 		return General_Error.Incompatible_Options

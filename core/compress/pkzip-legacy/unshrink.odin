@@ -4,26 +4,63 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
 
+// Decompresses Shrink (zip method 1) from a byte slice or a `compress.Context` into a dynamic
+// array
 unshrink :: proc{unshrink_from_bytes, unshrink_from_context}
 
+/*
+Decompresses Shrink (zip method 1) from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the code tables, freed before returning, and for `output` if it has no allocator
+  yet (default: context.allocator)
+
+Returns:
+- err: As `unshrink_from_context`
+*/
 unshrink_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return unshrink_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses Shrink (zip method 1) from a `compress.Context` into its output
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- expected_output_size: The exact output size; the data doesn't hold it, so -1 fails (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the code tables, freed before returning, and for `z.output` if it has no
+  allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil, the size unknown or an option negative,
+  `.Output_Too_Short` if the size exceeds `options.max_output_size` or
+  `COMPRESS_OUTPUT_ALLOCATE_MAX`, `.Memory_Limit_Exceeded` if the code tables exceed
+  `options.max_memory`, `.Stream_Too_Short`, `.Size_Mismatch` if a code runs past the size, a
+  `PKZIP_Legacy_Error` for invalid data, `.Canceled`, the input stream's error, an allocation
+  error, or `nil`
+*/
 unshrink_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
 		return General_Error.Incompatible_Options
 	}
 
+	defer z.bytes_written = i64(len(z.output))
 	expected := output_limit(z, expected_output_size, options, compress.SHRINK_EXPANSION_MAX, size_of(Unshrink) + size_of(Unshrink_Cache)) or_return
 	if expected == 0 {
 		return nil
 	}
-
-	defer z.bytes_written = i64(len(z.output))
 
 	p: Output_Progress
 	progress_begin(&p, z, expected, options)

@@ -4,8 +4,28 @@ import "core:compress"
 import "core:hash"
 import "core:io"
 
+// Decompresses a gzip file from a `compress.Context` or a byte slice into memory
 decompress_gzip :: proc{decompress_gzip_from_context, decompress_gzip_from_bytes}
 
+/*
+Decompresses a gzip file from a `compress.Context` into its `output` array
+
+Members follow one another until the input ends or something other than a gzip header comes.
+The headers' extra field, file name and comment are checked and skipped.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data, and its input is left just
+  past the last member
+- expected_output_size: The exact size of all members' output, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `z.output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_raw_from_context`, `.File_Too_Short` if a fixed header is cut short,
+  `.Unknown_Compression_Method`, or a `GZIP_Error` for a bad header, CRC-32 or size
+*/
 decompress_gzip_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 
@@ -58,12 +78,42 @@ decompress_gzip_from_context :: proc(z: ^compress.Context, expected_output_size 
 	}
 }
 
+/*
+Decompresses a gzip file from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data of every member
+- input: The compressed data
+- expected_output_size: The exact size of all members' output, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_gzip_from_context`
+*/
 decompress_gzip_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_gzip_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a gzip file's members from a `compress.Context` to an `io.Writer`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the output goes
+- z: The context; its input is left just past the last member
+- expected_output_size: The exact size of all members' output, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the window, sized as for `decompress_raw_to_writer` (default: context.allocator)
+
+Returns:
+- err: As `decompress_gzip_from_context` and `decompress_raw_to_writer`
+*/
 decompress_gzip_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	return inflate_stream_to_writer(w, z, .Gzip, expected_output_size, options, allocator)
 }

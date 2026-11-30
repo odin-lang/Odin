@@ -30,31 +30,37 @@ import "core:io"
 	Many thanks to Lasse Collin and Igor Pavlov for the .xz format.
 */
 
+// The errors xz returns, from `core:compress`
 Error         :: compress.Error
 General_Error :: compress.General_Error
 XZ_Error      :: compress.XZ_Error
 
-HEADER_SIZE           :: 12
-FOOTER_SIZE           :: 12
+// Sizes and limits of the .xz format
+HEADER_SIZE           :: 12                   // Stream header
+FOOTER_SIZE           :: 12                   // Stream footer
 BLOCK_HEADER_SIZE_MAX :: 1024
-FILTERS_MAX           :: 4
-VLI_BYTES_MAX         :: 9
-VLI_MAX               :: u64(max(i64))
-INDEX_SIZE_MAX        :: u64(1) << 34
-UNPADDED_SIZE_MIN     :: 5
+FILTERS_MAX           :: 4                    // Per block, LZMA2 included
+VLI_BYTES_MAX         :: 9                    // The longest variable-length integer
+VLI_MAX               :: u64(max(i64))        // The largest variable-length integer
+INDEX_SIZE_MAX        :: u64(1) << 34         // The largest index a footer can point back over
+UNPADDED_SIZE_MIN     :: 5                    // A block's header, data and check, without padding
 UNPADDED_SIZE_MAX     :: VLI_MAX &~ 3
-BLOCK_SIZE_MIN        :: 1 << 20
-INDEX_RECORD_MAX      :: 2 * VLI_BYTES_MAX
+BLOCK_SIZE_MIN        :: 1 << 20              // The least default block size of the encoders
+INDEX_RECORD_MAX      :: 2 * VLI_BYTES_MAX    // The longest index record
 
+// The magic bytes that start a stream
 @(rodata)
 HEADER_MAGIC := [6]u8{0xFD, '7', 'z', 'X', 'Z', 0x00}
 
+// The magic bytes that end a stream
 @(rodata)
 FOOTER_MAGIC := [2]u8{'Y', 'Z'}
 
+// The size in bytes of each check type, by its ID
 @(rodata)
 CHECK_SIZES := [16]int{0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64}
 
+// The integrity check stored after each block's data; the decoders skip other check IDs unverified
 Check :: enum u8 {
 	None   = 0x00,
 	CRC32  = 0x01,
@@ -62,6 +68,7 @@ Check :: enum u8 {
 	SHA256 = 0x0A,
 }
 
+// A filter's ID in a block header
 Filter_ID :: enum u64 {
 	Delta     = 0x03,
 	X86       = 0x04,
@@ -75,54 +82,63 @@ Filter_ID :: enum u64 {
 	LZMA2     = 0x21,
 }
 
+// A filter the encoders run before LZMA2: Delta or a branch converter
 Filter :: struct {
-	id:             Filter_ID,
-	start_offset:   u32,
-	delta_distance: int,
+	id:             Filter_ID, // Not `.LZMA2`, which always comes last
+	start_offset:   u32,       // A branch converter's start offset, see `filters.BRANCH_ALIGNMENT`
+	delta_distance: int,       // The Delta filter's distance, 1 to 256
 }
 
+// A compression level, from `core:compress/lzma`
 Level :: lzma.Level
 
+// Encoder settings; a zero field means the default
 Options :: struct {
-	lzma2:        lzma.Options,
-	check:        Maybe(Check),
-	block_size:   int,
-	filters:      [FILTERS_MAX - 1]Filter,
-	filter_count: int,
+	lzma2:        lzma.Options,            // A zero `dict_size` means the level's settings
+	check:        Maybe(Check),            // nil means `.CRC64`
+	block_size:   int,                     // 0: 3 times the dictionary, at least 1 MiB; < 0: one block
+	filters:      [FILTERS_MAX - 1]Filter, // Run in order before LZMA2
+	filter_count: int,                     // How many of `filters` are used
 }
 
+// A decoder option
 Decode_Flag :: enum u8 {
-	Ignore_Check,
+	Ignore_Check, // Don't verify the blocks' checks; headers and index are still verified
 }
 
+// Decoder options
 Decode_Flags :: bit_set[Decode_Flag; u8]
 
+// A block's place in a file, as `read_index` finds it
 Block_Info :: struct {
-	stream:              int,
-	compressed_offset:   i64,
+	stream:              int, // Its stream's position in `Index.streams`
+	compressed_offset:   i64, // Where its block header starts in the file
 	uncompressed_offset: i64,
-	unpadded_size:       i64,
+	unpadded_size:       i64, // Block header, compressed data and check, without padding
 	uncompressed_size:   i64,
 }
 
+// A stream's place in a file, as `read_index` finds it
 Stream_Info :: struct {
-	check_id:            u8,
-	compressed_offset:   i64,
-	compressed_size:     i64,
+	check_id:            u8,  // Its `Check` type, which may be one this package doesn't know
+	compressed_offset:   i64, // Where its stream header starts in the file
+	compressed_size:     i64, // Header to footer, without the stream padding after it
 	uncompressed_offset: i64,
 	uncompressed_size:   i64,
-	padding:             i64,
-	first_block:         int,
+	padding:             i64, // The stream padding after it
+	first_block:         int, // Its first block's position in `Index.blocks`
 	block_count:         int,
 }
 
+// A file's streams and blocks, from `read_index`; free it with `index_destroy`
 Index :: struct {
 	streams:           [dynamic]Stream_Info,
 	blocks:            [dynamic]Block_Info,
-	compressed_size:   i64,
+	compressed_size:   i64,                  // The file's size
 	uncompressed_size: i64,
 }
 
+// Decodes a .xz file as it is read; set it up with `reader_init`
 Reader :: struct {
 	z:                ^compress.Context,
 	flags:            Decode_Flags,
@@ -165,6 +181,7 @@ Reader :: struct {
 	block_backing:    []u8,
 }
 
+// Encodes what is written to it as a .xz file; set it up with `writer_init`
 Writer :: struct {
 	w:           io.Writer,
 	opts:        Options,

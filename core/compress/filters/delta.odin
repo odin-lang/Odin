@@ -2,6 +2,16 @@ package compress_filters
 
 import "base:intrinsics"
 
+/*
+Sets up a Delta filter's state
+
+Inputs:
+- state: The state to reset
+- distance: The distance in bytes, from `DELTA_DISTANCE_MIN` to `DELTA_DISTANCE_MAX`
+
+Returns:
+- `false` if `distance` is out of range, else `true`
+*/
 delta_init :: proc "contextless" (state: ^Delta_State, distance: int) -> bool {
 	if distance < DELTA_DISTANCE_MIN || distance > DELTA_DISTANCE_MAX {
 		return false
@@ -10,6 +20,8 @@ delta_init :: proc "contextless" (state: ^Delta_State, distance: int) -> bool {
 	return true
 }
 
+// Replaces each byte with its difference from the byte `distance` before it, in place; it
+// does nothing to a state not set up with `delta_init`
 delta_encode :: proc "contextless" (state: ^Delta_State, data: []u8) #no_bounds_check {
 	d := state.distance
 	n := len(data)
@@ -43,6 +55,7 @@ delta_encode :: proc "contextless" (state: ^Delta_State, data: []u8) #no_bounds_
 	}
 }
 
+// Undoes `delta_encode` in place; it does nothing to a state not set up with `delta_init`
 delta_decode :: proc "contextless" (state: ^Delta_State, data: []u8) #no_bounds_check {
 	d := state.distance
 	n := len(data)

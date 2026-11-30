@@ -4,16 +4,53 @@ import "base:intrinsics"
 import "core:compress"
 import "core:io"
 
+// Decompresses a `.lzma` file from a byte slice or a `compress.Context`
 decompress        :: proc{decompress_from_bytes, decompress_from_context}
+// Decompresses a raw LZMA stream from a byte slice or a `compress.Context`
 decompress_raw    :: proc{decompress_raw_from_bytes, decompress_raw_from_context}
+// Decompresses a raw LZMA2 stream from a byte slice or a `compress.Context`
 decompress_lzma2  :: proc{decompress_lzma2_from_bytes, decompress_lzma2_from_context}
 
+/*
+Decompresses a `.lzma` file from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `decompress_from_context`
+*/
 decompress_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a `.lzma` file from a `compress.Context` into its `output` array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `z.output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Stream_Too_Short`,
+  `.Size_Mismatch` if the header's or the decoded size isn't the expected one, `.Output_Too_Short`
+  past the output limit, `.Memory_Limit_Exceeded`, an `LZMA_Error` for corrupt data, `.Canceled`,
+  an allocation error, or `nil`
+*/
 decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
@@ -50,12 +87,50 @@ decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1
 	return decompress_lzma(z, props, declared, options, total_in, HEADER_SIZE)
 }
 
+/*
+Decompresses a raw LZMA stream from a byte slice into a dynamic array
+
+Without an expected size the stream must end with an end marker.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- props: The stream's properties, as `decode_properties` gives them
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `decompress_raw_from_context`
+*/
 decompress_raw_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_raw_from_context(&ctx, props, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a raw LZMA stream from a `compress.Context` into its `output` array
+
+Without an expected size the stream must end with an end marker.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- props: The stream's properties, as `decode_properties` gives them
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `z.output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Invalid_Properties` if lc, lp or pb is out of range, otherwise as
+  `decompress_from_context`
+*/
 decompress_raw_from_context :: proc(z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
@@ -72,12 +147,48 @@ decompress_raw_from_context :: proc(z: ^compress.Context, props: Properties, exp
 	return decompress_lzma(z, props, expected, options, progress_total_in(z, options), 0)
 }
 
+/*
+Decompresses a raw LZMA2 stream from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- dict_size: The stream's dictionary size, as `lzma2_dict_size` gives it
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `decompress_lzma2_from_context`
+*/
 decompress_lzma2_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, dict_size: u32, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_lzma2_from_context(&ctx, dict_size, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a raw LZMA2 stream from a `compress.Context` into its `output` array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- dict_size: The stream's dictionary size, as `lzma2_dict_size` gives it
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's state, and for `z.output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Stream_Too_Short`,
+  `.Size_Mismatch` if the decoded size isn't the expected one, `.Output_Too_Short` past the
+  output limit, `.Memory_Limit_Exceeded`, an `LZMA_Error` for corrupt data, `.Canceled`, an
+  allocation error, or `nil`
+*/
 decompress_lzma2_from_context :: proc(z: ^compress.Context, dict_size: u32, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
@@ -105,17 +216,47 @@ decompress_lzma2_from_context :: proc(z: ^compress.Context, dict_size: u32, expe
 	return progress_finish(&d, &o)
 }
 
+// Sets up an `LZMA2_Decoder`; the first `decompress_lzma2_append` call allocates its tables
+// with `allocator`
 lzma2_decoder_init :: proc(dec: ^LZMA2_Decoder, allocator := context.allocator) {
 	dec^ = {allocator = allocator}
 }
 
+// Frees an `LZMA2_Decoder`'s tables and clears it
 lzma2_decoder_destroy :: proc(dec: ^LZMA2_Decoder) {
 	delete(dec.probs, dec.allocator)
 	dec^ = {}
 }
 
+/*
+Decompresses a raw LZMA2 stream from the start of a byte slice, appending it to a dynamic array
+
+The output counts towards `options.max_output_size` along with what `output` already holds.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- dec: The decoder, set up with `lzma2_decoder_init`; its tables are reused across calls. A zero
+  decoder takes `context.allocator`
+- output: Gets the decompressed data appended; on error it keeps what was decoded
+- input: The compressed data; bytes after the stream's end are left alone
+- dict_size: The stream's dictionary size, as `lzma2_dict_size` gives it
+- expected_output_size: The exact size this call adds, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+
+Returns:
+- consumed: The bytes of `input` read
+- err: `.Incompatible_Options` if `dec` or `output` is nil, `.Output_Too_Short` if `output` is
+  already past the output limit, otherwise as `decompress_lzma2_from_context`
+*/
 decompress_lzma2_append :: proc(dec: ^LZMA2_Decoder, output: ^[dynamic]u8, input: []u8, dict_size: u32, expected_output_size := -1, options: compress.Options = {}) -> (consumed: int, err: Error) {
+	if dec == nil || output == nil {
+		return 0, General_Error.Incompatible_Options
+	}
 	check_options(options) or_return
+	if dec.allocator.procedure == nil {
+		dec.allocator = context.allocator
+	}
 	max_output_size := compress.output_limit(options)
 	start := len(output)
 	if start > max_output_size {

@@ -5,8 +5,10 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// Compresses a byte slice to a bzip2 stream, into a slice or a dynamic array
 compress :: proc{compress_to_slice, compress_to_dynamic}
 
+// Returns the most bytes a bzip2 stream can take for an input size, or -1 if it's out of range
 compress_bound :: proc(length: int) -> int {
 	if length < 0 || length > (max(int) - 600) / 101 * 100 {
 		return -1
@@ -14,6 +16,31 @@ compress_bound :: proc(length: int) -> int {
 	return length + length / 100 + 600
 }
 
+// Returns the bytes `options.buffer` needs for a `Writer` at a level, or -1 if it's out of range
+writer_buffer_size :: proc "contextless" (level := Level.Default) -> int {
+	if level < .Level_1 || level > .Level_9 {
+		return -1
+	}
+	return bzip2_block_bound(bzip2_level_block(level))
+}
+
+/*
+Compresses a byte slice to a bzip2 stream into a slice, using the caller's state
+
+An `output` of at least `compress_bound(len(input))` bytes always fits.
+
+Inputs:
+- s: The compressor's state; its contents don't matter
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and reports progress (default: {})
+
+Returns:
+- written: The compressed size
+- err: `.Incompatible_Options` if `s` is nil, `level` out of range or an option negative,
+  `.Input_Too_Large`, `.Output_Too_Short`, `.Canceled`, or `nil`
+*/
 compress_to_slice :: proc(s: ^BZip2, output, input: []u8, level := Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
 	if s == nil || level < .Level_1 || level > .Level_9 || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
 		return 0, General_Error.Incompatible_Options
@@ -25,10 +52,28 @@ compress_to_slice :: proc(s: ^BZip2, output, input: []u8, level := Level.Default
 	if options.max_output_size > 0 {
 		limit = min(limit, options.max_output_size)
 	}
-	s.nblock_max = int(level) * BZIP2_BLOCK_UNIT - 19
+	s.nblock_max = bzip2_level_block(level)
 	return bzip2_compress(s, output[:limit], input, level, options)
 }
 
+/*
+Compresses a byte slice to a bzip2 stream into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil, `level` out of range or an option negative,
+  `.Input_Too_Large`, `.Memory_Limit_Exceeded`, `.Output_Too_Short` if the output limit is too
+  small, `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if output == nil || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
@@ -52,6 +97,26 @@ compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.De
 	return
 }
 
+/*
+Sets up a `Writer` that compresses to a bzip2 stream on an `io.Writer`
+
+The writer holds the compressor's state, about 8 MiB, and a buffer for one compressed block;
+`options.buffer` replaces that buffer, and needs `writer_buffer_size(level)` bytes.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- bw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- level: (default: .Default)
+- options: Caps the working memory and reports progress (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `level` is out of range, an option negative or
+  `options.buffer` too small for a block, `.Memory_Limit_Exceeded`, an allocation error, or
+  `nil`; on error `bw` is destroyed
+*/
 writer_init :: proc(bw: ^Writer, w: io.Writer, level := Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	bw^ = {}
 	bw.w         = w
@@ -66,9 +131,8 @@ writer_init :: proc(bw: ^Writer, w: io.Writer, level := Level.Default, options: 
 	if level < .Level_1 || level > .Level_9 || options.max_output_size < 0 || options.max_memory < 0 || options.chunk_size < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
 	}
-	nblock_max := int(level) * BZIP2_BLOCK_UNIT - 19
-	out_size   := bzip2_block_bound(nblock_max)
-	memory     := size_of(BZip2)
+	out_size := writer_buffer_size(level)
+	memory   := size_of(BZip2)
 	if options.buffer != nil {
 		if len(options.buffer) < out_size {
 			return General_Error.Incompatible_Options
@@ -88,13 +152,25 @@ writer_init :: proc(bw: ^Writer, w: io.Writer, level := Level.Default, options: 
 		bw.owns_out = true
 	}
 	e := bw.state
-	e.nblock_max = nblock_max
+	e.nblock_max = bzip2_level_block(level)
 	e.nblock     = 0
 	e.in_use     = {}
 	bzip2_begin(e, bw.out, level)
 	return nil
 }
 
+/*
+Compresses data into a `Writer`, writing each block out as it fills
+
+Inputs:
+- bw: The writer
+- p: The data to compress
+
+Returns:
+- n: The bytes taken
+- err: `.Closed` after `writer_finish`, the `io.Writer`'s error, `.Canceled`, an earlier
+  error, or `nil`
+*/
 writer_write :: proc(bw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if bw.err != nil {
 		return 0, bw.err
@@ -125,6 +201,17 @@ writer_write :: proc(bw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	return len(p), nil
 }
 
+/*
+Compresses what a `Writer` still holds and ends the stream
+
+Calling it again does nothing. It doesn't free the writer.
+
+Inputs:
+- bw: The writer
+
+Returns:
+- err: The `io.Writer`'s error, `.Canceled`, an earlier error, or `nil`
+*/
 writer_finish :: proc(bw: ^Writer) -> (err: Error) {
 	if bw.err != nil {
 		return bw.err
@@ -149,12 +236,16 @@ writer_finish :: proc(bw: ^Writer) -> (err: Error) {
 	return compress.report_progress(bw.options, bw.total, bw.flushed, -1, -1)
 }
 
+// Wraps a `Writer` as an `io.Stream`: closing it finishes the writer, destroying it destroys it;
+// errors that aren't `io.Error`s read as `.Unknown`
 writer_to_stream :: proc(bw: ^Writer) -> (s: io.Stream) {
 	s.data      = bw
 	s.procedure = bzip2_writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s state and block buffer, unless the buffer is `options.buffer`, without
+// finishing it; the `io.Writer` is left open
 writer_destroy :: proc(bw: ^Writer) {
 	if bw.owns_out {
 		delete(bw.out, bw.allocator)
@@ -283,6 +374,11 @@ bzip2_end :: proc(e: ^BZip2, combined: u32) {
 		e.bits   <<= 8
 		e.live     = e.live - 8 if e.live > 8 else 0
 	}
+}
+
+@(private)
+bzip2_level_block :: proc "contextless" (level: Level) -> int {
+	return int(level) * BZIP2_BLOCK_UNIT - 19
 }
 
 @(private)

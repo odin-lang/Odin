@@ -19,45 +19,67 @@ import "core:compress"
 		https://www.hanshq.net/zip.html
 */
 
+// The `core:compress` error types this package returns
 Error              :: compress.Error
 General_Error      :: compress.General_Error
 PKZIP_Legacy_Error :: compress.PKZIP_Legacy_Error
 
+// An Implode stream's settings, from bits 1 and 2 of its zip entry's general purpose flags
 Implode_Option :: enum u8 {
-	Large_Window = 1,
-	Literal_Tree = 2,
+	Large_Window = 1,  // An 8 KiB window instead of 4 KiB
+	Literal_Tree = 2,  // Huffman-coded literals, and matches of 3 bytes or more instead of 2
 }
+// An Implode stream's `Implode_Option`s
 Implode_Options :: bit_set[Implode_Option; u8]
 
+// Shrink's code sizes, in bits, and the size of its code table
 SHRINK_MIN_CODE_SIZE      :: 9
 SHRINK_MAX_CODE_SIZE      :: 13
 SHRINK_TABLE_SIZE         :: 1 << SHRINK_MAX_CODE_SIZE
+// The code that escapes a command: `SHRINK_INCREASE_CODE_SIZE` or `SHRINK_PARTIAL_CLEAR`
 SHRINK_CONTROL_CODE       :: 256
+// The first code Shrink assigns to a string
 SHRINK_FIRST_FREE_CODE    :: 257
+// The command that grows the code size by one bit
 SHRINK_INCREASE_CODE_SIZE :: 1
+// The command that frees the codes of strings no other string extends
 SHRINK_PARTIAL_CLEAR      :: 2
+// Ends the decoder's list of leaf codes
 SHRINK_LEAF_END           :: 0xffff
 #assert(compress.SHRINK_EXPANSION_MAX == SHRINK_TABLE_SIZE)
 
+// The byte that escapes a Reduce match; followed by 0 it stands for itself
 REDUCE_DLE                :: 144
+// The most followers a Reduce follower set holds
 REDUCE_MAX_FOLLOWERS      :: 32
+// The shortest Reduce match
 REDUCE_MIN_MATCH          :: 3
 
+// The bits Implode's first-level decoding table looks up
 IMPLODE_PRIMARY_BITS      :: 9
+// The longest Implode Huffman code, in bits
 IMPLODE_MAX_CODE_LENGTH   :: 16
+// The symbols in Implode's literal, length and distance trees
 IMPLODE_LITERAL_SYMBOLS   :: 256
 IMPLODE_LENGTH_SYMBOLS    :: 64
 IMPLODE_DISTANCE_SYMBOLS  :: 64
+// The length symbol followed by an extra length byte
 IMPLODE_EXTRA_LENGTH      :: 63
 
+// A `Reader`'s default window: history plus the output of one step
 READER_WINDOW_SIZE        :: 64 * 1024
+// The output a `Reader` keeps for matches, Implode's largest distance
 READER_HISTORY            :: 8192
+// The most output one `Reader` step can produce
 READER_STEP_MAX           :: SHRINK_TABLE_SIZE + 1
 #assert(READER_HISTORY >= (1 << IMPLODE_DISTANCE_BITS_MAX) * IMPLODE_DISTANCE_SYMBOLS)
 #assert(READER_WINDOW_SIZE - READER_STEP_MAX >= READER_HISTORY)
 
+// The bits of an Implode distance below its Huffman-coded part, with `.Large_Window`; 6 without
 IMPLODE_DISTANCE_BITS_MAX :: 7
 
+// A streaming Shrink, Reduce or Implode decoder; set up by `reader_init_unshrink`,
+// `reader_init_expand` or `reader_init_explode`
 Reader :: struct {
 	z:             ^compress.Context,
 	src:           ^compress.Context,

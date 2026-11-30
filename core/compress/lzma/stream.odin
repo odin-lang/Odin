@@ -6,6 +6,29 @@ import "core:compress"
 import "core:hash"
 import "core:io"
 
+/*
+Decompresses a `.lzma` file from a `compress.Context` to an `io.Writer`
+
+The decoder keeps the dictionary plus a chunk in memory, within `options.max_memory`;
+`options.buffer` replaces it.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: For the decoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative, `.Stream_Too_Short`, `.Size_Mismatch`
+  if the header's or the decoded size isn't the expected one, `.Output_Too_Short` past
+  `options.max_output_size`, `.Memory_Limit_Exceeded`, also if `options.buffer` is too small, an
+  `LZMA_Error` for corrupt data, `.Canceled`, the `io.Writer`'s error, an allocation error, or
+  `nil`
+*/
 decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -13,6 +36,26 @@ decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output
 	return stream_to_writer(&r, w)
 }
 
+/*
+Decompresses a raw LZMA stream from a `compress.Context` to an `io.Writer`
+
+Without an expected size the stream must end with an end marker. Memory use is as for
+`decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- props: The stream's properties, as `decode_properties` gives them
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: For the decoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- err: `.Invalid_Properties` if lc, lp or pb is out of range, otherwise as `decompress_to_writer`
+*/
 decompress_raw_to_writer :: proc(w: io.Writer, z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -20,6 +63,25 @@ decompress_raw_to_writer :: proc(w: io.Writer, z: ^compress.Context, props: Prop
 	return stream_to_writer(&r, w)
 }
 
+/*
+Decompresses a raw LZMA2 stream from a `compress.Context` to an `io.Writer`
+
+Memory use is as for `decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- dict_size: The stream's dictionary size, as `lzma2_dict_size` gives it
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: For the decoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- err: As `decompress_to_writer`
+*/
 decompress_lzma2_to_writer :: proc(w: io.Writer, z: ^compress.Context, dict_size: u32, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -27,24 +89,93 @@ decompress_lzma2_to_writer :: proc(w: io.Writer, z: ^compress.Context, dict_size
 	return stream_to_writer(&r, w)
 }
 
+/*
+Sets up a `Reader` that decompresses a `.lzma` file from a `compress.Context`
+
+It reads the header now. Memory use is as for `decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The input; it must stay valid while the reader is used
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `decompress_to_writer`, without the `io.Writer`'s; on error `r` is destroyed
+*/
 reader_init :: proc(r: ^Reader, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = stream_init(r, z, .Alone, {}, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Sets up a `Reader` that decompresses a raw LZMA stream from a `compress.Context`
+
+Without an expected size the stream must end with an end marker. Memory use is as for
+`decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The input; it must stay valid while the reader is used
+- props: The stream's properties, as `decode_properties` gives them
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Invalid_Properties` if lc, lp or pb is out of range, otherwise as `reader_init`
+*/
 reader_init_raw :: proc(r: ^Reader, z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = stream_init(r, z, .Raw, props, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Sets up a `Reader` that decompresses a raw LZMA2 stream from a `compress.Context`
+
+Memory use is as for `decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The input; it must stay valid while the reader is used
+- dict_size: The stream's dictionary size, as `lzma2_dict_size` gives it
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `reader_init`
+*/
 reader_init_lzma2 :: proc(r: ^Reader, z: ^compress.Context, dict_size: u32, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = stream_init(r, z, .LZMA2, {dict_size = dict_size}, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Reads decompressed data from a `Reader`, decoding more as needed
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` once all data has been read, a decoding error once the bytes before it have been
+  read, or `nil`; an error sticks
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	for n < len(p) {
@@ -75,12 +206,16 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` as an `io.Stream` that reads and destroys it; errors that aren't `io.Error`s
+// read as `.Unknown`
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s decoder and window, unless the window is `options.buffer`; its
+// `compress.Context` is left alone
 reader_destroy :: proc(r: ^Reader) {
 	delete(r.decoder.probs, r.allocator)
 	if r.owns_window {
@@ -93,19 +228,91 @@ reader_destroy :: proc(r: ^Reader) {
 	r.owns_window   = false
 }
 
+/*
+Sets up a `Writer` that compresses to a `.lzma` file on an `io.Writer`
+
+The header goes out with the first block. Without an input size it records the size as unknown
+and the stream ends with an end marker. The dictionary shrinks, down to `DICT_SIZE_MIN`, until
+the encoder fits `options.max_memory`, or its window fits `options.buffer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- lw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- level: (default: .Default)
+- input_size: The exact bytes that will be written, or -1 if unknown (default: -1)
+- options: Caps the working memory and reports progress (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative or `options.buffer` too small,
+  `.Memory_Limit_Exceeded`, an allocation error, or `nil`; on error `lw` is destroyed
+*/
 writer_init :: proc(lw: ^Writer, w: io.Writer, level := Level.Default, input_size: i64 = -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	_, err = writer_create(lw, w, .Alone, level_options(level), input_size, options, allocator)
 	return
 }
 
+/*
+Sets up a `Writer` that compresses to a raw LZMA stream on an `io.Writer`
+
+The dictionary shrinks as for `writer_init`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- lw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- lzma_options: The encoder's settings; see `level_options`
+- input_size: The exact bytes that will be written, or -1 if unknown (default: -1)
+- options: Caps the working memory and reports progress (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- props: The properties to store with the stream; the dictionary size is rounded up to an LZMA2 one
+- err: `.Invalid_Properties` if lc, lp, pb or the match finder is out of range, otherwise as
+  `writer_init`
+*/
 writer_init_raw :: proc(lw: ^Writer, w: io.Writer, lzma_options: Options, input_size: i64 = -1, options: compress.Options = {}, allocator := context.allocator) -> (props: Properties, err: Error) {
 	return writer_create(lw, w, .Raw, lzma_options, input_size, options, allocator)
 }
 
+/*
+Sets up a `Writer` that compresses to a raw LZMA2 stream on an `io.Writer`
+
+The dictionary shrinks as for `writer_init`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- lw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- lzma_options: The encoder's settings, with lc + lp at most 4; see `level_options`
+- input_size: The exact bytes that will be written, or -1 if unknown (default: -1)
+- options: Caps the working memory and reports progress (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- props: The stream's settings; `lzma2_dict_prop(props.dict_size)` is its dictionary byte
+- err: As `writer_init_raw`
+*/
 writer_init_lzma2 :: proc(lw: ^Writer, w: io.Writer, lzma_options: Options, input_size: i64 = -1, options: compress.Options = {}, allocator := context.allocator) -> (props: Properties, err: Error) {
 	return writer_create(lw, w, .LZMA2, lzma_options, input_size, options, allocator)
 }
 
+/*
+Compresses data into a `Writer`, writing compressed blocks out as they fill
+
+Inputs:
+- lw: The writer
+- p: The data to compress
+
+Returns:
+- n: The bytes taken
+- err: `.Size_Mismatch` if it goes past the input size given, `.Closed` after `writer_finish`,
+  the `io.Writer`'s error, `.Canceled`, an earlier error, or `nil`
+*/
 writer_write :: proc(lw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if lw.err != nil {
 		return 0, lw.err
@@ -137,6 +344,18 @@ writer_write :: proc(lw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Compresses what a `Writer` still holds and ends the stream; an lzip member gets its trailer
+
+Calling it again does nothing. It doesn't free the writer.
+
+Inputs:
+- lw: The writer
+
+Returns:
+- err: `.Size_Mismatch` if fewer bytes came than the input size given, the `io.Writer`'s error,
+  `.Canceled`, an earlier error, or `nil`
+*/
 writer_finish :: proc(lw: ^Writer) -> (err: Error) {
 	if lw.err != nil {
 		return lw.err
@@ -174,12 +393,16 @@ writer_finish :: proc(lw: ^Writer) -> (err: Error) {
 	return compress.report_progress(lw.options, lw.total_in, lw.flushed, lw.total_in, lw.flushed)
 }
 
+// Wraps a `Writer` as an `io.Stream`: closing it finishes the writer, destroying it destroys it;
+// errors that aren't `io.Error`s read as `.Unknown`
 writer_to_stream :: proc(lw: ^Writer) -> (s: io.Stream) {
 	s.data      = lw
 	s.procedure = writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s encoder and window, unless the window is `options.buffer`, without
+// finishing it; the `io.Writer` is left open
 writer_destroy :: proc(lw: ^Writer) {
 	context.allocator = lw.allocator
 	if lw.state != nil {

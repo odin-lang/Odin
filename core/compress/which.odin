@@ -1,5 +1,17 @@
 package compress
 
+/*
+Detects a compressed stream's format from its first bytes
+
+`.lzma` and zlib have no magic number; their headers are checked for plausible values instead,
+so other data can be mistaken for them.
+
+Inputs:
+- data: The stream's first bytes; 13 are enough for every format
+
+Returns:
+- format: The format, or `.Unknown`
+*/
 which :: proc "contextless" (data: []u8) -> (format: Stream_Format) {
 	switch {
 	case len(data) >= 6 && data[0] == 0xfd && data[1] == '7' && data[2] == 'z' && data[3] == 'X' && data[4] == 'Z' && data[5] == 0:

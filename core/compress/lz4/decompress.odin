@@ -5,14 +5,50 @@ import "core:compress"
 import "core:hash/xxhash"
 import "core:io"
 
+// Decompresses a raw LZ4 block into a slice, or from a byte slice or a `compress.Context` into a
+// dynamic array
 decompress_block :: proc{decompress_block_to_slice, decompress_block_from_bytes, decompress_block_from_context}
+// Decompresses LZ4 frames from a byte slice or a `compress.Context` into a dynamic array
 decompress_frame :: proc{decompress_frame_from_bytes, decompress_frame_from_context}
 
+/*
+Decompresses a raw LZ4 block into a slice
+
+Inputs:
+- output: The buffer to decompress into; `options.max_output_size` can shorten it
+- input: The block
+- options: Caps the output size and reports progress (default: {})
+- dictionary: The data the block was compressed against, if any (default: nil)
+
+Returns:
+- written: The decompressed size
+- err: `.Incompatible_Options` if an option is negative, `.Output_Too_Short`, `.Stream_Too_Short`,
+  an `LZ4_Error` for corrupt data, `.Canceled`, or `nil`
+*/
 decompress_block_to_slice :: proc(output, input: []u8, options: compress.Options = {}, dictionary: []u8 = nil) -> (written: int, err: Error) {
 	lz4_check_options(options) or_return
 	return lz4_decode_block(output[:lz4_output_size(len(output), options)], input, options, dictionary, -1)
 }
 
+/*
+Decompresses a raw LZ4 block from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The block
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and reports progress (default: {})
+- dictionary: The data the block was compressed against, if any (default: nil)
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil or an option negative, `.Output_Too_Short`
+  past the output limit, `.Size_Mismatch` if the decoded size isn't the expected one,
+  `.Stream_Too_Short`, an `LZ4_Error` for corrupt data, `.Canceled`, an allocation error, or
+  `nil`
+*/
 decompress_block_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	expected := lz4_block_check(output, expected_output_size, options) or_return
@@ -31,6 +67,24 @@ decompress_block_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_
 	return
 }
 
+/*
+Decompresses a raw LZ4 block, the rest of a `compress.Context`'s input, into its `output` array
+
+A stream's input is read into memory first.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and reports progress (default: {})
+- dictionary: The data the block was compressed against, if any (default: nil)
+- allocator: For the input read, freed before returning, and for `z.output` if it has no
+  allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_block_from_bytes`, or the input stream's error
+*/
 decompress_block_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	lz4_block_check(z.output, expected_output_size, options) or_return
@@ -51,12 +105,50 @@ decompress_block_from_context :: proc(z: ^compress.Context, expected_output_size
 	return
 }
 
+/*
+Decompresses LZ4 frames from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and reports progress (default: {})
+- dictionary: The data the frames were compressed against, if any (default: nil)
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_frame_from_context`
+*/
 decompress_frame_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_frame_from_context(&ctx, expected_output_size, options, dictionary, allocator)
 }
 
+/*
+Decompresses LZ4 frames from a `compress.Context` into its `output` array
+
+Concatenated frames, legacy frames included, are decoded as one and skippable frames skipped;
+anything after them that doesn't start with a frame magic is left unread.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and reports progress (default: {})
+- dictionary: The data the frames were compressed against, if any (default: nil)
+- allocator: For a stream's blocks, freed before returning, and for `z.output` if it has no
+  allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Stream_Too_Short`,
+  `.Size_Mismatch` if the header's or the decoded size isn't the expected one, `.Output_Too_Short`
+  past the output limit, an `LZ4_Error` for corrupt data, also `.Dictionary_Required`, the input
+  stream's error, `.Canceled`, an allocation error, or `nil`
+*/
 decompress_frame_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	if z.output == nil {
@@ -135,6 +227,32 @@ decompress_frame_from_context :: proc(z: ^compress.Context, expected_output_size
 	return
 }
 
+/*
+Decompresses LZ4 frames from a `compress.Context` to an `io.Writer`
+
+Frames are decoded as for `decompress_frame_from_context`. The decoder keeps a window of a
+frame's 64 KiB history, unless its blocks are independent, plus a block or `options.chunk_size`
+(default: `CHUNK_SIZE`), whichever is larger, within `options.max_memory`; `options.buffer`
+replaces it.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- dictionary: The data the frames were compressed against, if any (default: nil)
+- allocator: For the decoder's window and blocks, freed before returning
+  (default: context.allocator)
+
+Returns:
+- err: `.Output_Too_Short` if `options.max_output_size` is exceeded, `.Incompatible_Options` if
+  an option is negative or `options.buffer` too small for a frame, `.Size_Mismatch` if the header's or the decoded size isn't the expected one,
+  `.Memory_Limit_Exceeded`, `.Stream_Too_Short`, an `LZ4_Error` for corrupt data, the input
+  stream's error, `.Canceled`, the `io.Writer`'s error, an allocation error, or `nil`
+*/
 decompress_frame_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	r: Frame_Reader
 	defer frame_reader_destroy(&r)
@@ -159,12 +277,45 @@ decompress_frame_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_
 	return nil
 }
 
+/*
+Sets up a `Frame_Reader` that decompresses LZ4 frames from a `compress.Context`
+
+Nothing is read until the first `frame_reader_read`. Frames and memory use are as for
+`decompress_frame_to_writer`.
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The input; it must stay valid while the reader is used
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the chunk size, and reports progress
+  (default: {})
+- dictionary: The data the frames were compressed against, if any; it must stay valid while
+  the reader is used (default: nil)
+- allocator: For the window and blocks, allocated as frames need them
+  (default: context.allocator)
+
+Returns:
+- err: `.Output_Too_Short` if `options.max_output_size` is below the expected size,
+  `.Incompatible_Options` if an option is negative, or `nil`
+*/
 frame_reader_init :: proc(r: ^Frame_Reader, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	err   = lz4_stream_init(r, z, expected_output_size, options, dictionary, allocator)
 	r.err = err
 	return
 }
 
+/*
+Reads decompressed data from a `Frame_Reader`, decoding more as needed
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` once all data has been read, a decoding error once the bytes before it have been
+  read, or `nil`; an error sticks
+*/
 frame_reader_read :: proc(r: ^Frame_Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	for n < len(p) {
@@ -195,12 +346,16 @@ frame_reader_read :: proc(r: ^Frame_Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Frame_Reader` as an `io.Stream` that reads and destroys it; errors that aren't
+// `io.Error`s read as `.Unknown`
 frame_reader_to_stream :: proc(r: ^Frame_Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = lz4_reader_stream_proc
 	return
 }
 
+// Frees a `Frame_Reader`'s window, unless it is `options.buffer`, and its block buffer; its
+// `compress.Context` is left alone
 frame_reader_destroy :: proc(r: ^Frame_Reader) {
 	if r.owns_window {
 		delete(r.window, r.allocator)
@@ -710,10 +865,7 @@ lz4_stream_init :: proc(r: ^Frame_Reader, z: ^compress.Context, expected_output_
 	r.total_in          = -1
 	r.total_out         = -1
 
-	if options.max_output_size < 0 {
-		return General_Error.Output_Too_Short
-	}
-	if options.max_memory < 0 || options.chunk_size < 0 || options.progress_interval < 0 {
+	if options.max_output_size < 0 || options.max_memory < 0 || options.chunk_size < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
 	}
 	expected := i64(compress.declared_size(expected_output_size))

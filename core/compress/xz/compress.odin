@@ -7,14 +7,27 @@ import "core:crypto/sha2"
 import "core:encoding/endian"
 import "core:hash"
 
+// Compresses a buffer as a .xz file into a slice or a dynamic array
 compress :: proc{compress_to_slice, compress_to_dynamic}
 
+// Returns a level's encoder settings, with a CRC64 check, no filters and the default block size
 level_options :: proc(level := Level.Default) -> (options: Options) {
 	options.lzma2 = lzma.level_options(level)
 	options.check = .CRC64
 	return
 }
 
+/*
+Returns the most bytes `compress` can produce for an input
+
+Inputs:
+- length: The input's size
+- level: The level, used when `xz_options.lzma2.dict_size` is 0 (default: .Default)
+- xz_options: The encoder settings (default: {})
+
+Returns:
+- The bound, or -1 if `length` is negative, the settings are invalid or the bound overflows
+*/
 compress_bound :: proc(length: int, level := Level.Default, xz_options := Options{}) -> int {
 	if length < 0 {
 		return -1
@@ -43,6 +56,26 @@ compress_bound :: proc(length: int, level := Level.Default, xz_options := Option
 	return blocks * per_block + overhead
 }
 
+/*
+Compresses a buffer as a .xz file into a dynamic array
+
+The input is split into blocks of `xz_options.block_size`, each filtered and compressed on its own.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The array to replace the contents of; it is emptied on error
+- input: The data to compress
+- level: The level, used when `xz_options.lzma2.dict_size` is 0 (default: .Default)
+- xz_options: The encoder settings (default: {})
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil or an option is invalid,
+  `XZ_Error.Invalid_Filter_Chain`, `.Output_Too_Short` past `max_output_size`,
+  `.Memory_Limit_Exceeded`, `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.Default, xz_options := Options{}, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	if output == nil {
 		return General_Error.Incompatible_Options
@@ -58,6 +91,28 @@ compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.De
 	return
 }
 
+/*
+Compresses a buffer as a .xz file into a slice
+
+The input is split into blocks of `xz_options.block_size`, each filtered and compressed on its own.
+`compress_bound` gives a size that always fits.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The buffer to write to
+- input: The data to compress
+- level: The level, used when `xz_options.lzma2.dict_size` is 0 (default: .Default)
+- xz_options: The encoder settings (default: {})
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- written: How many bytes of `output` were written
+- err: `.Incompatible_Options` if an option is invalid, `XZ_Error.Invalid_Filter_Chain`,
+  `.Output_Too_Short` if `output` or `max_output_size` is too small, `.Memory_Limit_Exceeded`,
+  `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_slice :: proc(output, input: []u8, level := Level.Default, xz_options := Options{}, options: compress.Options = {}, allocator := context.allocator) -> (written: int, err: Error) {
 	context.allocator = allocator
 	_check_options(options) or_return

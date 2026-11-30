@@ -4,8 +4,29 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// Compresses a byte slice into a slice or a dynamic array
 compress :: proc{compress_to_slice, compress_to_dynamic}
 
+/*
+Compresses a byte slice into a slice
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data
+- props: The model's properties; see `level_properties`
+- end_marker: Ends the stream with an end marker, so it decodes without its size (default: false)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the model, freed before returning (default: context.allocator)
+
+Returns:
+- written: The compressed size
+- err: `.Incompatible_Options` if an option is negative, `.Invalid_Properties` or
+  `.Unsupported_Restore_Method` for bad `props`, `.Memory_Limit_Exceeded` if the model's memory
+  exceeds `options.max_memory` or `MEMORY_MAX`, `.Output_Too_Short` if the output doesn't fit,
+  `.Canceled`, an allocation error, or `nil`
+*/
 compress_to_slice :: proc(output, input: []u8, props: Properties, end_marker := false, options: compress.Options = {}, allocator := context.allocator) -> (written: int, err: Error) {
 	limit := len(output)
 	if options.max_output_size > 0 {
@@ -16,6 +37,24 @@ compress_to_slice :: proc(output, input: []u8, props: Properties, end_marker := 
 	return w.pos, nil
 }
 
+/*
+Compresses a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on an error
+- input: The data
+- props: The model's properties; see `level_properties`
+- end_marker: Ends the stream with an end marker, so it decodes without its size (default: false)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the model, freed before returning, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil, `.Output_Too_Short` past
+  `options.max_output_size` or `COMPRESS_OUTPUT_ALLOCATE_MAX`, else as `compress_to_slice`
+*/
 compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, props: Properties, end_marker := false, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	if output == nil || options.max_output_size < 0 {
 		return General_Error.Incompatible_Options
@@ -34,6 +73,28 @@ compress_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, props: Properties
 	return nil
 }
 
+/*
+Sets up a `Writer` that compresses to `w`
+
+The output is buffered and written to `w` whenever the buffer fills, and by `writer_finish`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- pw: The writer; it's cleared first, and destroyed on an error
+- w: Where the compressed data goes; it's never closed
+- props: The model's properties; see `level_properties`
+- end_marker: Ends the stream with an end marker, so it decodes without its size (default: false)
+- options: Caps the working memory, sizes or supplies the buffer (`CHUNK_SIZE` by default), and
+  reports progress (default: {})
+- allocator: For the model and the buffer, freed by `writer_destroy` (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative or `options.buffer` empty but not nil,
+  `.Invalid_Properties` or `.Unsupported_Restore_Method` for bad `props`,
+  `.Memory_Limit_Exceeded` if the model's memory and buffer exceed `options.max_memory`, or the
+  model's `MEMORY_MAX`, an allocation error, or `nil`
+*/
 writer_init :: proc(pw: ^Writer, w: io.Writer, props: Properties, end_marker := false, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	pw^ = {}
 	pw.allocator  = allocator
@@ -79,6 +140,18 @@ writer_init :: proc(pw: ^Writer, w: io.Writer, props: Properties, end_marker := 
 	return nil
 }
 
+/*
+Compresses more data
+
+Inputs:
+- pw: The writer
+- p: The data
+
+Returns:
+- n: The bytes taken from `p`
+- err: An earlier call's error, `io.Error.Closed` after `writer_finish`, `w`'s error, `.Canceled`,
+  or `nil`
+*/
 writer_write :: proc(pw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	if pw.err != nil {
 		return 0, pw.err
@@ -107,6 +180,15 @@ writer_write :: proc(pw: ^Writer, p: []u8) -> (n: int, err: Error) {
 	return n, nil
 }
 
+/*
+Ends the stream, writing the end marker if asked for and flushing the buffer to `w`
+
+Inputs:
+- pw: The writer; `w` is left open, and later calls do nothing
+
+Returns:
+- err: An earlier call's error, `w`'s error, `.Canceled`, or `nil`
+*/
 writer_finish :: proc(pw: ^Writer) -> (err: Error) {
 	if pw.err != nil {
 		return pw.err
@@ -136,12 +218,15 @@ writer_finish :: proc(pw: ^Writer) -> (err: Error) {
 	return writer_progress(pw)
 }
 
+// Wraps a `Writer` as an `io.Stream` whose close finishes it and whose destroy destroys it; errors
+// that aren't `io.Error`s read as `.Unknown`
 writer_to_stream :: proc(pw: ^Writer) -> (s: io.Stream) {
 	s.data      = pw
 	s.procedure = writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s model and its buffer, unless it is `options.buffer`, without finishing it
 writer_destroy :: proc(pw: ^Writer) {
 	if pw.model_h != nil {
 		sub_allocator_destroy(&pw.model_h.sub_alloc, pw.allocator)
