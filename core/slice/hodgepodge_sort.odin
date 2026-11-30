@@ -53,13 +53,11 @@ import "base:intrinsics"
 	and each segment then sorts by one permutation.
 	Where few items cross, a merge swaps those over and merges them in by one permutation too (hodgepodge_sparse_merge).
 	Either way every item moves at most once, along the permutation's cycles, fetched ahead (hodgepodge_follow_cycles).
-	At -o:size, element types of one size and alignment share one body (Sort_Shared_Item), and rotations, which only
-	move items, share one at every level.
+	At -o:size, element types of one size and alignment share one body (Sort_Shared_Item), and rotations, which only move items, share one at every level.
 
 	## Cold sorts
 	Every element type and comparator compiles its own copy of the sort, and a copy is large.
-	The cold sorts (hodgepodge_cold_sort) are a small part of it: insertion in blocks, then merges through the buffer,
-	or by a split and a rotation where neither side fits it.
+	The cold sorts (hodgepodge_cold_sort) are a small part of it: insertion in blocks, then merges through the buffer, or by a split and a rotation where neither side fits it.
 	They are as fast on up to 64 items and slower from a few hundred on; core's own sorts use them.
 
 	## Stability
@@ -168,8 +166,7 @@ Sort_Indices_Less_With_Data :: struct($E: typeid) {
 }
 
 // At -o:size, elements are sorted as a stand-in of the same size and alignment, through a small per-type comparison.
-// Every element type with that size and alignment then shares one body. Rotations, which only move items, use it at
-// every level.
+// Every element type with that size and alignment then shares one body. Rotations, which only move items, use it at every level.
 Sort_Shared_Item :: struct($N: int, $W: typeid) {
 	words: [N]W,
 }
@@ -322,8 +319,7 @@ hodgepodge_sort_typed :: proc(data: []$E, call: $P, $KIND: Sort_Kind) #no_bounds
 	hodgepodge_buffered_sort(data, call, KIND)
 }
 
-// The cold sorts: insertion in blocks, then merges of neighbouring blocks, a small part of the code of the sorts above
-// and slower on large inputs.
+// The cold sorts: insertion in blocks, then merges of neighbouring blocks, a small part of the code of the sorts above and slower on large inputs.
 hodgepodge_cold_sort :: #force_no_inline proc(data: []$E, call: $P, $KIND: Sort_Kind) #no_bounds_check {
 	when size_of(E) != 0 {
 		n := len(data)
@@ -419,8 +415,7 @@ hodgepodge_cold_merge :: proc(a, s: []$E, mid: int, call: $P, $KIND: Sort_Kind) 
 	}
 }
 
-// Rotates `a` so that `a[left:]` comes before `a[:left]`: through `s` where either part fits it, otherwise by three
-// reversals.
+// Rotates `a` so that `a[left:]` comes before `a[:left]`: through `s` where either part fits it, otherwise by three reversals.
 hodgepodge_cold_rotate :: proc(a, s: []$E, left: int) {
 	right := len(a) - left
 	switch {
@@ -1178,8 +1173,7 @@ hodgepodge_tail_merge :: proc(a, s: []$E, start_block: int, call: $P, $KIND: Sor
 	}
 }
 
-// Rotates `a` so that `a[left:]` comes before `a[:left]`. A rotation only moves items: element types of one size and
-// alignment share one body, through words of that alignment as in hodgepodge_sort_shared.
+// Rotates `a` so that `a[left:]` comes before `a[:left]`. A rotation only moves items: element types of one size and alignment share one body, through words of that alignment as in hodgepodge_sort_shared.
 hodgepodge_trinity_rotation :: proc(a, s: []$E, left: int) {
 	when size_of(E)%8 == 0 && align_of(E) == 8 && align_of(u64) == 8 {
 		W :: u64
