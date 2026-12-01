@@ -300,12 +300,11 @@ Inputs:
 - path: The member's path, ignoring a leading `./` or trailing `/`
 
 Returns:
-- fi: The member's info; its strings last until `close`
-- handle: The member, for `extract` and `open_member`
-- ok: `false` if no member has the path
-- err: Always `nil`: the directory was read at open
+- fi: The member's info, with the `handle` for `extract` and `open_member`; its strings last
+  until `close`
+- err: `General_Error.Not_Found` if no member has the path, or `nil`
 */
-find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, err: Error) {
 	want := archive._clean_member_path(path)
 	lo, hi := 0, len(r.index)
 	for lo < hi {
@@ -317,15 +316,14 @@ find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archiv
 		}
 	}
 	if lo >= len(r.index) || r.index[lo].path != want {
-		return {}, {}, false, nil
+		return {}, archive.General_Error.Not_Found
 	}
 	index := r.order[r.index[lo].position]
 	entry: Entry
 	local_buf: [dynamic]u8
 	local_buf.allocator = r.allocator
 	defer delete(local_buf)
-	fi = _entry(r, index, &entry, &local_buf)
-	return fi, fi.handle, true, nil
+	return _entry(r, index, &entry, &local_buf), nil
 }
 
 /*
@@ -333,7 +331,7 @@ Writes a member's data to a writer, decompressed and checked
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - w: Where the member's data is written
 - options: The member's password, if encrypted (default: {})
 
@@ -351,7 +349,7 @@ Reads a member's data into a buffer, decompressed and checked
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - output: Replaced by the member's data, grown with its own allocator; emptied on an error
 - options: The member's password, if encrypted (default: {})
 
@@ -372,7 +370,7 @@ Opens a member's data as a reader, which decompresses as it is read
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - options: The member's password, if encrypted (default: {})
 - allocator: (default: context.allocator)
 
@@ -1501,7 +1499,7 @@ _archive_read_link :: proc(it: ^archive.Iterator, options: archive.Read_Options,
 }
 
 @(private)
-_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, err: Error) {
 	return find((^Reader)(a.state), path)
 }
 

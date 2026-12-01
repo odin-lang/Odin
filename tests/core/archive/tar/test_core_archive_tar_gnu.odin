@@ -135,9 +135,9 @@ test_sparse_corpus :: proc(t: ^testing.T) {
 			continue
 		}
 		defer tar.close(&r)
-		fi, handle, ok, find_err := tar.find(&r, "sparse/sparse.bin")
-		testing.expectf(t, ok && find_err == nil && fi.size == SPARSE_REAL_SIZE, "%s: find %v %v", c.file, ok, find_err)
-		member, open_err := tar.open_member(&r, handle)
+		fi, find_err := tar.find(&r, "sparse/sparse.bin")
+		testing.expectf(t, find_err == nil && fi.size == SPARSE_REAL_SIZE, "%s: find %v", c.file, find_err)
+		member, open_err := tar.open_member(&r, fi.handle)
 		testing.expect_value(t, open_err, nil)
 		size, size_err := io.size(member)
 		testing.expectf(t, size == SPARSE_REAL_SIZE && size_err == nil, "%s: io.size %d %v", c.file, size, size_err)
@@ -145,7 +145,7 @@ test_sparse_corpus :: proc(t: ^testing.T) {
 		testing.expectf(t, read_err == nil && total == SPARSE_REAL_SIZE && crc == SPARSE_CRC, "%s: chunked %v %d %08x", c.file, read_err, total, crc)
 
 		buf: bytes.Buffer
-		testing.expect_value(t, tar.extract(&r, handle, bytes.buffer_to_stream(&buf)), nil)
+		testing.expect_value(t, tar.extract(&r, fi.handle, bytes.buffer_to_stream(&buf)), nil)
 		testing.expectf(t, hash.crc32(bytes.buffer_to_bytes(&buf)) == SPARSE_CRC, "%s: extract by handle", c.file)
 		bytes.buffer_destroy(&buf)
 
@@ -390,15 +390,15 @@ test_gnu_types :: proc(t: ^testing.T) {
 	dir_reader: tar.Reader
 	testing.expect_value(t, tar.open(&dir_reader, data[:]), nil)
 	defer tar.close(&dir_reader)
-	_, handle, found, _ := tar.find(&dir_reader, "dir")
-	testing.expect(t, found, "find dir")
+	fi, find_err := tar.find(&dir_reader, "dir")
+	testing.expect(t, find_err == nil, "find dir")
 	buf: bytes.Buffer
 	defer bytes.buffer_destroy(&buf)
-	testing.expect_value(t, tar.extract(&dir_reader, handle, bytes.buffer_to_stream(&buf)), nil)
+	testing.expect_value(t, tar.extract(&dir_reader, fi.handle, bytes.buffer_to_stream(&buf)), nil)
 	testing.expect_value(t, bytes.buffer_length(&buf), 0)
-	_, handle, found, _ = tar.find(&dir_reader, "a.txt")
-	testing.expect(t, found, "find a.txt after dir")
-	testing.expect_value(t, tar.extract(&dir_reader, handle, bytes.buffer_to_stream(&buf)), nil)
+	fi, find_err = tar.find(&dir_reader, "a.txt")
+	testing.expect(t, find_err == nil, "find a.txt after dir")
+	testing.expect_value(t, tar.extract(&dir_reader, fi.handle, bytes.buffer_to_stream(&buf)), nil)
 	testing.expect_value(t, string(bytes.buffer_to_bytes(&buf)), "after dumpdir")
 }
 

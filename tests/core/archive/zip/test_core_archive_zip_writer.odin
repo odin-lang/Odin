@@ -333,8 +333,8 @@ test_write_deterministic :: proc(t: ^testing.T) {
 		return
 	}
 	defer zip.close(&r)
-	fi, _, ok, _ := zip.find(&r, "owned.txt")
-	testing.expect(t, ok, "find owned.txt")
+	fi, find_err := zip.find(&r, "owned.txt")
+	testing.expect(t, find_err == nil, "find owned.txt")
 	testing.expect_value(t, fi.modification_time, time.unix(315_532_800, 0))
 	testing.expect_value(t, fi.uid, 0)
 	testing.expect_value(t, fi.gid, 0)
@@ -375,8 +375,8 @@ test_dos_time_local :: proc(t: ^testing.T) {
 	}
 	r: zip.Reader
 	if testing.expect_value(t, zip.open(&r, out.data[:]), nil) {
-		fi, _, ok, _ := zip.find(&r, "summer.txt")
-		testing.expect(t, ok, "find summer.txt")
+		fi, find_err := zip.find(&r, "summer.txt")
+		testing.expect(t, find_err == nil, "find summer.txt")
 		testing.expect_value(t, fi.modification_time, summer)
 		zip.close(&r)
 	}
@@ -394,8 +394,8 @@ test_dos_time_local :: proc(t: ^testing.T) {
 		}
 		timezone.region_destroy(dr.zone, dr.allocator)
 		dr.zone = &CET
-		fi, _, ok, _ := zip.find(&dr, "a")
-		testing.expect(t, ok, "find a")
+		fi, find_err := zip.find(&dr, "a")
+		testing.expect(t, find_err == nil, "find a")
 		testing.expect_value(t, fi.modification_time, c.want)
 		dr.zone = nil
 		zip.close(&dr)
@@ -423,10 +423,10 @@ test_write_path :: proc(t: ^testing.T) {
 			zip.close(&zw)
 			r: zip.Reader
 			if testing.expect_value(t, zip.open(&r, path), nil) {
-				fi, handle, ok, _ := zip.find(&r, "text.txt")
-				testing.expect(t, ok && fi.size == i64(len(text)), "find text.txt")
+				fi, find_err := zip.find(&r, "text.txt")
+				testing.expect(t, find_err == nil && fi.size == i64(len(text)), "find text.txt")
 				out := strings.builder_make()
-				testing.expect_value(t, zip.extract(&r, handle, strings.to_writer(&out)), nil)
+				testing.expect_value(t, zip.extract(&r, fi.handle, strings.to_writer(&out)), nil)
 				testing.expect(t, strings.to_string(out) == string(text), "content of text.txt")
 				strings.builder_destroy(&out)
 				zip.close(&r)
@@ -450,8 +450,8 @@ test_write_path :: proc(t: ^testing.T) {
 		zip.close(&zw)
 		r: zip.Reader
 		if testing.expect_value(t, zip.open(&r, path), nil) {
-			_, _, ok, _ := zip.find(&r, "text.txt")
-			testing.expect(t, ok, "an uncommitted create keeps the existing archive")
+			_, find_err := zip.find(&r, "text.txt")
+			testing.expect(t, find_err == nil, "an uncommitted create keeps the existing archive")
 			zip.close(&r)
 		}
 	}
@@ -539,8 +539,8 @@ test_write_directory :: proc(t: ^testing.T) {
 		if testing.expect_value(t, zip.open(&r, walked.data[:]), nil) {
 			testing.expect_value(t, zip.info(&r).member_count, len(expected) - 1)
 			for want in expected[1:] {
-				_, _, ok, _ := zip.find(&r, want.name[len("pre/"):])
-				testing.expectf(t, ok, "walked: %s missing", want.name)
+				_, find_err := zip.find(&r, want.name[len("pre/"):])
+				testing.expectf(t, find_err == nil, "walked: %s missing", want.name)
 			}
 			zip.close(&r)
 		}
@@ -609,8 +609,8 @@ test_write_many :: proc(t: ^testing.T) {
 	r: zip.Reader
 	if testing.expect_value(t, zip.open(&r, m.data[:]), nil) {
 		testing.expect_value(t, zip.info(&r).member_count, COUNT)
-		_, _, ok, _ := zip.find(&r, "e/69999")
-		testing.expect(t, ok, "find e/69999")
+		_, find_err := zip.find(&r, "e/69999")
+		testing.expect(t, find_err == nil, "find e/69999")
 		zip.close(&r)
 	}
 }
@@ -762,11 +762,11 @@ test_write_stream_memory :: proc(t: ^testing.T) {
 				if !testing.expect_value(t, zip.open(&r, m.data[:], {}, mem.tracking_allocator(&read_track)), nil) {
 					continue
 				}
-				got, handle, ok, _ := zip.find(&r, "zeros.bin")
-				testing.expect(t, ok, "find zeros.bin")
+				got, find_err := zip.find(&r, "zeros.bin")
+				testing.expect(t, find_err == nil, "find zeros.bin")
 				testing.expect_value(t, got.method, method)
 				d: Discard
-				testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+				testing.expect_value(t, zip.extract(&r, got.handle, discard_writer(&d)), nil)
 				testing.expect_value(t, d.count, size)
 				zip.close(&r)
 				read_peaks[k][i] = read_track.peak_memory_allocated
@@ -804,14 +804,14 @@ test_write_large :: proc(t: ^testing.T) {
 		return
 	}
 	defer zip.close(&r)
-	fi, handle, ok, _ := zip.find(&r, "zeros.bin")
-	testing.expect(t, ok, "find zeros.bin")
+	fi, find_err := zip.find(&r, "zeros.bin")
+	testing.expect(t, find_err == nil, "find zeros.bin")
 	testing.expect_value(t, fi.size, SIZE)
 	d: Discard
-	testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+	testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
 	testing.expect_value(t, d.count, SIZE)
-	_, _, after, _ := zip.find(&r, "after.txt")
-	testing.expect(t, after, "find after.txt")
+	_, after := zip.find(&r, "after.txt")
+	testing.expect(t, after == nil, "find after.txt")
 }
 
 write_and_check :: proc(t: ^testing.T, method: archive.Method, mode: Output_Mode) {
@@ -878,15 +878,15 @@ write_and_check :: proc(t: ^testing.T, method: archive.Method, mode: Output_Mode
 		return
 	}
 	defer zip.close(&r)
-	fi, _, ok, _ := zip.find(&r, "owned.txt")
-	testing.expectf(t, ok, "%s: find owned.txt", label)
+	fi, find_err := zip.find(&r, "owned.txt")
+	testing.expectf(t, find_err == nil, "%s: find owned.txt", label)
 	testing.expectf(t, fi.uid == 1000 && fi.gid == 1001, "%s: owner %d:%d", label, fi.uid, fi.gid)
 	testing.expectf(t, fi.unix_mode == archive.UNIX_REGULAR | 0o750, "%s: mode %o", label, fi.unix_mode)
 	testing.expectf(t, fi.modification_time == owned.modification_time, "%s: mtime %v", label, fi.modification_time)
 	testing.expectf(t, fi.access_time == owned.access_time, "%s: atime %v", label, fi.access_time)
 	testing.expectf(t, fi.creation_time == owned.creation_time, "%s: ctime %v", label, fi.creation_time)
-	link, _, link_ok, _ := zip.find(&r, "dir/link")
-	testing.expectf(t, link_ok && link.unix_mode == archive.UNIX_SYMLINK | 0o777, "%s: link mode %o", label, link.unix_mode)
+	link, link_err := zip.find(&r, "dir/link")
+	testing.expectf(t, link_err == nil && link.unix_mode == archive.UNIX_SYMLINK | 0o777, "%s: link mode %o", label, link.unix_mode)
 }
 
 check_written :: proc(t: ^testing.T, label: string, data: []u8, expected: []Write_Expect, comment := "") {

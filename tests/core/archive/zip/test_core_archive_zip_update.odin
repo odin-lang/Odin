@@ -834,9 +834,9 @@ test_no_sync :: proc(t: ^testing.T) {
 
 		r: zip.Reader
 		if testing.expect_value(t, zip.open(&r, tw.data[:]), nil) {
-			_, _, a, _ := zip.find(&r, "a.txt")
-			_, _, b, _ := zip.find(&r, "b.txt")
-			testing.expectf(t, a && b, "no_sync %v: a.txt %v, b.txt %v", no_sync, a, b)
+			_, a := zip.find(&r, "a.txt")
+			_, b := zip.find(&r, "b.txt")
+			testing.expectf(t, a == nil && b == nil, "no_sync %v: a.txt %v, b.txt %v", no_sync, a, b)
 			zip.close(&r)
 		}
 	}
@@ -1022,11 +1022,11 @@ test_update_large :: proc(t: ^testing.T) {
 		}
 		r: zip.Reader
 		if testing.expect_value(t, zip.open(&r, p.path), nil) {
-			fi, handle, ok, _ := zip.find(&r, "renamed.bin")
-			testing.expect(t, ok, "find renamed.bin")
+			fi, find_err := zip.find(&r, "renamed.bin")
+			testing.expect(t, find_err == nil, "find renamed.bin")
 			testing.expect_value(t, fi.size, 4_831_838_208)
 			d: Discard
-			testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+			testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
 			testing.expect_value(t, d.count, 4_831_838_208)
 			zip.close(&r)
 		}
@@ -1074,13 +1074,13 @@ test_update_large :: proc(t: ^testing.T) {
 	if testing.expect_value(t, zip.open(&r, p.path), nil) {
 		defer zip.close(&r)
 		testing.expect_value(t, zip.info(&r).member_count, count)
-		_, _, gone, _ := zip.find(&r, first)
-		testing.expect(t, !gone, "the removed member is gone")
+		_, gone := zip.find(&r, first)
+		testing.expectf(t, gone == archive.General_Error.Not_Found, "the removed member is gone: %v", gone)
 		for name in ([]string{last, "appended.txt"}) {
-			_, handle, found, _ := zip.find(&r, name)
-			testing.expectf(t, found, "find %s", name)
+			fi, find_err := zip.find(&r, name)
+			testing.expectf(t, find_err == nil, "find %s", name)
 			d: Discard
-			testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+			testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
 		}
 	}
 }

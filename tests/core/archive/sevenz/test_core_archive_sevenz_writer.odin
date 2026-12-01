@@ -221,12 +221,12 @@ test_write_auto :: proc(t: ^testing.T) {
 		delete(c)
 	}
 	for name, i in names {
-		_, handle, ok, _ := sevenz.find(&r, name)
-		if !testing.expectf(t, ok, "find %s", name) {
+		fi, find_err := sevenz.find(&r, name)
+		if !testing.expectf(t, find_err == nil, "find %s", name) {
 			return
 		}
 		sink := strings.builder_make()
-		testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), nil)
+		testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), nil)
 		contents[i] = sink.buf
 	}
 	for level in ([?]int{int(lzma.Level.Default) - 1, int(lzma.Level.Default)}) {
@@ -398,16 +398,16 @@ test_write_names :: proc(t: ^testing.T) {
 	}
 	defer sevenz.close(&r)
 	for name in names {
-		fi, _, ok, _ := sevenz.find(&r, name)
-		testing.expectf(t, ok && fi.path == name, "find %q: %v %q", name, ok, fi.path)
+		fi, find_err := sevenz.find(&r, name)
+		testing.expectf(t, find_err == nil && fi.path == name, "find %q: %v %q", name, find_err, fi.path)
 	}
-	_, _, ok, _ := sevenz.find(&r, "abs/./x")
-	testing.expect(t, ok, "leading slash and trailing slashes dropped")
+	_, find_err := sevenz.find(&r, "abs/./x")
+	testing.expect(t, find_err == nil, "leading slash and trailing slashes dropped")
 	when ODIN_OS == .Windows {
-		_, _, ok, _ = sevenz.find(&r, "win/path.txt")
-		testing.expect(t, ok, "drive and backslashes")
+		_, find_err = sevenz.find(&r, "win/path.txt")
+		testing.expect(t, find_err == nil, "drive and backslashes")
 	}
-	bad, _, _, _ := sevenz.find(&r, "bad\xff\xfename")
+	bad, _ := sevenz.find(&r, "bad\xff\xfename")
 	want := []u8{'b', 0, 'a', 0, 'd', 0, 0xFF, 0xEF, 0xFE, 0xEF, 'n', 0, 'a', 0, 'm', 0, 'e', 0}
 	testing.expectf(t, bytes.equal(bad.raw_path, want), "raw name %x", bad.raw_path)
 }
@@ -470,12 +470,12 @@ test_write_times :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, sevenz.open(&r, m.data[:]), nil) {
 			continue
 		}
-		got, _, ok, _ := sevenz.find(&r, "timed.txt")
-		testing.expectf(t, ok, "case %d: find", index)
+		got, find_err := sevenz.find(&r, "timed.txt")
+		testing.expectf(t, find_err == nil, "case %d: find", index)
 		testing.expectf(t, (got.modification_time == modified) == c.modified && (got.modification_time == {}) == !c.modified, "case %d: mtime %v", index, got.modification_time)
 		testing.expectf(t, (got.creation_time == created) == c.created && (got.creation_time == {}) == !c.created, "case %d: ctime %v", index, got.creation_time)
 		testing.expectf(t, (got.access_time == accessed) == c.accessed && (got.access_time == {}) == !c.accessed, "case %d: atime %v", index, got.access_time)
-		none, _, _, _ := sevenz.find(&r, "untimed.txt")
+		none, _ := sevenz.find(&r, "untimed.txt")
 		testing.expectf(t, none.modification_time == {} && none.creation_time == {} && none.access_time == {}, "case %d: untimed %v", index, none.modification_time)
 		sevenz.close(&r)
 	}
@@ -680,10 +680,10 @@ test_write_path :: proc(t: ^testing.T) {
 			sevenz.close(&sw)
 			r: sevenz.Reader
 			if testing.expect_value(t, sevenz.open(&r, path), nil) {
-				fi, handle, ok, _ := sevenz.find(&r, "text.txt")
-				testing.expect(t, ok && fi.size == i64(len(text)), "find text.txt")
+				fi, find_err := sevenz.find(&r, "text.txt")
+				testing.expect(t, find_err == nil && fi.size == i64(len(text)), "find text.txt")
 				out := strings.builder_make()
-				testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&out)), nil)
+				testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&out)), nil)
 				testing.expect(t, strings.to_string(out) == string(text), "content of text.txt")
 				strings.builder_destroy(&out)
 				sevenz.close(&r)
@@ -859,8 +859,8 @@ test_write_directory :: proc(t: ^testing.T) {
 				if want == "pre/link" && !links {
 					continue
 				}
-				_, _, ok, _ := sevenz.find(&r, want[len("pre/"):])
-				testing.expectf(t, ok, "walked: %s missing", want)
+				_, find_err := sevenz.find(&r, want[len("pre/"):])
+				testing.expectf(t, find_err == nil, "walked: %s missing", want)
 			}
 			sevenz.close(&r)
 		}

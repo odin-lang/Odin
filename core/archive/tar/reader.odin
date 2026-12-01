@@ -392,16 +392,15 @@ Inputs:
 - path: The member's path, ignoring a leading `./` or trailing `/`
 
 Returns:
-- fi: The member's info; its strings last as long as those from `iterate`
-- handle: The member, for `extract` and `open_member`
-- ok: `false` if no member has the path
-- err: An error reading the archive, `General_Error.Not_Seekable` if a stream needs a rewind it
-  can't do, or `nil`
+- fi: The member's info, with the `handle` for `extract` and `open_member`; its strings last
+  as long as those from `iterate`
+- err: `General_Error.Not_Found` if no member has the path, an error reading the archive,
+  `General_Error.Not_Seekable` if a stream needs a rewind it can't do, or `nil`
 */
-find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, err: Error) {
 	want := archive._clean_member_path(path)
 	if r.has_current && r.current.path == want {
-		return r.current, r.current.handle, true, nil
+		return r.current, nil
 	}
 	start  := r.index
 	broken := r.broken
@@ -415,23 +414,25 @@ find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archiv
 			break
 		}
 		if info.path == want {
-			return info, info.handle, true, nil
+			return info, nil
 		}
 	}
-	if start < 0 {
-		return {}, {}, false, broken
-	}
-	_rewind(r) or_return
-	for r.index < start {
-		info, more := _next(r) or_return
-		if !more {
-			break
+	if start >= 0 {
+		_rewind(r) or_return
+		for r.index < start {
+			info, more := _next(r) or_return
+			if !more {
+				break
+			}
+			if info.path == want {
+				return info, nil
+			}
 		}
-		if info.path == want {
-			return info, info.handle, true, nil
-		}
 	}
-	return {}, {}, false, broken
+	if broken != nil {
+		return {}, broken
+	}
+	return {}, archive.General_Error.Not_Found
 }
 
 /*
@@ -441,7 +442,7 @@ Going back to an earlier member rewinds the reader.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - w: Where the member's data is written
 
 Returns:
@@ -460,7 +461,7 @@ Going back to an earlier member rewinds the reader.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - output: Replaced by the member's data, grown with its own allocator; emptied on an error
 
 Returns:
@@ -480,7 +481,7 @@ Going back to an earlier member rewinds the reader.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 
 Returns:
 - reader: The member's reader; it reads at the reader's position and lasts until that moves to
@@ -1925,7 +1926,7 @@ _archive_read_link :: proc(it: ^archive.Iterator, _: archive.Read_Options, alloc
 }
 
 @(private)
-_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, err: Error) {
 	return find((^Reader)(a.state), path)
 }
 

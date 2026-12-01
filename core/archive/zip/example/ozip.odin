@@ -170,9 +170,9 @@ test :: proc(r: ^zip.Reader) -> bool {
 }
 
 unpack :: proc(r: ^zip.Reader, path: string) -> bool {
-	fi, handle, found, _ := zip.find(r, path)
-	if !found {
-		fmt.eprintfln("%v: %v", path, archive.General_Error.Not_Found)
+	fi, err := zip.find(r, path)
+	if err != nil {
+		fmt.eprintfln("%v: %v", path, err)
 		return false
 	}
 	name := os.base(fi.path)
@@ -185,7 +185,7 @@ unpack :: proc(r: ^zip.Reader, path: string) -> bool {
 		fmt.eprintfln("%v: %v", name, open_err)
 		return false
 	}
-	err := zip.extract(r, handle, os.to_stream(f))
+	err = zip.extract(r, fi.handle, os.to_stream(f))
 	if close_err := os.close(f); err == nil && close_err != nil {
 		err = close_err
 	}
