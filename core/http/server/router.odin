@@ -75,13 +75,15 @@ Route_Param :: struct {
 }
 
 /* Creates a `Router` using `allocator` for all route trie allocations. Zero-initialized `Router` values default to `context.allocator` on first registration. */
-make_router :: proc(allocator := context.allocator) -> Router {
+@(require_results)
+router_make :: proc(allocator := context.allocator) -> Router {
 	return Router{
 		allocator = allocator,
 	}
 }
 
 /* Wraps `router` in a `Handler`. `router` must outlive the returned `Handler`. */
+@(require_results)
 router :: proc(router: ^Router) -> Handler {
 	return handler(router, proc(user_data: rawptr, ctx: ^Ctx) {
 		router := (^Router)(user_data)
@@ -172,6 +174,7 @@ write_routes :: proc(w: io.Writer, r: Router) {
 /*
 Returns all captured `:param` values in path order, or `nil` outside a `Router`.
 */
+@(require_results)
 route_params :: proc(ctx: ^Ctx) -> (params: []Route_Param) {
 	match := context_get(ctx, _Route_Match)
 	if match == nil { return nil }
@@ -181,6 +184,7 @@ route_params :: proc(ctx: ^Ctx) -> (params: []Route_Param) {
 /*
 Returns the full percent-decoded request path without the query string.
 */
+@(require_results)
 route_target :: proc(ctx: ^Ctx) -> string {
 	match := context_get(ctx, _Route_Match)
 	if match == nil {
@@ -194,6 +198,7 @@ route_target :: proc(ctx: ^Ctx) -> string {
 Returns the percent-decoded path remainder matched by a prefix wildcard (including its leading `'/'`,
 e.g. `"/a/b"` or `"/"`), or `""` for non-wildcard routes or outside a `Router`.
 */
+@(require_results)
 route_suffix :: proc(ctx: ^Ctx) -> string {
 	match := context_get(ctx, _Route_Match)
 	if match == nil || match.suffix == "" { return "" }
@@ -206,6 +211,7 @@ route_param :: proc {
 	route_param_from_ctx,
 }
 
+@(require_results)
 route_param_from_params :: proc(params: []Route_Param, name: string) -> string {
 	for param in params {
 		if param.name == name { return param.value }
@@ -214,6 +220,7 @@ route_param_from_params :: proc(params: []Route_Param, name: string) -> string {
 	return ""
 }
 
+@(require_results)
 route_param_from_ctx :: proc(ctx: ^Ctx, name: string) -> string {
 	return route_param_from_params(route_params(ctx), name)
 }
@@ -227,10 +234,12 @@ route_param_int :: proc {
 	route_param_int_from_ctx,
 }
 
+@(require_results)
 route_param_int_from_params :: proc(params: []Route_Param, name: string) -> (value: int, ok: bool) {
 	return parse_int(route_param(params, name))
 }
 
+@(require_results)
 route_param_int_from_ctx :: proc(ctx: ^Ctx, name: string) -> (value: int, ok: bool) {
 	return route_param_int_from_params(route_params(ctx), name)
 }

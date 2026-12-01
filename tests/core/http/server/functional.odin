@@ -863,7 +863,7 @@ test_server_shutdown_async :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 5 * time.Second)
 
 	ts := Test_Server{
-		server = http.make_server(http.Options{
+		server = http.server_make(http.Options{
 			address      = nbio.IP4_Loopback,
 			port         = http.OS_ASSIGNED_PORT,
 			thread_count = 2,

@@ -21,8 +21,8 @@ import "core:time"
 /*
 An asynchronous HTTP/1.1 server instance.
 
-Create with `make_server` and run with `listen_and_serve` (or `listen`, then `serve`, with
-`defer destroy`). Do not copy once `listen` or `serve` has been called. `endpoint` is populated
+Create with `server_make` and run with `listen_and_serve` (or `listen`, then `serve`, with
+`defer server_destroy`). Do not copy once `listen` or `serve` has been called. `endpoint` is populated
 once listening starts.
 */
 Server :: struct {
@@ -43,7 +43,7 @@ Server :: struct {
 
 Endpoint :: nbio.Endpoint
 
-/* Configuration options for `make_server`. Zero-valued fields select sensible defaults. */
+/* Configuration options for `server_make`. Zero-valued fields select sensible defaults. */
 Options :: struct {
 	// Bind IP address; nil defaults to `DEFAULT_ADDRESS` (`127.0.0.1`).
 	address:              nbio.Address,
@@ -138,7 +138,8 @@ _options_apply_defaults :: proc(opts: ^Options) {
 Initializes a `Server` with `opts` and `allocator`, applying default limits (`DEFAULT_*_LIMITS`
 and `DEFAULT_MAX_HEADERS`) for zero-valued options without binding a socket or spawning threads yet.
 */
-make_server :: proc(opts: Options, allocator := context.allocator) -> Server {
+@(require_results)
+server_make :: proc(opts: Options, allocator := context.allocator) -> Server {
 	s := Server{
 		allocator = allocator,
 		opts      = opts,
@@ -245,10 +246,12 @@ _temp_allocator_destroy :: proc(c: ^Connection) {
 	arena_destroy(&c.temp_arena)
 }
 
+@(require_results)
 transaction_allocator_from_connection :: proc(c: ^Connection) -> runtime.Allocator {
 	return _arena_allocator(&c.transaction_arena, false)
 }
 
+@(require_results)
 transaction_allocator_from_ctx :: proc(ctx: ^Ctx) -> runtime.Allocator {
 	return transaction_allocator_from_connection(_connection_of_context(ctx))
 }
@@ -264,10 +267,12 @@ transaction_allocator :: proc {
 	transaction_allocator_from_ctx,
 }
 
+@(require_results)
 temp_allocator_from_connection :: proc(c: ^Connection) -> runtime.Allocator {
 	return arena_allocator(&c.temp_arena)
 }
 
+@(require_results)
 temp_allocator_from_ctx :: proc(ctx: ^Ctx) -> runtime.Allocator {
 	return temp_allocator_from_connection(_connection_of_context(ctx))
 }
@@ -322,6 +327,7 @@ context_add :: proc(ctx: ^Ctx, var: $T) -> (val: ^T, err: runtime.Allocator_Erro
 }
 
 /* Returns the most recently added value of type `T` attached via `context_add`, or `nil` if absent. */
+@(require_results)
 context_get :: proc(ctx: ^Ctx, $T: typeid) -> ^T {
 	#reverse for var in ctx._vars {
 		if var.id == T {
@@ -335,7 +341,7 @@ context_get :: proc(ctx: ^Ctx, $T: typeid) -> ^T {
 /* Parsed HTTP/1.1 request state for the current transaction. `headers` is read-only inside handlers. */
 Request :: struct {
 	budget:            Budget,
-	line:              Requestline,
+	line:              Request_Line,
 	has_consumed_body: bool,
 	headers:           Headers,
 }
@@ -646,7 +652,7 @@ is full.
 Example:
 	import "core:terminal"
 
-	server := http.make_server({handlers = {http.handler_404}})
+	server := http.server_make({handlers = {http.handler_404}})
 
 	terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 		return http.shutdown_async((^http.Server)(server))
@@ -823,6 +829,7 @@ _connection_destroy :: proc(c: ^Connection) {
 	}
 }
 
+@(require_results)
 remote_endpoint :: proc(ctx: ^Ctx) -> nbio.Endpoint {
 	return _connection_of_context(ctx).remote
 }
@@ -837,6 +844,7 @@ Requires no in-flight sends (`res._sends == 0`), and `allocator` must not be the
 `buffered`. On allocation error, the connection is closed and destroyed so it cannot be orphaned;
 in either case `ctx` must not be touched afterwards.
 */
+@(require_results)
 connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, buffered: []byte, err: runtime.Allocator_Error) {
 	c := _connection_of_context(ctx)
 	assert(c.res._sends == 0, "cannot detach connection while sends are in flight")
@@ -916,7 +924,7 @@ _on_rline1 :: proc(c: ^Connection, line: []byte) {
 
 @(private="file")
 _on_rline :: proc(c: ^Connection, line: []byte) {
-	line, err := requestline_parse(string(line))
+	line, err := request_line_parse(string(line))
 	if err != nil {
 		#partial switch err {
 		case .Method_Not_Implemented: _invalid_request(c, .Not_Implemented)
@@ -1112,11 +1120,12 @@ Acquires the calling thread's `nbio` event loop, binds and starts listening on t
 endpoint (populating `s.endpoint`), and prepares `shutdown_async` without spawning worker threads
 yet.
 
-Use together with `serve` and `destroy` when you need to run code between binding the socket and
+Use together with `serve` and `server_destroy` when you need to run code between binding the socket and
 starting the accept loop — for example to inspect an `OS_ASSIGNED_PORT` on `s.endpoint`, drop OS
-privileges while still single-threaded, or signal readiness. `listen`, `serve`, and `destroy` must
+privileges while still single-threaded, or signal readiness. `listen`, `serve`, and `server_destroy` must
 be called on the same thread.
 */
+@(require_results)
 listen :: proc(s: ^Server) -> (err: Error) {
 	if s.allocator.procedure == nil {
 		s.allocator = context.allocator
@@ -1127,7 +1136,7 @@ listen :: proc(s: ^Server) -> (err: Error) {
 	_acquire_event_loop(s) or_return
 	s._has_event_loop = true
 	defer if err != nil {
-		destroy(s)
+		server_destroy(s)
 	}
 
 	if listen_err := _listen(s); listen_err != nil {
@@ -1148,12 +1157,13 @@ is called (or a fatal event-loop error occurs).
 
 Call after `listen`, or pass a pre-bound listening `socket` (must already be associated with the
 calling thread's event loop on Windows). When passing a custom `socket`, the caller retains
-ownership and is responsible for closing it (`destroy` only closes sockets opened by `listen`).
-Always defer `destroy(&s)` to clean up worker threads, arenas, and event-loop references.
-Must be called on the same thread as `listen` (if called) and `destroy`. Calls
+ownership and is responsible for closing it (`server_destroy` only closes sockets opened by `listen`).
+Always defer `server_destroy(&s)` to clean up worker threads, arenas, and event-loop references.
+Must be called on the same thread as `listen` (if called) and `server_destroy`. Calls
 `free_all(context.temp_allocator)` on the calling thread every event-loop tick, so do not retain
 temp-allocated data across `serve`.
 */
+@(require_results)
 serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 	if socket != {} {
 		assert(s.socket == {}, "server is already listening on a socket")
@@ -1197,10 +1207,10 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 Cleans up all resources owned by `s` (worker threads, connection pools, arenas, listener socket
 created by `listen`, and event-loop reference).
 
-Safe and idempotent to defer immediately after `make_server` (even if `listen` fails or `serve`
+Safe and idempotent to defer immediately after `server_make` (even if `listen` fails or `serve`
 is not called). Must be called on the same thread as `listen` and `serve`.
 */
-destroy :: proc(s: ^Server) {
+server_destroy :: proc(s: ^Server) {
 	if s.threads != nil {
 		sync.atomic_store(&s.shutting_down, true)
 		sync.one_shot_event_signal(&s.serve)
@@ -1255,9 +1265,10 @@ is called (or a fatal event-loop error occurs), cleaning up all resources before
 Calls `free_all(context.temp_allocator)` on the calling thread every event-loop tick, so do not
 retain temp-allocated data across `listen_and_serve`.
 */
+@(require_results)
 listen_and_serve :: proc(s: ^Server) -> Error {
 	listen(s) or_return
-	defer destroy(s)
+	defer server_destroy(s)
 	if err := serve(s); err != nil {
 		switch serr in err {
 		case General_Error:     return serr
@@ -1279,6 +1290,7 @@ _valid_field_bytes :: proc(data: []byte) -> bool {
 }
 
 // Parses a header line into a validated token key and trimmed field value.
+@(require_results)
 header_parse :: proc(line: string) -> (key, value: string, ok: bool) #no_bounds_check {
 	colon := strings.index_byte(line, ':')
 	(colon > 0) or_return

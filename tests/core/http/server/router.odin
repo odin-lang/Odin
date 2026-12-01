@@ -285,7 +285,7 @@ test_router_method_not_allowed_and_allow_header :: proc(t: ^testing.T) {
 
 	// 1. Multi-method routes, GET implying HEAD, param/wildcard probing, and 404 when no method matches.
 	{
-		r := http.make_router(mem.tracking_allocator(&track))
+		r := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(r)
 
 		http.route_get(&r, "/items", noop)
@@ -318,11 +318,11 @@ test_router_method_not_allowed_and_allow_header :: proc(t: ^testing.T) {
 
 	// 2. route_all prevents 405; sub-router produces 405 on matching sub-path and 404 otherwise.
 	{
-		sub := http.make_router(mem.tracking_allocator(&track))
+		sub := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(sub)
 		http.route_post(&sub, "/submit", noop)
 
-		root := http.make_router(mem.tracking_allocator(&track))
+		root := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(root)
 		http.route_all(&root, "/any", noop)
 		http.route_all(&root, "/api/*", http.router(&sub))
@@ -621,7 +621,7 @@ test_route_middleware_chain_order_short_circuit_and_cleanup :: proc(t: ^testing.
 
 	st: Chain_Log
 	{
-		r := http.make_router(mem.tracking_allocator(&track))
+		r := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(r)
 
 		http.route_get(&r, "/chain", http.handler(&st, mw1), http.handler(&st, mw2), http.handler(&st, endpoint))
@@ -660,7 +660,7 @@ test_route_middleware_chain_order_short_circuit_and_cleanup :: proc(t: ^testing.
 
 	// 5. Registering a :param node interleaved with another :param name reuses the existing node.
 	{
-		r := http.make_router(mem.tracking_allocator(&track))
+		r := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(r)
 
 		matched: [2]string
@@ -748,7 +748,7 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 	// while legitimate dot-containing names still match.
 	{
 		cap: Capture
-		api := http.make_router(mem.tracking_allocator(&track))
+		api := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(api)
 		http.route_get(&api, "/users/:id", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
 			st := (^Capture)(ud)
@@ -758,7 +758,7 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 			http.respond(ctx)
 		}))
 
-		r := http.make_router(mem.tracking_allocator(&track))
+		r := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(r)
 		http.route_get(&r, "/a/b", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
 			(^Capture)(ud).matched = "static"
@@ -823,7 +823,7 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 	// 2. %2F stays within a single segment (split before percent-decoding).
 	{
 		cap: Capture
-		r := http.make_router(mem.tracking_allocator(&track))
+		r := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(r)
 
 		http.route_get(&r, "/repos/:owner/:name", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
@@ -906,7 +906,7 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 	// 3. Sub-router mounted at /api/* preserves %2F across the outer wildcard boundary.
 	{
 		cap: Capture
-		api := http.make_router(mem.tracking_allocator(&track))
+		api := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(api)
 
 		http.route_get(&api, "/repos/:repo", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
@@ -925,7 +925,7 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 			http.respond(ctx)
 		}))
 
-		root := http.make_router(mem.tracking_allocator(&track))
+		root := http.router_make(mem.tracking_allocator(&track))
 		defer http.router_destroy(root)
 		http.route_all(&root, "/api/*", http.router(&api))
 

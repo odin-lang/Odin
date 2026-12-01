@@ -28,14 +28,14 @@ main :: proc() {
 	thread.pool_start(&pool)
 	defer thread.pool_finish(&pool)
 
-	r := http.make_router()
+	r := http.router_make()
 	http.route_get(&r, "/ping", proc(ctx: ^http.Ctx) {
 		http.respond_plain(ctx, "pong\n")
 	})
 	http.route_get(&r, "/work/:ms", handle_work)
 
 	fmt.println("Listening on http://127.0.0.1:8080")
-	s := http.make_server({handlers = {http.router(&r)}})
+	s := http.server_make({handlers = {http.router(&r)}})
 	err := http.listen_and_serve(&s)
 	fmt.assertf(err == nil, "server error: %v", err)
 }

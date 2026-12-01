@@ -38,6 +38,7 @@ _headers_make :: proc(allocator := context.allocator) -> Headers {
 	}
 }
 
+@(require_results)
 headers_len :: proc(m: Headers) -> int {
 	return m.len
 }
@@ -51,6 +52,7 @@ Iterates all `(key, value)` entries in `m` in unspecified order, including dupli
 
 Initialize `state` to `0`: `for i := 0; k, v in headers_iter(&h, &i) { ... }`.
 */
+@(require_results)
 headers_iter :: proc(m: ^Headers, state: ^int) -> (string, string, bool) {
 	if state^ >= len(m.spots) {
 		return {}, {}, false
@@ -129,12 +131,14 @@ headers_get :: proc {
 	headers_get_common,
 }
 
+@(require_results)
 headers_get_string :: proc(m: Headers, key: string) -> (value: string, ok: bool) #optional_ok {
 	spot := #force_inline _headers_spot(m, key)
 	if spot == nil { return }
 	return spot.value, true
 }
 
+@(require_results)
 headers_get_common :: proc(m: Headers, key: Common_Header) -> (value: string, ok: bool) #optional_ok {
 	if m.len == 0 { return }
 	return #force_inline _headers_get_with_hash(m, common_header_string(key), _common_header_hash(key))
@@ -157,6 +161,7 @@ headers_get_all_iterator :: proc {
 	headers_get_all_iterator_common,
 }
 
+@(require_results)
 headers_get_all_iterator_string :: proc(h: ^Headers, key: string) -> Headers_Get_All_Iterator {
 	if h.len == 0 {
 		return {h = h, key = key}
@@ -164,6 +169,7 @@ headers_get_all_iterator_string :: proc(h: ^Headers, key: string) -> Headers_Get
 	return _headers_get_all_iterator_with_hash(h, key, _headers_hash_key(key))
 }
 
+@(require_results)
 headers_get_all_iterator_common :: proc(h: ^Headers, key: Common_Header) -> Headers_Get_All_Iterator {
 	name := common_header_string(key)
 	if h.len == 0 {
@@ -188,6 +194,7 @@ _headers_get_all_iterator_with_hash :: proc(h: ^Headers, key: string, hash: u64)
 }
 
 /* Advances `iter`, returning the next `(value, ok)` entry matching the iterator's key. */
+@(require_results)
 headers_get_all_iter :: proc(iter: ^Headers_Get_All_Iterator) -> (value: string, ok: bool) #no_bounds_check {
 	if iter.h.len == 0 { return }
 
@@ -208,11 +215,13 @@ headers_has :: proc {
 	headers_has_common,
 }
 
+@(require_results)
 headers_has_string :: proc(m: Headers, key: string) -> bool {
 	_, has := #force_inline headers_get_string(m, key)
 	return has
 }
 
+@(require_results)
 headers_has_common :: proc(m: Headers, key: Common_Header) -> bool {
 	_, has := #force_inline headers_get_common(m, key)
 	return has
@@ -227,6 +236,7 @@ headers_has_token :: proc {
 	headers_has_token_common,
 }
 
+@(require_results)
 headers_has_token_string :: proc(h: ^Headers, key, token: string) -> bool {
 	if len(token) == 0 || h.len == 0 {
 		return false
@@ -234,6 +244,7 @@ headers_has_token_string :: proc(h: ^Headers, key, token: string) -> bool {
 	return _headers_has_token_with_hash(h, key, _headers_hash_key(key), token)
 }
 
+@(require_results)
 headers_has_token_common :: proc(h: ^Headers, key: Common_Header, token: string) -> bool {
 	if len(token) == 0 || h.len == 0 {
 		return false
@@ -276,10 +287,12 @@ headers_entry :: proc {
 	headers_entry_common,
 }
 
+@(require_results)
 headers_entry_string :: proc(m: ^Headers, key: string, loc := #caller_location) -> (key_ptr, val_ptr: ^string, just_inserted: bool, err: mem.Allocator_Error) #no_bounds_check {
 	return _headers_entry_with_hash(m, key, _headers_hash_key(key), loc)
 }
 
+@(require_results)
 headers_entry_common :: proc(m: ^Headers, key: Common_Header, loc := #caller_location) -> (key_ptr, val_ptr: ^string, just_inserted: bool, err: mem.Allocator_Error) #no_bounds_check {
 	return _headers_entry_with_hash(m, common_header_string(key), _common_header_hash(key), loc)
 }
@@ -335,6 +348,7 @@ headers_delete_common :: proc(m: ^Headers, key: Common_Header, loc := #caller_lo
 }
 
 /* Returns `true` if `key` is non-empty and consists solely of RFC 9110 `tchar` token characters. */
+@(require_results)
 headers_valid_key :: proc(key: string) -> bool {
 	for b in transmute([]byte)key {
 		(#force_inline strings.ascii_set_contains(TOKEN_SET, b)) or_return
@@ -348,6 +362,7 @@ with spaces.
 
 For example: `"hell\rope\r\n!"` -> `"hell", " ", "ope", " ", "!"`
 */
+@(require_results)
 header_value_iterator :: proc(value: ^string) -> (part: string, ok: bool) {
 	if len(value) == 0 {
 		return
@@ -815,6 +830,7 @@ _common_header_names := [Common_Header]string{
 }
 
 /* Returns the canonical wire header name for `h` (e.g. `.Content_Type` -> `"Content-Type"`). */
+@(require_results)
 common_header_string :: proc(h: Common_Header) -> string #no_bounds_check {
 	assert(h >= min(Common_Header) && h <= max(Common_Header))
 	return _common_header_names[h]

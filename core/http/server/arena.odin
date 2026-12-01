@@ -28,6 +28,7 @@ Arena :: struct {
 	backing: mem.Allocator,
 }
 
+@(require_results)
 get_arena :: proc(c: ^Connection) -> Arena {
 	return {
 		c       = c,
@@ -39,6 +40,7 @@ get_arena :: proc(c: ^Connection) -> Arena {
 Allocates a self-hosted `Arena` stored inside its first pooled block.
 Free with `arena_destroy`, which safely releases all blocks including the one holding `arena`.
 */
+@(require_results)
 bootstrap_arena :: proc(c: ^Connection) -> (arena: ^Arena, err: mem.Allocator_Error) #optional_allocator_error {
 	backing := _arena_default_backing(c)
 	block := _arena_block_acquire(backing) or_return
@@ -53,6 +55,7 @@ bootstrap_arena :: proc(c: ^Connection) -> (arena: ^Arena, err: mem.Allocator_Er
 	return arena, nil
 }
 
+@(require_results)
 arena_allocator :: proc(a: ^Arena) -> mem.Allocator {
 	return _arena_allocator(a, true)
 }
@@ -69,6 +72,7 @@ _arena_validate_size_align :: #force_inline proc(size, align: int) -> (resolved_
 	return resolved_align, nil
 }
 
+@(require_results)
 arena_alloc :: proc(a: ^Arena, size, align: int, should_zero := true) -> (bs: []byte, err: mem.Allocator_Error) {
 	if size == 0 { return nil, nil }
 	resolved_align := _arena_validate_size_align(size, align) or_return
@@ -91,6 +95,7 @@ arena_alloc :: proc(a: ^Arena, size, align: int, should_zero := true) -> (bs: []
 	return
 }
 
+@(require_results)
 arena_resize :: proc(a: ^Arena, old_memory: []byte, size, align: int, should_zero := true) -> (bs: []byte, err: mem.Allocator_Error) {
 	if raw_data(old_memory) == nil {
 		return arena_alloc(a, size, align, should_zero)

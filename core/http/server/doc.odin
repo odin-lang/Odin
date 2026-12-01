@@ -18,7 +18,7 @@
 // (such as reading `s.endpoint` when using `OS_ASSIGNED_PORT`, dropping OS
 // privileges while single-threaded, or signaling readiness), use `listen(&s)` ->
 // `serve(&s)` (or pass a pre-bound `nbio.TCP_Socket` to `serve(&s, socket)`)
-// with `defer destroy(&s)` on the same thread.
+// with `defer server_destroy(&s)` on the same thread.
 //
 // Example:
 // 	package main
@@ -28,7 +28,8 @@
 // 	import http "core:http/server"
 //
 // 	main :: proc() {
-// 		r := http.make_router()
+// 		r := http.router_make()
+// 		defer http.router_destroy(r)
 //
 // 		http.route_get(&r, "/", proc(ctx: ^http.Ctx) {
 // 			http.respond_plain(ctx, "Hellope!\n")
@@ -38,7 +39,7 @@
 // 			http.respond_plain(ctx, fmt.tprintf("Hello, %s!\n", name))
 // 		})
 //
-// 		s := http.make_server({
+// 		s := http.server_make({
 // 			handlers = {http.logged, http.router(&r)},
 // 		})
 //

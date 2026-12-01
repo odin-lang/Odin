@@ -94,7 +94,7 @@ start_test_server_existing :: proc(
 		if ts.listen_err != nil {
 			return
 		}
-		defer http.destroy(&ts.server)
+		defer http.server_destroy(&ts.server)
 
 		ts.serve_err   = http.serve(&ts.server)
 		ts.finished_at = time.now()
@@ -136,7 +136,7 @@ start_test_server :: proc(
 	}
 
 	ts^ = Test_Server{
-		server = http.make_server(opts, allocator),
+		server = http.server_make(opts, allocator),
 	}
 	return start_test_server_existing(t, ts, loc)
 }
@@ -175,7 +175,7 @@ test_accept_error_recovery_and_oom_cleanup :: proc(t: ^testing.T) {
 	}
 	defer nbio_close_socket(listen_sock)
 
-	s := http.make_server({})
+	s := http.server_make({})
 	thread := http.Thread{s = &s, id = 1}
 	s.socket = listen_sock
 
@@ -709,7 +709,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 		worker := thread.create_and_start_with_data(&res, proc(data: rawptr) {
 			res := (^Bind_Result)(data)
 			context.allocator = res.allocator
-			s := http.make_server(http.Options{
+			s := http.server_make(http.Options{
 				address      = nbio.IP4_Loopback,
 				port         = res.port,
 				thread_count = 1,
@@ -718,7 +718,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			res.socket_cleared = s.socket == {}
 			res.threads_nil    = s.threads == nil
 			res.loop_nil       = nbio.current_thread_event_loop() == nil
-			http.destroy(&s)
+			http.server_destroy(&s)
 			res.loop_nil_after_destroy = nbio.current_thread_event_loop() == nil
 		})
 		testing.expect(t, worker != nil, "expected helper thread created")
@@ -746,7 +746,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			res := (^OOM_Result)(data)
 			context.allocator = res.allocator
 			fa := Test_Fail_Allocator{fail = true}
-			s := http.make_server(http.Options{
+			s := http.server_make(http.Options{
 				address      = nbio.IP4_Loopback,
 				port         = http.OS_ASSIGNED_PORT,
 				thread_count = 1,
@@ -784,7 +784,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 		worker := thread.create_and_start_with_data(&res, proc(data: rawptr) {
 			res := (^NoServe_Result)(data)
 			context.allocator = res.allocator
-			s := http.make_server(http.Options{
+			s := http.server_make(http.Options{
 				address      = nbio.IP4_Loopback,
 				port         = http.OS_ASSIGNED_PORT,
 				thread_count = 2,
@@ -793,7 +793,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			res.listen_err      = http.listen(&s)
 			res.endpoint_port   = s.endpoint.port
 			res.threads_nil_pre = s.threads == nil
-			http.destroy(&s)
+			http.server_destroy(&s)
 			res.socket_cleared      = s.socket == {}
 			res.threads_nil         = s.threads == nil
 			res.shutdown_op_cleared = s._shutdown_op == nil
@@ -824,7 +824,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 		worker := thread.create_and_start_with_data(&res, proc(data: rawptr) {
 			res := (^Serve_Err_Result)(data)
 			context.allocator = res.allocator
-			s := http.make_server(http.Options{
+			s := http.server_make(http.Options{
 				address      = nbio.IP4_Loopback,
 				port         = http.OS_ASSIGNED_PORT,
 				thread_count = 2,
@@ -837,7 +837,7 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 				s._serve_err = http.General_Error.Allocation_Failed
 				http.shutdown(&s)
 				res.serve_err = http.serve(&s)
-				http.destroy(&s)
+				http.server_destroy(&s)
 			}
 		})
 		testing.expect(t, worker != nil, "expected helper thread created")
@@ -882,14 +882,14 @@ test_setup_failure_cleanup_and_worker_join :: proc(t: ^testing.T) {
 			}
 			res.bound_port = bound_ep.port
 
-			s := http.make_server(http.Options{
+			s := http.server_make(http.Options{
 				thread_count = 1,
 				handlers     = {http.handler_404},
 			})
 			http.shutdown(&s)
 			res.serve_err      = http.serve(&s, sock)
 			res.server_port    = s.endpoint.port
-			http.destroy(&s)
+			http.server_destroy(&s)
 			res.socket_cleared = s.socket == {}
 
 			after_ep, after_err := nbio.bound_endpoint(sock)

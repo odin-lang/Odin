@@ -30,12 +30,12 @@ Slow_Req :: struct {
 }
 
 main :: proc() {
-	r := http.make_router()
+	r := http.router_make()
 	defer http.router_destroy(r)
 	http.route_get(&r, "/", handle_fast)
 	http.route_get(&r, "/slow", handle_slow)
 
-	server := http.make_server({
+	server := http.server_make({
 		address      = nbio.IP4_Loopback,
 		port         = 8080,
 		thread_count = 2,

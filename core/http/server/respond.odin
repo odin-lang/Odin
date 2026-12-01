@@ -34,6 +34,7 @@ set_content_length_header :: proc(ctx: ^Ctx, length: int, loc := #caller_locatio
 Returns the outgoing response `Content-Type` from `res.headers` or the fast-path field set by
 `respond_plain`, `respond_html`, `respond_json`, or file-serving procedures.
 */
+@(require_results)
 response_content_type :: proc(ctx: ^Ctx) -> (string, bool) {
 	if ct, ok := headers_get(ctx.res.headers, .Content_Type); ok {
 		return ct, true
@@ -48,6 +49,7 @@ response_content_type :: proc(ctx: ^Ctx) -> (string, bool) {
 Returns the outgoing response `Content-Length` from `res.headers` or the fast-path field set by
 `set_content_length_header` / `respond_*`.
 */
+@(require_results)
 response_content_length :: proc(ctx: ^Ctx) -> (int, bool) {
 	if cl, ok := headers_get(ctx.res.headers, .Content_Length); ok {
 		val, valid := parse_int(cl)
@@ -65,6 +67,7 @@ Parses the request's `Content-Length` header as a non-negative base-10 integer.
 Returns `(0, has = false, ok = true)` when the header is absent, or `(clen, has = true, ok)`
 when present (`ok == false` indicates an invalid or overflowing value).
 */
+@(require_results)
 get_content_length_header :: proc(req: ^Request) -> (clen: int, has, ok: bool) {
 	clen_str, has_clen := headers_get(req.headers, .Content_Length)
 	if !has_clen {
@@ -118,6 +121,7 @@ Parses the request's `Range` header (`bytes=...`).
 Returns `ok = false` if absent, malformed, not using the `"bytes="` unit, or containing multiple
 comma-separated ranges (`multipart/byteranges` is not supported).
 */
+@(require_results)
 get_range_header :: proc(req: ^Request) -> (range: Range, ok: bool) {
 	str := headers_get(req.headers, .Range) or_return
 
@@ -164,6 +168,7 @@ Resolves a parsed `Range` against a resource of `size` bytes into `(offset, nbyt
 Clamps `end` to `size - 1` and caps suffix lengths exceeding `size`. Returns `ok = false` when
 `size <= 0`, `start >= size`, `start > end`, or a suffix length is `0`.
 */
+@(require_results)
 apply_range_to_size :: proc(range: Range, size: int) -> (offset, nbytes: int, ok: bool) {
 	if size <= 0 {
 		return
@@ -207,6 +212,7 @@ apply_range_to_size :: proc(range: Range, size: int) -> (offset, nbytes: int, ok
 }
 
 /* Returns `true` if the request expects a response body (`false` for `HEAD`). */
+@(require_results)
 wants_body :: proc(ctx: ^Ctx) -> bool {
 	return ctx.req.line.method != .Head
 }
@@ -237,10 +243,12 @@ get_header :: proc {
 	get_header_common,
 }
 
+@(require_results)
 get_header_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
 	return headers_get(ctx.req.headers, key)
 }
 
+@(require_results)
 get_header_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
 	return headers_get(ctx.req.headers, key)
 }
@@ -275,6 +283,7 @@ Validates `c.name` as an HTTP token and rejects `;` or control characters in `na
 `domain`, and `path`. Safe to call multiple times to emit multiple cookies. `c.expires_gmt`
 (when non-zero) is written in GMT. Must be called before sending starts.
 */
+@(require_results)
 set_cookie :: proc(ctx: ^Ctx, c: Cookie, loc := #caller_location) -> Set_Cookie_Error {
 	if !headers_valid_key(c.name) {
 		return Cookie_Error.Invalid_Name
@@ -1165,6 +1174,7 @@ For custom streaming or incremental formatting without buffering the whole paylo
 `strings.Builder` (or buffer) and emit chunks with `send_chunk(..., on_sent)`, or build into `transaction_allocator`
 with `strings.to_writer` and finish with `respond_bytes`.
 */
+@(require_results)
 respond_json :: proc(ctx: ^Ctx, v: any, opt: json.Marshal_Options = {}, loc := #caller_location) -> json.Marshal_Error {
 	data := json.marshal(v, opt, transaction_allocator(ctx), loc) or_return
 	_set_default_content_type(ctx, .Json, loc)
@@ -1361,6 +1371,7 @@ Associates `file` with the current thread's `nbio` event loop, sets `Content-Typ
 The file must remain open until `response_defer` runs — do not close it with `defer os.close(file)`
 in the handler.
 */
+@(require_results)
 respond_file :: proc(ctx: ^Ctx, file: ^os.File) -> nbio.Association_Error {
 	handle := nbio.associate_handle(os.fd(file)) or_return
 	m, has_mime := mime_from_extension(os.name(file))

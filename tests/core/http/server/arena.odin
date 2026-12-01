@@ -684,8 +684,8 @@ test_arena_multi_server_allocator_isolation :: proc(t: ^testing.T) {
 	test_tracking_init(&track_b)
 	defer mem.tracking_allocator_destroy(&track_b)
 
-	s_a := http.make_server({}, mem.tracking_allocator(&track_a))
-	s_b := http.make_server({}, mem.tracking_allocator(&track_b))
+	s_a := http.server_make({}, mem.tracking_allocator(&track_a))
+	s_b := http.server_make({}, mem.tracking_allocator(&track_b))
 
 	thread_a := http.Thread{s = &s_a, id = 1}
 	thread_b := http.Thread{s = &s_b, id = 2}
@@ -735,7 +735,7 @@ test_arena_multi_server_allocator_isolation :: proc(t: ^testing.T) {
 @(test)
 test_arena_same_server_different_worker_thread :: proc(t: ^testing.T) {
 	counter := Test_Counting_Allocator{backing = context.allocator}
-	s := http.make_server({}, test_counting_allocator(&counter))
+	s := http.server_make({}, test_counting_allocator(&counter))
 
 	thread_1 := http.Thread{s = &s, id = 1}
 	thread_2 := http.Thread{s = &s, id = 2}

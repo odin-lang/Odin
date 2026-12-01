@@ -292,6 +292,7 @@ scan_temp_line :: proc(s: ^Scanner, cb: Scan_Cb) {
 	_scan_line(s, &s.c.temp_arena, cb)
 }
 
+@(require_results)
 split_n :: proc(n: int) -> Scan_Splitter {
 	return {
 		procedure = proc(needed: rawptr, data: []byte) -> (offset, n, advance: int, ok: bool) {
@@ -306,6 +307,7 @@ split_n :: proc(n: int) -> Scan_Splitter {
 	}
 }
 
+@(require_results)
 split_at_most :: proc(n: int) -> Scan_Splitter {
 	return {
 		procedure = proc(at_most: rawptr, data: []byte) -> (offset, n, advance: int, ok: bool) {
@@ -335,6 +337,7 @@ _find_crlf :: proc(data: []byte) -> int {
 	}
 }
 
+@(require_results)
 split_line :: proc() -> Scan_Splitter {
 	return {
 		procedure = proc(_: rawptr, data: []byte) -> (offset, n, advance: int, ok: bool) {
@@ -694,6 +697,7 @@ Returns the read-only chunked trailer headers received after a chunked request b
 Returns an empty read-only `Headers` table if the body has not finished or no trailers were sent.
 Trailers are kept separate from `ctx.req.headers` so clients cannot spoof request headers.
 */
+@(require_results)
 body_trailers :: proc(ctx: ^Ctx) -> Headers {
 	if ctx.req.has_consumed_body {
 		if body_req := context_get(ctx, _Body_Request); body_req != nil {
@@ -714,10 +718,12 @@ get_trailer :: proc {
 	get_trailer_common,
 }
 
+@(require_results)
 get_trailer_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
 	return headers_get(body_trailers(ctx), key)
 }
 
+@(require_results)
 get_trailer_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
 	return headers_get(body_trailers(ctx), key)
 }
@@ -797,7 +803,7 @@ _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
 		size_line = strings.trim_right(size_line[:semi], " \t")
 	}
 
-	size, ok := parse_int16(size_line)
+	size, ok := parse_hex_int(size_line)
 	if !ok {
 		_invalid_request(c, .Bad_Request)
 		return
@@ -1001,6 +1007,7 @@ FORBIDDEN_TRAILERS := [?]Common_Header{
 // routing (e.g., Host), request modifiers (e.g., Expect, Range, and conditionals),
 // authentication, response control data, or determining how to process the payload
 // (e.g., Content-Encoding, Content-Type, Content-Range, and Trailer).
+@(require_results)
 header_allowed_trailer :: proc(key: string) -> bool {
 	if _headers_eq(key, "TE") {
 		return false

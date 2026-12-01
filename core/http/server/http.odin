@@ -16,6 +16,7 @@ Version :: struct {
 }
 
 // Parses an HTTP version string according to RFC 9112, section 2.3 ("HTTP/" DIGIT "." DIGIT).
+@(require_results)
 version_parse :: proc(s: string) -> (version: Version, ok: bool) {
 	(len(s) == 8) or_return
 	(s[:5] == "HTTP/") or_return
@@ -40,11 +41,13 @@ Method :: enum u8 {
 @(private="file")
 _method_strings := [?]string{"GET", "POST", "DELETE", "PATCH", "PUT", "HEAD", "CONNECT", "OPTIONS", "TRACE"}
 
+@(require_results)
 method_string :: proc(m: Method) -> string #no_bounds_check {
 	if m < .Get || m > .Trace { return "" }
 	return _method_strings[m]
 }
 
+@(require_results)
 method_parse :: proc(m: string) -> (method: Method, ok: bool) #no_bounds_check {
 	for r in Method {
 		if _method_strings[r] == m {
@@ -55,7 +58,7 @@ method_parse :: proc(m: string) -> (method: Method, ok: bool) #no_bounds_check {
 	return nil, false
 }
 
-Requestline_Error :: enum {
+Request_Line_Error :: enum {
 	None,
 	Invalid_Method,
 	Method_Not_Implemented,
@@ -64,7 +67,7 @@ Requestline_Error :: enum {
 	Invalid_Version_Format,
 }
 
-Requestline :: struct {
+Request_Line :: struct {
 	method:  Method,
 	target:  string,
 	version: Version,
@@ -73,7 +76,8 @@ Requestline :: struct {
 // A request-line begins with a method token, followed by a single space
 // (SP), the request-target, another single space (SP), the protocol
 // version, and ends with CRLF.
-requestline_parse :: proc(s: string) -> (line: Requestline, err: Requestline_Error) {
+@(require_results)
+request_line_parse :: proc(s: string) -> (line: Request_Line, err: Request_Line_Error) {
 	s := s
 
 	next_space := strings.index_byte(s, ' ')
@@ -243,6 +247,7 @@ _status_strings: #sparse [Status]string = {
     .Network_Authentication_Required = "511 Network Authentication Required",
 }
 
+@(require_results)
 status_string :: proc(s: Status) -> string {
 	if s >= min(Status) && s <= max(Status) {
 		return _status_strings[s]
@@ -251,22 +256,27 @@ status_string :: proc(s: Status) -> string {
 	return ""
 }
 
+@(require_results)
 status_is_informational :: proc(s: Status) -> bool {
 	return s >= Status(100) && s < Status(200)
 }
 
+@(require_results)
 status_is_success :: proc(s: Status) -> bool {
 	return s >= Status(200) && s < Status(300)
 }
 
+@(require_results)
 status_is_redirect :: proc(s: Status) -> bool {
 	return s >= Status(300) && s < Status(400)
 }
 
+@(require_results)
 status_is_client_error :: proc(s: Status) -> bool {
 	return s >= Status(400) && s < Status(500)
 }
 
+@(require_results)
 status_is_server_error :: proc(s: Status) -> bool {
 	return s >= Status(500) && s < Status(600)
 }
@@ -338,6 +348,7 @@ date_write :: proc(buf: []byte, t: time.Time) {
 Parses an HTTP GMT date string of length `DATE_LENGTH` (IMF-fixdate `Fri, 05 Feb 2023 09:01:10 GMT`
 or deprecated `-Mon-` separator form).
 */
+@(require_results)
 date_parse :: proc(value: string) -> (t: time.Time, ok: bool) #no_bounds_check {
 	if len(value) != DATE_LENGTH { return }
 
@@ -447,6 +458,7 @@ Retrieves the cookie with the given `key` out of the request's `Cookie` header(s
 
 If the same key appears multiple times, the last one is returned.
 */
+@(require_results)
 get_cookie :: proc(ctx: ^Ctx, key: string) -> (value: string, ok: bool) {
 	iter := headers_get_all_iterator(&ctx.req.headers, .Cookie)
 	for header in headers_get_all_iter(&iter) {
@@ -467,6 +479,7 @@ Allocates a map with the given allocator and puts all cookie pairs from the requ
 
 If the same key appears multiple times, the last one is returned.
 */
+@(require_results)
 cookies :: proc(ctx: ^Ctx, allocator := context.temp_allocator) -> (res: map[string]string) {
 	res.allocator = allocator
 
@@ -486,6 +499,7 @@ cookies :: proc(ctx: ^Ctx, allocator := context.temp_allocator) -> (res: map[str
 /*
 Iterates the cookies (from a `Cookie` header) from right to left.
 */
+@(require_results)
 cookies_iter :: proc(cookies: ^string) -> (key: string, value: string, ok: bool) {
 	for len(cookies) > 0 {
 		pair: string
@@ -507,12 +521,14 @@ cookies_iter :: proc(cookies: ^string) -> (key: string, value: string, ok: bool)
 
 Query_Entry :: struct {
 	key, value: string,
+	has_value:  bool, // True when '=' was present in the pair (distinguishes `?flag` from `?flag=`).
 }
 
 /*
 Iterates `(key, value)` pairs in a raw query string (excluding any leading `'?'`), skipping empty
 `&` segments. Keys and values are returned raw (not percent-decoded).
 */
+@(require_results)
 query_iter :: proc(query: ^string) -> (entry: Query_Entry, ok: bool) {
 	for len(query) > 0 {
 		pair: string
@@ -526,17 +542,20 @@ query_iter :: proc(query: ^string) -> (entry: Query_Entry, ok: bool) {
 		if len(pair) == 0 { continue }
 
 		if eq := strings.index_byte(pair, '='); eq < 0 {
-			entry.key   = pair
-			entry.value = ""
+			entry.key       = pair
+			entry.value     = ""
+			entry.has_value = false
 		} else {
-			entry.key   = pair[:eq]
-			entry.value = pair[eq+1:]
+			entry.key       = pair[:eq]
+			entry.value     = pair[eq+1:]
+			entry.has_value = true
 		}
 		return entry, true
 	}
 	return
 }
 
+@(require_results)
 query_of_url :: proc(url: string) -> string {
 	idx := strings.index_byte(url, '?')
 	if idx < 0 {
@@ -547,6 +566,7 @@ query_of_url :: proc(url: string) -> string {
 }
 
 /* Returns the raw (un-decoded) value for the first query parameter named `key` in `url`. */
+@(require_results)
 query_get :: proc(url: string, key: string) -> (val: string, ok: bool) #optional_ok {
 	q := query_of_url(url)
 	for entry in #force_inline query_iter(&q) {
@@ -557,31 +577,90 @@ query_get :: proc(url: string, key: string) -> (val: string, ok: bool) #optional
 	return
 }
 
+@(private="file")
+_url_encoded_equal :: proc(encoded, plain: string) -> bool {
+	if strings.index_any(encoded, "%+") < 0 {
+		return encoded == plain
+	}
+
+	j := 0
+	for i := 0; i < len(encoded); {
+		if j >= len(plain) { return false }
+		b: byte
+		switch encoded[i] {
+		case '+':
+			b = ' '
+			i += 1
+		case '%':
+			if i+2 >= len(encoded) { return false }
+			val := hex.decode_sequence(encoded[i+1:i+3]) or_return
+			b = val
+			i += 3
+		case:
+			b = encoded[i]
+			i += 1
+		}
+		if b != plain[j] { return false }
+		j += 1
+	}
+	return j == len(plain)
+}
+
 /*
 Returns the `application/x-www-form-urlencoded`-decoded value (`+` -> `' '`, `%XX` -> byte)
-for the first query parameter with raw key `key` in `url`. Rejects malformed percent-escapes.
+for the first query parameter whose decoded key matches `key` in `url`. Rejects malformed
+percent-escapes.
 
-Returns a slice aliasing `url` without allocating when no decoding is needed.
+Returns a slice aliasing `url` without allocating when the matched value needs no decoding.
 */
+@(require_results)
 query_get_decoded :: proc(url: string, key: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
-	str := query_get(url, key) or_return
-	return url_encoded_decode(str, allocator)
+	q := query_of_url(url)
+	for entry in #force_inline query_iter(&q) {
+		if _url_encoded_equal(entry.key, key) {
+			return url_encoded_decode(entry.value, allocator)
+		}
+	}
+	return
 }
 
 /*
 Parses the first query parameter named `key` as a boolean.
 
-`set` is `true` if `key` is present in `url`. Treats `""`, `"false"`, `"0"`, and `"no"` as
-`false`, and any other present value as `true`.
+Returns `(false, false, false)` if absent, `(result, true, true)` if present and valid, or
+`(false, false, true)` if present with an unrecognized value (including an explicit empty value
+such as `?flag=`).
+
+A bare key without `=` (e.g. `?debug`) returns `(true, true, true)`. Otherwise accepts
+`"1"`, `"t"`, `"true"`, `"yes"`, `"on"` as `true` and `"0"`, `"f"`, `"false"`, `"no"`, `"off"`
+as `false` (ASCII case-insensitive).
 */
-query_get_bool :: proc(url: string, key: string) -> (result, set: bool) #optional_ok {
-	str := query_get(url, key) or_return
-	set = true
-	switch str {
-	case "", "false", "0", "no":
-	case:
-		result = true
+@(require_results)
+query_get_bool :: proc(url: string, key: string) -> (result: bool, ok: bool, set: bool) {
+	q := query_of_url(url)
+	for entry in #force_inline query_iter(&q) {
+		if entry.key != key { continue }
+		if !entry.has_value {
+			return true, true, true
+		}
+
+		lower_buf: [5]byte
+		if len(entry.value) == 0 || len(entry.value) > len(lower_buf) {
+			return false, false, true
+		}
+		for b, i in transmute([]byte)entry.value {
+			lower_buf[i] = b | (u8(b >= 'A' && b <= 'Z') << 5)
+		}
+
+		switch string(lower_buf[:len(entry.value)]) {
+		case "1", "t", "true", "yes", "on":
+			return true, true, true
+		case "0", "f", "false", "no", "off":
+			return false, true, true
+		}
+		return false, false, true
 	}
+
 	return
 }
 
@@ -589,6 +668,7 @@ query_get_bool :: proc(url: string, key: string) -> (result, set: bool) #optiona
 Parses the first query parameter named `key` as an integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
+@(require_results)
 query_get_int :: proc(url: string, key: string, base := 0) -> (result: int, ok: bool, set: bool) {
 	str := query_get(url, key) or_return
 	set = true
@@ -600,6 +680,7 @@ query_get_int :: proc(url: string, key: string, base := 0) -> (result: int, ok: 
 Parses the first query parameter named `key` as an unsigned integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
+@(require_results)
 query_get_uint :: proc(url: string, key: string, base := 0) -> (result: uint, ok: bool, set: bool) {
 	str := query_get(url, key) or_return
 	set = true
@@ -613,6 +694,7 @@ Rejects malformed percent-escapes.
 
 Returns `s` directly without allocating when no decoding is needed.
 */
+@(require_results)
 url_encoded_decode :: proc(s: string, allocator := context.temp_allocator) -> (decoded: string, ok: bool) {
 	return _percent_decode(s, plus_as_space = true, allocator = allocator)
 }
@@ -658,6 +740,7 @@ Parses an `application/x-www-form-urlencoded` body into a map of decoded key/val
 Intended for arena/temp allocators (such as `transaction_allocator` or `context.temp_allocator`),
 since undecoded keys and values alias `plain` while decoded ones are allocated with `allocator`.
 */
+@(require_results)
 body_url_encoded :: proc(plain: string, allocator := context.temp_allocator) -> (res: map[string]string, ok: bool) {
 	res.allocator = allocator
 	if len(plain) == 0 {
@@ -699,7 +782,7 @@ body_url_encoded :: proc(plain: string, allocator := context.temp_allocator) -> 
 	return res, true
 }
 
-@(private)
+@(private, require_results)
 parse_int :: proc(str: string) -> (val: int, ok: bool) {
 	if len(str) == 0 { return }
 
@@ -720,8 +803,8 @@ parse_int :: proc(str: string) -> (val: int, ok: bool) {
 	return
 }
 
-@(private)
-parse_int16 :: proc(str: string) -> (val: int, ok: bool) {
+@(private, require_results)
+parse_hex_int :: proc(str: string) -> (val: int, ok: bool) {
 	if len(str) == 0 { return }
 
 	overflow: bool
@@ -784,6 +867,7 @@ Mime_Type :: enum {
 Returns the `Mime_Type` for `s`, accepting a full file path (`"dir/app.js"`), a dotted extension
 (`.js`), or a bare extension (`"js"`), ASCII case-insensitively.
 */
+@(require_results)
 mime_from_extension :: proc(s: string) -> (Mime_Type, bool) #optional_ok {
 	_, ext := os.split_filename(s)
 	if ext == "" {
@@ -862,6 +946,7 @@ _mime_to_content_type := [Mime_Type]string{
 	.Webmanifest = "application/manifest+json",
 }
 
+@(require_results)
 mime_to_content_type :: proc(m: Mime_Type) -> string #no_bounds_check {
 	assert(m >= min(Mime_Type) && m <= max(Mime_Type))
 	return _mime_to_content_type[m]

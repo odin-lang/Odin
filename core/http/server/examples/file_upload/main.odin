@@ -32,12 +32,12 @@ Upload_State :: struct {
 }
 
 main :: proc() {
-	r := http.make_router()
+	r := http.router_make()
 	defer http.router_destroy(r)
 	http.route_post(&r, "/upload", handle_upload)
 
 	fmt.println("Listening on http://127.0.0.1:8080")
-	s := http.make_server({handlers = {http.router(&r)}})
+	s := http.server_make({handlers = {http.router(&r)}})
 	err := http.listen_and_serve(&s)
 	fmt.assertf(err == nil, "server error: %v", err)
 }

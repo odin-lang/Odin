@@ -8,38 +8,38 @@ import "core:time"
 import http "core:http/server"
 
 @(test)
-test_requestline_and_header_parse_validation :: proc(t: ^testing.T) {
+test_request_line_and_header_parse_validation :: proc(t: ^testing.T) {
 	// Valid request lines.
 	{
-		rl, err := http.requestline_parse("GET /path?a=1 HTTP/1.1")
-		testing.expect_value(t, err, http.Requestline_Error.None)
+		rl, err := http.request_line_parse("GET /path?a=1 HTTP/1.1")
+		testing.expect_value(t, err, http.Request_Line_Error.None)
 		testing.expect_value(t, rl.method, http.Method.Get)
 		testing.expect_value(t, rl.target, "/path?a=1")
 		testing.expect_value(t, rl.version, http.Version{1, 1})
 	}
 	{
-		rl, err := http.requestline_parse("POST / HTTP/1.0")
-		testing.expect_value(t, err, http.Requestline_Error.None)
+		rl, err := http.request_line_parse("POST / HTTP/1.0")
+		testing.expect_value(t, err, http.Request_Line_Error.None)
 		testing.expect_value(t, rl.method, http.Method.Post)
 		testing.expect_value(t, rl.target, "/")
 		testing.expect_value(t, rl.version, http.Version{1, 0})
 	}
 	{
-		rl, err := http.requestline_parse("GET /a%23b HTTP/1.1")
-		testing.expect_value(t, err, http.Requestline_Error.None)
+		rl, err := http.request_line_parse("GET /a%23b HTTP/1.1")
+		testing.expect_value(t, err, http.Request_Line_Error.None)
 		testing.expect_value(t, rl.target, "/a%23b")
 	}
 	{
-		_, err := http.requestline_parse("BREW / HTTP/1.1")
-		testing.expect_value(t, err, http.Requestline_Error.Method_Not_Implemented)
+		_, err := http.request_line_parse("BREW / HTTP/1.1")
+		testing.expect_value(t, err, http.Request_Line_Error.Method_Not_Implemented)
 	}
 	{
-		_, err := http.requestline_parse("BAD/METH / HTTP/1.1")
-		testing.expect_value(t, err, http.Requestline_Error.Invalid_Method)
+		_, err := http.request_line_parse("BAD/METH / HTTP/1.1")
+		testing.expect_value(t, err, http.Request_Line_Error.Invalid_Method)
 	}
 	{
-		_, err := http.requestline_parse(" / HTTP/1.1")
-		testing.expect_value(t, err, http.Requestline_Error.Invalid_Method)
+		_, err := http.request_line_parse(" / HTTP/1.1")
+		testing.expect_value(t, err, http.Request_Line_Error.Invalid_Method)
 	}
 
 	// Reject malformed request-targets (empty, whitespace, bare CR/LF, NUL, CTL, DEL, raw '#').
@@ -54,7 +54,7 @@ test_requestline_and_header_parse_validation :: proc(t: ^testing.T) {
 		"GET /a#b HTTP/1.1",
 	}
 	for raw in bad_targets {
-		_, err := http.requestline_parse(raw)
+		_, err := http.request_line_parse(raw)
 		testing.expectf(t, err == .Invalid_Target, "expected .Invalid_Target for %q, got %v", raw, err)
 	}
 
@@ -70,14 +70,14 @@ test_requestline_and_header_parse_validation :: proc(t: ^testing.T) {
 		"GET / HTTP/1.1\n",
 	}
 	for raw in bad_versions {
-		_, err := http.requestline_parse(raw)
+		_, err := http.request_line_parse(raw)
 		testing.expectf(t, err == .Invalid_Version_Format, "expected .Invalid_Version_Format for %q, got %v", raw, err)
 	}
 
 	// HTTP/1.2 parses cleanly and is treated as HTTP/1.1 by the server; HTTP/2.0 returns 505.
 	{
-		rl, err := http.requestline_parse("GET / HTTP/1.2")
-		testing.expect_value(t, err, http.Requestline_Error.None)
+		rl, err := http.request_line_parse("GET / HTTP/1.2")
+		testing.expect_value(t, err, http.Request_Line_Error.None)
 		testing.expect_value(t, rl.version, http.Version{1, 2})
 
 		env: Test_Env
@@ -165,12 +165,12 @@ test_query_parsing :: proc(t: ^testing.T) {
 	{
 		q := "flag&a=1&b=2=3&&c=&=val&tail"
 		expected := [?]http.Query_Entry{
-			{"flag", ""},
-			{"a", "1"},
-			{"b", "2=3"},
-			{"c", ""},
-			{"", "val"},
-			{"tail", ""},
+			{"flag", "", false},
+			{"a", "1", true},
+			{"b", "2=3", true},
+			{"c", "", true},
+			{"", "val", true},
+			{"tail", "", false},
 		}
 		i := 0
 		for entry in http.query_iter(&q) {
@@ -237,8 +237,64 @@ test_query_parsing :: proc(t: ^testing.T) {
 			testing.expectf(t, !bad_ok, "expected query_get_decoded(%q) to fail", bad_url)
 		}
 
+		// Encoded keys (+ and %XX) are matched without allocating; malformed keys are ignored.
+		key_url := "/search?bad%ZZkey=1&filter%5Bname%5D=alice&a+b=hello+world&%2520=pct"
+		filter_val, filter_ok := http.query_get_decoded(key_url, "filter[name]", alloc)
+		testing.expect(t, filter_ok)
+		testing.expect_value(t, filter_val, "alice")
+		testing.expect_value(t, len(track.allocation_map), 0)
+
+		plus_val, plus_ok := http.query_get_decoded(key_url, "a b", alloc)
+		testing.expect(t, plus_ok)
+		testing.expect_value(t, plus_val, "hello world")
+		delete(plus_val, alloc)
+
+		pct_val, pct_ok := http.query_get_decoded(key_url, "%20", alloc)
+		testing.expect(t, pct_ok)
+		testing.expect_value(t, pct_val, "pct")
+		testing.expect_value(t, len(track.allocation_map), 0)
+
+		_, raw_key_ok := http.query_get_decoded(key_url, "filter%5Bname%5D", alloc)
+		testing.expect(t, !raw_key_ok)
+
 		testing.expect_value(t, len(track.allocation_map), 0)
 		testing.expect_value(t, len(track.bad_free_array), 0)
+	}
+
+	// query_get_bool: bare flag -> true, case-insensitive truthy/falsy, invalid/empty -> (false, false, true).
+	{
+		Bool_Case :: struct {
+			url:    string,
+			result: bool,
+			ok:     bool,
+			set:    bool,
+		}
+		cases := [?]Bool_Case{
+			{"/p",                 false, false, false},
+			{"/p?other=1",         false, false, false},
+			{"/p?debug",           true,  true,  true},
+			{"/p?debug&x=1",       true,  true,  true},
+			{"/p?debug=1",         true,  true,  true},
+			{"/p?debug=t",         true,  true,  true},
+			{"/p?debug=TRUE",      true,  true,  true},
+			{"/p?debug=Yes",       true,  true,  true},
+			{"/p?debug=on",        true,  true,  true},
+			{"/p?debug=0",         false, true,  true},
+			{"/p?debug=F",         false, true,  true},
+			{"/p?debug=FALSE",     false, true,  true},
+			{"/p?debug=No",        false, true,  true},
+			{"/p?debug=OFF",       false, true,  true},
+			{"/p?debug=",          false, false, true},
+			{"/p?debug=banana",    false, false, true},
+			{"/p?debug=fasle",     false, false, true},
+			{"/p?debug=toolongval", false, false, true},
+		}
+		for tc in cases {
+			res, ok, set := http.query_get_bool(tc.url, "debug")
+			testing.expectf(t, res == tc.result && ok == tc.ok && set == tc.set,
+				"query_get_bool(%q): got (%v, %v, %v), want (%v, %v, %v)",
+				tc.url, res, ok, set, tc.result, tc.ok, tc.set)
+		}
 	}
 }
 

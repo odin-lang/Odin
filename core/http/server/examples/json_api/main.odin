@@ -39,18 +39,20 @@ Auth_User :: struct {
 }
 
 main :: proc() {
-	api := http.make_router()
+	api := http.router_make()
+	defer http.router_destroy(api)
 	http.route_get   (&api, "/notes",     list_notes)
 	http.route_post  (&api, "/notes",     http.body_parser, create_note)
 	http.route_get   (&api, "/notes/:id", get_note)
 	http.route_delete(&api, "/notes/:id", delete_note)
 
-	r := http.make_router()
+	r := http.router_make()
+	defer http.router_destroy(r)
 	http.route_post(&r, "/login", http.body_parser, login)
 	http.route_all (&r, "/api/*", require_auth, http.router(&api))
 
 	fmt.println("Listening on http://127.0.0.1:8080")
-	s := http.make_server({
+	s := http.server_make({
 		handlers = {http.logged, http.router(&r)},
 	})
 	err := http.listen_and_serve(&s)
@@ -110,7 +112,10 @@ list_notes :: proc(ctx: ^http.Ctx) {
 	}
 
 	slice.sort_by_key(matching[:], proc(n: Note) -> int { return n.id })
-	http.respond_json(ctx, matching[:])
+	if http.respond_json(ctx, matching[:]) != nil {
+		ctx.res.status = .Internal_Server_Error
+		http.respond(ctx)
+	}
 }
 
 create_note :: proc(ctx: ^http.Ctx) {
@@ -147,7 +152,10 @@ create_note :: proc(ctx: ^http.Ctx) {
 	store.notes[note.id] = note
 
 	ctx.res.status = .Created
-	http.respond_json(ctx, note)
+	if http.respond_json(ctx, note) != nil {
+		ctx.res.status = .Internal_Server_Error
+		http.respond(ctx)
+	}
 }
 
 get_note :: proc(ctx: ^http.Ctx) {
@@ -165,7 +173,10 @@ get_note :: proc(ctx: ^http.Ctx) {
 		http.respond_plain(ctx, "not found\n")
 		return
 	}
-	http.respond_json(ctx, note)
+	if http.respond_json(ctx, note) != nil {
+		ctx.res.status = .Internal_Server_Error
+		http.respond(ctx)
+	}
 }
 
 delete_note :: proc(ctx: ^http.Ctx) {

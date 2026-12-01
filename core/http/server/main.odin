@@ -22,7 +22,7 @@ main :: proc() {
 		}
 	}
 
-	server := make_server({
+	server := server_make({
 		handlers = {logged, serve_pwd},
 		port     = port,
 	}, context.allocator)

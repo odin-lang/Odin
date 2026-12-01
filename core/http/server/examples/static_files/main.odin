@@ -18,7 +18,7 @@ import http "core:http/server"
 SELF_SRC :: #load("main.odin")
 
 main :: proc() {
-	r := http.make_router()
+	r := http.router_make()
 
 	http.route_get(&r, "/", proc(ctx: ^http.Ctx) {
 		http.respond_html(ctx, `<ul>
@@ -68,7 +68,7 @@ main :: proc() {
 	})
 
 	fmt.println("Listening on http://127.0.0.1:8080")
-	s := http.make_server({handlers = {http.router(&r)}})
+	s := http.server_make({handlers = {http.router(&r)}})
 	err := http.listen_and_serve(&s)
 	fmt.assertf(err == nil, "server error: %v", err)
 }

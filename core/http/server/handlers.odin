@@ -71,10 +71,12 @@ _validate_handlers :: proc(handlers: []Handler, empty_msg := "handlers cannot be
 	}
 }
 
+@(require_results)
 handler_with_data :: proc "contextless" (user_data: rawptr, handle: Data_Handle_Proc) -> Handler {
 	return Data_Handler{user_data = user_data, handle = handle}
 }
 
+@(require_results)
 middleware_with_data :: proc "contextless" (user_data: rawptr, handle: Data_Middleware_Proc) -> Handler {
 	return Data_Middleware{user_data = user_data, handle = handle}
 }
@@ -216,6 +218,7 @@ body_parser :: proc(ctx: ^Ctx, next: []Handler) {
 Copies all request body chunks buffered by `body_parser` into a single contiguous slice allocated
 with `allocator` (returning `false` if `body_parser` was not run, on size overflow, or on OOM).
 */
+@(require_results)
 body_parser_collect :: proc(ctx: ^Ctx, allocator := context.temp_allocator, loc := #caller_location) -> ([]byte, bool) {
 	state := context_get(ctx, _Body_Parser_State)
 	if state == nil {
@@ -250,6 +253,7 @@ Body_Parser_Iterator :: struct {
 }
 
 /* Zero-copy iterator over the raw body chunks buffered by `body_parser`. */
+@(require_results)
 body_parser_iterator :: proc(ctx: ^Ctx) -> Body_Parser_Iterator {
 	return {
 		state = context_get(ctx, _Body_Parser_State),
@@ -258,6 +262,7 @@ body_parser_iterator :: proc(ctx: ^Ctx) -> Body_Parser_Iterator {
 }
 
 /* Advances `s`, returning the next `(chunk, index, ok)` slice zero-copy. */
+@(require_results)
 body_parser_iter :: proc(s: ^Body_Parser_Iterator) -> ([]byte, int, bool) {
 	if s.state == nil || len(s.state.parts) <= s.i {
 		return nil, 0, false
@@ -281,6 +286,7 @@ body_parser_stream_init :: proc(s: ^Body_Parser_Stream, ctx: ^Ctx) {
 }
 
 /* Returns an `io.Stream` (`Read`, `Read_At`, `Seek`, `Size`) backed zero-copy by `s` (which must outlive the stream). */
+@(require_results)
 body_parser_stream :: proc(s: ^Body_Parser_Stream) -> io.Stream {
 	return {
 		data = s,

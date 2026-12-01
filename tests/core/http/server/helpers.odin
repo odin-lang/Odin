@@ -24,7 +24,7 @@ test_env_init :: proc(
 	with_connections := false,
 ) {
 	env^ = {}
-	env.s = http.make_server(opts, allocator)
+	env.s = http.server_make(opts, allocator)
 	env.thread = http.Thread{s = &env.s, id = 1}
 	http.date_write(env.thread.date[:], time.now())
 	env.has_connections = with_connections
