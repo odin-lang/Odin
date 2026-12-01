@@ -424,6 +424,8 @@ _read_internal :: proc(f: ^File_Impl, p: []byte) -> (n: i64, err: Error) {
 			ok := win32.ReadFile(handle, &p[total_read], to_read, &single_read_length, nil)
 			if ok {
 				total_read += int(single_read_length)
+			} else if f.kind == .Pipe && win32.GetLastError() == win32.ERROR_BROKEN_PIPE {
+				err = .EOF
 			} else {
 				err = _get_platform_error()
 			}

@@ -5,6 +5,8 @@ import "core:math/rand"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
+import "core:time"
 
 @(test)
 test_clone :: proc(t: ^testing.T) {
@@ -187,4 +189,58 @@ test_read_at_large :: proc(t: ^testing.T) {
 	n, err = os.read_at(f, buf, 0)
 	testing.expect_value(t, n, SIZE)
 	testing.expect_value(t, err, io.Error.EOF)
+}
+
+@(test)
+test_pipe_read_after_writer_closes :: proc(t: ^testing.T) {
+	r, w, err := os.pipe()
+	if err != nil {
+		testing.expectf(t, err == .Unsupported, "pipe: %v", err)
+		return
+	}
+	defer os.close(r)
+
+	n, write_err := os.write(w, transmute([]byte)string("hellope"))
+	testing.expect_value(t, n, 7)
+	testing.expect_value(t, write_err, nil)
+	testing.expect_value(t, os.close(w), nil)
+
+	buf: [16]byte
+	n, err = os.read(r, buf[:])
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, string(buf[:n]), "hellope")
+
+	n, err = os.read(r, buf[:])
+	testing.expect_value(t, n, 0)
+	testing.expect_value(t, err, io.Error.EOF)
+
+	io_err: io.Error
+	n, io_err = io.read(os.to_stream(r), buf[:])
+	testing.expect_value(t, n, 0)
+	testing.expect_value(t, io_err, io.Error.EOF)
+}
+
+@(test)
+test_pipe_read_entire_file_while_writing :: proc(t: ^testing.T) {
+	r, w, err := os.pipe()
+	if err != nil {
+		testing.expectf(t, err == .Unsupported, "pipe: %v", err)
+		return
+	}
+	defer os.close(r)
+
+	_, err = os.write(w, transmute([]byte)string("hel"))
+	testing.expect_value(t, err, nil)
+
+	writer := thread.create_and_start_with_poly_data(w, proc(w: ^os.File) {
+		time.sleep(50 * time.Millisecond)
+		_, _ = os.write(w, transmute([]byte)string("lope"))
+		os.close(w)
+	})
+	defer thread.destroy(writer)
+
+	data, read_err := os.read_entire_file(r, context.allocator)
+	defer delete(data)
+	testing.expect_value(t, read_err, nil)
+	testing.expect_value(t, string(data), "hellope")
 }
