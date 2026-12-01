@@ -20,7 +20,7 @@ Each format's README lists what it reads and writes, with examples:
 # Crash-safe updates
 
 The shared machinery behind zip's and 7z's updates, so an update never leaves a broken archive behind:
-- Whole-file locks: readers at a path take a shared lock and writers an exclusive one. Neither blocks; contention gives `archive.General_Error.Busy`. js and wasi have no locks.
+- Whole-file locks: readers at a path take a shared lock and writers an exclusive one. Neither blocks; contention gives `archive.General_Error.Busy`. Platforms without file locks, such as js and wasi, skip them; `archive.FILE_LOCKS_SUPPORTED` says which.
 - A sidecar journal (`<archive>-journal`) for in-place appends: it records the old length and the bytes about to be overwritten, so a reopen after a crash gives the last committed state.
 - Rewrites go to `<archive>-temp`, which then replaces the original and is synced to disk.
 - Readers see the archive as of the last commit, even while a journal is pending.

@@ -7,6 +7,8 @@ import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
 
+_FILE_LOCKS_SUPPORTED :: true
+
 _os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
 	wide := _wide_path(path, allocator) or_return
 	defer free(rawptr(wide), allocator)

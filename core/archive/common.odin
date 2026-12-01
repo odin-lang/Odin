@@ -294,6 +294,9 @@ Error :: union #shared_nil {
 	runtime.Allocator_Error,
 }
 
+// Whether readers and writers at a path lock the file against each other; without locks, `Busy` is never returned
+FILE_LOCKS_SUPPORTED :: _FILE_LOCKS_SUPPORTED
+
 // How many leading bytes `which` looks at
 DETECT_HEAD_SIZE :: 1024
 

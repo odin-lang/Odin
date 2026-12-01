@@ -595,6 +595,9 @@ test_update_errors :: proc(t: ^testing.T) {
 
 @(test)
 test_update_locks :: proc(t: ^testing.T) {
+	when !archive.FILE_LOCKS_SUPPORTED {
+		return
+	}
 	root, root_ok := update_root(t, "odin_7z_update_locks_*")
 	if !root_ok {
 		return
