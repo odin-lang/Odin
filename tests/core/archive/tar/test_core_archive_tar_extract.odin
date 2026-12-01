@@ -289,6 +289,9 @@ test_extract_all :: proc(t: ^testing.T) {
 
 @(test)
 test_extract_no_follow :: proc(t: ^testing.T) {
+	when ODIN_OS == .WASI {
+		return
+	}
 	base, base_ok := extract_temp(t, "odin_tar_extract_follow_*")
 	if !base_ok {
 		return

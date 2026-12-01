@@ -276,6 +276,9 @@ test_stream_duplicates :: proc(t: ^testing.T) {
 
 @(test)
 test_stream_threads :: proc(t: ^testing.T) {
+	when !thread.IS_SUPPORTED {
+		return
+	}
 	THREADS :: 4
 	members := STREAM_MEMBERS
 	contents := stream_contents(members[:])

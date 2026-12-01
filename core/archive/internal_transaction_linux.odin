@@ -5,6 +5,8 @@ import "base:runtime"
 import "core:os"
 import "core:sys/linux"
 
+_FILE_LOCKS_SUPPORTED :: true
+
 _os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
 	flags := os.File_Flags{.Read}
 	op    := linux.FLock_Op{.SH, .NB}

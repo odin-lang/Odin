@@ -1,8 +1,17 @@
 #+private
+#+build !windows
+#+build !linux
+#+build !darwin
+#+build !freebsd
+#+build !netbsd
+#+build !openbsd
+#+build !js
 package archive
 
 import "base:runtime"
 import "core:os"
+
+_FILE_LOCKS_SUPPORTED :: false
 
 _os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
 	flags := os.File_Flags{.Read}

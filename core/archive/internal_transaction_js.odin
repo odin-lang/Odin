@@ -2,6 +2,8 @@ package archive
 
 import "core:io"
 
+_FILE_LOCKS_SUPPORTED :: false
+
 Disk :: struct {}
 
 _disk_rewrite :: proc(d: ^Disk) -> (s: io.Stream, err: Error) {
