@@ -31,13 +31,20 @@ NORMAL_PACKAGES="
 	flags
 	fmt
 	hash
+	image
 	io
+	math
 	math/big
 	math/big_cutoffs
 	math/bits
+	math/cmplx
+	math/ease
 	math/fixed
+	math/linalg
+	math/linalg/glsl
 	math/linalg/hlsl
 	math/noise
+	math/rand
 	mem
 	odin
 	os
