@@ -26,9 +26,9 @@ Example:
 			return
 		}
 
-		for r, i in csv.iterator_next(&r) {
-			for f, j in r {
-				fmt.printfln("Record %v, field %v: %q", i, j, f)
+		for record, line_idx in csv.iterator_next(&r) {
+			for f, j in record {
+				fmt.printfln("Line %v, field %v: %q", line_idx + 1, j, f)
 			}
 		}
 
@@ -46,16 +46,16 @@ Example:
 		defer csv.reader_destroy(&r)
 
 		handle, err := os.open(filename)
-		defer os.close(handle)
 		if err != nil {
 			fmt.eprintfln("Unable to open file: %v. Error: %v", filename, err)
 			return
 		}
+		defer os.close(handle)
 		csv.reader_init(&r, os.to_stream(handle))
 
-		for r, i in csv.iterator_next(&r) {
-			for f, j in r {
-				fmt.printfln("Record %v, field %v: %q", i, j, f)
+		for record, line_idx in csv.iterator_next(&r) {
+			for f, j in record {
+				fmt.printfln("Line %v, field %v: %q", line_idx + 1, j, f)
 			}
 		}
 
@@ -91,8 +91,8 @@ Example:
 			delete(records)
 		}
 
-		for r, i in records {
-			for f, j in r {
+		for record, i in records {
+			for f, j in record {
 				fmt.printfln("Record %v, field %v: %q", i, j, f)
 			}
 		}

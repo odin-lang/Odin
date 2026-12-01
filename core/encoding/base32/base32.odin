@@ -109,23 +109,33 @@ encode :: proc(data: []byte, ENC_TBL := ENC_TABLE, allocator := context.allocato
 	}
 
 	out := make([]byte, out_length, allocator) or_return
-	_, io_err := encode_impl(out, data, ENC_TBL, options)
-	assert(io_err == nil)
+	encode_impl(out, data, ENC_TBL, options)
 
 	encoded = string(out)
 	return
 }
 
 encode_into_buf :: proc(dst, data: []byte, ENC_TBL := ENC_TABLE, options := Encode_Options{}) -> (encoded: []byte, err: Error) {
-	if encoded_len(data, options) == 0 {
+	out_length := encoded_len(data, options)
+	if out_length == 0 {
 		return
 	}
-	return encode_impl(dst, data, ENC_TBL, options)
+	if len(dst) < out_length {
+		return nil, io.Error.Short_Buffer
+	}
+	encode_impl(dst[:out_length], data, ENC_TBL, options)
+	return dst[:out_length], nil
 }
 
 encode_into :: proc(w: io.Writer, data: []byte, ENC_TBL := ENC_TABLE, options := Encode_Options{}) -> io.Error {
-	_, err := encode_impl(w, data, ENC_TBL, options)
-	return err
+	buf: [1024]byte
+	for rest := data; len(rest) > 0; {
+		n := min(len(rest), len(buf) / 8 * 5)
+		encoded, _ := encode_into_buf(buf[:], rest[:n], ENC_TBL, options)
+		io.write_full(w, encoded) or_return
+		rest = rest[n:]
+	}
+	return nil
 }
 
 encoded_len :: proc(data: []byte, options := Encode_Options{}) -> int {
@@ -152,7 +162,7 @@ decode :: proc(data: string, DEC_TBL := DEC_TABLE, allocator := context.allocato
 	}
 
 	buf := make([]byte, info.out_length, allocator) or_return
-	decoded, err = decode_impl(buf, info, DEC_TBL)
+	decoded, err = decode_impl(buf, info.trimmed_in, DEC_TBL)
 	if err != nil {
 		delete(buf, allocator)
 		decoded = nil
@@ -165,13 +175,23 @@ decode_into_buf :: proc(dst: []byte, data: string, DEC_TBL := DEC_TABLE, options
 	if info.out_length == 0 {
 		return
 	}
-	return decode_impl(dst, info, DEC_TBL)
+	if len(dst) < info.out_length {
+		return nil, io.Error.Short_Buffer
+	}
+	return decode_impl(dst, info.trimmed_in, DEC_TBL)
 }
 
 decode_into :: proc(w: io.Writer, data: string, DEC_TBL := DEC_TABLE, options := Decode_Options{}) -> Error {
 	info := decode_analyze(data, DEC_TBL, options) or_return
-	_, err := decode_impl(w, info, DEC_TBL)
-	return err
+
+	buf: [1024]byte
+	for rest := info.trimmed_in; len(rest) > 0; {
+		n := min(len(rest), len(buf) / 5 * 8)
+		decoded := decode_impl(buf[:], rest[:n], DEC_TBL) or_return
+		io.write_full(w, decoded) or_return
+		rest = rest[n:]
+	}
+	return nil
 }
 
 decoded_len :: proc(data: string, DEC_TBL := DEC_TABLE, options := Decode_Options{}) -> (n: int, err: Decode_Error) {
@@ -180,17 +200,9 @@ decoded_len :: proc(data: string, DEC_TBL := DEC_TABLE, options := Decode_Option
 }
 
 @(private)
-encode_impl :: proc(dst: $T, data: []byte, ENC_TBL := ENC_TABLE, options := Encode_Options{}) -> ([]byte, io.Error) where T == io.Writer || T == []byte {
+encode_impl :: proc(dst, data: []byte, ENC_TBL: [32]byte, options: Encode_Options) {
 	length := len(data)
-	when T == []byte {
-		out_length := encoded_len(data, options)
-		if len(dst) < out_length {
-			return nil, .Short_Buffer
-		}
-		buf := dst
-	} else {
-		buf: [8]byte
-	}
+	buf := dst
 
 	for i := 0; i < length; i += 5 {
 		n := min(length - i, 5)
@@ -212,19 +224,7 @@ encode_impl :: proc(dst: $T, data: []byte, ENC_TBL := ENC_TABLE, options := Enco
 			}
 		}
 
-		when T == []byte {
-			buf = buf[write:]
-		} else {
-			if _, err := io.write_full(dst, buf[:write]); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	when T == []byte {
-		return dst[:out_length], nil
-	} else {
-		return nil, nil
+		buf = buf[write:]
 	}
 }
 
@@ -323,17 +323,8 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 }
 
 @(private)
-decode_impl :: proc(dst: $T, info: Decode_Info, DEC_TBL := DEC_TABLE) -> ([]byte, Error) where T == io.Writer || T == []byte {
-	when T == []byte {
-		if len(dst) < info.out_length {
-			return nil, io.Error.Short_Buffer
-		}
-		buf := dst
-	} else {
-		buf: [5]byte
-	}
-
-	data := info.trimmed_in
+decode_impl :: proc(dst: []byte, data: string, DEC_TBL: [256]i8) -> ([]byte, Decode_Error) {
+	buf := dst
 	for i := 0; i < len(data); i += 8 {
 		n := min(len(data) - i, 8)
 		block: u64
@@ -350,20 +341,9 @@ decode_impl :: proc(dst: $T, info: Decode_Info, DEC_TBL := DEC_TABLE) -> ([]byte
 			buf[j] = byte(block >> uint(32 - 8 * j))
 		}
 
-		when T == []byte {
-			buf = buf[m:]
-		} else {
-			if _, err := io.write_full(dst, buf[:m]); err != nil {
-				return nil, err
-			}
-		}
+		buf = buf[m:]
 	}
-
-	when T == []byte {
-		return dst[:info.out_length], nil
-	} else {
-		return nil, nil
-	}
+	return dst[:len(dst) - len(buf)], .None
 }
 
 @(private)

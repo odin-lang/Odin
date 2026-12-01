@@ -19,7 +19,7 @@ Format_Procs :: struct {
 	extract_current:  proc(it: ^Iterator, w: io.Writer, options: Read_Options) -> Error,
 	open_current:     proc(it: ^Iterator, options: Read_Options) -> (r: io.Reader, err: Error),
 	read_link:        proc(it: ^Iterator, options: Read_Options, allocator: runtime.Allocator) -> (target: string, err: Error),
-	find:             proc(a: ^Archive, path: string) -> (fi: File_Info, handle: Handle, ok: bool, err: Error),
+	find:             proc(a: ^Archive, path: string) -> (fi: File_Info, err: Error),
 	extract:          proc(a: ^Archive, handle: Handle, w: io.Writer, options: Read_Options) -> Error,
 	open_member:      proc(a: ^Archive, handle: Handle, options: Read_Options) -> (r: io.Reader, err: Error),
 }

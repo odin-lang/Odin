@@ -190,7 +190,8 @@ msg_loop:
 					return
 				}
 				payload := buffer_unread_bytes(&rx_buf)[:l]
-				if payload[0] == u8(Handshake_Type.Key_Update) {
+				#partial switch Handshake_Type(payload[0]) {
+				case .Key_Update:
 					if l != 5 || endian.unchecked_get_unsigned_be(payload[1:], 24) != 1 {
 						worker_send_alert(socket, .Decode_Error)
 						socket_set_error(socket, Protocol_Error.Decode_Error)
@@ -218,11 +219,23 @@ msg_loop:
 					}
 					update_connection_secret(secrets, false)
 					continue
+				case .New_Session_Ticket:
+					// We should not get `new_session_ticket`s for now.
+					//
+					// 4.7.1
+					//  If the client's hello contained a suitable
+					//  "psk_key_exchange_modes" extension, the server MAY
+					//  send a NewSessionTicket message at any time after it
+					//  has received the client Finished message.
+					//
+					// We do not send said extension, and I interpret the
+					// inverse of MAY as MUST NOT, however certain
+					// implementations (eg: www.github.com) disagree.
+					useless_record_count += 1
+					continue
 				}
-
-				// We should not get `new_session_ticket`s for now.
-				worker_send_alert(socket, .Internal_Error)
-				socket_set_error(socket, err)
+				worker_send_alert(socket, .Unexpected_Message)
+				socket_set_error(socket, Protocol_Error.Unexpected_Message)
 				return
 			case:
 				worker_send_alert(socket, .Unexpected_Message)

@@ -60,13 +60,14 @@ HaX stores 3 kinds of nodes
 Pixel Nodes stores pixels in a layer stack. A layer may store things like Albedo, Roughness,
 Reflectance, Light maps, Masks, Normal maps, and Displacement. Layers use the channels of the
 layers to store things like color.
-The length of the layer stack is determined by the type and dimensions stored in the Geometry data
-is stored in 3 separate layer stacks for: vertex data, corner data and face data. The
-vertex data stores things like verities, blend shapes, weight maps, and vertex colors. The first
-layer in a vertex stack has to be a 3 channel layer named "position" describing the base position
+The length of the layer stack is determined by the type and dimensions stored in the image.
+
+Geometry data is stored in 4 separate layer stacks for: vertex data, corner data, edge data and face data.
+The vertex data stores things like vertices, blend shapes, weight maps, and vertex colors. The first
+layer in a vertex stack has to be a 3 channel layer named "vertex" describing the base position
 of the vertices. The corner stack describes data per corner or edge of the polygons. It can be used
 for things like UV, normals, and adjacency. The first layer in a corner stack has to be a 1 channel
-integer layer named "index" describing the vertices used to form polygons. The last value in each
+integer layer named "reference" describing the vertices used to form polygons. The last value in each
 polygon has a negative - 1 index to indicate the end of the polygon.
 
 For Example:
@@ -81,8 +82,8 @@ like material index.
 
 Storage:  
 -------  
-All data is stored in little endian byte order with no padding. The layout mirrors the structs
-defined below with a few exceptions. All names are stored as a 8-bit unsigned integer indicating
+All data is stored in little endian byte order with no padding. The layout mirrors the types in
+`hxa.odin` with a few exceptions. All names are stored as a 8-bit unsigned integer indicating
 the length of the name followed by that many characters. Termination is not stored in the file.
 Text strings stored in meta data are stored the same way as names, but instead of a 8-bit unsigned
 integer a 32-bit unsigned integer is used.

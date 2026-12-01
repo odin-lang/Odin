@@ -190,20 +190,20 @@ test_write_entry_passwords :: proc(t: ^testing.T) {
 			continue
 		}
 		for e in expect {
-			fi, handle, ok, _ := sevenz.find(&r, e.name)
-			if !testing.expectf(t, ok, "find %s", e.name) {
+			fi, find_err := sevenz.find(&r, e.name)
+			if !testing.expectf(t, find_err == nil, "find %s", e.name) {
 				continue
 			}
 			testing.expectf(t, fi.encrypted == (e.name != "b.txt"), "%s: encrypted %v", e.name, fi.encrypted)
 			sink := strings.builder_make()
-			err := sevenz.extract(&r, handle, strings.to_writer(&sink))
+			err := sevenz.extract(&r, fi.handle, strings.to_writer(&sink))
 			testing.expectf(t, err == e.err, "%s with %q: %v, want %v", e.name, password, err, e.err)
 			if err == nil {
 				testing.expectf(t, bytes.equal(sink.buf[:], text), "%s: content", e.name)
 			}
 			strings.builder_reset(&sink)
 			if e.name == "c.txt" || e.name == "d.txt" {
-				testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink), {password = OTHER_PASSWORD}), nil)
+				testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = OTHER_PASSWORD}), nil)
 				testing.expectf(t, bytes.equal(sink.buf[:], text), "%s: content with its own password", e.name)
 			}
 			strings.builder_destroy(&sink)
@@ -475,13 +475,10 @@ test_key_derivation_limit :: proc(t: ^testing.T) {
 }
 
 extract_with_password :: proc(r: ^sevenz.Reader, name, password: string, want: []u8) -> (err: archive.Error) {
-	_, handle, ok, _ := sevenz.find(r, name)
-	if !ok {
-		return archive.General_Error.Not_Found
-	}
+	fi := sevenz.find(r, name) or_return
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	sevenz.extract(r, handle, strings.to_writer(&sink), {password = password}) or_return
+	sevenz.extract(r, fi.handle, strings.to_writer(&sink), {password = password}) or_return
 	if !bytes.equal(sink.buf[:], want) {
 		return archive.SevenZ_Error.CRC_Mismatch
 	}

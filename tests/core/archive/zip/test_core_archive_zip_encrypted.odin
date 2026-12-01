@@ -57,13 +57,13 @@ test_encrypted_plain :: proc(t: ^testing.T) {
 			if !testing.expectf(t, err == nil, "%s/%s: %v", pair.encrypted, fi.path, err) {
 				continue
 			}
-			_, handle, ok, _ := zip.find(&plain, fi.path)
-			if !testing.expectf(t, ok, "%s/%s: not in %s", pair.encrypted, fi.path, pair.plain) {
+			plain_fi, find_err := zip.find(&plain, fi.path)
+			if !testing.expectf(t, find_err == nil, "%s/%s: not in %s", pair.encrypted, fi.path, pair.plain) {
 				continue
 			}
 			want := strings.builder_make()
 			defer strings.builder_destroy(&want)
-			plain_err := zip.extract(&plain, handle, strings.to_writer(&want))
+			plain_err := zip.extract(&plain, plain_fi.handle, strings.to_writer(&want))
 			testing.expectf(t, plain_err == nil && bytes.equal(data[:], want.buf[:]), "%s/%s: differs from %s", pair.encrypted, fi.path, pair.plain)
 			compared += 1
 		}
@@ -237,17 +237,17 @@ tamper_check :: proc(t: ^testing.T, name, path: string, data: []u8, index: int) 
 		return
 	}
 	defer zip.close(&r)
-	_, handle, found, _ := zip.find(&r, path)
-	if !testing.expectf(t, found && handle.index == index, "%s/%s: find", name, path) {
+	fi, find_err := zip.find(&r, path)
+	if !testing.expectf(t, find_err == nil && fi.handle.index == index, "%s/%s: find", name, path) {
 		return
 	}
 
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	err := zip.extract(&r, handle, strings.to_writer(&sink), {password = PASSWORD})
+	err := zip.extract(&r, fi.handle, strings.to_writer(&sink), {password = PASSWORD})
 	testing.expectf(t, err == archive.General_Error.Authentication_Failed, "%s/%s: extract %v", name, path, err)
 
-	m, open_err := zip.open_member(&r, handle, {password = PASSWORD})
+	m, open_err := zip.open_member(&r, fi.handle, {password = PASSWORD})
 	if !testing.expectf(t, open_err == nil, "%s/%s: open_member %v", name, path, open_err) {
 		return
 	}

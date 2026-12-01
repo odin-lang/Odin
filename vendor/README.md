@@ -45,8 +45,8 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [sdl2/net](https://pkg.odin-lang.org/vendor/sdl2/net/) | SDL2 networking | 2.4.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl2/ttf](https://pkg.odin-lang.org/vendor/sdl2/ttf/) | SDL2 TrueType font rendering | 2.24.0 | zlib[^sdl2-ttf] | https://github.com/libsdl-org/SDL_ttf |
 | [sdl3](https://pkg.odin-lang.org/vendor/sdl3/) | Windows, input, audio and graphics | 3.4.18 | zlib | https://github.com/libsdl-org/SDL |
-| [sdl3/image](https://pkg.odin-lang.org/vendor/sdl3/image/) | SDL3 image loading | 3.4.8 | zlib[^sdl3-image] | https://github.com/libsdl-org/SDL_image |
-| [sdl3/mixer](https://pkg.odin-lang.org/vendor/sdl3/mixer/) | SDL3 audio mixing and music | 3.2.4 | zlib[^sdl3-mixer] | https://github.com/libsdl-org/SDL_mixer |
+| [sdl3/image](https://pkg.odin-lang.org/vendor/sdl3/image/) | SDL3 image loading | 3.4.10 | zlib[^sdl3-image] | https://github.com/libsdl-org/SDL_image |
+| [sdl3/mixer](https://pkg.odin-lang.org/vendor/sdl3/mixer/) | SDL3 audio mixing and music | 3.2.6 | zlib[^sdl3-mixer] | https://github.com/libsdl-org/SDL_mixer |
 | [sdl3/net](https://pkg.odin-lang.org/vendor/sdl3/net/) | SDL3 networking | 3.2.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl3/ttf](https://pkg.odin-lang.org/vendor/sdl3/ttf/) | SDL3 TrueType font rendering | 3.2.2 | zlib[^sdl3-ttf] | https://github.com/libsdl-org/SDL_ttf |
 | [stb/easy_font](https://pkg.odin-lang.org/vendor/stb/easy_font/) | Quick bitmap font for debug text | Port | Public domain or MIT | https://github.com/nothings/stb |

@@ -195,11 +195,8 @@ test :: proc(a: ^archive.Archive) -> bool {
 }
 
 unpack :: proc(a: ^archive.Archive, path: string) -> bool {
-	fi, handle, found, err := archive.find(a, path)
-	if !found {
-		if err == nil {
-			err = archive.General_Error.Not_Found
-		}
+	fi, err := archive.find(a, path)
+	if err != nil {
 		fmt.eprintfln("%v: %v", path, err)
 		return false
 	}
@@ -213,7 +210,7 @@ unpack :: proc(a: ^archive.Archive, path: string) -> bool {
 		fmt.eprintfln("%v: %v", name, open_err)
 		return false
 	}
-	err = archive.extract(a, handle, os.to_stream(f))
+	err = archive.extract(a, fi.handle, os.to_stream(f))
 	if close_err := os.close(f); err == nil && close_err != nil {
 		err = close_err
 	}

@@ -212,12 +212,12 @@ fetch_archive :: proc(set: Fixture_Set, suite: Suite, needed: []Entry, debug: bo
 	member: [dynamic]byte
 	defer delete(member)
 	for entry in needed {
-		fi, handle, found, _ := zip.find(&r, entry.name)
-		if !found || fi.type == .Directory {
+		fi, err := zip.find(&r, entry.name)
+		if err != nil || fi.type == .Directory {
 			fmt.printfln("❌ %s is not in %s", entry.name, suite.archive.name)
 			return 3
 		}
-		if err := zip.extract_to_dynamic(&r, handle, &member); err != nil {
+		if err = zip.extract_to_dynamic(&r, fi.handle, &member); err != nil {
 			fmt.printfln("❌ Could not extract %s from %s: %v", entry.name, suite.archive.name, err)
 			return 4
 		}

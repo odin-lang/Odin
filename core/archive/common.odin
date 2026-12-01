@@ -93,7 +93,7 @@ Filter :: enum u8 {
 // The filters a member's data passes through
 Filters :: bit_set[Filter; u16]
 
-// Identifies a member for `extract` and `open_member`; take it from `File_Info.handle` or `find`
+// Identifies a member for `extract` and `open_member`; take it from a `File_Info.handle`, like `find`'s `fi`
 Handle :: struct {
 	index:      int,
 	generation: u32,
