@@ -7,7 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
-when ODIN_OS == .Windows {
+when os.Path_List_Separator == ';' {
 	@(private="file") SPLIT_INPUT  :: `a;"b;c";;d`
 	@(private="file") SPLIT_SECOND :: "b;c"
 } else {

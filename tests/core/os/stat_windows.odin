@@ -34,6 +34,7 @@ test_stat_junction :: proc(t: ^testing.T) {
 	os.file_info_delete(sfi, context.allocator)
 }
 
+@(private)
 make_junction :: proc(link, target: string) -> bool {
 	substitute := win32.utf8_to_utf16(fmt.tprintf(`\??\%s`, target), context.temp_allocator)
 	if len(substitute) == 0 {

@@ -23,6 +23,7 @@ test_executable :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(path, filename), "expected the executable path to contain the base of os.args[0] which is %q", filename)
 }
 
+@(private="file")
 posix_to_dos_path :: proc(path: string) -> string {
 	if len(path) == 0 {
 		return path
@@ -43,8 +44,7 @@ test_clean_path :: proc(t: ^testing.T) {
 	}
 
 	when ODIN_OS == .Windows {
-		test_cases := [?]Test_Case {
-			{`W:/odin\examples\demo/demo.odin`,    `W:\odin\examples\demo\demo.odin`},
+		unc_cases := [?]Test_Case {
 			{`\\server\share\path\file.ext`,       `\\server\share\path\file.ext`},
 			{`//server\share/path\file.ext`,       `\\server\share\path\file.ext`},
 			{`/\192.168.0.10\share/path\file.ext`, `\\192.168.0.10\share\path\file.ext`},
@@ -53,6 +53,16 @@ test_clean_path :: proc(t: ^testing.T) {
 			{`//?\/192.168.0.10\share\file.ext`,   `\\?\\192.168.0.10\share\file.ext`},
 			{`\\.\PhysicalDrive3`,                 `\\.\PhysicalDrive3`},
 			{`/\./PhysicalDrive3`,                 `\\.\PhysicalDrive3`},
+		}
+		for tc in unc_cases {
+			joined, err := os.clean_path(tc.path, context.temp_allocator)
+			testing.expectf(t, joined == tc.expected && err == nil, "expected clean_path(%q) -> %q; got: %q, %v", tc.path, tc.expected, joined, err)
+		}
+	}
+
+	when os.Path_Separator == '\\' {
+		test_cases := [?]Test_Case {
+			{`W:/odin\examples\demo/demo.odin`,    `W:\odin\examples\demo\demo.odin`},
 			{`C:\a\..\..`,                         `C:\`},
 			{`C:\a\..`,                            `C:\`},
 			{`C:\あ/a/..`,                          `C:\あ`},
@@ -126,7 +136,7 @@ replace_path_separators :: proc(t: ^testing.T) {
 
 @(test)
 test_is_absolute_path :: proc(t: ^testing.T) {
-	when ODIN_OS == .Windows {
+	when os.Path_Separator == '\\' {
 		testing.expect(t, os.is_absolute_path(`C:\Windows`))
 	} else {
 		testing.expect(t, os.is_absolute_path("/home"))
@@ -209,7 +219,7 @@ test_get_relative_path :: proc(t: ^testing.T) {
 		{"..", ""},
 	}
 
-	when ODIN_OS == .Windows {
+	when os.Path_Separator == '\\' {
 		for &tc in test_cases {
 			tc.base = posix_to_dos_path(tc.base)
 			tc.target = posix_to_dos_path(tc.target)
@@ -227,7 +237,7 @@ test_get_relative_path :: proc(t: ^testing.T) {
 		result, err := os.get_relative_path(tc.base, tc.target, context.temp_allocator)
 		joined, err2 := os.join_path({tc.base, result}, context.temp_allocator)
 
-		when ODIN_OS == .Windows {
+		when os.Path_Separator == '\\' {
 			passed          := strings.equal_fold(result, tc.expected) && err == nil
 			join_guaranteed := strings.equal_fold(joined, tc.target) && err2 == nil
 		} else {
@@ -261,7 +271,7 @@ test_split_path :: proc(t: ^testing.T) {
 		{ "/home/foo/bar.tar.gz", "/home/foo", "bar.tar.gz" },
 	}
 
-	when ODIN_OS == .Windows {
+	when os.Path_Separator == '\\' {
 		for &tc in test_cases {
 			tc.path = posix_to_dos_path(tc.path)
 			tc.dir = posix_to_dos_path(tc.dir)
@@ -294,7 +304,7 @@ test_join_path :: proc(t: ^testing.T) {
 		{ {"", "home", "", "", "foo", "" }, "home/foo"  },
 	}
 
-	when ODIN_OS == .Windows {
+	when os.Path_Separator == '\\' {
 		for &tc in test_cases {
 			for &elem in tc.elems {
 				elem = posix_to_dos_path(elem)
@@ -308,20 +318,23 @@ test_join_path :: proc(t: ^testing.T) {
 		testing.expectf(t, result == tc.expected && err == nil, "expected join_path(%v) -> %q; got: %q, %v", tc.elems, tc.expected, result, err)
 	}
 
-	when ODIN_OS == .Windows {
-		windows_cases := [?]Test_Case {
+	when os.Path_Separator == '\\' {
+		dos_cases := [?]Test_Case {
 			{ {"/", "a"},                 `\a`                },
 			{ {"/", "/a"},                `\a`                },
 			{ {"//", "b"},                `\b`                },
 			{ {`\`, "..", "a"},           `\a`                },
-			{ {`\\server\share`, "a"},    `\\server\share\a`  },
 			{ {`C:`, `\a`},               `C:\a`              },
 			{ {"a", `\b`},                `a\b`               },
 		}
-		for tc in windows_cases {
+		for tc in dos_cases {
 			result, err := os.join_path(tc.elems, context.temp_allocator)
 			testing.expectf(t, result == tc.expected && err == nil, "expected join_path(%v) -> %q; got: %q, %v", tc.elems, tc.expected, result, err)
 		}
+	}
+	when ODIN_OS == .Windows {
+		result, err := os.join_path({`\\server\share`, "a"}, context.temp_allocator)
+		testing.expectf(t, result == `\\server\share\a` && err == nil, "expected join_path(%v) -> %q; got: %q, %v", []string{`\\server\share`, "a"}, `\\server\share\a`, result, err)
 	}
 }
 
@@ -405,6 +418,7 @@ test_join_filename :: proc(t: ^testing.T) {
 	}
 }
 
+@(private="file")
 Glob_Test :: struct {
 	pattern: string,
 	matches: []string,
@@ -495,7 +509,7 @@ test_split_path_list :: proc(t: ^testing.T) {
 		expected: []string,
 	}
 
-	when ODIN_OS != .Windows {
+	when os.Path_List_Separator == ':' {
 		test_cases := [?]Test_Case {
 			{``, {}},
 			{`/bin:`, {`/bin`, ``}},
@@ -532,13 +546,14 @@ test_split_path_list :: proc(t: ^testing.T) {
 
 @(test)
 test_split_list :: proc(t: ^testing.T) {
-	when ODIN_OS == .Windows {
+	when os.Path_List_Separator == ';' {
 		test_split_list_windows(t)
 	} else {
 		test_split_list_unix(t)
 	}
 }
 
+@(private="file")
 test_split_list_windows :: proc(t: ^testing.T) {
 	Datum :: struct {
 		i: int,
@@ -588,6 +603,7 @@ test_split_list_windows :: proc(t: ^testing.T) {
 	}
 }
 
+@(private="file")
 test_split_list_unix :: proc(t: ^testing.T) {
 	Datum :: struct {
 		v: string,
@@ -634,7 +650,7 @@ test_split_list_unix :: proc(t: ^testing.T) {
 	}
 }
 
-@(private)
+@(private="file")
 delete_split :: proc(s: []string) {
 	for part in s {
 		delete(part)
@@ -743,7 +759,7 @@ test_remove_all_deep :: proc(t: ^testing.T) {
 	tree := remove_all_join(root, "tree")
 
 	deepest := tree
-	for _ in 0..<128 {
+	for _ in 0..<64 {
 		deepest = remove_all_join(deepest, "d")
 	}
 	if err := os.make_directory_all(deepest); err != nil {

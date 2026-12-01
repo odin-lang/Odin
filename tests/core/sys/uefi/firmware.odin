@@ -207,7 +207,7 @@ boot_volume :: proc(t: ^testing.T) {
 	file: ^uefi.EFI_FILE_PROTOCOL
 	if expect_success(t, root->Open(&file, "startup.nsh", uefi.EFI_FILE_MODE_READ, 0), "Open(startup.nsh)") {
 		defer file->Close()
-		text: [64]u8
+		text: [512]u8
 		size := uefi.UINTN(len(text))
 		if expect_success(t, file->Read(&size, &text[0]), "Read(startup.nsh)") {
 			testing.expect(t, strings.contains(string(text[:size]), ".efi"))

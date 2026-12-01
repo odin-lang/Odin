@@ -1,5 +1,6 @@
 #+build !windows
 #+build !wasi
+#+build !uefi
 package tests_core_os
 
 import "core:os"

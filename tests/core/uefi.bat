@@ -14,18 +14,25 @@ set "FLAGS=-build-mode:test -target:uefi_amd64 -vet -vet-tabs -strict-style -vet
 
 set NORMAL_PACKAGES=bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime sort strconv strings sys/info sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
 set SPEED_PACKAGES=compress crypto crypto/noise crypto/wycheproof crypto/x509_limbo slice
-set SKIP_PACKAGES=compress crypto crypto/noise crypto/wycheproof encoding/hxa encoding/ini encoding/xml flags fmt io math/big odin os text/i18n time unicode
+set SKIP_PACKAGES=
+if "%~1"=="" if "%UEFI_QEMU_ACCEL:whpx=%"=="%UEFI_QEMU_ACCEL%" set SKIP_PACKAGES=compress crypto crypto/wycheproof diff encoding/json/differential math/big slice
 
 set "OUT=%TEMP%\odin-uefi-tests"
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%" || goto :error
+set "ROOT_DRIVE=%ROOT:~0,1%"
+set "ROOT_PATH=%ROOT:~3%"
 (
 	echo @echo -off
-	echo fs0:
-	echo test.efi
+	echo map %ROOT_DRIVE% fs1:
+	echo set TZDIR %ROOT_DRIVE%:\%ROOT_PATH%\tests\core\assets\TZif
+	echo fs1:
+	echo fs0:\test.efi
 	echo reset -s
 ) > "%OUT%\startup.nsh"
 copy /y "%OVMF_VARS%" "%OUT%\vars.fd" >nul || goto :error
+set "IMG_ROOT=%ROOT_PATH:\=/%"
+"%MKFAT%" "%OUT%\assets.img" -size:1G -label:ODINASSETS "%ROOT%\base=%IMG_ROOT%/base" "%ROOT%\core=%IMG_ROOT%/core" "%ROOT%\vendor=%IMG_ROOT%/vendor" "%ROOT%\examples=%IMG_ROOT%/examples" "%ROOT%\tests\core=%IMG_ROOT%/tests/core" >nul || goto :error
 
 set FAILED=
 if not "%~1"=="" (
@@ -52,7 +59,7 @@ exit /b 1
 set "PKG=%~1"
 echo tests/core/%PKG%
 echo  %SKIP_PACKAGES% | findstr /c:" %PKG% " >nul && (
-	echo   SKIP
+	echo   SKIP ^(no hardware acceleration^)
 	exit /b 0
 )
 del /q "%OUT%\test.efi" "%OUT%\test.img" "%OUT%\test.log" "%OUT%\qemu.pid" 2>nul
@@ -68,7 +75,7 @@ if defined UEFI_SHELL set "SHELL_ARG="%UEFI_SHELL%=EFI/BOOT/BOOTX64.EFI""
 	set "FAILED=!FAILED! %PKG%"
 	exit /b 0
 )
-start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 2048 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "format=raw,file=%OUT%\test.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
+start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 2048 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "format=raw,file=%OUT%\test.img" -drive "format=raw,file=%OUT%\assets.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
 
 set QPID=
 set RESULT=TIMEOUT

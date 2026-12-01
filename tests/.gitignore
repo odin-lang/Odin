@@ -18,6 +18,7 @@
 *.sh
 
 !core/compress/lz4_vector_*.bin
+!core/assets/TZif/*/*
 
 __pycache__/
 

@@ -656,6 +656,7 @@ test_utf16_process_explicit_environment :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.exit_code, 1)
 }
 
+@(private="file")
 utf16_temp_root :: proc(t: ^testing.T, loc := #caller_location) -> string {
 	root, err := os.make_directory_temp("", "odin-utf16-*", context.temp_allocator)
 	if err != nil {
@@ -664,14 +665,17 @@ utf16_temp_root :: proc(t: ^testing.T, loc := #caller_location) -> string {
 	return root
 }
 
+@(private="file")
 utf16_join :: proc(elems: ..string) -> string {
 	return strings.join(elems, `\`, context.temp_allocator)
 }
 
+@(private="file")
 utf16_extended :: proc(path: string) -> cstring16 {
 	return cstring16(raw_data(win32.utf8_to_utf16(fmt.tprintf(`\\?\%s`, path), context.temp_allocator)))
 }
 
+@(private="file")
 utf16_file_id :: proc(path: string) -> (id: u128, ok: bool) {
 	h := win32.CreateFileW(
 		utf16_extended(path),
@@ -693,6 +697,7 @@ utf16_file_id :: proc(path: string) -> (id: u128, ok: bool) {
 	return transmute(u128)info.FileId, true
 }
 
+@(private="file")
 utf16_create_file :: proc(path: string, size: int) -> bool {
 	h := win32.CreateFileW(utf16_extended(path), win32.GENERIC_WRITE, 0, nil, win32.CREATE_NEW, win32.FILE_ATTRIBUTE_NORMAL, nil)
 	if h == win32.INVALID_HANDLE_VALUE {
@@ -704,6 +709,7 @@ utf16_create_file :: proc(path: string, size: int) -> bool {
 	return bool(win32.WriteFile(h, &data[0], win32.DWORD(size), &written, nil)) && int(written) == size
 }
 
+@(private="file")
 utf16_open_directory :: proc(path: string) -> win32.HANDLE {
 	return win32.CreateFileW(
 		utf16_extended(path),
@@ -716,6 +722,7 @@ utf16_open_directory :: proc(path: string) -> win32.HANDLE {
 	)
 }
 
+@(private="file")
 utf16_collect :: proc(t: ^testing.T, it: ^os.Read_Directory_Iterator, dir: string) -> []string {
 	names: [dynamic]string
 	names.allocator = context.temp_allocator

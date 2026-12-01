@@ -69,25 +69,6 @@ SPEED_PACKAGES="
 	slice
 "
 
-SKIP_PACKAGES="
-	compress
-	crypto
-	crypto/noise
-	crypto/wycheproof
-	encoding/hxa
-	encoding/ini
-	encoding/xml
-	flags
-	fmt
-	io
-	math/big
-	odin
-	os
-	text/i18n
-	time
-	unicode
-"
-
 if [ -z "${OVMF_CODE:-}" ]; then
 	QEMU_SHARE="$(dirname "$(command -v "$QEMU")")/../share/qemu"
 	for pair in \
@@ -117,19 +98,35 @@ ACCEL="${UEFI_QEMU_ACCEL:-}"
 if [ -z "$ACCEL" ] && [ -w /dev/kvm ]; then
 	ACCEL="-accel kvm -accel tcg"
 fi
+SKIP_PACKAGES=""
+case "$ACCEL" in
+	*kvm*|*hvf*|*whpx*) ;;
+	*) if [ $# -eq 0 ]; then SKIP_PACKAGES="compress crypto crypto/wycheproof diff encoding/json/differential math/big slice"; fi;;
+esac
 
 TEMP="$(mktemp -d)"
 QEMU_PID=""
 trap '[ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null; rm -rf "$TEMP"' EXIT
-printf '@echo -off\r\nfs0:\r\ntest.efi\r\nreset -s\r\n' > "$TEMP/startup.nsh"
+ROOT="$(pwd -P)"
+printf '@echo -off\r\nset TZDIR %s\\tests\\core\\assets\\TZif\r\nfs1:\r\nfs0:\\test.efi\r\nreset -s\r\n' "${ROOT//\//\\}" > "$TEMP/startup.nsh"
 cp "$OVMF_VARS" "$TEMP/vars.fd"
 chmod u+w "$TEMP/vars.fd"
+
+mformat -i "$TEMP/assets.img" -C -F -T 2097152 -v ODINASSETS ::
+dir=""
+for part in $(echo "${ROOT#/}" | tr '/' ' '); do
+	dir="$dir/$part"
+	mmd -i "$TEMP/assets.img" "::$dir"
+done
+mmd -i "$TEMP/assets.img" "::$dir/tests"
+mcopy -s -i "$TEMP/assets.img" base core vendor examples "::$dir/"
+mcopy -s -i "$TEMP/assets.img" tests/core "::$dir/tests/"
 FAILED=""
 
 run_package() {
 	echo "tests/core/$1"
 	case " $(echo $SKIP_PACKAGES) " in
-		*" $1 "*) echo "  SKIP"; return 0;;
+		*" $1 "*) echo "  SKIP (no hardware acceleration)"; return 0;;
 	esac
 	rm -f "$TEMP/test.efi" "$TEMP/test.img" "$TEMP/test.log"
 	if ! ./odin build "tests/core/$1" $FLAGS $2 -out:"$TEMP/test.efi"; then
@@ -149,6 +146,7 @@ run_package() {
 		-drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
 		-drive if=pflash,format=raw,file="$TEMP/vars.fd" \
 		-drive format=raw,file="$TEMP/test.img" \
+		-drive format=raw,file="$TEMP/assets.img" \
 		${UEFI_QEMU_FLAGS:-} &
 	QEMU_PID=$!
 
