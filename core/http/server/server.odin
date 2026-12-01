@@ -108,18 +108,27 @@ _server_record_err :: proc(s: ^Server, err: Serve_Error) {
 	sync.mutex_unlock(&s.shutdown_mutex)
 }
 
-// Applies default request, body, and response limits for zero-valued Options fields.
+// Applies default request, body, and response limits for unset Options fields.
+// Size (`max_size == 0`) and timeouts (`min == 0 && max == 0`) default independently so partial
+// configs like `{max_size = X}` keep timeouts active (use `-1` or `NO_LIMITS` to disable).
+@(private="file")
+_limits_apply_defaults :: proc(l: ^Limits, def: Limits) {
+	if l.max_size == 0 {
+		l.max_size = def.max_size
+	}
+	if l.min == 0 && l.max == 0 {
+		l.min = def.min
+		l.max = def.max
+		if l.min_rate == 0 { l.min_rate = def.min_rate }
+		if l.rate_add == 0 { l.rate_add = def.rate_add }
+	}
+}
+
 @(private="file")
 _options_apply_defaults :: proc(opts: ^Options) {
-	if opts.request_limits == {} {
-		opts.request_limits = DEFAULT_HEADERS_LIMITS
-	}
-	if opts.body_limits == {} {
-		opts.body_limits = DEFAULT_BODY_LIMITS
-	}
-	if opts.response_limits == {} {
-		opts.response_limits = DEFAULT_SEND_LIMITS
-	}
+	_limits_apply_defaults(&opts.request_limits, DEFAULT_HEADERS_LIMITS)
+	_limits_apply_defaults(&opts.body_limits, DEFAULT_BODY_LIMITS)
+	_limits_apply_defaults(&opts.response_limits, DEFAULT_SEND_LIMITS)
 	if opts.max_headers == 0 {
 		opts.max_headers = DEFAULT_MAX_HEADERS
 	}
@@ -1445,6 +1454,9 @@ _finish_send :: proc(c: ^Connection, on_sent: Send_Callback, err: Send_Error, sk
 
 	cb := on_sent
 	cb_err := err
+	if cb_err == nil && c.res._state == .Error {
+		cb_err = nbio.TCP_Send_Error.Connection_Closed
+	}
 	for {
 		if q := context_get(&c.ctx, _Send_Queue); q != nil && queue.len(q^) == int(c.res._sends) {
 			_ = queue.pop_front(q)

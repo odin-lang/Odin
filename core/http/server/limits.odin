@@ -7,9 +7,9 @@ import "core:time"
 /*
 Transfer size, timeout, and flow-rate limits for a request or response phase.
 
-In `Options`, a zero-valued `Limits` selects the corresponding `DEFAULT_*_LIMITS`; pass
-`NO_LIMITS` to opt out completely, or set individual fields to `0`/negative to disable only
-those constraints.
+In `Options`, `max_size == 0` and `(min == 0 && max == 0)` independently inherit the corresponding
+`DEFAULT_*_LIMITS` values so setting only `{max_size = X}` keeps timeouts active.
+Pass `NO_LIMITS` to opt out completely.
 */
 Limits :: struct {
 	// The maximum amount of bytes to potentially transfer.
@@ -54,13 +54,13 @@ DEFAULT_BODY_LIMITS := Limits{
 // Default limits for sending responses, this is intentionally permissive.
 //
 // Allow at least 20 seconds to read the body. If the client receives data, refill the timeout
-// by 1 second for every 500 bytes sent (capped at 20 seconds). With no total limit (client may receive 500b/s indefinitely).
+// by 1 second for every 4 KiB sent (capped at 20 seconds). With no total limit (client may receive 4 KiB/s indefinitely).
 @(rodata)
 DEFAULT_SEND_LIMITS := Limits{
 	max_size = 0, // No max response size.
 	min      = 20 * time.Second,
 	max      = 0,
-	min_rate = 500,
+	min_rate = 4 * mem.Kilobyte,
 	rate_add = time.Second,
 }
 

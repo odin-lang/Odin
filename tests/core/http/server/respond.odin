@@ -429,10 +429,15 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		c.res.budget.limits = &l_fixed
 		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), max(int))
 
-		// Low min_rate (default 500 B/s over 20s -> 5 KB target) clamps up to 64 KiB floor.
+		// Low min_rate (500 B/s over 20s -> 5 KB target) clamps up to 16 KiB floor.
 		l_low := http.Limits{min = 20 * time.Second, min_rate = 500, rate_add = time.Second}
 		c.res.budget.limits = &l_low
-		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 64 * mem.Kilobyte)
+		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 16 * mem.Kilobyte)
+
+		// DEFAULT_SEND_LIMITS (4 KiB/s over 20s -> half = 40 KiB) exceeds the 16 KiB floor naturally.
+		l_def := http.DEFAULT_SEND_LIMITS
+		c.res.budget.limits = &l_def
+		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 40 * mem.Kilobyte)
 
 		// Mid min_rate (50 KiB/s over 10s -> half = 250 KiB) scales proportionally.
 		l_mid := http.Limits{min = 10 * time.Second, min_rate = 50 * mem.Kilobyte, rate_add = time.Second}

@@ -549,7 +549,7 @@ SEND_ENTIRE_FILE :: nbio.SEND_ENTIRE_FILE
 
 // Bounds for per-op send/sendfile chunking when a rate-extended response timeout is active.
 @(private="file")
-_MIN_SEND_CHUNK :: 64 * mem.Kilobyte
+_MIN_SEND_CHUNK :: 16 * mem.Kilobyte
 @(private="file")
 _MAX_SEND_CHUNK :: mem.Megabyte
 
@@ -563,7 +563,7 @@ _send_chunk_limit :: proc(c: ^Connection, timeout: time.Duration) -> int {
 		return max(int)
 	}
 	// Target half the current timeout at the minimum allowed rate so slow clients near min_rate
-	// finish a piece before timing out, clamped to [64 KiB, 1 MiB] to bound overhead and bursts.
+	// finish a piece before timing out, clamped to [16 KiB, 1 MiB] to bound overhead and bursts.
 	bytes := (f64(timeout) * 0.5 / f64(l.rate_add)) * f64(l.min_rate)
 	if bytes >= f64(_MAX_SEND_CHUNK) {
 		return _MAX_SEND_CHUNK
@@ -748,10 +748,33 @@ _advance_pending :: proc(pending: ^_Pending_Send, sent: int) -> bool {
 _SMALL_BODY_COALESCE_LIMIT :: 1024
 
 @(private="file")
-_begin_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> bool {
+_abort_send :: proc(c: ^Connection, on_sent: Send_Callback, err: Send_Error, skip_graceful := true) {
+	c.scanner.scan = {}
+	c.res._state   = .Error
+	if on_sent != nil {
+		destroy_flag: _Destroy_Flag
+		_destroy_flag_push(c, &destroy_flag)
+		on_sent(&c.ctx, err)
+		if _destroy_flag_pop(c, &destroy_flag) {
+			return
+		}
+	}
+	_check_send_done(c, skip_graceful = skip_graceful)
+}
+
+@(private="file")
+_budget_send_error :: proc(c: ^Connection) -> (err: Send_Error, skip_graceful: bool) {
+	if c.res.budget.timeout == 0 {
+		return nbio.TCP_Send_Error.Timeout, true
+	}
+	return nbio.TCP_Send_Error.Connection_Closed, false
+}
+
+@(private="file")
+_begin_heading :: proc(ctx: ^Ctx, extra_cap := 0, on_sent: Send_Callback = nil) -> bool {
 	c := _connection_of_context(ctx)
 	if err := _write_response_heading(ctx, extra_cap); err != nil {
-		_connection_abort(c)
+		_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
 		return false
 	}
 	ctx.res._state = .Sending
@@ -772,6 +795,9 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 
 	switch ctx.res._state {
 	case .Error:
+		if on_sent != nil {
+			on_sent(ctx, nbio.TCP_Send_Error.Connection_Closed)
+		}
 		return
 	case .None, .Handling, .Sending:
 	case .Sent:
@@ -790,23 +816,27 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 		return
 	}
 
-	if ctx.res._state == .None || ctx.res._state == .Handling {
-		send_heading(ctx)
-		if ctx.res._state == .Error {
+	if c.res.budget.max == 0 || c.res.budget.timeout == 0 {
+		err, skip_graceful := _budget_send_error(c)
+		_abort_send(c, on_sent, err, skip_graceful)
+		return
+	}
+
+	need_heading := ctx.res._state == .None || ctx.res._state == .Handling
+	was_idle := c.res._sends == 0
+	q := _reserve_send_queue(c, need_heading ? 2 : 1)
+	if q == nil {
+		_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
+		return
+	}
+	if need_heading {
+		if !_begin_heading(ctx, on_sent = on_sent) {
 			return
 		}
-	}
-
-	if c.res.budget.max == 0 || c.res.budget.timeout == 0 {
-		_connection_abort(c, skip_graceful = false)
-		return
-	}
-
-	was_idle := c.res._sends == 0
-	q := _reserve_send_queue(c, 1)
-	if q == nil {
-		_connection_abort(c)
-		return
+		queue.push_back(q, _Pending_Send{
+			kind = _Pending_Bufs{bufs = {0 = ctx.res._buf[:]}, len = 1},
+		})
+		c.res._sends += 1
 	}
 	queue.push_back(q, _Pending_Send{
 		on_sent = on_sent,
@@ -814,8 +844,9 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 	})
 	c.res._sends += 1
 	if was_idle {
-		if derr, ok := _dispatch_front(c, queue.front_ptr(q)); !ok {
-			_finish_send(c, on_sent, derr)
+		front := queue.front_ptr(q)
+		if derr, ok := _dispatch_front(c, front); !ok {
+			_finish_send(c, front.on_sent, derr)
 		}
 	}
 }
@@ -833,10 +864,13 @@ send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 	c := _connection_of_context(ctx)
 	switch ctx.res._state {
 	case .Error:
+		if on_sent != nil {
+			on_sent(ctx, nbio.TCP_Send_Error.Connection_Closed)
+		}
 		return
 	case .None, .Handling:
 		if !_should_send_body(c) || len(bufs) == 0 {
-			if !_begin_heading(ctx) {
+			if !_begin_heading(ctx, on_sent = on_sent) {
 				return
 			}
 			_do_send(c, {ctx.res._buf[:]}, on_sent)
@@ -848,7 +882,7 @@ send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 			total += len(b)
 		}
 		if total <= _SMALL_BODY_COALESCE_LIMIT {
-			if !_begin_heading(ctx, extra_cap = total) {
+			if !_begin_heading(ctx, extra_cap = total, on_sent = on_sent) {
 				return
 			}
 			heading_len := len(ctx.res._buf)
@@ -866,7 +900,7 @@ send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 				return
 			}
 			resize(&ctx.res._buf, heading_len)
-		} else if !_begin_heading(ctx) {
+		} else if !_begin_heading(ctx, on_sent = on_sent) {
 			return
 		}
 
@@ -912,7 +946,8 @@ _constraint_bufs :: proc(bufs: [][]byte, max: int) -> [][]byte {
 @(private)
 _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 	if c.res.budget.max == 0 || c.res.budget.timeout == 0 {
-		_connection_abort(c, skip_graceful = false)
+		err, skip_graceful := _budget_send_error(c)
+		_abort_send(c, on_sent, err, skip_graceful)
 		return
 	}
 
@@ -936,7 +971,7 @@ _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 	was_idle := c.res._sends == 0
 	q := _reserve_send_queue(c, (len(bufs) + 3) / 4)
 	if q == nil {
-		_connection_abort(c)
+		_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
 		return
 	}
 	for i := 0; i < len(bufs); i += 4 {
@@ -990,7 +1025,7 @@ _should_send_body :: proc(c: ^Connection) -> bool {
 }
 
 @(private="file")
-_begin_chunked :: proc(ctx: ^Ctx) -> ^_Chunked_State {
+_begin_chunked :: proc(ctx: ^Ctx, on_sent: Send_Callback = nil) -> ^_Chunked_State {
 	if state := context_get(ctx, _Chunked_State); state != nil {
 		return state
 	}
@@ -1001,14 +1036,14 @@ _begin_chunked :: proc(ctx: ^Ctx) -> ^_Chunked_State {
 	c := _connection_of_context(ctx)
 	if _response_allows_body(c) && !headers_has(ctx.res.headers, .Transfer_Encoding) {
 		if err := set_header(ctx, .Transfer_Encoding, "chunked"); err != nil {
-			_connection_abort(c)
+			_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
 			return nil
 		}
 	}
 
 	state, err := context_add(ctx, _Chunked_State{})
 	if err != nil {
-		_connection_abort(c)
+		_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
 		return nil
 	}
 	state.free = &state.inline_hdr
@@ -1137,6 +1172,9 @@ Streaming loops should check `wants_body(ctx)` to avoid generating bodies for `H
 */
 send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 	if ctx.res._state == .Error {
+		if on_sent != nil {
+			on_sent(ctx, nbio.TCP_Send_Error.Connection_Closed)
+		}
 		return
 	}
 
@@ -1160,7 +1198,7 @@ send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 		return
 	}
 
-	state := _begin_chunked(ctx)
+	state := _begin_chunked(ctx, on_sent)
 	if state == nil {
 		return
 	}
@@ -1187,7 +1225,7 @@ send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 		alloc_err: runtime.Allocator_Error
 		node, alloc_err = new(_Chunk_Header, transaction_allocator(ctx))
 		if alloc_err != nil {
-			_connection_abort(c)
+			_abort_send(c, on_sent, nbio.TCP_Send_Error.Connection_Closed)
 			return
 		}
 	}
@@ -1219,9 +1257,12 @@ or streaming handlers that want headers sent before body chunks are ready.
 send_heading :: proc(ctx: ^Ctx, on_sent: Send_Callback = nil) {
 	switch ctx.res._state {
 	case .Error:
+		if on_sent != nil {
+			on_sent(ctx, nbio.TCP_Send_Error.Connection_Closed)
+		}
 		return
 	case .None, .Handling:
-		if !_begin_heading(ctx) {
+		if !_begin_heading(ctx, on_sent = on_sent) {
 			return
 		}
 		_do_send(_connection_of_context(ctx), {ctx.res._buf[:]}, on_sent)

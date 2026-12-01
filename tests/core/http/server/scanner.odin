@@ -2166,4 +2166,45 @@ test_scanner_offset_splitter_and_chunked_limits :: proc(t: ^testing.T) {
 		testing.expect_value(t, c.res.status, http.Status.Payload_Too_Large)
 		testing.expect(t, c.res._state == .Error)
 	}
+
+	// 5. Exact `_MAX_CHUNK_SIZE_LINE` succeeds; oversized chunk-size extension lines (with or without CRLF) return 400.
+	{
+		ext := make([]byte, http._MAX_CHUNK_SIZE_LINE - 2, context.temp_allocator)
+		for &b in ext { b = 'a' }
+		wire := fmt.tprintf("1;%s\r\nX\r\n0\r\n\r\n", string(ext))
+
+		c: http.Connection
+		test_conn_init(t, &c, &env, payload = wire, mock_handling = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+		http.budget_init(&c.req.budget, &http.DEFAULT_BODY_LIMITS)
+		test_req_set_headers(t, &c, {{"Host", "localhost"}, {"Transfer-Encoding", "chunked"}})
+
+		Done_Track :: struct {
+			got:  byte,
+			done: bool,
+		}
+		dt := http.context_add(&c.ctx, Done_Track{})
+		http.body(&c.ctx, proc(ctx: ^http.Ctx, data: []byte, is_partial: bool) {
+			dt := http.context_get(ctx, Done_Track)
+			if len(data) == 1 { dt.got = data[0] }
+			if !is_partial { dt.done = true }
+		})
+		testing.expect(t, dt.done && dt.got == 'X', "expected exact _MAX_CHUNK_SIZE_LINE chunk-size line to succeed")
+	}
+
+	for has_crlf in ([?]bool{false, true}) {
+		ext := make([]byte, http._MAX_CHUNK_SIZE_LINE + 32, context.temp_allocator)
+		for &b in ext { b = 'a' }
+		wire := fmt.tprintf("1;%s%s", string(ext), "\r\nX\r\n0\r\n\r\n" if has_crlf else "")
+
+		c: http.Connection
+		test_conn_init(t, &c, &env, payload = wire, mock_handling = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+		http.budget_init(&c.req.budget, &http.DEFAULT_BODY_LIMITS)
+		test_req_set_headers(t, &c, {{"Host", "localhost"}, {"Transfer-Encoding", "chunked"}})
+
+		http.body(&c.ctx, proc(ctx: ^http.Ctx, data: []byte, is_partial: bool) {})
+		testing.expect_value(t, c.res.status, http.Status.Bad_Request)
+		testing.expect(t, c.res._state == .Error)
+	}
 }

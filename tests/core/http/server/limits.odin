@@ -146,6 +146,39 @@ test_server_options_default_and_no_limits :: proc(t: ^testing.T) {
 	http.budget_update(&b, 1_000_000, 10 * time.Minute)
 	testing.expect_value(t, b.max, -1)
 	testing.expect_value(t, b.timeout, time.Duration(-1))
+
+	// Partial Limits keep defaults for unset groups (size vs timeouts) and allow -1 to opt out individually.
+	partial_server := http.make_server({
+		request_limits  = {min = 5 * time.Second},
+		body_limits     = {max_size = 50 * mem.Megabyte},
+		response_limits = {max_size = 1024, min = -1},
+	})
+	testing.expect_value(t, partial_server.opts.request_limits, http.Limits{
+		max_size = http.DEFAULT_HEADERS_LIMITS.max_size,
+		min      = 5 * time.Second,
+	})
+	testing.expect_value(t, partial_server.opts.body_limits, http.Limits{
+		max_size = 50 * mem.Megabyte,
+		min      = http.DEFAULT_BODY_LIMITS.min,
+		max      = http.DEFAULT_BODY_LIMITS.max,
+		min_rate = http.DEFAULT_BODY_LIMITS.min_rate,
+		rate_add = http.DEFAULT_BODY_LIMITS.rate_add,
+	})
+	testing.expect_value(t, partial_server.opts.response_limits, http.Limits{
+		max_size = 1024,
+		min      = -1,
+	})
+
+	rate_only_server := http.make_server({
+		body_limits = {min_rate = 10 * mem.Kilobyte},
+	})
+	testing.expect_value(t, rate_only_server.opts.body_limits, http.Limits{
+		max_size = http.DEFAULT_BODY_LIMITS.max_size,
+		min      = http.DEFAULT_BODY_LIMITS.min,
+		max      = http.DEFAULT_BODY_LIMITS.max,
+		min_rate = 10 * mem.Kilobyte,
+		rate_add = http.DEFAULT_BODY_LIMITS.rate_add,
+	})
 }
 
 @(test)

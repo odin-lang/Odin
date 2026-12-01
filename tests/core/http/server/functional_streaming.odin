@@ -821,14 +821,14 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 		http.respond(ctx)
 	}))
 
-	// Tight 200ms response min timeout (above 500 B/s min_rate) so any response taking >200ms
-	// would fail unless incremental budget/deadline refreshes work properly.
+	// Tight 250ms response min timeout so any response taking >250ms would fail unless
+	// incremental budget/deadline refreshes work properly.
 	ts: Test_Server
 	port, ok := start_test_server(t, &ts, {
 		thread_count = 1,
 		response_limits = {
-			min      = 200 * time.Millisecond,
-			min_rate = 500,
+			min      = 250 * time.Millisecond,
+			min_rate = 64 * mem.Kilobyte,
 			rate_add = time.Second,
 		},
 		handlers = {http.router(&r)},
@@ -882,7 +882,7 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 		}
 		elapsed := time.since(start)
 		expect_stream_hash(t, route, &res.base, PAYLOAD_SIZE, expected_hash)
-		testing.expectf(t, elapsed > 300 * time.Millisecond, "expected throttled %s to exceed 200ms min timeout, took %v", route, elapsed)
+		testing.expectf(t, elapsed > 300 * time.Millisecond, "expected throttled %s to exceed 250ms min timeout, took %v", route, elapsed)
 	}
 
 	// 4. Stalled client on /stall-file is disconnected shortly after the 200ms min timeout (no credit hoarding).

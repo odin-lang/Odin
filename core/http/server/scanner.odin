@@ -60,6 +60,7 @@ _MULTIPLIER          :: 512
 _BODY_BUF_SIZE       :: 16 * mem.Kilobyte - size_of(_Arena_Block)
 _STREAM_MAX_BUF_SIZE :: 256 * mem.Kilobyte - size_of(_Arena_Block)
 _RETAIN_MAX_BUF_SIZE :: 32 * mem.Megabyte
+_MAX_CHUNK_SIZE_LINE :: 4096
 
 // Returns a buffer size of at least `min_needed`, aiming for `want` but at most `cap` (if > 0),
 // rounded to make full use of arena blocks.
@@ -450,6 +451,12 @@ _scanner_pump :: proc(s: ^Scanner) {
 		return
 	}
 
+	// A valid `_MAX_CHUNK_SIZE_LINE`-byte line plus a trailing `'\r'` (awaiting `'\n'`) is `_MAX_CHUNK_SIZE_LINE + 1` bytes.
+	if s.scan.callback == _body_chunked_on_size && s.write_head - s.read_head > _MAX_CHUNK_SIZE_LINE + 1 {
+		_invalid_request(s.c, .Bad_Request)
+		return
+	}
+
 	max := s.c.req.budget.max
 	if max == 0 {
 		if _is_scanning_request_line(s.c) {
@@ -777,7 +784,7 @@ _body_chunked_continue :: proc(c: ^Connection) {
 
 @(private="file")
 _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
-	if !_valid_field_bytes(data) {
+	if len(data) > _MAX_CHUNK_SIZE_LINE || !_valid_field_bytes(data) {
 		_invalid_request(c, .Bad_Request)
 		return
 	}

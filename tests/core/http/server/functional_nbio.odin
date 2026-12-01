@@ -443,10 +443,22 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 		testing.expect_value(t, c.res._sends, 2)
 
 		// Simulate prior truncated send completing with op.send.err == nil after setting .Error.
+		// Both the truncated send's own callback and any dropped queued send must receive a non-nil error.
+		Trunc_Cb_State :: struct {
+			called: bool,
+			err:    http.Send_Error,
+		}
+		trunc_state, _ := http.context_add(&c.ctx, Trunc_Cb_State{})
 		c.res._state = .Error
 		op := nbio.Operation{type = .Send}
-		http._on_send(&op, c, nil)
+		http._on_send(&op, c, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			st := http.context_get(ctx, Trunc_Cb_State)
+			st.called = true
+			st.err    = err
+		})
 
+		testing.expect(t, trunc_state.called, "expected truncated send callback to be invoked")
+		testing.expect_value(t, trunc_state.err, http.Send_Error(nbio.TCP_Send_Error.Connection_Closed))
 		testing.expect(t, cb_state.called, "expected dropped queued send callback to be invoked")
 		testing.expect_value(t, cb_state.err, http.Send_Error(nbio.TCP_Send_Error.Connection_Closed))
 		testing.expect_value(t, c.res._sends, 0)
@@ -461,6 +473,79 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 		})
 		testing.expect(t, completed, "timed out waiting for graceful connection_close drain to finish")
 		testing.expect_value(t, active_connection_count(&env.thread), 0)
+	}
+
+	// 5. Early send aborts (budget.max == 0, budget.timeout == 0, .Error state) still invoke on_sent with an error.
+	{
+		Early_State :: struct {
+			called: bool,
+			err:    http.Send_Error,
+		}
+		cases := [?]struct {
+			state:   type_of(http.Response{}._state),
+			max:     int,
+			timeout: time.Duration,
+			want:    http.Send_Error,
+		}{
+			{.Sending, 0,  -1, nbio.TCP_Send_Error.Connection_Closed},
+			{.Sending, -1, 0,  nbio.TCP_Send_Error.Timeout},
+			{.Error,   -1, -1, nbio.TCP_Send_Error.Connection_Closed},
+		}
+		for tc in cases {
+			c: http.Connection
+			test_conn_init(t, &c, &env, mock_send = true, init_budgets = false)
+			defer test_conn_destroy(&c)
+
+			c.res._state         = tc.state
+			c.res._sends         = 1 // Keep connection alive so we can inspect state after abort.
+			c.res.budget.max     = tc.max
+			c.res.budget.timeout = tc.timeout
+
+			st, _ := http.context_add(&c.ctx, Early_State{})
+			http.send(&c.ctx, {transmute([]byte)string("data")}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+				st := http.context_get(ctx, Early_State)
+				st.called = true
+				st.err    = err
+			})
+			testing.expect(t, st.called, "expected on_sent to be invoked on early send abort")
+			testing.expect_value(t, st.err, tc.want)
+			c.res._sends = 0
+		}
+
+		// Queue allocation OOM on queued send also invokes on_sent with Connection_Closed.
+		{
+			fa := Test_Fail_Allocator{backing = context.allocator, fail = false}
+			oom_env: Test_Env
+			test_env_init(&oom_env, allocator = test_fail_allocator(&fa))
+			defer test_env_destroy(&oom_env)
+
+			c: http.Connection
+			test_conn_init(t, &c, &oom_env, mock_send = true, init_budgets = false)
+			defer test_conn_destroy(&c)
+
+			c.res._state         = .Sending
+			c.res._sends         = 1
+			c.res.budget.max     = -1
+			c.res.budget.timeout = -1
+			st, _ := http.context_add(&c.ctx, Early_State{})
+
+			// Exhaust transaction arena block so _reserve_send_queue fails to allocate.
+			fa.fail = true
+			for {
+				if _, err := make([]byte, 64, http.transaction_allocator(&c)); err != nil {
+					break
+				}
+			}
+
+			http.send(&c.ctx, {transmute([]byte)string("oom")}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+				st := http.context_get(ctx, Early_State)
+				st.called = true
+				st.err    = err
+			})
+			testing.expect(t, st.called, "expected on_sent to be invoked on send queue OOM")
+			testing.expect_value(t, st.err, http.Send_Error(nbio.TCP_Send_Error.Connection_Closed))
+			c.res._sends = 0
+		}
 	}
 }
 
