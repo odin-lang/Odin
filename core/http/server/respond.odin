@@ -81,8 +81,9 @@ get_content_length_header :: proc(req: ^Request) -> (clen: int, has, ok: bool) {
 //
 // Pass `range = nil` to format `bytes */<size>` (used for `416 Range Not Satisfiable`), or
 // `range = {start, end}` (inclusive byte offsets) for `bytes <start>-<end>/<size>`.
-set_content_range_header :: proc(ctx: ^Ctx, range: Maybe([2]int), size: int, loc := #caller_location) {
-	b := strings.builder_make(0, 32, transaction_allocator(ctx))
+set_content_range_header :: proc(ctx: ^Ctx, range: Maybe([2]int), size: int, loc := #caller_location) -> (err: mem.Allocator_Error) {
+	buf: [72]byte
+	b := strings.builder_from_bytes(buf[:])
 
 	strings.write_string(&b, "bytes ")
 	if r, has_range := range.?; has_range {
@@ -95,7 +96,8 @@ set_content_range_header :: proc(ctx: ^Ctx, range: Maybe([2]int), size: int, loc
 	strings.write_string(&b, "/")
 	strings.write_int(&b, size)
 
-	set_header(ctx, .Content_Range, strings.to_string(b), loc)
+	val := strings.clone(strings.to_string(b), transaction_allocator(ctx), loc) or_return
+	return set_header(ctx, .Content_Range, val, loc)
 }
 
 /*
@@ -476,8 +478,9 @@ _apply_request_range :: proc(ctx: ^Ctx, size: int, last_modified: Maybe(time.Tim
 		if _headers_eq(accept_ranges, "none") {
 			return
 		}
-	} else {
-		set_header(ctx, .Accept_Ranges, "bytes")
+	} else if set_header(ctx, .Accept_Ranges, "bytes") != nil {
+		_connection_abort(_connection_of_context(ctx))
+		return 0, 0, true
 	}
 
 	if ctx.req.line.method != .Get && ctx.req.line.method != .Head {
@@ -498,13 +501,19 @@ _apply_request_range :: proc(ctx: ^Ctx, size: int, last_modified: Maybe(time.Tim
 	range_ok: bool
 	if offset, nbytes, range_ok = apply_range_to_size(range, size); !range_ok {
 		ctx.res.status = .Range_Not_Satisfiable
-		set_content_range_header(ctx, nil, size)
+		if set_content_range_header(ctx, nil, size) != nil {
+			_connection_abort(_connection_of_context(ctx))
+			return 0, 0, true
+		}
 		respond(ctx)
 		return 0, 0, true
 	}
 
 	ctx.res.status = .Partial_Content
-	set_content_range_header(ctx, [2]int{offset, offset + max(0, nbytes - 1)}, size)
+	if set_content_range_header(ctx, [2]int{offset, offset + max(0, nbytes - 1)}, size) != nil {
+		_connection_abort(_connection_of_context(ctx))
+		return 0, 0, true
+	}
 	return offset, nbytes, false
 }
 
@@ -519,7 +528,10 @@ _respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, 
 			return
 		}
 		date_write(last_modified_buf, last_modified)
-		set_header(&c.ctx, .Last_Modified, string(last_modified_buf))
+		if set_header(&c.ctx, .Last_Modified, string(last_modified_buf)) != nil {
+			_connection_abort(c)
+			return
+		}
 	}
 
 	if _check_not_modified(&c.ctx, last_modified) {
@@ -1279,7 +1291,11 @@ _redirect_to_trailing_slash :: proc(c: ^Connection) {
 	path_part, qmark, query_part := strings.partition(c.req.line.target, "?")
 	trimmed_lead := strings.trim_left(path_part, "/\\")
 
-	b := strings.builder_make(0, len(c.req.line.target) + 2, allocator)
+	b, berr := strings.builder_make(0, len(c.req.line.target) + 2, allocator)
+	if berr != nil {
+		_connection_abort(c)
+		return
+	}
 	strings.write_byte(&b, '/')
 	strings.write_string(&b, trimmed_lead)
 	if len(trimmed_lead) > 0 {
@@ -1291,7 +1307,10 @@ _redirect_to_trailing_slash :: proc(c: ^Connection) {
 	}
 
 	c.res.status = .Temporary_Redirect
-	set_header(&c.ctx, .Location, strings.to_string(b))
+	if set_header(&c.ctx, .Location, strings.to_string(b)) != nil {
+		_connection_abort(c)
+		return
+	}
 	respond(&c.ctx)
 }
 

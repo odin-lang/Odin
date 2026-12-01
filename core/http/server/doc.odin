@@ -57,6 +57,9 @@
 // Each `Handler` is either a terminal `proc(ctx: ^Ctx)`
 // or middleware `proc(ctx: ^Ctx, next: []Handler)` (or a user-data variant created with `handler`).
 // Middleware continues the chain with `handle(next, ctx)` or short-circuits by responding directly.
+// `handle(next, ctx)` should be the last thing a middleware does, do not access `ctx` afterwards
+// because downstream handlers may complete, detach, or abort the connection synchronously
+// (register a `response_defer` beforehand for post-response work, as `logged` does).
 // Every accepted request must eventually finish by calling a `respond*` procedure, `connection_close`,
 // or `connection_detach` (failing to respond leaves the connection open and blocks `shutdown`).
 //

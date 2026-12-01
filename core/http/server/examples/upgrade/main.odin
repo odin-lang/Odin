@@ -131,7 +131,10 @@ handle_detached_upgrade :: proc(ctx: ^http.Ctx) {
 		// `connection_detach` removes the connection from the server pool and destroys its arenas, so `buffered`
 		// must use a non-connection allocator and `ctx` must not be touched afterwards. The returned
 		// `sock` stays associated with the event loop.
-		sock, buffered, _ := http.connection_detach(ctx, context.allocator)
+		sock, buffered, detach_err := http.connection_detach(ctx, context.allocator)
+		if detach_err != nil {
+			return
+		}
 
 		ec := new(Echo_Conn)
 		ec.sock = sock

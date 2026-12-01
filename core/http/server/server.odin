@@ -833,7 +833,9 @@ Removes the connection from the server pool without closing the socket, returnin
 
 Requires no in-flight sends (`res._sends == 0`), and `allocator` must not be the connection's
 `transaction_allocator` or `temp_allocator` (both are destroyed on detach). Runs any registered
-`response_defer` callbacks; the caller takes ownership of closing `socket` and freeing `buffered`.
+`response_defer` callbacks; on success, the caller takes ownership of closing `socket` and freeing
+`buffered`. On allocation error, the connection is closed and destroyed so it cannot be orphaned;
+in either case `ctx` must not be touched afterwards.
 */
 connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, buffered: []byte, err: runtime.Allocator_Error) {
 	c := _connection_of_context(ctx)
@@ -844,6 +846,7 @@ connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket:
 	if len(unread) > 0 {
 		buffered, err = make([]byte, len(unread), allocator)
 		if err != nil {
+			_connection_destroy(c)
 			return
 		}
 		copy(buffered, unread)

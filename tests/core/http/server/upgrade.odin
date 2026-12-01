@@ -397,6 +397,26 @@ test_connection_detach :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(st.buffered), "TAIL")
 		testing.expect_value(t, active_connection_count(&env.thread), 0)
 	}
+
+	// 4. OOM while cloning unread bytes destroys the connection so it is never orphaned.
+	{
+		c := test_conn_push(t, &env, payload = "unread-bytes")
+		c.res._state = .Sending
+
+		defer_ran := false
+		http.context_add(&c.ctx, &defer_ran)
+		http.response_defer(&c.ctx, proc(ctx: ^http.Ctx) {
+			http.context_get(ctx, ^bool)^^ = true
+		})
+
+		fa := Test_Fail_Allocator{backing = context.allocator, fail = true}
+		sock, buffered, err := http.connection_detach(&c.ctx, test_fail_allocator(&fa))
+		testing.expect_value(t, err, runtime.Allocator_Error.Out_Of_Memory)
+		testing.expect_value(t, sock, nbio.TCP_Socket{})
+		testing.expect(t, buffered == nil, "expected nil buffered slice on OOM")
+		testing.expect(t, defer_ran, "expected response_defer to run when connection_detach destroys on OOM")
+		testing.expect_value(t, active_connection_count(&env.thread), 0)
+	}
 }
 
 @(test)

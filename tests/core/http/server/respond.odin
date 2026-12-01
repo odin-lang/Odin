@@ -555,3 +555,65 @@ test_conditional_get_not_modified :: proc(t: ^testing.T) {
 		testing.expect(t, strings.has_suffix(string(c.res._buf[:]), "\r\n\r\n0123456789"), "expected 200 body for POST")
 	}
 }
+
+@(test)
+test_respond_header_oom_aborts_instead_of_sending_incomplete_response :: proc(t: ^testing.T) {
+	payload := transmute([]byte)string("0123456789")
+
+	// 1. OOM setting Content-Range on 206 Partial Content aborts instead of sending 206 without Content-Range.
+	{
+		fa := Test_Fail_Allocator{backing = context.allocator, fail = false}
+		env: Test_Env
+		test_env_init(&env, allocator = test_fail_allocator(&fa))
+		defer test_env_destroy(&env)
+
+		c: http.Connection
+		test_conn_init(t, &c, &env, mock_send = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+
+		c.req.line = {method = .Get, target = "/f.txt", version = {1, 1}}
+		c.res.status = .OK
+		c.res._sends = 1 // Keep connection alive so we can inspect aborted state.
+		http.headers_set(&c.req.headers, .Range, "bytes=0-3")
+
+		fa.fail = true
+		for {
+			if _, err := make([]byte, 32, http.transaction_allocator(&c)); err != nil {
+				break
+			}
+		}
+
+		http.respond_file_content(&c.ctx, "f.txt", payload)
+		testing.expect_value(t, c.res._state, type_of(c.res._state).Error)
+		testing.expect_value(t, len(c.res._buf), 0)
+		c.res._sends = 0
+	}
+
+	// 2. OOM building/setting Location on 307 trailing-slash redirect aborts instead of sending 307 without Location.
+	{
+		fa := Test_Fail_Allocator{backing = context.allocator, fail = false}
+		env: Test_Env
+		test_env_init(&env, allocator = test_fail_allocator(&fa))
+		defer test_env_destroy(&env)
+
+		c: http.Connection
+		test_conn_init(t, &c, &env, mock_send = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+
+		c.req.line = {method = .Get, target = "/static", version = {1, 1}}
+		c.res.status = .OK
+		c.res._sends = 1
+
+		fa.fail = true
+		for {
+			if _, err := make([]byte, 32, http.transaction_allocator(&c)); err != nil {
+				break
+			}
+		}
+
+		http.respond_dir(&c.ctx, "public", "")
+		testing.expect_value(t, c.res._state, type_of(c.res._state).Error)
+		testing.expect_value(t, len(c.res._buf), 0)
+		c.res._sends = 0
+	}
+}

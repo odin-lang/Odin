@@ -30,8 +30,12 @@ A request handler or middleware element in a `[]Handler` chain (`Options.handler
 
 Terminal handlers (`Handle_Proc`, `Data_Handler`) must appear last in a chain; middleware
 (`Middleware_Proc`, `Data_Middleware`) receive the remaining slice as `next` and either invoke
-`handle(next, ctx)` to continue or respond directly to short-circuit. Every accepted request must
-eventually end via a `respond*` procedure, `connection_close`, or `connection_detach`.
+`handle(next, ctx)` to continue or respond directly to short-circuit. Calling `handle(next, ctx)`
+should be the last thing a middleware does: do not touch `ctx` (or `context.temp_allocator`) after
+`handle` returns, since downstream handlers may complete, detach, or abort and destroy the
+connection synchronously (use `response_defer` before calling `handle` for post-response work, as
+`logged` does). Every accepted request must eventually end via a `respond*` procedure,
+`connection_close`, or `connection_detach`.
 */
 Handler :: union {
 	Handle_Proc,
@@ -81,7 +85,13 @@ handler :: proc {
 	middleware_with_data,
 }
 
-/* Executes the next handler in `handlers` (typically called by middleware with `next`). No-op when `handlers` is empty. */
+/*
+Executes the next handler in `handlers` (typically called by middleware with `next`). No-op when `handlers` is empty.
+
+Should be the last thing a middleware does: do not access `ctx` (or `context.temp_allocator`)
+after `handle` returns, as downstream handlers may destroy or detach the connection synchronously
+(register a `response_defer` beforehand for post-response work).
+*/
 handle :: proc(handlers: []Handler, ctx: ^Ctx) {
 	if len(handlers) == 0 {
 		return
