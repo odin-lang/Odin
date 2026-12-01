@@ -62,7 +62,7 @@ Sets a termination handler to handle CTRL+C like signals.
 
 Set handler to `nil` to remove the custom handler.
 
-The given handler must be signal-safe.
+The given handler must be signal-safe and must not call `set_termination_handler`.
 
 Returns `false` on error or when a handler has already been set.
 */
