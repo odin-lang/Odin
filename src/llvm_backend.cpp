@@ -3047,6 +3047,9 @@ gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
 	if (lb_uses_fast_isel()) {
 		lb_lower_for_fast_isel(wd->m);
 	}
+	if (build_context.metrics.os == TargetOs_windows) {
+		lb_pad_zero_sized_globals(wd->m);
+	}
 
 	if (LLVM_IGNORE_VERIFICATION) {
 		return 0;
