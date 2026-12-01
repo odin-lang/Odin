@@ -11,7 +11,11 @@ _futex_wait :: proc "contextless" (f: ^Futex, expected: u32) -> bool {
 }
 
 _futex_wait_with_timeout :: proc "contextless" (f: ^Futex, expected: u32, duration: time.Duration) -> bool {
-	return _futex_wait(f, expected)
+	if atomic_load_explicit((^u32)(f), .Acquire) != expected {
+		return true
+	}
+	time.sleep(duration)
+	return atomic_load_explicit((^u32)(f), .Acquire) != expected
 }
 
 _futex_signal :: proc "contextless" (f: ^Futex) {

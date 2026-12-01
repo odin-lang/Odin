@@ -97,7 +97,7 @@ when ODIN_OS == .WASI || ODIN_OS == .JS || ODIN_OS == .Orca {
 	_get_tsc_frequency :: proc "contextless" () -> (u64, bool) {
 		return 1_000_000_000, true
 	}
-} else when ODIN_OS != .Darwin && ODIN_OS != .Linux && ODIN_OS != .FreeBSD {
+} else when ODIN_OS != .Darwin && ODIN_OS != .Linux && ODIN_OS != .FreeBSD && ODIN_OS != .UEFI {
 	_get_tsc_frequency :: proc "contextless" () -> (u64, bool) {
 		return 0, false
 	}

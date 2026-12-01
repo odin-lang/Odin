@@ -48,6 +48,7 @@ NORMAL_PACKAGES="
 	sort
 	strconv
 	strings
+	sys/info
 	sys/uefi
 	terminal/ansi
 	text/edit
@@ -73,21 +74,15 @@ SKIP_PACKAGES="
 	crypto
 	crypto/noise
 	crypto/wycheproof
-	crypto/x509
-	crypto/x509_limbo
 	encoding/hxa
 	encoding/ini
-	encoding/json/differential
-	encoding/uuid
 	encoding/xml
 	flags
 	fmt
 	io
 	math/big
-	mem
 	odin
 	os
-	runtime
 	text/i18n
 	time
 	unicode
@@ -149,7 +144,7 @@ run_package() {
 		mcopy -i "$TEMP/test.img" "$UEFI_SHELL" ::/EFI/BOOT/BOOTX64.EFI
 	fi
 
-	"$QEMU" -machine q35 -m 512 $ACCEL -display none -monitor none -serial file:"$TEMP/test.log" -no-reboot -net none \
+	"$QEMU" -machine q35 -m 2048 $ACCEL -display none -monitor none -serial file:"$TEMP/test.log" -no-reboot -net none \
 		-device virtio-rng-pci \
 		-drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
 		-drive if=pflash,format=raw,file="$TEMP/vars.fd" \

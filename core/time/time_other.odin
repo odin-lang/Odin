@@ -8,6 +8,7 @@
 #+build !wasi
 #+build !windows
 #+build !orca
+#+build !uefi
 package time
 
 _IS_SUPPORTED :: false

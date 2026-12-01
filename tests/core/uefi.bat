@@ -12,9 +12,9 @@ if not defined UEFI_QEMU_ACCEL set "UEFI_QEMU_ACCEL=-accel whpx -accel tcg"
 
 set "FLAGS=-build-mode:test -target:uefi_amd64 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
-set NORMAL_PACKAGES=bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime sortstrconv strings sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
+set NORMAL_PACKAGES=bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime sort strconv strings sys/info sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
 set SPEED_PACKAGES=compress crypto crypto/noise crypto/wycheproof crypto/x509_limbo slice
-set SKIP_PACKAGES=compress crypto crypto/noise crypto/wycheproof crypto/x509 crypto/x509_limbo encoding/hxa encoding/ini encoding/json/differential encoding/uuid encoding/xml flags fmt io math/big mem odin os runtime text/i18n time unicode
+set SKIP_PACKAGES=compress crypto crypto/noise crypto/wycheproof encoding/hxa encoding/ini encoding/xml flags fmt io math/big odin os text/i18n time unicode
 
 set "OUT=%TEMP%\odin-uefi-tests"
 if exist "%OUT%" rmdir /s /q "%OUT%"
@@ -68,7 +68,7 @@ if defined UEFI_SHELL set "SHELL_ARG="%UEFI_SHELL%=EFI/BOOT/BOOTX64.EFI""
 	set "FAILED=!FAILED! %PKG%"
 	exit /b 0
 )
-start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 512 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "format=raw,file=%OUT%\test.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
+start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 2048 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "format=raw,file=%OUT%\test.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
 
 set QPID=
 set RESULT=TIMEOUT
