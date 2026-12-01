@@ -12,10 +12,10 @@ if not defined UEFI_QEMU_ACCEL set "UEFI_QEMU_ACCEL=-accel whpx -accel tcg"
 
 set "FLAGS=-build-mode:test -target:uefi_amd64 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
-set NORMAL_PACKAGES=bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime sort strconv strings sys/info sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
+set NORMAL_PACKAGES=archive/sevenz archive/tar archive/zip bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime simd sort strconv strings sys/info sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
 set SPEED_PACKAGES=compress crypto crypto/noise crypto/wycheproof crypto/x509_limbo slice
 set SKIP_PACKAGES=
-if "%~1"=="" if "%UEFI_QEMU_ACCEL:whpx=%"=="%UEFI_QEMU_ACCEL%" set SKIP_PACKAGES=compress crypto crypto/wycheproof diff encoding/json/differential math/big slice
+if "%~1"=="" if "%UEFI_QEMU_ACCEL:whpx=%"=="%UEFI_QEMU_ACCEL%" set SKIP_PACKAGES=archive/sevenz archive/zip compress crypto crypto/wycheproof diff encoding/json/differential math/big slice
 
 set "OUT=%TEMP%\odin-uefi-tests"
 if exist "%OUT%" rmdir /s /q "%OUT%"

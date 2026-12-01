@@ -111,7 +111,7 @@ extract_current_to_dir :: proc(d: ^Extractor, it: ^Iterator, fi: File_Info, path
 	rest   := path
 	for len(rest) > 0 {
 		i := 0
-		for i < len(rest) && !_is_separator(rest[i], ODIN_OS == .Windows) {
+		for i < len(rest) && !_is_separator(rest[i], ODIN_OS == .Windows || ODIN_OS == .UEFI) {
 			i += 1
 		}
 		part := rest[:i]

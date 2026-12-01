@@ -762,7 +762,7 @@ test_write_directory :: proc(t: ^testing.T) {
 		testing.expect_value(t, os.write_entire_file(full, p.data), nil)
 	}
 	links := false
-	when ODIN_OS != .Windows {
+	when ODIN_OS != .Windows && ODIN_OS != .UEFI {
 		link, _ := os.join_path({root, "link"}, context.temp_allocator)
 		testing.expect_value(t, os.symlink("z.txt", link), nil)
 		links = true

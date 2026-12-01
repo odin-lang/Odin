@@ -531,9 +531,13 @@ _entry_name :: proc(sw: ^Writer, path: string) -> (err: Error) {
 		if len(name) >= 2 && name[1] == ':' {
 			name = name[2:]
 		}
+	} else when ODIN_OS == .UEFI {
+		if i := strings.index_byte(name, ':'); i >= 0 {
+			name = name[i + 1:]
+		}
 	}
 	append(&sw.name, name) or_return
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		for &c in sw.name {
 			if c == '\\' {
 				c = '/'

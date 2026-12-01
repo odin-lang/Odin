@@ -7,6 +7,9 @@ TIMEOUT="${UEFI_TIMEOUT:-300}"
 QEMU="${QEMU:-qemu-system-x86_64}"
 
 NORMAL_PACKAGES="
+	archive/sevenz
+	archive/tar
+	archive/zip
 	bytes
 	container
 	crypto/bigint
@@ -45,6 +48,7 @@ NORMAL_PACKAGES="
 	path/filepath
 	reflect
 	runtime
+	simd
 	sort
 	strconv
 	strings
@@ -101,7 +105,7 @@ fi
 SKIP_PACKAGES=""
 case "$ACCEL" in
 	*kvm*|*hvf*|*whpx*) ;;
-	*) if [ $# -eq 0 ]; then SKIP_PACKAGES="compress crypto crypto/wycheproof diff encoding/json/differential math/big slice"; fi;;
+	*) if [ $# -eq 0 ]; then SKIP_PACKAGES="archive/sevenz archive/zip compress crypto crypto/wycheproof diff encoding/json/differential math/big slice"; fi;;
 esac
 
 TEMP="$(mktemp -d)"

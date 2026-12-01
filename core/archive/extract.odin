@@ -158,12 +158,12 @@ Checks that a member path is safe to extract below a directory
 Inputs:
 - path: The member's path
 - windows: Also apply Windows' rules: `\` separates, and control and reserved characters,
-  reserved names, and trailing dots and spaces are refused (default: ODIN_OS == .Windows)
+  reserved names, and trailing dots and spaces are refused (default: ODIN_OS == .Windows || ODIN_OS == .UEFI)
 
 Returns:
 - err: `General_Error.Unsafe_Path` for an absolute path, a `..` or a NUL, `nil` otherwise
 */
-check_member_path :: proc(path: string, windows := ODIN_OS == .Windows) -> (err: Error) {
+check_member_path :: proc(path: string, windows := ODIN_OS == .Windows || ODIN_OS == .UEFI) -> (err: Error) {
 	if len(path) > 0 && _is_separator(path[0], windows) {
 		return General_Error.Unsafe_Path
 	}

@@ -501,7 +501,7 @@ test_write_directory :: proc(t: ^testing.T) {
 	append(&expected, Write_Expect{name = "pre/", type = .Directory, method = .Store})
 	append(&expected, Write_Expect{name = "pre/a.txt", type = .Regular, content = transmute([]u8)string("alpha"), method = .Store})
 	append(&expected, Write_Expect{name = "pre/emptydir/", type = .Directory, method = .Store})
-	when ODIN_OS != .Windows {
+	when ODIN_OS != .Windows && ODIN_OS != .UEFI {
 		link, _ := os.join_path({root, "link"}, context.temp_allocator)
 		testing.expect_value(t, os.symlink("a.txt", link), nil)
 		append(&expected, Write_Expect{name = "pre/link", type = .Symlink, content = transmute([]u8)string("a.txt"), method = .Store, link = "a.txt"})
