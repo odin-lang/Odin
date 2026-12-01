@@ -5246,7 +5246,7 @@ gb_internal Ast *parse_field_list(AstFile *f, isize *name_count_, u32 allowed_fl
 			auto names = array_make<Ast *>(ast_allocator(f), 1);
 			token.pos = ast_token(type).pos;
 			names[0] = ast_ident(f, token);
-			u32 flags = check_field_prefixes(f, list.count, allowed_flags, item.flags);
+			u32 flags = check_field_prefixes(f, 1, allowed_flags, item.flags);
 			Token tag = {};
 			Ast *param = ast_field(f, names, item.node, nullptr, flags, tag, docs, f->line_comment);
 			array_add(&params, param);
