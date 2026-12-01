@@ -5064,6 +5064,7 @@ end_of_code_gen:;
 		}
 		array_add(&run_args_cstring, NULL);
 
+		signal(SIGINT, [](int){ signal(SIGINT, SIG_DFL); });
 		int subprocess_res = run_subprocess(exe_name_cstring, run_args_cstring.data);
 #endif
 		if (subprocess_res) {
