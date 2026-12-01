@@ -41,7 +41,7 @@ precision overall).
 
 USE_PURE_TRANSCENDENTALS :: #config(
 	ODIN_MATH_PURE,
-	ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 || ODIN_OS == .Freestanding,
+	ODIN_NO_CRT || ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 || ODIN_OS == .Freestanding,
 )
 
 @(require_results)
