@@ -186,7 +186,7 @@ test_streaming_body_bounded_memory :: proc(t: ^testing.T) {
 				}
 				chk.chunked_temp_ok = temp_ok
 				tag, _ := http.get_header(ctx, "X-Request-Tag")
-				tr, _  := http.get_header(ctx, "X-Trailer-Check")
+				tr, _  := http.get_trailer(ctx, "X-Trailer-Check")
 				http.set_header(ctx, "connection", "close")
 				http.respond_plain(ctx, fmt.aprintf("%d:%d:%s:%s", st.count, st.hash, tag, tr, allocator = http.transaction_allocator(ctx)))
 			}

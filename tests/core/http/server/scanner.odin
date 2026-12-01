@@ -134,7 +134,13 @@ test_header_allowed_trailer :: proc(t: ^testing.T) {
 		"Transfer-Encoding",
 		"transfer-encoding",
 		"Content-Length",
+		"Connection",
+		"Upgrade",
+		"TE",
+		"te",
 		"HOST",
+		"Expect",
+		"Range",
 		"If-Match",
 		"If-None-Match",
 		"If-Modified-Since",
@@ -178,7 +184,7 @@ test_chunked_body_trailers_filtering :: proc(t: ^testing.T) {
 	defer test_env_destroy(&env)
 
 	c: http.Connection
-	test_conn_init(t, &c, &env, payload = "5;ext=1\r\nhello\r\n0\r\nX-Checksum: abc123\r\nContent-Length: 999\r\n\r\n", init_budgets = false)
+	test_conn_init(t, &c, &env, payload = "5;ext=1\r\nhello\r\n0\r\nX-Checksum: abc123\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://evil.test\r\nContent-Length: 999\r\nConnection: close\r\nTE: trailers\r\n\r\n", init_budgets = false)
 	defer test_conn_destroy(&c)
 
 	http.budget_init(&c.req.budget, nil)
@@ -186,12 +192,14 @@ test_chunked_body_trailers_filtering :: proc(t: ^testing.T) {
 		{"Host", "localhost"},
 		{"Transfer-Encoding", "chunked"},
 		{"Trailer", "X-Checksum"},
+		{"X-Forwarded-For", "10.0.0.1"},
 	})
 
 	exp := http.context_add(&c.ctx, Chunked_Body_Expectation{t = t})
 	http.body(&c.ctx, proc(ctx: ^http.Ctx, body: []byte, is_partial: bool) {
 		exp := http.context_get(ctx, Chunked_Body_Expectation)
 		if len(body) > 0 {
+			testing.expect_value(exp.t, http.headers_len(http.body_trailers(ctx)), 0)
 			n := copy(exp.buf[exp.len:], body)
 			testing.expect_value(exp.t, n, len(body))
 			exp.len += n
@@ -204,13 +212,28 @@ test_chunked_body_trailers_filtering :: proc(t: ^testing.T) {
 	testing.expect(t, exp.done_called, "expected chunked body callback to complete with is_partial == false")
 	testing.expect_value(t, string(exp.buf[:exp.len]), "hello")
 
-	checksum, ok := http.headers_get(c.req.headers, "X-Checksum")
-	testing.expect(t, ok, "expected allowed trailer X-Checksum to be stored in request headers")
+	// Allowed trailers are stored in body_trailers/get_trailer, never merged into c.req.headers.
+	checksum, ok := http.get_trailer(&c.ctx, "X-Checksum")
+	testing.expect(t, ok, "expected allowed trailer X-Checksum in body_trailers")
 	testing.expect_value(t, checksum, "abc123")
+	testing.expect(t, !http.headers_has(c.req.headers, "X-Checksum"), "expected trailer not to be merged into request headers")
 
-	testing.expect(t, !http.headers_has(c.req.headers, "Content-Length"), "expected forbidden trailer Content-Length to be ignored")
-	testing.expect(t, !http.headers_has(c.req.headers, "Trailer"), "expected Trailer header to be removed after trailers are processed")
-	testing.expect(t, !http.headers_has(c.req.headers, "Transfer-Encoding"), "expected Transfer-Encoding chunked header to be removed")
+	// Spoofed security/proxy headers in trailers stay isolated from c.req.headers.
+	xff_hdr, xff_hdr_ok := http.get_header(&c.ctx, "X-Forwarded-For")
+	testing.expect(t, xff_hdr_ok && xff_hdr == "10.0.0.1", "expected request X-Forwarded-For header unchanged")
+	testing.expect(t, !http.headers_has(c.req.headers, .Origin), "expected Origin trailer not to appear in request headers")
+	xff_tr, xff_tr_ok := http.get_trailer(&c.ctx, "X-Forwarded-For")
+	testing.expect(t, xff_tr_ok && xff_tr == "127.0.0.1", "expected X-Forwarded-For trailer in body_trailers")
+	origin_tr, origin_tr_ok := http.get_trailer(&c.ctx, .Origin)
+	testing.expect(t, origin_tr_ok && origin_tr == "https://evil.test", "expected Origin trailer in body_trailers")
+
+	// Forbidden trailers are ignored completely, and c.req.headers stays read-only/unmodified.
+	trailers := http.body_trailers(&c.ctx)
+	testing.expect(t, !http.headers_has(trailers, "Content-Length"), "expected forbidden trailer Content-Length to be ignored")
+	testing.expect(t, !http.headers_has(trailers, .Connection), "expected forbidden trailer Connection to be ignored")
+	testing.expect(t, !http.headers_has(trailers, "TE"), "expected forbidden trailer TE to be ignored")
+	testing.expect(t, http.headers_has(c.req.headers, .Trailer), "expected Trailer header to remain untouched in request headers")
+	testing.expect(t, http.headers_has(c.req.headers, .Transfer_Encoding), "expected Transfer-Encoding header to remain untouched in request headers")
 }
 
 @(test)
@@ -790,7 +813,7 @@ test_body_pause_resume :: proc(t: ^testing.T) {
 				}
 				st.finished = true
 				st.consumed_on_end = ctx.req.has_consumed_body
-				if tr, ok := http.get_header(ctx, "X-Tr"); ok && tr == "ok" {
+				if tr, ok := http.get_trailer(ctx, "X-Tr"); ok && tr == "ok" {
 					st.trailer_ok = true
 				}
 				finish_mock_response(c, st.early_respond_pending ? 1 : 0)
@@ -1550,8 +1573,8 @@ test_body_reusable_buffer_caps_untrusted_sizes_and_preserves_state :: proc(t: ^t
 
 		testing.expect(t, ts.done, "expected chunked trailer body completion")
 		testing.expect(t, !c.scanner.buf_reusable, "expected on_trailer to clear buf_reusable")
-		tr_val, tr_ok := http.get_header(&c.ctx, "X-Trailer")
-		testing.expect(t, tr_ok, "expected trailer header stored in request")
+		tr_val, tr_ok := http.get_trailer(&c.ctx, "X-Trailer")
+		testing.expect(t, tr_ok, "expected trailer header stored in body trailers")
 		testing.expect_value(t, tr_val, "val")
 		testing.expect_value(t, string(c.scanner.buf[c.scanner.read_head:c.scanner.write_head]), "GET /next HTTP/1.1\r\n")
 	}

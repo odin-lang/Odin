@@ -552,6 +552,7 @@ _Body_Request :: struct {
 	total_size: int,
 	retain:     bool,
 	paused:     bool,
+	trailers:   Headers,
 }
 
 // Scans the next part of the request body into `transaction_arena`, honouring `body(..., retain)`.
@@ -597,7 +598,11 @@ valid for the lifetime of the request transaction.
 body :: proc(ctx: ^Ctx, cb: Body_Cb, retain := false, loc := #caller_location) {
 	assert(context_get(ctx, _Body_Request) == nil, "body already consumed", loc)
 	c := _connection_of_context(ctx)
-	if _, err := context_add(ctx, _Body_Request{cb = cb, retain = retain}); err != nil {
+	if _, err := context_add(ctx, _Body_Request{
+		cb       = cb,
+		retain   = retain,
+		trailers = {allocator = transaction_allocator(ctx)},
+	}); err != nil {
 		_invalid_request(c, .Internal_Server_Error)
 		return
 	}
@@ -675,15 +680,49 @@ body_resume :: proc(ctx: ^Ctx) {
 	}
 }
 
+/*
+Returns the read-only chunked trailer headers received after a chunked request body completes
+(`is_partial == false` in `Body_Cb`, or in handlers after `body_parser`).
+
+Returns an empty read-only `Headers` table if the body has not finished or no trailers were sent.
+Trailers are kept separate from `ctx.req.headers` so clients cannot spoof request headers.
+*/
+body_trailers :: proc(ctx: ^Ctx) -> Headers {
+	if ctx.req.has_consumed_body {
+		if body_req := context_get(ctx, _Body_Request); body_req != nil {
+			return body_req.trailers
+		}
+	}
+	empty: Headers
+	_headers_set_readonly(&empty)
+	return empty
+}
+
+/*
+Looks up a chunked request trailer header by name (case-insensitively) after the body has been
+consumed. Returns `("", false)` if absent or before the body completes.
+*/
+get_trailer :: proc {
+	get_trailer_string,
+	get_trailer_common,
+}
+
+get_trailer_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
+	return headers_get(body_trailers(ctx), key)
+}
+
+get_trailer_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
+	return headers_get(body_trailers(ctx), key)
+}
+
 @(private="file")
 _body_cb :: proc(c: ^Connection, body: []byte, is_partial: bool) -> (destroyed: bool) {
-	if !is_partial {
-		c.req.has_consumed_body = true
-	}
 	body_req := context_get(&c.ctx, _Body_Request)
 	assert(body_req != nil)
 
 	if !is_partial {
+		c.req.has_consumed_body = true
+		_headers_set_readonly(&body_req.trailers)
 		body_req.cb(&c.ctx, body, false)
 		return false
 	}
@@ -807,15 +846,7 @@ _body_chunked_on_crlf :: proc(c: ^Connection, data: []byte) {
 
 @(private="file")
 _body_chunked_on_trailer :: proc(c: ^Connection, data: []byte) {
-	// Headers are done, success, clean up chunked stuff from headers.
 	if len(data) == 0 {
-		_headers_set_writable(&c.req.headers)
-
-		headers_delete(&c.req.headers, .Trailer)
-		headers_delete(&c.req.headers, .Transfer_Encoding)
-
-		_headers_set_readonly(&c.req.headers)
-
 		_body_cb(c, nil, is_partial=false)
 		return
 	}
@@ -827,11 +858,15 @@ _body_chunked_on_trailer :: proc(c: ^Connection, data: []byte) {
 	}
 
 	// A recipient MUST ignore (or consider as an error) any fields that are forbidden to be sent in a trailer.
+	// Store allowed trailers on `_Body_Request` rather than merging into `c.req.headers` (RFC 9110 §6.5.1).
 	if header_allowed_trailer(key) {
-		_headers_set_writable(&c.req.headers)
-		added := _request_add_header(c, key, val)
-		_headers_set_readonly(&c.req.headers)
-		if !added {
+		body_req := context_get(&c.ctx, _Body_Request)
+		if _td.s.opts.max_headers > 0 && headers_len(c.req.headers) + headers_len(body_req.trailers) >= _td.s.opts.max_headers {
+			_invalid_request(c, .Request_Header_Fields_Too_Large)
+			return
+		}
+		if alloc_err := headers_add(&body_req.trailers, key, val); alloc_err != nil {
+			_invalid_request(c, .Internal_Server_Error)
 			return
 		}
 	}
@@ -913,12 +948,16 @@ _maybe_send_continue :: proc(c: ^Connection) -> bool {
 
 @(private="file", rodata)
 FORBIDDEN_TRAILERS := [?]Common_Header{
-	// Message framing:
+	// Message framing & connection control:
 	.Transfer_Encoding,
 	.Content_Length,
+	.Connection,
+	.Upgrade,
 	// Routing:
 	.Host,
 	// Request modifiers:
+	.Expect,
+	.Range,
 	.If_Match,
 	.If_None_Match,
 	.If_Modified_Since,
@@ -949,15 +988,16 @@ FORBIDDEN_TRAILERS := [?]Common_Header{
 
 // Returns if this is a valid trailer header.
 //
-// RFC 7230 4.1.2:
+// RFC 9110 6.5.1 / RFC 7230 4.1.2:
 // A sender MUST NOT generate a trailer that contains a field necessary
-// for message framing (e.g., Transfer-Encoding and Content-Length),
-// routing (e.g., Host), request modifiers (e.g., controls and
-// conditionals in Section 5 of [RFC7231]), authentication (e.g., see
-// [RFC7235] and [RFC6265]), response control data (e.g., see Section
-// 7.1 of [RFC7231]), or determining how to process the payload (e.g.,
-// Content-Encoding, Content-Type, Content-Range, and Trailer).
+// for message framing (e.g., Transfer-Encoding, Content-Length, Connection, Upgrade, TE),
+// routing (e.g., Host), request modifiers (e.g., Expect, Range, and conditionals),
+// authentication, response control data, or determining how to process the payload
+// (e.g., Content-Encoding, Content-Type, Content-Range, and Trailer).
 header_allowed_trailer :: proc(key: string) -> bool {
+	if _headers_eq(key, "TE") {
+		return false
+	}
 	for forbidden in FORBIDDEN_TRAILERS {
 		if _headers_eq(key, common_header_string(forbidden)) {
 			return false
