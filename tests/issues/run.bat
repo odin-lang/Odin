@@ -473,6 +473,8 @@ if exist deps_test rmdir /S /Q deps_test
 %ODIN% build "deps_test\a b#$" %COMMON% -export-dependencies:json -export-dependencies-file:deps.json -out:deps.exe || exit /b
 %SystemRoot%\System32\find.exe "deps_test/a b#$/data.txt" deps.json || exit /b
 
+%ODIN% run ..\test_export_timings.odin -file %COMMON% -export-timings:json -export-timings-file:timings.json || exit /b
+
 set SB=..\test_paths_sandbox
 %ODIN% check %SB%\load -no-entry-point -sandbox-root:%SB%\load -collection:foo=%SB%\coll 2>&1 | find /c "is outside every -sandbox-root" | findstr /x "8" || exit /b
 %ODIN% check %SB%\load -no-entry-point -sandbox-root:%SB%\load -collection:foo=%SB%\coll 2>&1 | find /c "it contains a NUL byte" | findstr /x "1" || exit /b

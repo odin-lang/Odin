@@ -1046,6 +1046,9 @@ grep -qF 'q"x\ b\#$$/data.txt' deps.d
 $ODIN build 'deps_test/q"x b#$' $COMMON -export-dependencies:json -export-dependencies-file:deps.json -out:deps
 grep -qF 'q\"x b#$/data.txt"' deps.json
 
+$ODIN build ../test_paths_deps -build-mode:obj -use-single-module -show-more-timings '-out:timing"label.o' -export-timings:json -export-timings-file:timings.json
+$ODIN run ../test_export_timings.odin -file $COMMON
+
 printf '#!/bin/sh\nexit 128\n' > fake_cc_128
 printf '#!/bin/sh\nkill -TERM $$\n' > fake_cc_sig
 chmod +x fake_cc_128 fake_cc_sig
