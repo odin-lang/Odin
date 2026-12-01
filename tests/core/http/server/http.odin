@@ -189,16 +189,28 @@ test_query_parsing :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "expected %q to yield nothing", empty)
 	}
 
-	val, ok := http.query_get("/p?flag&x=42", "x")
-	testing.expect(t, ok)
-	testing.expect_value(t, val, "42")
+	ctx_with_target :: proc(target: string) -> http.Ctx {
+		return http.Ctx{req = {line = {target = target}}}
+	}
 
-	flag_val, flag_ok := http.query_get("/p?flag&x=42", "flag")
-	testing.expect(t, flag_ok)
-	testing.expect_value(t, flag_val, "")
+	{
+		ctx := ctx_with_target("/p?flag&x=42")
+		testing.expect_value(t, http.query(&ctx), "flag&x=42")
 
-	_, missing_ok := http.query_get("?a=1", "b")
-	testing.expect(t, !missing_ok)
+		val, ok := http.query_get(&ctx, "x")
+		testing.expect(t, ok)
+		testing.expect_value(t, val, "42")
+
+		flag_val, flag_ok := http.query_get(&ctx, "flag")
+		testing.expect(t, flag_ok)
+		testing.expect_value(t, flag_val, "")
+	}
+
+	{
+		ctx := ctx_with_target("?a=1")
+		_, missing_ok := http.query_get(&ctx, "b")
+		testing.expect(t, !missing_ok)
+	}
 
 	// query_get_decoded: form-style decoding (+ -> space, %XX -> byte), zero-copy undecoded, and leak-free errors.
 	{
@@ -208,53 +220,54 @@ test_query_parsing :: proc(t: ^testing.T) {
 		alloc := mem.tracking_allocator(&track)
 
 		// Undecoded value aliases the input without allocating.
-		raw_url := "/search?q=plain&space=hello+world%20%2B&utf8=%C3%A9&raw=%FF%FE"
-		plain_val, plain_ok := http.query_get_decoded(raw_url, "q", alloc)
+		raw_ctx := ctx_with_target("/search?q=plain&space=hello+world%20%2B&utf8=%C3%A9&raw=%FF%FE")
+		plain_val, plain_ok := http.query_get_decoded(&raw_ctx, "q", alloc)
 		testing.expect(t, plain_ok)
 		testing.expect_value(t, plain_val, "plain")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		space_val, space_ok := http.query_get_decoded(raw_url, "space", alloc)
+		space_val, space_ok := http.query_get_decoded(&raw_ctx, "space", alloc)
 		testing.expect(t, space_ok)
 		testing.expect_value(t, space_val, "hello world +")
 		delete(space_val, alloc)
 
-		utf8_val, utf8_ok := http.query_get_decoded(raw_url, "utf8", alloc)
+		utf8_val, utf8_ok := http.query_get_decoded(&raw_ctx, "utf8", alloc)
 		testing.expect(t, utf8_ok)
 		testing.expect_value(t, utf8_val, "é")
 		delete(utf8_val, alloc)
 
-		raw_val, raw_ok := http.query_get_decoded(raw_url, "raw", alloc)
+		raw_val, raw_ok := http.query_get_decoded(&raw_ctx, "raw", alloc)
 		testing.expect(t, raw_ok)
 		testing.expect_value(t, raw_val, "\xff\xfe")
 		delete(raw_val, alloc)
 
-		_, miss_ok := http.query_get_decoded(raw_url, "missing", alloc)
+		_, miss_ok := http.query_get_decoded(&raw_ctx, "missing", alloc)
 		testing.expect(t, !miss_ok)
 
 		for bad_url in ([?]string{"?q=%", "?q=%2", "?q=%ZZ", "?q=%%", "?q=%0x1"}) {
-			_, bad_ok := http.query_get_decoded(bad_url, "q", alloc)
+			bad_ctx := ctx_with_target(bad_url)
+			_, bad_ok := http.query_get_decoded(&bad_ctx, "q", alloc)
 			testing.expectf(t, !bad_ok, "expected query_get_decoded(%q) to fail", bad_url)
 		}
 
 		// Encoded keys (+ and %XX) are matched without allocating; malformed keys are ignored.
-		key_url := "/search?bad%ZZkey=1&filter%5Bname%5D=alice&a+b=hello+world&%2520=pct"
-		filter_val, filter_ok := http.query_get_decoded(key_url, "filter[name]", alloc)
+		key_ctx := ctx_with_target("/search?bad%ZZkey=1&filter%5Bname%5D=alice&a+b=hello+world&%2520=pct")
+		filter_val, filter_ok := http.query_get_decoded(&key_ctx, "filter[name]", alloc)
 		testing.expect(t, filter_ok)
 		testing.expect_value(t, filter_val, "alice")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		plus_val, plus_ok := http.query_get_decoded(key_url, "a b", alloc)
+		plus_val, plus_ok := http.query_get_decoded(&key_ctx, "a b", alloc)
 		testing.expect(t, plus_ok)
 		testing.expect_value(t, plus_val, "hello world")
 		delete(plus_val, alloc)
 
-		pct_val, pct_ok := http.query_get_decoded(key_url, "%20", alloc)
+		pct_val, pct_ok := http.query_get_decoded(&key_ctx, "%20", alloc)
 		testing.expect(t, pct_ok)
 		testing.expect_value(t, pct_val, "pct")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		_, raw_key_ok := http.query_get_decoded(key_url, "filter%5Bname%5D", alloc)
+		_, raw_key_ok := http.query_get_decoded(&key_ctx, "filter%5Bname%5D", alloc)
 		testing.expect(t, !raw_key_ok)
 
 		testing.expect_value(t, len(track.allocation_map), 0)
@@ -290,7 +303,8 @@ test_query_parsing :: proc(t: ^testing.T) {
 			{"/p?debug=toolongval", false, false, true},
 		}
 		for tc in cases {
-			res, ok, set := http.query_get_bool(tc.url, "debug")
+			ctx := ctx_with_target(tc.url)
+			res, ok, set := http.query_get_bool(&ctx, "debug")
 			testing.expectf(t, res == tc.result && ok == tc.ok && set == tc.set,
 				"query_get_bool(%q): got (%v, %v, %v), want (%v, %v, %v)",
 				tc.url, res, ok, set, tc.result, tc.ok, tc.set)

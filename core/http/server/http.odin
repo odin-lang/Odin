@@ -555,6 +555,7 @@ query_iter :: proc(query: ^string) -> (entry: Query_Entry, ok: bool) {
 	return
 }
 
+/* Returns the raw query string (everything after the first `'?'`) of `url`, or `""` if none. */
 @(require_results)
 query_of_url :: proc(url: string) -> string {
 	idx := strings.index_byte(url, '?')
@@ -565,10 +566,16 @@ query_of_url :: proc(url: string) -> string {
 	return url[idx+1:]
 }
 
-/* Returns the raw (un-decoded) value for the first query parameter named `key` in `url`. */
+/* Returns the raw query string (everything after the first `'?'`) of the request target, or `""` if none. */
 @(require_results)
-query_get :: proc(url: string, key: string) -> (val: string, ok: bool) #optional_ok {
-	q := query_of_url(url)
+query :: proc(ctx: ^Ctx) -> string {
+	return query_of_url(ctx.req.line.target)
+}
+
+/* Returns the raw (un-decoded) value for the first query parameter named `key` on `ctx`. */
+@(require_results)
+query_get :: proc(ctx: ^Ctx, key: string) -> (val: string, ok: bool) #optional_ok {
+	q := query(ctx)
 	for entry in #force_inline query_iter(&q) {
 		if entry.key == key {
 			return entry.value, true
@@ -608,14 +615,14 @@ _url_encoded_equal :: proc(encoded, plain: string) -> bool {
 
 /*
 Returns the `application/x-www-form-urlencoded`-decoded value (`+` -> `' '`, `%XX` -> byte)
-for the first query parameter whose decoded key matches `key` in `url`. Rejects malformed
+for the first query parameter on `ctx` whose decoded key matches `key`. Rejects malformed
 percent-escapes.
 
-Returns a slice aliasing `url` without allocating when the matched value needs no decoding.
+Returns a slice aliasing the request target without allocating when the matched value needs no decoding.
 */
 @(require_results)
-query_get_decoded :: proc(url: string, key: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
-	q := query_of_url(url)
+query_get_decoded :: proc(ctx: ^Ctx, key: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
+	q := query(ctx)
 	for entry in #force_inline query_iter(&q) {
 		if _url_encoded_equal(entry.key, key) {
 			return url_encoded_decode(entry.value, allocator)
@@ -625,7 +632,7 @@ query_get_decoded :: proc(url: string, key: string, allocator := context.temp_al
 }
 
 /*
-Parses the first query parameter named `key` as a boolean.
+Parses the first query parameter named `key` on `ctx` as a boolean.
 
 Returns `(false, false, false)` if absent, `(result, true, true)` if present and valid, or
 `(false, false, true)` if present with an unrecognized value (including an explicit empty value
@@ -636,8 +643,8 @@ A bare key without `=` (e.g. `?debug`) returns `(true, true, true)`. Otherwise a
 as `false` (ASCII case-insensitive).
 */
 @(require_results)
-query_get_bool :: proc(url: string, key: string) -> (result: bool, ok: bool, set: bool) {
-	q := query_of_url(url)
+query_get_bool :: proc(ctx: ^Ctx, key: string) -> (result: bool, ok: bool, set: bool) {
+	q := query(ctx)
 	for entry in #force_inline query_iter(&q) {
 		if entry.key != key { continue }
 		if !entry.has_value {
@@ -665,24 +672,24 @@ query_get_bool :: proc(url: string, key: string) -> (result: bool, ok: bool, set
 }
 
 /*
-Parses the first query parameter named `key` as an integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
+Parses the first query parameter named `key` on `ctx` as an integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
 @(require_results)
-query_get_int :: proc(url: string, key: string, base := 0) -> (result: int, ok: bool, set: bool) {
-	str := query_get(url, key) or_return
+query_get_int :: proc(ctx: ^Ctx, key: string, base := 0) -> (result: int, ok: bool, set: bool) {
+	str := query_get(ctx, key) or_return
 	set = true
 	result, ok = strconv.parse_int(str, base)
 	return
 }
 
 /*
-Parses the first query parameter named `key` as an unsigned integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
+Parses the first query parameter named `key` on `ctx` as an unsigned integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
 @(require_results)
-query_get_uint :: proc(url: string, key: string, base := 0) -> (result: uint, ok: bool, set: bool) {
-	str := query_get(url, key) or_return
+query_get_uint :: proc(ctx: ^Ctx, key: string, base := 0) -> (result: uint, ok: bool, set: bool) {
+	str := query_get(ctx, key) or_return
 	set = true
 	result, ok = strconv.parse_uint(str, base)
 	return
