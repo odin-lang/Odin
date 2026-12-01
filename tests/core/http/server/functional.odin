@@ -896,6 +896,15 @@ test_server_shutdown_async :: proc(t: ^testing.T) {
 
 	stop_test_server(t, &ts, trigger_shutdown = !first_async)
 	testing.expect(t, !http.shutdown_async(&ts.server), "expected false after serve completes")
+
+	// Server can be reused for a second listen/serve cycle after destroy.
+	ts.ready = {}
+	port2, ok2 := start_test_server_existing(t, &ts)
+	if !ok2 { return }
+	res2 := curl_request(handle, port2, "/")
+	defer curl_result_destroy(&res2)
+	expect_curl_ok(t, "reuse_server", res2, 200, "ok")
+	stop_test_server(t, &ts)
 }
 
 @(test)

@@ -399,8 +399,8 @@ Registers a callback to run in LIFO order once all response sends finish (or whe
 is closed/detached), before the transaction arenas are destroyed.
 
 Use this to close file handles passed to `respond_file` / `respond_handle`, log completed
-requests, or release non-arena resources. Do not destroy or detach the connection from inside a
-deferred callback.
+requests, or release non-arena resources. Do not close, destroy, or detach the connection
+(`connection_close`, `connection_detach`) from inside a deferred callback.
 */
 response_defer :: proc {
 	response_defer_proc,
@@ -1150,7 +1150,9 @@ Call after `listen`, or pass a pre-bound listening `socket` (must already be ass
 calling thread's event loop on Windows). When passing a custom `socket`, the caller retains
 ownership and is responsible for closing it (`destroy` only closes sockets opened by `listen`).
 Always defer `destroy(&s)` to clean up worker threads, arenas, and event-loop references.
-Must be called on the same thread as `listen` (if called) and `destroy`.
+Must be called on the same thread as `listen` (if called) and `destroy`. Calls
+`free_all(context.temp_allocator)` on the calling thread every event-loop tick, so do not retain
+temp-allocated data across `serve`.
 */
 serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 	if socket != {} {
@@ -1177,8 +1179,6 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 	if sync.atomic_load(&s._shutdown_op) == nil && !sync.atomic_load(&s.shutting_down) {
 		_prep_shutdown_op(s)
 	}
-
-	headers_init_hash_secret()
 
 	if thread_err := _setup_threads(s); thread_err != nil {
 		return General_Error.Allocation_Failed
@@ -1240,11 +1240,20 @@ destroy :: proc(s: ^Server) {
 		delete(s.threads, s.allocator)
 		s.threads = nil
 	}
+
+	s.endpoint        = {}
+	s.serve           = {}
+	s.running_threads = {}
+	s._serve_err      = nil
+	sync.atomic_store(&s.shutting_down, false)
 }
 
 /*
 Binds `s`, starts worker threads, and blocks serving requests until `shutdown` or `shutdown_async`
 is called (or a fatal event-loop error occurs), cleaning up all resources before returning.
+
+Calls `free_all(context.temp_allocator)` on the calling thread every event-loop tick, so do not
+retain temp-allocated data across `listen_and_serve`.
 */
 listen_and_serve :: proc(s: ^Server) -> Error {
 	listen(s) or_return

@@ -7,7 +7,6 @@ import "base:runtime"
 import "core:encoding/endian"
 import "core:mem"
 import "core:strings"
-import "core:sync"
 
 _INITIAL_CAP :: 16
 @(private="file")
@@ -522,7 +521,6 @@ _headers_grow :: proc(m: ^Headers) -> mem.Allocator_Error {
 _headers_hash_key :: proc(header: string) -> (res: u64) #no_bounds_check {
 	k0 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[:])
 	k1 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[8:])
-	assert(k0 != 0 || k1 != 0, "headers_init_hash_secret() has not been called")
 	return _headers_hash_key_raw(header, k0, k1)
 }
 
@@ -663,7 +661,7 @@ _headers_eq :: proc(a, b: string) -> bool #no_bounds_check {
 }
 
 /*
-Well-known HTTP header names with precomputed hash keys (initialized by `headers_init_hash_secret`).
+Well-known HTTP header names with precomputed hash keys.
 Passing a `Common_Header` to `get_header`, `set_header`, `headers_get`, `headers_set`, `headers_add`,
 `headers_has`, `headers_has_token`, `headers_entry`, `headers_delete`, or `headers_get_all_iterator`
 avoids runtime key hashing.
@@ -828,38 +826,19 @@ _common_header_hashes: [Common_Header]u64
 @(private="file")
 _common_header_hash :: #force_inline proc(h: Common_Header) -> u64 #no_bounds_check {
 	assert(h >= min(Common_Header) && h <= max(Common_Header))
-	hash := _common_header_hashes[h]
-	assert(hash != 0, "headers_init_hash_secret() has not been called")
-	return hash
+	return _common_header_hashes[h]
 }
 
 @(private="file")
 HEADERS_HASH_SECRET: [16]byte
-@(private="file")
-_headers_hash_secret_state: enum u32 {
-	Uninitialized,
-	Initializing,
-	Initialized,
-}
 
-// Initializes the random SipHash key used for hashing header keys; called during server setup.
-// Safe to call concurrently and multiple times: no-op once initialized.
-headers_init_hash_secret :: proc "contextless" () {
-	if sync.atomic_load_explicit(&_headers_hash_secret_state, .Acquire) == .Initialized {
-		return
-	}
-	if _, ok := sync.atomic_compare_exchange_strong_explicit(&_headers_hash_secret_state, .Uninitialized, .Initializing, .Acquire, .Relaxed); ok {
-		runtime.rand_bytes(HEADERS_HASH_SECRET[:])
-		k0 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[:])
-		k1 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[8:])
-		for name, h in _common_header_names {
-			_common_header_hashes[h] = _headers_hash_key_raw(name, k0, k1)
-		}
-		sync.atomic_store_explicit(&_headers_hash_secret_state, .Initialized, .Release)
-	} else {
-		for sync.atomic_load_explicit(&_headers_hash_secret_state, .Acquire) != .Initialized {
-			sync.cpu_relax()
-		}
+@(init, private="file")
+_headers_init_hash_secret :: proc "contextless" () {
+	runtime.rand_bytes(HEADERS_HASH_SECRET[:])
+	k0 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[:])
+	k1 := endian.unchecked_get_u64le(HEADERS_HASH_SECRET[8:])
+	for name, h in _common_header_names {
+		_common_header_hashes[h] = _headers_hash_key_raw(name, k0, k1)
 	}
 }
 

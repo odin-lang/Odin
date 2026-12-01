@@ -9,11 +9,6 @@ import "core:time"
 
 import http "core:http/server"
 
-@(init, private="file")
-_init_test_hash_secret :: proc "contextless" () {
-	http.headers_init_hash_secret()
-}
-
 Test_Env :: struct {
 	s:               http.Server,
 	handlers:        [1]http.Handler,
