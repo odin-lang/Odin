@@ -365,5 +365,34 @@ test_common_header_overloads :: proc(t: ^testing.T) {
 		testing.expect(t, has_cc && cc == "no-store")
 		xcto, has_xcto := http.headers_get(c.res.headers, .X_Content_Type_Options)
 		testing.expect(t, has_xcto && xcto == "nosniff")
+
+		// headers_set removes any duplicate entries previously inserted via headers_add.
+		testing.expect_value(t, http.headers_add(&c.res.headers, "X-Multi", "a"), nil)
+		testing.expect_value(t, http.headers_add(&c.res.headers, "x-multi", "b"), nil)
+		testing.expect_value(t, http.headers_add(&c.res.headers, "X-Other", "keep"), nil)
+		testing.expect_value(t, http.headers_add(&c.res.headers, "X-MULTI", "c"), nil)
+		testing.expect_value(t, http.headers_set(&c.res.headers, "X-Multi", "only"), nil)
+
+		multi_count := 0
+		multi_iter := http.headers_get_all_iterator(&c.res.headers, "X-Multi")
+		for val in http.headers_get_all_iter(&multi_iter) {
+			testing.expect_value(t, val, "only")
+			multi_count += 1
+		}
+		testing.expect_value(t, multi_count, 1)
+		other_val, has_other := http.headers_get(c.res.headers, "X-Other")
+		testing.expect(t, has_other && other_val == "keep")
+
+		// Same for Common_Header overload.
+		testing.expect_value(t, http.headers_add(&c.res.headers, .Set_Cookie, "a=1"), nil)
+		testing.expect_value(t, http.headers_add(&c.res.headers, .Set_Cookie, "b=2"), nil)
+		testing.expect_value(t, http.headers_set(&c.res.headers, .Set_Cookie, "c=3"), nil)
+		sc_count := 0
+		sc_iter := http.headers_get_all_iterator(&c.res.headers, .Set_Cookie)
+		for val in http.headers_get_all_iter(&sc_iter) {
+			testing.expect_value(t, val, "c=3")
+			sc_count += 1
+		}
+		testing.expect_value(t, sc_count, 1)
 	}
 }

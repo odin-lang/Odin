@@ -4,11 +4,12 @@ package http_server
 import "base:intrinsics"
 import "base:runtime"
 
+import "core:fmt"
 import "core:io"
 import "core:log"
 import "core:net"
+import "core:strconv"
 import "core:time"
-import "core:fmt"
 
 Handle_Proc          :: proc(ctx: ^Ctx)
 Middleware_Proc      :: proc(ctx: ^Ctx, next: []Handler)
@@ -126,6 +127,12 @@ handler_404 :: proc(ctx: ^Ctx) {
 
 @(private="file")
 _logged_write :: proc(ctx: ^Ctx, start: time.Time) {
+	status_buf: [20]byte
+	status := status_string(ctx.res.status)
+	if status == "" {
+		status = strconv.write_int(status_buf[:], i64(ctx.res.status), 10)
+	}
+
 	if context.logger.procedure == runtime.default_logger_proc {
 		date: [DATE_LENGTH]byte
 		date_write(date[:], _now())
@@ -137,7 +144,7 @@ _logged_write :: proc(ctx: ^Ctx, start: time.Time) {
 			ctx.req.line.target,
 			ctx.req.line.version.major,
 			ctx.req.line.version.minor,
-			status_string(ctx.res.status),
+			status,
 			ctx.res.sent,
 			_since(start),
 		)
@@ -150,7 +157,7 @@ _logged_write :: proc(ctx: ^Ctx, start: time.Time) {
 			ctx.req.line.target,
 			ctx.req.line.version.major,
 			ctx.req.line.version.minor,
-			status_string(ctx.res.status),
+			status,
 			ctx.res.sent,
 			_since(start),
 		)

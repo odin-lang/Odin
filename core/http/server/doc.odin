@@ -46,6 +46,7 @@
 // 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 // 			return http.shutdown_async((^http.Server)(server))
 // 		}, rawptr(&s))
+// 		defer terminal.set_termination_handler(nil, nil)
 //
 // 		err := http.listen_and_serve(&s)
 // 		fmt.assertf(err == nil, "server error: %v", err)

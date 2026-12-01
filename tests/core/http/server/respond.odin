@@ -67,6 +67,11 @@ test_resolve_dir_path_and_respond_file_content :: proc(t: ^testing.T) {
 			resolved, _, ok := http._resolve_dir_path(tc[0], tc[1], tx_alloc)
 			testing.expectf(t, !ok, "expected _resolve_dir_path(%q, %q) to fail, got %q", tc[0], tc[1], resolved)
 		}
+
+		// OOM in _resolve_dir_path fails cleanly rather than returning an empty resolved path.
+		fa := Test_Fail_Allocator{backing = tx_alloc, fail = true}
+		_, _, oom_ok := http._resolve_dir_path("public", "/index.html", test_fail_allocator(&fa))
+		testing.expect(t, !oom_ok, "expected _resolve_dir_path to fail on OOM")
 	}
 
 	// 3. respond_file_content sets Content-Type from extension when unset.

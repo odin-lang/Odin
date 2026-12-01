@@ -1270,7 +1270,7 @@ test_scanner_buf_size_bucket_alignment :: proc(t: ^testing.T) {
 	test_env_init(&env, allocator = test_counting_allocator(&counter))
 	defer test_env_destroy(&env)
 
-	a := http.get_arena(nil)
+	a := http.arena_make()
 	defer http.arena_destroy(&a)
 	alloc := http.arena_allocator(&a)
 

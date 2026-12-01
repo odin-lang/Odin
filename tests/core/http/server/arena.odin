@@ -13,7 +13,7 @@ test_arena_reuses_non_power_of_two_block :: proc(t: ^testing.T) {
 	test_env_init(&env, allocator = test_counting_allocator(&counter))
 	defer test_env_destroy(&env)
 
-	a1 := http.get_arena(nil)
+	a1 := http.arena_make()
 	bs1, alloc_err1 := http.arena_alloc(&a1, 5000, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, alloc_err1, nil)
 	testing.expect_value(t, len(bs1), 5000)
@@ -27,7 +27,7 @@ test_arena_reuses_non_power_of_two_block :: proc(t: ^testing.T) {
 	testing.expect(t, env.thread.free_arenas[1].head == first_block, "expected 8 KiB block in bucket 1 freelist")
 	testing.expect(t, env.thread.free_arenas[0].head == nil, "expected bucket 0 freelist to remain empty")
 
-	a2 := http.get_arena(nil)
+	a2 := http.arena_make()
 	bs2, alloc_err2 := http.arena_alloc(&a2, 5000, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, alloc_err2, nil)
 	testing.expect_value(t, len(bs2), 5000)
@@ -46,7 +46,7 @@ test_arena_resize_and_free :: proc(t: ^testing.T) {
 	test_env_init(&env)
 	defer test_env_destroy(&env)
 
-	a := http.get_arena(nil)
+	a := http.arena_make()
 	defer http.arena_destroy(&a)
 
 	alloc := http.arena_allocator(&a)
@@ -84,7 +84,7 @@ test_arena_no_giant_block_stealing :: proc(t: ^testing.T) {
 	test_env_init(&env)
 	defer test_env_destroy(&env)
 
-	a_big := http.get_arena(nil)
+	a_big := http.arena_make()
 	big_bs, big_err := http.arena_alloc(&a_big, 50_000, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, big_err, nil)
 	testing.expect_value(t, len(big_bs), 50_000)
@@ -96,7 +96,7 @@ test_arena_no_giant_block_stealing :: proc(t: ^testing.T) {
 	testing.expect(t, env.thread.free_arenas[4].head == big_block, "expected 64 KiB block cached in bucket 4")
 
 	// Small 4 KiB request must NOT steal the cached 64 KiB block from bucket 4.
-	a_small := http.get_arena(nil)
+	a_small := http.arena_make()
 	defer http.arena_destroy(&a_small)
 	small_bs, small_err := http.arena_alloc(&a_small, 64, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, small_err, nil)
@@ -115,7 +115,7 @@ test_arena_oversized_block_not_pooled :: proc(t: ^testing.T) {
 
 	max_pooled := 16 * mem.Megabyte
 	req_size := max_pooled + 4096
-	a := http.get_arena(nil)
+	a := http.arena_make()
 	bs, alloc_err := http.arena_alloc(&a, req_size, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, alloc_err, nil)
 	testing.expect_value(t, len(bs), req_size)
@@ -137,7 +137,7 @@ test_bootstrap_arena_destroy :: proc(t: ^testing.T) {
 	test_env_init(&env)
 	defer test_env_destroy(&env)
 
-	a := http.bootstrap_arena(nil)
+	a := http.arena_bootstrap()
 	testing.expect(t, a != nil && a.tail != nil, "expected bootstrapped arena and initial block")
 
 	alloc := http.arena_allocator(a)
@@ -165,7 +165,7 @@ test_bootstrap_arena_free_all :: proc(t: ^testing.T) {
 		test_env_init(&env, allocator = mem.tracking_allocator(&track))
 		defer test_env_destroy(&env)
 
-		a, err := http.bootstrap_arena(nil)
+		a, err := http.arena_bootstrap()
 		testing.expect_value(t, err, nil)
 		testing.expect(t, a != nil && a.tail != nil, "expected bootstrapped arena and initial block")
 		init_block := a.tail
@@ -209,7 +209,7 @@ test_arena_resize_shrink_and_aliasing :: proc(t: ^testing.T) {
 
 	// 1. Non-tail shrink with stricter alignment forcing a new block.
 	{
-		a := http.get_arena(nil)
+		a := http.arena_make()
 		defer http.arena_destroy(&a)
 
 		_, pad_err := http.arena_alloc(&a, 1, 1)
@@ -244,7 +244,7 @@ test_arena_resize_shrink_and_aliasing :: proc(t: ^testing.T) {
 
 	// 2. Non-tail same-size resize and shrink do not clobber arena.last.
 	{
-		a := http.get_arena(nil)
+		a := http.arena_make()
 		defer http.arena_destroy(&a)
 
 		b1, b1_err := http.arena_alloc(&a, 64, 8)
@@ -283,7 +283,7 @@ test_arena_resize_shrink_and_aliasing :: proc(t: ^testing.T) {
 
 	// 3. Tail shrink reclaims offset and size == 0 delegates to arena_free.
 	{
-		a := http.get_arena(nil)
+		a := http.arena_make()
 		defer http.arena_destroy(&a)
 
 		t1, t1_err := http.arena_alloc(&a, 128, 8)
@@ -343,7 +343,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 	{
 		misalign_next_block_data_start(t, &backing_arena, 128)
 
-		a1 := http.get_arena(nil)
+		a1 := http.arena_make()
 		init_bs, init_err := http.arena_alloc(&a1, 64, 8)
 		testing.expect_value(t, init_err, nil)
 		testing.expect_value(t, len(init_bs), 64)
@@ -352,7 +352,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 		first_block := a1.tail
 		http.arena_destroy(&a1)
 
-		a2 := http.get_arena(nil)
+		a2 := http.arena_make()
 		defer http.arena_destroy(&a2)
 		bs, alloc_err := http.arena_alloc(&a2, 3968, 128)
 		testing.expect_value(t, alloc_err, nil)
@@ -367,7 +367,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 		mem.arena_free_all(&backing_arena)
 		misalign_next_block_data_start(t, &backing_arena, 4096)
 
-		a1 := http.get_arena(nil)
+		a1 := http.arena_make()
 		init_bs, init_err := http.arena_alloc(&a1, 5000, 8)
 		testing.expect_value(t, init_err, nil)
 		testing.expect_value(t, len(init_bs), 5000)
@@ -376,7 +376,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 		first_block := a1.tail
 		http.arena_destroy(&a1)
 
-		a2 := http.get_arena(nil)
+		a2 := http.arena_make()
 		defer http.arena_destroy(&a2)
 		bs, alloc_err := http.arena_alloc(&a2, 4096, 4096)
 		testing.expect_value(t, alloc_err, nil)
@@ -392,7 +392,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 		_, bump_err := mem.arena_alloc_bytes(&backing_arena, 1, 1)
 		testing.expect_value(t, bump_err, nil)
 
-		a := http.get_arena(nil)
+		a := http.arena_make()
 		defer http.arena_destroy(&a)
 		bs, alloc_err := http.arena_alloc(&a, 32, 1)
 		testing.expect_value(t, alloc_err, nil)
@@ -402,7 +402,7 @@ test_arena_high_alignment_reuse_and_block_alignment :: proc(t: ^testing.T) {
 
 	// 4. Zero/default/invalid argument edge cases.
 	{
-		a := http.get_arena(nil)
+		a := http.arena_make()
 		defer http.arena_destroy(&a)
 
 		zero_bs, zero_err := http.arena_alloc(&a, 0, 8)
@@ -441,11 +441,11 @@ test_arena_oom_propagation :: proc(t: ^testing.T) {
 	testing.expect_value(t, ovf_err, mem.Allocator_Error.Out_Of_Memory)
 	testing.expect(t, ovf_blk == nil, "expected nil block on size overflow")
 
-	boot, boot_err := http.bootstrap_arena(nil)
+	boot, boot_err := http.arena_bootstrap()
 	testing.expect_value(t, boot_err, mem.Allocator_Error.Out_Of_Memory)
 	testing.expect(t, boot == nil, "expected nil arena from bootstrap_arena on OOM")
 
-	a := http.get_arena(nil)
+	a := http.arena_make()
 	bs, alloc_err := http.arena_alloc(&a, 64, 8)
 	testing.expect_value(t, alloc_err, mem.Allocator_Error.Out_Of_Memory)
 	testing.expect(t, bs == nil, "expected nil slice from arena_alloc on OOM")
@@ -468,7 +468,7 @@ test_arena_cross_thread_worker_destroy :: proc(t: ^testing.T) {
 	test_env_init(&env, allocator = test_counting_allocator(&counter))
 	defer test_env_destroy(&env)
 
-	boot, boot_err := http.bootstrap_arena(nil)
+	boot, boot_err := http.arena_bootstrap()
 	testing.expect_value(t, boot_err, nil)
 	testing.expect(t, boot != nil, "expected bootstrapped arena")
 
@@ -479,7 +479,7 @@ test_arena_cross_thread_worker_destroy :: proc(t: ^testing.T) {
 	testing.expect_value(t, bl_err, nil)
 	for &b in boot_large { b = 0xB2 }
 
-	val_arena := http.get_arena(nil)
+	val_arena := http.arena_make()
 	val_small, vs_err := http.arena_alloc(&val_arena, 64, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, vs_err, nil)
 	for &b in val_small { b = 0xC3 }
@@ -551,7 +551,7 @@ test_arena_cross_thread_worker_alloc_and_server_reclaim :: proc(t: ^testing.T) {
 	test_env_init(&env, allocator = mem.tracking_allocator(&server_track))
 	defer test_env_destroy(&env)
 
-	a := http.get_arena(nil)
+	a := http.arena_make()
 
 	Work :: struct {
 		arena:         ^http.Arena,
@@ -595,7 +595,7 @@ test_arena_cross_thread_worker_alloc_and_server_reclaim :: proc(t: ^testing.T) {
 		work.worker_unused = ((^mem.Tracking_Allocator)(work.worker_alloc.data)).total_allocation_count == 0
 
 		// Standalone bootstrap_arena created and destroyed purely on the worker thread.
-		boot, berr := http.bootstrap_arena(nil)
+		boot, berr := http.arena_bootstrap()
 		if berr != nil || boot == nil { return }
 		work.boot_backed = boot.backing == work.worker_alloc
 		extra, ex_err := http.arena_alloc(boot, 5000, mem.DEFAULT_ALIGNMENT)
@@ -634,7 +634,7 @@ test_arena_cross_thread_destroy_after_server_out_of_scope :: proc(t: ^testing.T)
 		test_env_init(&env, allocator = backing)
 		defer http._td = env.prev_td
 
-		boot, err := http.bootstrap_arena(nil)
+		boot, err := http.arena_bootstrap()
 		testing.expect_value(t, err, nil)
 		payload, perr := http.arena_alloc(boot, 5000, mem.DEFAULT_ALIGNMENT)
 		testing.expect_value(t, perr, nil)
@@ -698,7 +698,7 @@ test_arena_multi_server_allocator_isolation :: proc(t: ^testing.T) {
 
 	// Pre-populate Server B's bucket 1 freelist with a Server B block.
 	http._td = &thread_b
-	b := http.get_arena(nil)
+	b := http.arena_make()
 	_, b_err := http.arena_alloc(&b, 5000, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, b_err, nil)
 	b_cached := b.tail
@@ -709,7 +709,7 @@ test_arena_multi_server_allocator_isolation :: proc(t: ^testing.T) {
 
 	// Create and allocate on Server A.
 	http._td = &thread_a
-	a := http.get_arena(nil)
+	a := http.arena_make()
 	_, a1_err := http.arena_alloc(&a, 100, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, a1_err, nil)
 	testing.expect_value(t, track_a.total_allocation_count, 1)
@@ -747,7 +747,7 @@ test_arena_same_server_different_worker_thread :: proc(t: ^testing.T) {
 	}
 
 	http._td = &thread_1
-	a1 := http.get_arena(nil)
+	a1 := http.arena_make()
 	_, e1 := http.arena_alloc(&a1, 64, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, e1, nil)
 	block0 := a1.tail
@@ -767,7 +767,7 @@ test_arena_same_server_different_worker_thread :: proc(t: ^testing.T) {
 	testing.expect_value(t, counter.free_count, 0)
 
 	// Subsequent allocation on thread_2 reuses both blocks without new backing allocations.
-	a2 := http.get_arena(nil)
+	a2 := http.arena_make()
 	_, e3 := http.arena_alloc(&a2, 64, mem.DEFAULT_ALIGNMENT)
 	testing.expect_value(t, e3, nil)
 	testing.expect(t, a2.tail == block0, "expected block0 reused on thread_2")
@@ -792,7 +792,7 @@ test_arena_temp_free_all_without_td :: proc(t: ^testing.T) {
 	defer test_env_destroy(&env)
 
 	c := http.Connection{
-		temp_arena = http.get_arena(nil),
+		temp_arena = http.arena_make(),
 	}
 	c.temp_arena.c = &c
 	c.scanner.c = &c
@@ -939,4 +939,65 @@ test_arena_free_computes_offset_from_ptr :: proc(t: ^testing.T) {
 
 	non_tail_err := http.arena_free(&arena, raw_data(a), len(a))
 	testing.expect_value(t, non_tail_err, mem.Allocator_Error.Mode_Not_Implemented)
+}
+
+@(test)
+test_arena_make_for_ctx_auto_cleanup :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	test_tracking_init(&track)
+	defer mem.tracking_allocator_destroy(&track)
+
+	{
+		env: Test_Env
+		test_env_init(&env, allocator = mem.tracking_allocator(&track), with_connections = true)
+		defer test_env_destroy(&env)
+
+		// 1. Arena created with arena_make(ctx) is independent of scanner/temp_arena, supports
+		//    free_all, and automatically destroys its blocks when the transaction ends.
+		{
+			c := test_conn_push(t, &env, payload = "hello", mock_handling = true)
+
+			a, err := http.arena_make(&c.ctx)
+			testing.expect_value(t, err, nil)
+			testing.expect(t, a != nil && a.c == nil, "expected independent Arena not bound to scanner")
+
+			alloc := http.arena_allocator(a)
+			p1, e1 := mem.alloc_bytes(64, mem.DEFAULT_ALIGNMENT, alloc)
+			testing.expect_value(t, e1, nil)
+			p2, e2 := mem.alloc_bytes(5000, mem.DEFAULT_ALIGNMENT, alloc)
+			testing.expect_value(t, e2, nil)
+			p1[0], p2[0] = 0xAB, 0xCD
+
+			// free_all releases blocks without touching scanner buffer or transaction_arena.
+			free_all(alloc)
+			testing.expect(t, a.tail == nil, "expected free_all to release independent arena blocks")
+			testing.expect_value(t, string(c.scanner.buf[:c.scanner.write_head]), "hello")
+
+			// Allocate again and intentionally do NOT destroy `a`; transaction end must clean it up.
+			p3, e3 := mem.alloc_bytes(5000, mem.DEFAULT_ALIGNMENT, alloc)
+			testing.expect_value(t, e3, nil)
+			p3[0] = 0xEF
+			testing.expect(t, a.tail != nil)
+
+			test_conn_destroy_pooled(c)
+		}
+
+		// 2. Destroying the arena early is safe; transaction-end response_defer is a no-op (no UAF).
+		{
+			c := test_conn_push(t, &env, mock_handling = true)
+
+			a, err := http.arena_make(&c.ctx)
+			testing.expect_value(t, err, nil)
+			_, e1 := http.arena_alloc(a, 5000, mem.DEFAULT_ALIGNMENT)
+			testing.expect_value(t, e1, nil)
+
+			http.arena_destroy(a)
+			testing.expect(t, a.tail == nil)
+
+			test_conn_destroy_pooled(c)
+		}
+	}
+
+	testing.expect_value(t, track.current_memory_allocated, 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

@@ -194,15 +194,22 @@ route_target :: proc(ctx: ^Ctx) -> string {
 	return match.target
 }
 
+@(private)
+_route_raw_suffix :: proc(ctx: ^Ctx) -> (string, bool) {
+	match := context_get(ctx, _Route_Match)
+	if match == nil || match.suffix == "" { return "", false }
+	return match.suffix, true
+}
+
 /*
 Returns the percent-decoded path remainder matched by a prefix wildcard (including its leading `'/'`,
 e.g. `"/a/b"` or `"/"`), or `""` for non-wildcard routes or outside a `Router`.
 */
 @(require_results)
 route_suffix :: proc(ctx: ^Ctx) -> string {
-	match := context_get(ctx, _Route_Match)
-	if match == nil || match.suffix == "" { return "" }
-	return _percent_decode(match.suffix, plus_as_space = false, allocator = transaction_allocator(ctx)) or_else ""
+	raw, ok := _route_raw_suffix(ctx)
+	if !ok { return "" }
+	return _percent_decode(raw, plus_as_space = false, allocator = transaction_allocator(ctx)) or_else ""
 }
 
 /* Returns the value of the first parameter named `name`, or `""` if not found. */
@@ -400,6 +407,7 @@ _router_add :: proc(r: ^Router, t: ^_Route_Trie, pattern: string, handlers: []Ha
 // Patterns beginning with `'/'` produce a leading `""` segment node mirroring path splitting.
 _route_trie_add :: proc(t: ^_Route_Trie, pattern: string, handlers: []Handler, allocator: runtime.Allocator, loc := #caller_location) {
 	assert(pattern != "", loc=loc)
+	assert(pattern == "*" || pattern[0] == '/', "route pattern must start with '/' or be \"*\"", loc=loc)
 
 	orig_pattern := pattern
 	pattern := "/*" if pattern == "*" else pattern
@@ -506,7 +514,8 @@ _router_allow_header :: proc(r: ^Router, target: string, skip_method: Method, al
 		}
 		n += copy(buf[n:], method_string(m))
 	}
-	return strings.clone(string(buf[:n]), allocator), true, nil
+	allow, err = strings.clone(string(buf[:n]), allocator)
+	return allow, err == nil, err
 }
 
 @(private="file")
@@ -515,9 +524,9 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 		return nil
 	}
 	vars_start := len(vars) if vars != nil else 0
-	return _trie_match(t, path, vars, vars_start, suffix, allocator, at_root = true)
+	return _trie_match(t, path, vars, vars_start, suffix, allocator)
 
-	_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, vars_start: int, suffix: ^string, allocator: runtime.Allocator, at_root: bool) -> ^Route {
+	_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, vars_start: int, suffix: ^string, allocator: runtime.Allocator) -> ^Route {
 		orig_path := path
 		path := path
 		raw_segment, ok := _next_path_segment(&path)
@@ -526,10 +535,11 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 			if t.segment == "" && len(t.route.handlers) > 0 {
 				return &t.route
 			}
-			// When `!at_root`, `orig_path` is a non-empty or empty subslice immediately following the `'/'`
-			// consumed into this node, so indexing `[-1]` inspects that preceding slash safely.
-			// Route trailing-slash prefix roots (e.g. "/static/" on "/static/*", or "/" on "/*") to `*`.
-			if !at_root && raw_data(orig_path)[-1] == '/' {
+			// `orig_path` is always a subslice immediately following the `'/'` consumed into this node
+			// (the root call always consumes the leading `'/'` first), so indexing `[-1]` inspects that
+			// preceding slash safely. Route trailing-slash prefix roots (e.g. "/static/" on "/static/*",
+			// or "/" on "/*") to `*`.
+			if raw_data(orig_path)[-1] == '/' {
 				for &ts in t.segments {
 					if ts.segment == "*" {
 						assert(len(ts.route.handlers) > 0)
@@ -563,17 +573,13 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 			case ts.segment == "*":
 				assert(len(ts.route.handlers) > 0)
 				if suffix != nil {
-					if at_root {
-						suffix^ = orig_path
-					} else {
-						// Step back 1 byte to include the `'/'` consumed entering this parent node.
-						suffix^ = string(raw_data(orig_path)[-1:][:len(orig_path)+1])
-					}
+					// Step back 1 byte to include the `'/'` consumed entering this parent node.
+					suffix^ = string(raw_data(orig_path)[-1:][:len(orig_path)+1])
 				}
 				return &ts.route
 
 			case _is_param(ts.segment):
-				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator, at_root = false); match != nil {
+				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator); match != nil {
 					// Inject at `vars_start` as recursion unwinds so params stay in outer-to-inner
 					// path order without mutating `vars` on failed branches or shifting parent sub-router params.
 					if vars != nil {
@@ -586,7 +592,7 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 				}
 
 			case ts.segment == segment:
-				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator, at_root = false); match != nil {
+				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator); match != nil {
 					return match
 				}
 			}

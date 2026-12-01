@@ -1200,3 +1200,71 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 	testing.expect(t, st.full_on_sent_called, "expected send_file(SEND_ENTIRE_FILE) on_sent callback")
 	testing.expect(t, st.head_on_sent_called, "expected send_file on HEAD to invoke on_sent callback")
 }
+
+@(test)
+test_idle_keepalive_timeout_closes_silently :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 5 * time.Second)
+
+	ts: Test_Server
+	port, ok := start_test_server(t, &ts, {
+		handlers = {proc(ctx: ^http.Ctx) {
+			http.respond_plain(ctx, "ok")
+		}},
+		request_limits = {
+			min = 100 * time.Millisecond,
+			max = 200 * time.Millisecond,
+		},
+	})
+	if !ok { return }
+	defer stop_test_server(t, &ts)
+
+	endpoint := net.Endpoint{net.IP4_Loopback, port}
+
+	// 1. Idle keep-alive connection after a completed request closes silently (0 bytes, no 408).
+	{
+		sock, dial_err := net.dial_tcp(endpoint)
+		testing.expect_value(t, dial_err, nil)
+		defer net.close(sock)
+		_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
+
+		req := "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+		_, send_err := net.send_tcp(sock, transmute([]byte)req)
+		testing.expect_value(t, send_err, nil)
+
+		resp_buf: [512]byte
+		got := 0
+		for got < len(resp_buf) && !strings.has_suffix(string(resp_buf[:got]), "\r\n\r\nok") {
+			n, rerr := net.recv_tcp(sock, resp_buf[got:])
+			testing.expectf(t, rerr == nil && n > 0, "expected keep-alive response, got n=%d err=%v", n, rerr)
+			if rerr != nil || n <= 0 { break }
+			got += n
+		}
+		testing.expect(t, strings.has_prefix(string(resp_buf[:got]), "HTTP/1.1 200 OK\r\n"), "expected 200 OK")
+
+		// Now sit idle past request_limits.min; server must close silently without sending 408.
+		eof_buf: [64]byte
+		eof_n, eof_err := net.recv_tcp(sock, eof_buf[:])
+		testing.expectf(t, eof_n == 0 && eof_err == nil, "expected silent EOF on idle keep-alive timeout, got n=%d err=%v data=%q", eof_n, eof_err, string(eof_buf[:max(0, eof_n)]))
+	}
+
+	// 2. Partial request that stalls still receives 408 Request Timeout.
+	{
+		sock, dial_err := net.dial_tcp(endpoint)
+		testing.expect_value(t, dial_err, nil)
+		defer net.close(sock)
+		_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
+
+		partial := "GET /partial"
+		_, send_err := net.send_tcp(sock, transmute([]byte)partial)
+		testing.expect_value(t, send_err, nil)
+
+		buf: [512]byte
+		total := 0
+		for total < len(buf) {
+			n, rerr := net.recv_tcp(sock, buf[total:])
+			if n <= 0 || rerr != nil { break }
+			total += n
+		}
+		testing.expectf(t, strings.has_prefix(string(buf[:total]), "HTTP/1.1 408 "), "expected 408 Request Timeout on stalled partial request, got %q", string(buf[:total]))
+	}
+}

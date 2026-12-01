@@ -449,6 +449,17 @@ _is_scanning_headers :: proc(c: ^Connection) -> bool {
 	return (c.res._state == .None && c.req.line.version != {}) || c.scanner.scan.callback == _body_chunked_on_trailer
 }
 
+@(private="file")
+_scanner_on_timeout :: proc(c: ^Connection) {
+	// Close idle connections silently without a 408 so clients reusing a pooled keep-alive socket
+	// observe EOF and retry rather than receiving a spurious 408 for a new request (RFC 9112 §9.8).
+	if _connection_is_idle(c) {
+		_connection_abort(c)
+	} else {
+		_invalid_request(c, .Request_Timeout)
+	}
+}
+
 _scanner_pump :: proc(s: ^Scanner) {
 	if !_scanner_pump_buffered(s) {
 		return
@@ -474,7 +485,7 @@ _scanner_pump :: proc(s: ^Scanner) {
 
 	timeout := s.c.req.budget.timeout
 	if timeout == 0 {
-		_invalid_request(s.c, .Request_Timeout)
+		_scanner_on_timeout(s.c)
 		return
 	} else if timeout < 0 {
 		timeout = nbio.NO_TIMEOUT
@@ -505,7 +516,7 @@ _scanner_pump :: proc(s: ^Scanner) {
 		if op.recv.err != nil {
 			switch op.recv.err.(nbio.TCP_Recv_Error) {
 			case .Timeout:
-				_invalid_request(s.c, .Request_Timeout)
+				_scanner_on_timeout(s.c)
 			case .Not_Connected, .Connection_Closed:
 				_connection_abort(s.c)
 			case .Network_Unreachable, .Insufficient_Resources, .Invalid_Argument, .Would_Block, .Interrupted, .Unknown, .None:

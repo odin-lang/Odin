@@ -28,28 +28,68 @@ Arena :: struct {
 	backing: mem.Allocator,
 }
 
+/*
+Creates a new pooled `Arena`:
+- `arena_make()` returns a standalone `Arena` value (manual lifetime via `defer arena_destroy(&a)`).
+- `arena_make(ctx)` returns a new `^Arena` independent of `temp_allocator(ctx)` and
+  `transaction_allocator(ctx)` (supporting `free_all` / `arena_free_all` and early `arena_destroy`
+  without affecting request or scanner buffers), with `response_defer` guaranteeing cleanup when
+  the transaction ends.
+*/
+arena_make :: proc {
+	arena_make_standalone,
+	arena_make_for_ctx,
+}
+
+/*
+Returns a standalone `Arena` backed by the current server thread's pooled block allocator
+(or `context.allocator` outside a server thread). Free with `defer arena_destroy(&a)`.
+*/
 @(require_results)
-get_arena :: proc(c: ^Connection) -> Arena {
+arena_make_standalone :: proc() -> Arena {
 	return {
-		c       = c,
-		backing = _arena_default_backing(c),
+		backing = _arena_default_backing(nil),
 	}
 }
 
 /*
-Allocates a self-hosted `Arena` stored inside its first pooled block.
-Free with `arena_destroy`, which safely releases all blocks including the one holding `arena`.
+Allocates an independent `^Arena` backed by the server's pooled block allocator and registers
+`arena_destroy` via `response_defer` so all blocks are guaranteed to be released when `ctx`'s
+transaction ends.
+
+Unlike `temp_allocator(ctx)` and `transaction_allocator(ctx)`, this arena is not tied to the
+connection's scanner, so you can call `free_all` / `arena_free_all` freely or destroy it early
+with `arena_destroy` (subsequent transaction-end cleanup is a safe no-op).
 */
 @(require_results)
-bootstrap_arena :: proc(c: ^Connection) -> (arena: ^Arena, err: mem.Allocator_Error) #optional_allocator_error {
-	backing := _arena_default_backing(c)
+arena_make_for_ctx :: proc(ctx: ^Ctx) -> (arena: ^Arena, err: mem.Allocator_Error) #optional_allocator_error {
+	c := _connection_of_context(ctx)
+	arena = new(Arena, transaction_allocator(ctx)) or_return
+	arena^ = {
+		backing = _arena_default_backing(c),
+	}
+	if def_err := response_defer(ctx, arena, proc(_: ^Ctx, a: ^Arena) {
+		arena_destroy(a)
+	}); def_err != nil {
+		return nil, def_err
+	}
+	return arena, nil
+}
+
+/*
+Allocates a standalone self-hosted `^Arena` stored inside its first pooled block (not tied to any
+transaction). Free with `arena_destroy`, which safely releases all blocks including the one holding
+`arena`.
+*/
+@(require_results)
+arena_bootstrap :: proc() -> (arena: ^Arena, err: mem.Allocator_Error) #optional_allocator_error {
+	backing := _arena_default_backing(nil)
 	block := _arena_block_acquire(backing) or_return
 	arena, err = new(Arena, mem.arena_allocator(block))
 	if err != nil {
 		_arena_block_release(backing, block)
 		return nil, err
 	}
-	arena.c       = c
 	arena.tail    = block
 	arena.backing = backing
 	return arena, nil
@@ -171,7 +211,7 @@ arena_free_all :: proc(a: ^Arena) {
 	if a == nil || a.tail == nil {
 		return
 	}
-	// Release all blocks except the block hosting `a` itself (for `bootstrap_arena`),
+	// Release all blocks except the block hosting `a` itself (for `arena_bootstrap`),
 	// resetting that block to immediately after `a` so the arena remains reusable.
 	backing := _arena_backing(a)
 	a_ptr := uintptr(a)

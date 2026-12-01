@@ -52,6 +52,7 @@ main :: proc() {
 	terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 		return http.shutdown_async((^http.Server)(server))
 	}, rawptr(&server))
+	defer terminal.set_termination_handler(nil, nil)
 
 	fmt.println("Listening on http://127.0.0.1:8080 (press Ctrl-C to stop)")
 	err := http.listen_and_serve(&server)

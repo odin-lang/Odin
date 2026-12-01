@@ -78,17 +78,24 @@ headers_set :: proc {
 }
 
 headers_set_string :: proc(m: ^Headers, key, value: string, loc := #caller_location) -> mem.Allocator_Error {
-	key_ptr, val_ptr, _ := headers_entry_string(m, key, loc) or_return
-	key_ptr^ = key
-	val_ptr^ = value
-	return nil
+	return _headers_set_with_hash(m, key, value, _headers_hash_key(key), loc)
 }
 
 headers_set_common :: proc(m: ^Headers, key: Common_Header, value: string, loc := #caller_location) -> mem.Allocator_Error {
-	name := common_header_string(key)
-	key_ptr, val_ptr, _ := _headers_entry_with_hash(m, name, _common_header_hash(key), loc) or_return
-	key_ptr^ = name
+	return _headers_set_with_hash(m, common_header_string(key), value, _common_header_hash(key), loc)
+}
+
+@(private="file")
+_headers_set_with_hash :: proc(m: ^Headers, key, value: string, hashed: u64, loc := #caller_location) -> mem.Allocator_Error #no_bounds_check {
+	key_ptr, val_ptr, just_inserted := _headers_entry_with_hash(m, key, hashed, loc) or_return
+	key_ptr^ = key
 	val_ptr^ = value
+	if !just_inserted {
+		mask := u64(len(m.spots) - 1)
+		spot := container_of(key_ptr, _Header_Spot, "key")
+		idx  := u64((uintptr(spot) - uintptr(raw_data(m.spots))) / size_of(_Header_Spot))
+		_headers_delete_from(m, (idx + 1) & mask, key, hashed)
+	}
 	return nil
 }
 
@@ -443,9 +450,14 @@ _headers_get_with_hash :: proc(m: Headers, key: string, hashed: u64) -> (value: 
 @(private="file")
 _headers_delete_with_hash :: proc(m: ^Headers, key: string, hashed: u64) -> (deleted_key, deleted_value: string) #no_bounds_check {
 	if m.len == 0 { return }
+	mask := u64(len(m.spots) - 1)
+	return _headers_delete_from(m, hashed & mask, key, hashed)
+}
 
+@(private="file")
+_headers_delete_from :: proc(m: ^Headers, start_idx: u64, key: string, hashed: u64) -> (deleted_key, deleted_value: string) #no_bounds_check {
 	mask  := u64(len(m.spots) - 1)
-	idx   := hashed & mask
+	idx   := start_idx
 	found := false
 
 	for {

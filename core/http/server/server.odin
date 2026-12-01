@@ -558,7 +558,7 @@ _is_scanning_request_line :: proc(c: ^Connection) -> bool {
 	return c.res._state == .None && c.req.line.version == {}
 }
 
-@(private="file")
+@(private)
 _connection_is_idle :: proc(c: ^Connection) -> bool {
 	return _is_scanning_request_line(c) && c.scanner.read_head == c.scanner.write_head && c.res._sends == 0
 }

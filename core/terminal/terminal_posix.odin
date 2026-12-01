@@ -50,7 +50,8 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 		}
 
 		_restore_and_wait :: proc "contextless" (count: int) {
-			sync.atomic_store_explicit(&_termination_handler, nil, .Seq_Cst)
+			// Restore saved actions first so no new invocations of `_handler` can start,
+			// then clear `_termination_handler` and wait for any in-flight callback to finish.
 			for i in 0 ..< count {
 				if _installed[i] {
 					posix.sigaction(_TERMINATION_SIGNALS[i], &_old_actions[i], nil)
@@ -58,6 +59,7 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 					_installed[i]   = false
 				}
 			}
+			sync.atomic_store_explicit(&_termination_handler, nil, .Seq_Cst)
 			for sync.atomic_load_explicit(&_termination_in_flight, .Seq_Cst) > 0 {
 				sync.cpu_relax()
 			}
@@ -114,12 +116,14 @@ _set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr
 		_handler :: proc "c" (sig: posix.Signal) {
 			sync.atomic_add_explicit(&_termination_in_flight, 1, .Seq_Cst)
 			h := sync.atomic_load_explicit(&_termination_handler, .Seq_Cst)
-			if h != nil && h(sync.atomic_load_explicit(&_termination_handler_user_data, .Relaxed)) {
-				sync.atomic_sub_explicit(&_termination_in_flight, 1, .Release)
-				return
+			if h != nil {
+				if h(sync.atomic_load_explicit(&_termination_handler_user_data, .Relaxed)) {
+					sync.atomic_sub_explicit(&_termination_in_flight, 1, .Release)
+					return
+				}
+				dfl := _default_sigaction()
+				posix.sigaction(sig, &dfl, nil)
 			}
-			dfl := _default_sigaction()
-			posix.sigaction(sig, &dfl, nil)
 			sync.atomic_sub_explicit(&_termination_in_flight, 1, .Release)
 			posix.raise(sig)
 		}

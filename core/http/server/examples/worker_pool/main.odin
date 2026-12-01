@@ -29,6 +29,7 @@ main :: proc() {
 	defer thread.pool_finish(&pool)
 
 	r := http.router_make()
+	defer http.router_destroy(r)
 	http.route_get(&r, "/ping", proc(ctx: ^http.Ctx) {
 		http.respond_plain(ctx, "pong\n")
 	})

@@ -19,6 +19,7 @@ SELF_SRC :: #load("main.odin")
 
 main :: proc() {
 	r := http.router_make()
+	defer http.router_destroy(r)
 
 	http.route_get(&r, "/", proc(ctx: ^http.Ctx) {
 		http.respond_html(ctx, `<ul>

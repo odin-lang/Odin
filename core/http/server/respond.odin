@@ -1480,7 +1480,10 @@ _resolve_dir_path :: proc(target, path: string, allocator: runtime.Allocator) ->
 	}
 	wants_index := len(rel) == 0 || rel[len(rel)-1] == '/'
 
-	b := strings.builder_make(0, len(clean_target) + 1 + len(rel) + len("index.html"), allocator)
+	b, berr := strings.builder_make(0, len(clean_target) + 1 + len(rel) + len("index.html"), allocator)
+	if berr != nil {
+		return "", false, false
+	}
 	if clean_target != "" {
 		strings.write_string(&b, clean_target)
 		if clean_target != "/" {
@@ -1502,14 +1505,19 @@ trailing slash using `307 Temporary Redirect`. Symlinks inside `target` are foll
 */
 respond_dir :: proc(ctx: ^Ctx, target, path: string, dir := nbio.CWD) {
 	c := _connection_of_context(ctx)
-	without_query, _, _ := strings.partition(ctx.req.line.target, "?")
-	// Reject percent-encoded slashes on the raw request target: decoding turns %2f into a '/'
-	// directory separator, whereas browsers still treat %2f as part of a single path segment
-	// (breaking relative URL resolution on directory redirects).
-	if strings.contains(without_query, "%2f") || strings.contains(without_query, "%2F") {
-		ctx.res.status = .Not_Found
-		respond(ctx)
-		return
+	if path != "" {
+		raw_part, has_suffix := _route_raw_suffix(ctx)
+		if !has_suffix {
+			raw_part, _, _ = strings.partition(ctx.req.line.target, "?")
+		}
+		// Reject percent-encoded slashes on the raw path segment(s) being served: decoding turns
+		// %2f into a '/' directory separator, whereas browsers still treat %2f as part of a single
+		// path segment (breaking relative URL resolution on directory redirects).
+		if strings.contains(raw_part, "%2f") || strings.contains(raw_part, "%2F") {
+			ctx.res.status = .Not_Found
+			respond(ctx)
+			return
+		}
 	}
 
 	resolved, is_dir_redirect, ok := _resolve_dir_path(target, path, transaction_allocator(ctx))

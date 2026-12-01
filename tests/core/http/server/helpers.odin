@@ -53,11 +53,11 @@ test_conn_init :: proc(
 	init_budgets  := true,
 ) {
 	if c.transaction_arena.backing.procedure == nil {
-		c.transaction_arena = http.get_arena(nil)
+		c.transaction_arena = http.arena_make()
 	}
 	c.transaction_arena.c = c
 	if c.temp_arena.backing.procedure == nil {
-		c.temp_arena = http.get_arena(nil)
+		c.temp_arena = http.arena_make()
 	}
 	c.temp_arena.c = c
 
