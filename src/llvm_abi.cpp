@@ -813,7 +813,7 @@ namespace lbAbi386 {
 			return lb_arg_type_indirect(type, nullptr);
 		}
 
-		if (build_context.metrics.os == TargetOs_windows &&
+		if ((build_context.metrics.os == TargetOs_windows || build_context.metrics.abi == TargetABI_Win64) &&
 		    build_context.ptr_size == 8 &&
 		    lb_is_type_kind(type, LLVMIntegerTypeKind) &&
 		    type == LLVMIntTypeInContext(c, 128)) {

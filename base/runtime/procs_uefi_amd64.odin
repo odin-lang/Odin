@@ -38,6 +38,19 @@ uefi_enable_avx :: proc "contextless" () {
 	}
 }
 
+uefi_call_on_stack :: asm(top: uintptr, f: proc "contextless" ()) [
+	top = %rcx,
+	f = %rdx,
+	#volatile,
+	#align_stack,
+] {
+	mov %rbx, %rsp
+	sub top, 32
+	xchg %rsp, top
+	call f
+	mov %rsp, %rbx
+}
+
 @(private="file")
 read_cr4 :: asm() -> (r: u64) [#volatile] {
 	mov r, %cr4

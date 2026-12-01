@@ -7,7 +7,7 @@ import "core:testing"
 
 @(test)
 test_split_list :: proc(t: ^testing.T) {
-	when ODIN_OS == .Windows {
+	when filepath.LIST_SEPARATOR == ';' {
 		test_split_list_windows(t)
 	} else {
 		test_split_list_unix(t)

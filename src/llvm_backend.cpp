@@ -3411,14 +3411,11 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 
 	bool has_args = false;
 	bool is_dll_main = false;
+	bool is_uefi = build_context.metrics.os == TargetOs_uefi;
 	String name = str_lit("main");
 	Type *t_result = t_i32;
-	if (build_context.metrics.os == TargetOs_uefi) {
-		name = str_lit("efi_main");
-		t_result = t_uint;
-		slice_init(&params->Tuple.variables, permanent_allocator(), 2);
-		params->Tuple.variables[0] = alloc_entity_param(nullptr, make_token_ident("image"),        t_rawptr, false, true);
-		params->Tuple.variables[1] = alloc_entity_param(nullptr, make_token_ident("system_table"), t_rawptr, false, true);
+	if (is_uefi) {
+		name = str_lit("__$uefi_main");
 	} else if (build_context.metrics.os == TargetOs_windows && build_context.build_mode == BuildMode_DynamicLibrary) {
 		is_dll_main = true;
 		name = str_lit("DllMain");
@@ -3446,12 +3443,17 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 		params->Tuple.variables[1] = alloc_entity_param(nullptr, make_token_ident("argv"), t_argv, false, true);
 	}
 
-	slice_init(&results->Tuple.variables, permanent_allocator(), 1);
-	results->Tuple.variables[0] = alloc_entity_param(nullptr, blank_token, t_result, false, true);
+	Type *proc_type = nullptr;
+	if (is_uefi) {
+		proc_type = alloc_type_proc(nullptr, nullptr, 0, nullptr, 0, false, ProcCC_Contextless);
+	} else {
+		slice_init(&results->Tuple.variables, permanent_allocator(), 1);
+		results->Tuple.variables[0] = alloc_entity_param(nullptr, blank_token, t_result, false, true);
 
-	Type *proc_type = alloc_type_proc(nullptr,
-		params, params->Tuple.variables.count,
-		results, results->Tuple.variables.count, false, ProcCC_CDecl);
+		proc_type = alloc_type_proc(nullptr,
+			params, params->Tuple.variables.count,
+			results, results->Tuple.variables.count, false, ProcCC_CDecl);
+	}
 
 
 	lbProcedure *p = lb_create_dummy_procedure(m, name, proc_type);
@@ -3475,11 +3477,6 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 
 	if (build_context.metrics.os == TargetOs_wasi) {
 		lb_emit_runtime_call(p, "_wasi_setup_args", {});
-	} else if (build_context.metrics.os == TargetOs_uefi) {
-		auto setup_args = array_make<lbValue>(temporary_allocator(), 2);
-		setup_args[0] = {LLVMGetParam(p->value, 0), t_rawptr};
-		setup_args[1] = {LLVMGetParam(p->value, 1), t_rawptr};
-		lb_emit_runtime_call(p, "_uefi_setup", setup_args);
 	}
 
 	lbValue startup_runtime_value = {startup_runtime->value, startup_runtime->type};
@@ -3562,13 +3559,17 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 			lb_emit_call(p, cleanup_runtime_value, {}, ProcInlining_none, ProcTailing_none);
 		}
 
-		LLVMBuildRet(p->builder, LLVMConstInt(lb_type(m, t_result), is_dll_main, false));
+		if (is_uefi) {
+			LLVMBuildRetVoid(p->builder);
+		} else {
+			LLVMBuildRet(p->builder, LLVMConstInt(lb_type(m, t_result), is_dll_main, false));
+		}
 	}
 
 	lb_end_procedure_body(p);
 
 
-	LLVMSetLinkage(p->value, LLVMExternalLinkage);
+	LLVMSetLinkage(p->value, is_uefi ? LLVMInternalLinkage : LLVMExternalLinkage);
 	if (is_arch_wasm()) {
 		lb_set_wasm_export_attributes(p->value, p->name);
 	}
@@ -3577,6 +3578,35 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 	lb_verify_function(m, p);
 
 	lb_run_function_pass_manager(default_function_pass_manager, p, lbFunctionPassManager_default);
+
+	if (is_uefi) {
+		Type *efi_params  = alloc_type_tuple();
+		Type *efi_results = alloc_type_tuple();
+		slice_init(&efi_params->Tuple.variables, permanent_allocator(), 2);
+		efi_params->Tuple.variables[0] = alloc_entity_param(nullptr, make_token_ident("image"),        t_rawptr, false, true);
+		efi_params->Tuple.variables[1] = alloc_entity_param(nullptr, make_token_ident("system_table"), t_rawptr, false, true);
+		slice_init(&efi_results->Tuple.variables, permanent_allocator(), 1);
+		efi_results->Tuple.variables[0] = alloc_entity_param(nullptr, blank_token, t_uint, false, true);
+
+		Type *efi_type = alloc_type_proc(nullptr, efi_params, 2, efi_results, 1, false, ProcCC_CDecl);
+		lbProcedure *efi = lb_create_dummy_procedure(m, str_lit("efi_main"), efi_type);
+		efi->is_startup = true;
+
+		lb_begin_procedure_body(efi);
+		auto setup_args = array_make<lbValue>(temporary_allocator(), 2);
+		setup_args[0] = {LLVMGetParam(efi->value, 0), t_rawptr};
+		setup_args[1] = {LLVMGetParam(efi->value, 1), t_rawptr};
+		lb_emit_runtime_call(efi, "_uefi_setup", setup_args);
+		auto stack_args = array_make<lbValue>(temporary_allocator(), 1);
+		stack_args[0] = {p->value, proc_type};
+		lb_emit_runtime_call(efi, "_uefi_call_on_own_stack", stack_args);
+		LLVMBuildRet(efi->builder, LLVMConstInt(lb_type(m, t_uint), 0, false));
+		lb_end_procedure_body(efi);
+
+		LLVMSetLinkage(efi->value, LLVMExternalLinkage);
+		lb_verify_function(m, efi);
+		lb_run_function_pass_manager(default_function_pass_manager, efi, lbFunctionPassManager_default);
+	}
 	return p;
 }
 

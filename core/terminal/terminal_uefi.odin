@@ -6,7 +6,7 @@ import "base:runtime"
 import "core:os"
 
 _is_terminal :: proc "contextless" (f: ^os.File) -> bool {
-	return os.is_tty(f)
+	return false
 }
 
 _get_terminal_size :: proc "contextless" () -> (width, height: int, ok: bool) {

@@ -210,7 +210,7 @@ boot_volume :: proc(t: ^testing.T) {
 		text: [64]u8
 		size := uefi.UINTN(len(text))
 		if expect_success(t, file->Read(&size, &text[0]), "Read(startup.nsh)") {
-			testing.expect(t, strings.has_prefix(string(text[:size]), "fs0:"))
+			testing.expect(t, strings.contains(string(text[:size]), ".efi"))
 		}
 	}
 }

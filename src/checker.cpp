@@ -3540,6 +3540,7 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 
 	FORCE_ADD_RUNTIME_ENTITIES(build_context.command_kind == Command_test && build_context.metrics.os == TargetOs_uefi,
 		str_lit("_uefi_setup"),
+		str_lit("_uefi_call_on_own_stack"),
 	);
 
 	FORCE_ADD_RUNTIME_ENTITIES((build_context.no_crt && !is_arch_wasm()),

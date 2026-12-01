@@ -2,6 +2,7 @@
 package runtime
 
 UEFI_ENABLE_AVX :: #config(UEFI_ENABLE_AVX, true)
+UEFI_STACK_SIZE :: #config(UEFI_STACK_SIZE, 1 << 20)
 
 uefi_image_handle: rawptr
 uefi_system_table: rawptr
@@ -70,25 +71,61 @@ UEFI_Simple_Text_Output :: struct {
 
 @(private)
 UEFI_Boot_Services :: struct {
-	hdr:                UEFI_Table_Header,
-	_:                  [5]rawptr,
-	allocate_pool:      proc "system" (pool_type: u32, size: uint, buffer: ^rawptr) -> UEFI_Status,
-	free_pool:          proc "system" (buffer: rawptr) -> UEFI_Status,
-	_:                  [9]rawptr,
-	handle_protocol:    proc "system" (handle: rawptr, protocol: ^UEFI_GUID, interface: ^rawptr) -> UEFI_Status,
-	_:                  [7]rawptr,
-	exit:              proc "system" (image: rawptr, status: UEFI_Status, data_size: uint, data: [^]u16) -> UEFI_Status,
-	_:                  [4]rawptr,
-	set_watchdog_timer: proc "system" (timeout: uint, code: u64, data_size: uint, data: [^]u16) -> UEFI_Status,
-	_:                  [7]rawptr,
-	locate_protocol:    proc "system" (protocol: ^UEFI_GUID, registration: rawptr, interface: ^rawptr) -> UEFI_Status,
+	hdr:                          UEFI_Table_Header,
+	raise_tpl:                    rawptr,
+	restore_tpl:                  rawptr,
+	allocate_pages:               proc "system" (kind, memory_type: u32, pages: uint, memory: ^u64) -> UEFI_Status,
+	free_pages:                   proc "system" (memory: u64, pages: uint) -> UEFI_Status,
+	get_memory_map:               rawptr,
+	allocate_pool:                proc "system" (pool_type: u32, size: uint, buffer: ^rawptr) -> UEFI_Status,
+	free_pool:                    proc "system" (buffer: rawptr) -> UEFI_Status,
+	create_event:                 rawptr,
+	set_timer:                    rawptr,
+	wait_for_event:               rawptr,
+	signal_event:                 rawptr,
+	close_event:                  rawptr,
+	check_event:                  rawptr,
+	install_protocol_interface:   rawptr,
+	reinstall_protocol_interface: rawptr,
+	uninstall_protocol_interface: rawptr,
+	handle_protocol:              proc "system" (handle: rawptr, protocol: ^UEFI_GUID, interface: ^rawptr) -> UEFI_Status,
+	reserved:                     rawptr,
+	register_protocol_notify:     rawptr,
+	locate_handle:                rawptr,
+	locate_device_path:           rawptr,
+	install_configuration_table:  rawptr,
+	load_image:                   rawptr,
+	start_image:                  rawptr,
+	exit:                         proc "system" (image: rawptr, status: UEFI_Status, data_size: uint, data: [^]u16) -> UEFI_Status,
+	unload_image:                 rawptr,
+	exit_boot_services:           rawptr,
+	get_next_monotonic_count:     rawptr,
+	stall:                        rawptr,
+	set_watchdog_timer:           proc "system" (timeout: uint, code: u64, data_size: uint, data: [^]u16) -> UEFI_Status,
+	connect_controller:           rawptr,
+	disconnect_controller:        rawptr,
+	open_protocol:                rawptr,
+	close_protocol:               rawptr,
+	open_protocol_information:    rawptr,
+	protocols_per_handle:         rawptr,
+	locate_handle_buffer:         rawptr,
+	locate_protocol:              proc "system" (protocol: ^UEFI_GUID, registration: rawptr, interface: ^rawptr) -> UEFI_Status,
 }
 
 @(private)
 UEFI_Runtime_Services :: struct {
-	hdr:          UEFI_Table_Header,
-	_:            [10]rawptr,
-	reset_system: proc "system" (kind: u32, status: UEFI_Status, data_size: uint, data: rawptr) -> !,
+	hdr:                           UEFI_Table_Header,
+	get_time:                      rawptr,
+	set_time:                      rawptr,
+	get_wakeup_time:               rawptr,
+	set_wakeup_time:               rawptr,
+	set_virtual_address_map:       rawptr,
+	convert_pointer:               rawptr,
+	get_variable:                  rawptr,
+	get_next_variable_name:        rawptr,
+	set_variable:                  rawptr,
+	get_next_high_monotonic_count: rawptr,
+	reset_system:                  proc "system" (kind: u32, status: UEFI_Status, data_size: uint, data: rawptr) -> !,
 }
 
 @(private)
@@ -146,6 +183,21 @@ UEFI_LOADER_DATA :: 2
 @(private) uefi_runtime_services: ^UEFI_Runtime_Services
 @(private) uefi_con_out:          ^UEFI_Simple_Text_Output
 @(private) uefi_std_err:          ^UEFI_Simple_Text_Output
+
+@(private)
+_uefi_call_on_own_stack :: proc "contextless" (body: proc "contextless" ()) {
+	PAGE_SIZE :: 4096
+	pages := uint(UEFI_STACK_SIZE + PAGE_SIZE - 1) / PAGE_SIZE
+	base: u64
+	when ODIN_ARCH == .amd64 {
+		if pages > 0 && uefi_boot_services.allocate_pages(0, UEFI_LOADER_DATA, pages, &base) == 0 {
+			uefi_call_on_stack(uintptr(base) + uintptr(pages*PAGE_SIZE), body)
+			uefi_boot_services.free_pages(base, pages)
+			return
+		}
+	}
+	body()
+}
 
 @(private)
 _uefi_setup :: proc "contextless" (image, system_table: rawptr) {
