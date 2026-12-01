@@ -730,12 +730,12 @@ get_trailer :: proc {
 }
 
 @(require_results)
-get_trailer_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
+get_trailer_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) #optional_ok {
 	return headers_get(body_trailers(ctx), key)
 }
 
 @(require_results)
-get_trailer_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
+get_trailer_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) #optional_ok {
 	return headers_get(body_trailers(ctx), key)
 }
 

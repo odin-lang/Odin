@@ -459,7 +459,7 @@ Retrieves the cookie with the given `key` out of the request's `Cookie` header(s
 If the same key appears multiple times, the last one is returned.
 */
 @(require_results)
-get_cookie :: proc(ctx: ^Ctx, key: string) -> (value: string, ok: bool) {
+get_cookie :: proc(ctx: ^Ctx, key: string) -> (value: string, ok: bool) #optional_ok {
 	iter := headers_get_all_iterator(&ctx.req.headers, .Cookie)
 	for header in headers_get_all_iter(&iter) {
 		h := header

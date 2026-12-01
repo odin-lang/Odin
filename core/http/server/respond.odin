@@ -244,12 +244,12 @@ get_header :: proc {
 }
 
 @(require_results)
-get_header_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) {
+get_header_string :: proc(ctx: ^Ctx, key: string) -> (string, bool) #optional_ok {
 	return headers_get(ctx.req.headers, key)
 }
 
 @(require_results)
-get_header_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) {
+get_header_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) #optional_ok {
 	return headers_get(ctx.req.headers, key)
 }
 
@@ -1154,6 +1154,7 @@ Sets `Content-Type: text/plain; charset=utf-8` (if unset) and responds with `tex
 `text` must outlive the async send (do not pass stack buffers or prematurely freed memory).
 */
 respond_plain :: proc(ctx: ^Ctx, text: string) {
+	if ctx.res._state == .Error { return }
 	_set_default_content_type(ctx, .Plain)
 	respond_bytes(ctx, transmute([]byte)text)
 }
@@ -1163,6 +1164,7 @@ Sets `Content-Type: text/html; charset=utf-8` (if unset) and responds with `html
 `html` must outlive the async send (do not pass stack buffers or prematurely freed memory).
 */
 respond_html :: proc(ctx: ^Ctx, html: string) {
+	if ctx.res._state == .Error { return }
 	_set_default_content_type(ctx, .Html)
 	respond_bytes(ctx, transmute([]byte)html)
 }
@@ -1176,6 +1178,7 @@ with `strings.to_writer` and finish with `respond_bytes`.
 */
 @(require_results)
 respond_json :: proc(ctx: ^Ctx, v: any, opt: json.Marshal_Options = {}, loc := #caller_location) -> json.Marshal_Error {
+	if ctx.res._state == .Error { return nil }
 	data := json.marshal(v, opt, transaction_allocator(ctx), loc) or_return
 	_set_default_content_type(ctx, .Json, loc)
 	respond_bytes(ctx, data)
@@ -1361,6 +1364,7 @@ Pre-set `Content-Type`, `Accept-Ranges: none`, `ETag`, or `Last-Modified` before
 The handle must remain open until `response_defer` runs (never close it right after calling `respond_handle`).
 */
 respond_handle :: proc(ctx: ^Ctx, file: nbio.Handle) {
+	if ctx.res._state == .Error { return }
 	_respond_handle(_connection_of_context(ctx), file, redirect_if_dir = false)
 }
 
@@ -1373,6 +1377,7 @@ in the handler.
 */
 @(require_results)
 respond_file :: proc(ctx: ^Ctx, file: ^os.File) -> nbio.Association_Error {
+	if ctx.res._state == .Error { return nil }
 	handle := nbio.associate_handle(os.fd(file)) or_return
 	m, has_mime := mime_from_extension(os.name(file))
 	_respond_handle(_connection_of_context(ctx), handle, redirect_if_dir = false, mime = has_mime ? m : nil)
@@ -1418,6 +1423,7 @@ Responds with `404 Not Found` if opening fails or the target is not a regular fi
 or `temp_allocator`).
 */
 respond_file_path :: proc(ctx: ^Ctx, file: string, dir := nbio.CWD) {
+	if ctx.res._state == .Error { return }
 	_respond_file_path(_connection_of_context(ctx), file, dir = dir, redirect_if_dir = false)
 }
 
@@ -1428,6 +1434,7 @@ requests (disable ranges with `Accept-Ranges: none`, or pre-set `ETag` / `Last-M
 Useful when serving files embedded at compile time with `#load(path)`.
 */
 respond_file_content :: proc(ctx: ^Ctx, file: string, content: []byte) {
+	if ctx.res._state == .Error { return }
 	if _check_not_modified(ctx) {
 		return
 	}
@@ -1504,6 +1511,7 @@ Serves a static file from `target` (optionally relative to `dir`) for the alread
 trailing slash using `307 Temporary Redirect`. Symlinks inside `target` are followed.
 */
 respond_dir :: proc(ctx: ^Ctx, target, path: string, dir := nbio.CWD) {
+	if ctx.res._state == .Error { return }
 	c := _connection_of_context(ctx)
 	if path != "" {
 		raw_part, has_suffix := _route_raw_suffix(ctx)
