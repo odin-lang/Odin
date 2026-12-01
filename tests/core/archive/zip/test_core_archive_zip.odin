@@ -216,16 +216,16 @@ test_names :: proc(t: ^testing.T) {
 		if !testing.expectf(t, err == nil, "%s: open %v", w.archive, err) {
 			continue
 		}
-		fi, _, ok, find_err := zip.find(&r, w.path)
-		testing.expectf(t, ok && find_err == nil, "%s: %q not found (%v)", w.archive, w.path, find_err)
-		testing.expectf(t, !ok || fi.path == w.path, "%s: got %q", w.archive, fi.path)
+		fi, find_err := zip.find(&r, w.path)
+		testing.expectf(t, find_err == nil, "%s: %q not found (%v)", w.archive, w.path, find_err)
+		testing.expectf(t, find_err != nil || fi.path == w.path, "%s: got %q", w.archive, fi.path)
 		zip.close(&r)
 	}
 
 	r: zip.Reader
 	if err := zip.open(&r, asset("archives/powershell51.zip")); testing.expect_value(t, err, nil) {
-		fi, _, ok, _ := zip.find(&r, "tree/sub/deep/LICENSE")
-		testing.expect(t, ok && strings.contains(string(fi.raw_path), "\\"), "powershell51: raw path keeps backslashes")
+		fi, find_err := zip.find(&r, "tree/sub/deep/LICENSE")
+		testing.expect(t, find_err == nil && strings.contains(string(fi.raw_path), "\\"), "powershell51: raw path keeps backslashes")
 		zip.close(&r)
 	}
 }
@@ -309,8 +309,8 @@ test_times :: proc(t: ^testing.T) {
 			timezone.region_destroy(r.zone, r.allocator)
 			r.zone = &CET
 		}
-		fi, _, ok, _ := zip.find(&r, w.path)
-		testing.expectf(t, ok, "%s: %q not found", w.archive, w.path)
+		fi, find_err := zip.find(&r, w.path)
+		testing.expectf(t, find_err == nil, "%s: %q not found", w.archive, w.path)
 		testing.expectf(t, time.to_unix_nanoseconds(fi.modification_time) == w.time, "%s/%s: mtime %v", w.archive, w.path, fi.modification_time)
 		if w.cet {
 			r.zone = nil
@@ -326,8 +326,8 @@ test_structure :: proc(t: ^testing.T) {
 	if testing.expect_value(t, err, nil) {
 		testing.expect_value(t, zip.info(&r).member_count, 70_001)
 		testing.expect(t, r.zip64, "70000 entries: ZIP64 end record")
-		fi, _, ok, _ := zip.find(&r, "many/69999.txt")
-		testing.expect(t, ok && fi.size == 0, "70000 entries: find")
+		fi, find_err := zip.find(&r, "many/69999.txt")
+		testing.expect(t, find_err == nil && fi.size == 0, "70000 entries: find")
 		zip.close(&r)
 	}
 
@@ -403,15 +403,15 @@ test_generic :: proc(t: ^testing.T) {
 	archive.iterator_destroy(&it)
 	testing.expect_value(t, count, 9)
 
-	fi, handle, ok, find_err := archive.find(&a, "./tree/TEXT.TXT")
-	if testing.expect(t, ok && find_err == nil, "find tree/TEXT.TXT") {
+	fi, find_err := archive.find(&a, "./tree/TEXT.TXT")
+	if testing.expect(t, find_err == nil, "find tree/TEXT.TXT") {
 		testing.expect_value(t, fi.size, 80_000)
 		sink := strings.builder_make()
 		defer strings.builder_destroy(&sink)
-		testing.expect_value(t, archive.extract(&a, handle, strings.to_writer(&sink)), nil)
+		testing.expect_value(t, archive.extract(&a, fi.handle, strings.to_writer(&sink)), nil)
 		testing.expect_value(t, hash.crc32(sink.buf[:]), TEXT_CRC)
 
-		r, open_err := archive.open_member(&a, handle)
+		r, open_err := archive.open_member(&a, fi.handle)
 		if testing.expect_value(t, open_err, nil) {
 			size, _ := io.size(r)
 			testing.expect_value(t, size, 80_000)
@@ -451,15 +451,15 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer zip.close(&r)
-	fi, handle, ok, _ := zip.find(&r, "tree/TEXT.TXT")
-	if !testing.expect(t, ok, "find tree/TEXT.TXT") {
+	fi, find_err := zip.find(&r, "tree/TEXT.TXT")
+	if !testing.expect(t, find_err == nil, "find tree/TEXT.TXT") {
 		return
 	}
 
 	buf: [dynamic]u8
 	defer delete(buf)
 	append(&buf, "stale")
-	testing.expect_value(t, zip.extract(&r, handle, &buf), nil)
+	testing.expect_value(t, zip.extract(&r, fi.handle, &buf), nil)
 	testing.expect(t, i64(len(buf)) == fi.size && hash.crc32(buf[:]) == TEXT_CRC, "extract replaces the buffer")
 	testing.expect_value(t, zip.extract(&r, archive.Handle{index = -1}, &buf), archive.Error(archive.General_Error.Not_Found))
 	testing.expect_value(t, len(buf), 0)
@@ -469,7 +469,7 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 	mem.arena_init(&arena, backing[:])
 	small: [dynamic]u8
 	small.allocator = mem.arena_allocator(&arena)
-	testing.expect_value(t, zip.extract(&r, handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, zip.extract(&r, fi.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 
 	it := zip.iterator_create(&r)
@@ -504,12 +504,12 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer archive.close(&a)
-	_, generic_handle, found, _ := archive.find(&a, "tree/TEXT.TXT")
-	testing.expect(t, found, "generic find tree/TEXT.TXT")
+	generic, generic_err := archive.find(&a, "tree/TEXT.TXT")
+	testing.expect(t, generic_err == nil, "generic find tree/TEXT.TXT")
 	append(&buf, "stale")
-	testing.expect_value(t, archive.extract(&a, generic_handle, &buf), nil)
+	testing.expect_value(t, archive.extract(&a, generic.handle, &buf), nil)
 	testing.expect_value(t, hash.crc32(buf[:]), TEXT_CRC)
-	testing.expect_value(t, archive.extract(&a, generic_handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, archive.extract(&a, generic.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 	git := archive.iterator_create(&a)
 	defer archive.iterator_destroy(&git)
@@ -615,15 +615,15 @@ test_handles :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, zip.current_entry(&it) == nil, "no current entry after the end")
 
-	fi, handle, ok, _ := zip.find(&r, "TEXT.TXT")
-	testing.expect(t, ok && fi.method == .LZMA, "find TEXT.TXT")
-	stale := handle
+	fi, find_err := zip.find(&r, "TEXT.TXT")
+	testing.expect(t, find_err == nil && fi.method == .LZMA, "find TEXT.TXT")
+	stale := fi.handle
 	stale.generation += 1
 	testing.expect_value(t, zip.extract(&r, stale, strings.to_writer(&sink)), archive.General_Error.Not_Found)
 	_, stale_err := zip.open_member(&r, stale)
 	testing.expect_value(t, stale_err, archive.General_Error.Not_Found)
 
-	m, member_err := zip.open_member(&r, handle)
+	m, member_err := zip.open_member(&r, fi.handle)
 	if testing.expect_value(t, member_err, nil) {
 		data, read_err := read_stream(m)
 		testing.expect(t, read_err == nil && hash.crc32(data[:]) == TEXT_CRC, "LZMA member reader")
@@ -633,8 +633,8 @@ test_handles :: proc(t: ^testing.T) {
 
 	limited: zip.Reader
 	if testing.expect_value(t, zip.open(&limited, asset("archives/7z-lzma.zip"), compress.Options{max_output_size = 1000}), nil) {
-		_, h, _, _ := zip.find(&limited, "TEXT.TXT")
-		limit_err := zip.extract(&limited, h, strings.to_writer(&sink))
+		limited_fi, _ := zip.find(&limited, "TEXT.TXT")
+		limit_err := zip.extract(&limited, limited_fi.handle, strings.to_writer(&sink))
 		testing.expectf(t, limit_err != nil, "output limit: %v", limit_err)
 		zip.close(&limited)
 	}
@@ -663,11 +663,11 @@ test_corrupt :: proc(t: ^testing.T) {
 	extra_length := int(data[local + 28]) | int(data[local + 29]) << 8
 	flipped[local + size_of(Local_Header) + name_length + extra_length + 1000] ~= 0x55
 	if testing.expect_value(t, zip.open(&r, flipped), nil) {
-		_, handle, _, _ := zip.find(&r, "tree/TEXT.TXT")
+		fi, _ := zip.find(&r, "tree/TEXT.TXT")
 		sink := strings.builder_make()
-		testing.expect_value(t, zip.extract(&r, handle, strings.to_writer(&sink)), Zip_Error.CRC_Mismatch)
+		testing.expect_value(t, zip.extract(&r, fi.handle, strings.to_writer(&sink)), Zip_Error.CRC_Mismatch)
 		strings.builder_destroy(&sink)
-		m, open_err := zip.open_member(&r, handle)
+		m, open_err := zip.open_member(&r, fi.handle)
 		if testing.expect_value(t, open_err, nil) {
 			partial, stream_err := read_stream(m)
 			testing.expect_value(t, stream_err, io.Error.Unknown)
@@ -680,9 +680,9 @@ test_corrupt :: proc(t: ^testing.T) {
 	copy(flipped, data)
 	flipped[local] = 'X'
 	if testing.expect_value(t, zip.open(&r, flipped), nil) {
-		_, handle, _, _ := zip.find(&r, "tree/TEXT.TXT")
+		fi, _ := zip.find(&r, "tree/TEXT.TXT")
 		sink := strings.builder_make()
-		testing.expect_value(t, zip.extract(&r, handle, strings.to_writer(&sink)), Zip_Error.Invalid_Local_Header)
+		testing.expect_value(t, zip.extract(&r, fi.handle, strings.to_writer(&sink)), Zip_Error.Invalid_Local_Header)
 		strings.builder_destroy(&sink)
 		zip.close(&r)
 	}
@@ -706,11 +706,11 @@ test_large :: proc(t: ^testing.T) {
 		return
 	}
 	defer zip.close(&r)
-	fi, handle, ok, _ := zip.find(&r, "zeros-4.5GiB.bin")
-	testing.expect(t, ok, "find zeros-4.5GiB.bin")
+	fi, find_err := zip.find(&r, "zeros-4.5GiB.bin")
+	testing.expect(t, find_err == nil, "find zeros-4.5GiB.bin")
 	testing.expect_value(t, fi.size, 4_831_838_208)
 	d: Discard
-	testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+	testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
 	testing.expect_value(t, d.count, 4_831_838_208)
 }
 
@@ -780,10 +780,10 @@ check_reader :: proc(t: ^testing.T, c: Corpus_Case, r: ^zip.Reader) {
 			delete(streamed)
 		}
 
-		found, handle, ok, find_err := zip.find(r, fi.path)
-		testing.expectf(t, ok && find_err == nil && found.path == fi.path, "%s/%s: find", c.name, fi.path)
-		if ok && handle.index == index {
-			m, member_err := zip.open_member(r, handle, options)
+		found, find_err := zip.find(r, fi.path)
+		testing.expectf(t, find_err == nil && found.path == fi.path, "%s/%s: find", c.name, fi.path)
+		if find_err == nil && found.handle.index == index {
+			m, member_err := zip.open_member(r, found.handle, options)
 			if testing.expectf(t, member_err == nil, "%s/%s: open_member %v", c.name, fi.path, member_err) {
 				streamed, read_err := read_stream(m)
 				testing.expectf(t, read_err == nil && bytes.equal(streamed[:], data[:]), "%s/%s: open_member %v", c.name, fi.path, read_err)

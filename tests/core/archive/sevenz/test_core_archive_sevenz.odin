@@ -276,14 +276,14 @@ test_memory_limit :: proc(t: ^testing.T) {
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
 
-	fi, handle, ok, _ := sevenz.find(&r, "PROG.EXE")
-	testing.expect(t, ok && .BCJ2 in fi.filters, "find PROG.EXE")
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), compress.Error(compress.General_Error.Memory_Limit_Exceeded))
+	fi, find_err := sevenz.find(&r, "PROG.EXE")
+	testing.expect(t, find_err == nil && .BCJ2 in fi.filters, "find PROG.EXE")
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), compress.Error(compress.General_Error.Memory_Limit_Exceeded))
 	testing.expect_value(t, len(sink.buf), 0)
 
-	_, handle, ok, _ = sevenz.find(&r, "TEXT.TXT")
-	testing.expect(t, ok, "find TEXT.TXT")
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), nil)
+	fi, find_err = sevenz.find(&r, "TEXT.TXT")
+	testing.expect(t, find_err == nil, "find TEXT.TXT")
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), nil)
 	testing.expect_value(t, hash.crc32(sink.buf[:]), TEXT_CRC)
 }
 
@@ -296,21 +296,21 @@ test_encrypted :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, sevenz.open(&r, asset("aes.7z")), nil) {
 		return
 	}
-	fi, handle, ok, _ := sevenz.find(&r, "TEXT.TXT")
-	testing.expect(t, ok && fi.encrypted && fi.supported && fi.method == .LZMA2, "TEXT.TXT is encrypted LZMA2")
+	fi, find_err := sevenz.find(&r, "TEXT.TXT")
+	testing.expect(t, find_err == nil && fi.encrypted && fi.supported && fi.method == .LZMA2, "TEXT.TXT is encrypted LZMA2")
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), archive.General_Error.Encrypted)
-	_, open_err := sevenz.open_member(&r, handle)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), archive.General_Error.Encrypted)
+	_, open_err := sevenz.open_member(&r, fi.handle)
 	testing.expect_value(t, open_err, archive.General_Error.Encrypted)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink), {password = "odin"}), archive.General_Error.Wrong_Password)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = "odin"}), archive.General_Error.Wrong_Password)
 	strings.builder_reset(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink), {password = PASSWORD}), nil)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = PASSWORD}), nil)
 	testing.expect_value(t, hash.crc32(sink.buf[:]), TEXT_CRC)
 
-	fi, handle, ok, _ = sevenz.find(&r, "EMPTY.TXT")
-	testing.expect(t, ok && !fi.encrypted && fi.supported && fi.size == 0, "EMPTY.TXT has no stream")
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), nil)
+	fi, find_err = sevenz.find(&r, "EMPTY.TXT")
+	testing.expect(t, find_err == nil && !fi.encrypted && fi.supported && fi.size == 0, "EMPTY.TXT has no stream")
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), nil)
 	sevenz.close(&r)
 
 	if !testing.expect_value(t, sevenz.open(&r, asset("aes.7z"), compress.Options{}, context.allocator, archive.Read_Options{password = "odin"}), nil) {
@@ -333,19 +333,19 @@ test_encrypted :: proc(t: ^testing.T) {
 	sevenz.close(&r)
 
 	if testing.expect_value(t, sevenz.open(&r, asset("aes-copy.7z")), nil) {
-		_, handle, ok, _ = sevenz.find(&r, "TEXT.TXT")
-		testing.expect(t, ok, "find TEXT.TXT in aes-copy.7z")
+		fi, find_err = sevenz.find(&r, "TEXT.TXT")
+		testing.expect(t, find_err == nil, "find TEXT.TXT in aes-copy.7z")
 		strings.builder_reset(&sink)
-		testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink), {password = "odin"}), archive.General_Error.Wrong_Password)
+		testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = "odin"}), archive.General_Error.Wrong_Password)
 		sevenz.close(&r)
 	}
 
 	a, a_err := archive.open(asset("aes-headers.7z"), compress.Options{}, context.allocator, archive.Read_Options{password = PASSWORD})
 	if testing.expect_value(t, a_err, nil) {
-		fi, handle, ok, _ = archive.find(&a, "TEXT.TXT")
-		testing.expect(t, ok && fi.encrypted, "find TEXT.TXT through archive.open")
+		fi, find_err = archive.find(&a, "TEXT.TXT")
+		testing.expect(t, find_err == nil && fi.encrypted, "find TEXT.TXT through archive.open")
 		strings.builder_reset(&sink)
-		testing.expect_value(t, archive.extract(&a, handle, strings.to_writer(&sink)), nil)
+		testing.expect_value(t, archive.extract(&a, fi.handle, strings.to_writer(&sink)), nil)
 		testing.expect_value(t, hash.crc32(sink.buf[:]), TEXT_CRC)
 		archive.close(&a)
 	}
@@ -397,8 +397,8 @@ test_entries :: proc(t: ^testing.T) {
 			target, link_err := sevenz.read_link(&it)
 			testing.expectf(t, link_err == nil && target == w.link, "%s/%s: link %q %v", w.file, w.path, target, link_err)
 			delete(target)
-			found, _, ok, _ := sevenz.find(&r, w.path)
-			testing.expectf(t, ok && found.path == w.path, "%s/%s: find", w.file, w.path)
+			found, find_err := sevenz.find(&r, w.path)
+			testing.expectf(t, find_err == nil && found.path == w.path, "%s/%s: find", w.file, w.path)
 		}
 		testing.expectf(t, seen, "%s/%s: missing", w.file, w.path)
 	}
@@ -422,8 +422,8 @@ test_times :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sevenz.open(&r, asset(w.file)) == nil, "%s: open", w.file) {
 			continue
 		}
-		fi, _, ok, _ := sevenz.find(&r, "TEXT.TXT")
-		testing.expectf(t, ok, "%s: find TEXT.TXT", w.file)
+		fi, find_err := sevenz.find(&r, "TEXT.TXT")
+		testing.expectf(t, find_err == nil, "%s: find TEXT.TXT", w.file)
 		if w.modified {
 			testing.expectf(t, time.to_unix_seconds(fi.modification_time) == SOURCE_TIME, "%s: mtime %v", w.file, fi.modification_time)
 		} else {
@@ -502,9 +502,9 @@ test_progress :: proc(t: ^testing.T) {
 			continue
 		}
 		defer sevenz.close(&r)
-		fi, handle, ok, _ := sevenz.find(&r, w.path)
-		testing.expectf(t, ok, "%s: find %s", w.file, w.path)
-		m, open_err := sevenz.open_member(&r, handle)
+		fi, find_err := sevenz.find(&r, w.path)
+		testing.expectf(t, find_err == nil, "%s: find %s", w.file, w.path)
+		m, open_err := sevenz.open_member(&r, fi.handle)
 		if !testing.expectf(t, open_err == nil, "%s: open_member %v", w.file, open_err) {
 			continue
 		}
@@ -517,9 +517,9 @@ test_progress :: proc(t: ^testing.T) {
 		}
 		last := log.calls[len(log.calls) - 1]
 		testing.expectf(t, last.bytes_out == fi.size && last.total_out == fi.size, "%s: last %v", w.file, last)
-		testing.expectf(t, last.member == w.path && last.member_index == handle.index && last.member_count == len(r.items), "%s: member %v", w.file, last)
+		testing.expectf(t, last.member == w.path && last.member_index == fi.handle.index && last.member_count == len(r.items), "%s: member %v", w.file, last)
 		testing.expectf(t, last.archive_total_in == i64(len(data)) && last.archive_in <= last.archive_total_in, "%s: archive %v", w.file, last)
-		item := r.items[handle.index]
+		item := r.items[fi.handle.index]
 		folder := r.streams.folders[item.folder]
 		testing.expectf(t, item.folder_offset + item.size == folder.unpack_size, "%s: %s does not end its folder", w.file, w.path)
 		folder_end := r.streams.pack_offsets[folder.first_pack] + folder.pack_size
@@ -537,7 +537,7 @@ test_progress :: proc(t: ^testing.T) {
 		clear(&log.calls)
 		log.cancel_at = 1
 		d: Discard
-		testing.expect_value(t, sevenz.extract(&r, handle, discard_writer(&d)), compress.Error(compress.General_Error.Canceled))
+		testing.expect_value(t, sevenz.extract(&r, fi.handle, discard_writer(&d)), compress.Error(compress.General_Error.Canceled))
 		testing.expect_value(t, len(log.calls), 1)
 	}
 }
@@ -566,15 +566,15 @@ test_generic :: proc(t: ^testing.T) {
 	archive.iterator_destroy(&it)
 	testing.expect_value(t, count, 6)
 
-	fi, handle, ok, find_err := archive.find(&a, "./TEXT.TXT")
-	if testing.expect(t, ok && find_err == nil, "find TEXT.TXT") {
+	fi, find_err := archive.find(&a, "./TEXT.TXT")
+	if testing.expect(t, find_err == nil, "find TEXT.TXT") {
 		testing.expect_value(t, fi.size, TEXT_SIZE)
 		sink := strings.builder_make()
 		defer strings.builder_destroy(&sink)
-		testing.expect_value(t, archive.extract(&a, handle, strings.to_writer(&sink)), nil)
+		testing.expect_value(t, archive.extract(&a, fi.handle, strings.to_writer(&sink)), nil)
 		testing.expect_value(t, hash.crc32(sink.buf[:]), TEXT_CRC)
 
-		r, open_err := archive.open_member(&a, handle)
+		r, open_err := archive.open_member(&a, fi.handle)
 		if testing.expect_value(t, open_err, nil) {
 			size, _ := io.size(r)
 			testing.expect_value(t, size, TEXT_SIZE)
@@ -613,15 +613,15 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	fi, handle, ok, _ := sevenz.find(&r, "TEXT.TXT")
-	if !testing.expect(t, ok, "find TEXT.TXT") {
+	fi, find_err := sevenz.find(&r, "TEXT.TXT")
+	if !testing.expect(t, find_err == nil, "find TEXT.TXT") {
 		return
 	}
 
 	buf: [dynamic]u8
 	defer delete(buf)
 	append(&buf, "stale")
-	testing.expect_value(t, sevenz.extract(&r, handle, &buf), nil)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, &buf), nil)
 	testing.expect(t, i64(len(buf)) == fi.size && hash.crc32(buf[:]) == TEXT_CRC, "extract replaces the buffer")
 	testing.expect_value(t, sevenz.extract(&r, archive.Handle{index = -1}, &buf), archive.Error(archive.General_Error.Not_Found))
 	testing.expect_value(t, len(buf), 0)
@@ -631,7 +631,7 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 	mem.arena_init(&arena, backing[:])
 	small: [dynamic]u8
 	small.allocator = mem.arena_allocator(&arena)
-	testing.expect_value(t, sevenz.extract(&r, handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 
 	it := sevenz.iterator_create(&r)
@@ -647,12 +647,12 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 	enc: sevenz.Reader
 	if testing.expect_value(t, sevenz.open(&enc, asset("aes.7z")), nil) {
 		defer sevenz.close(&enc)
-		_, enc_handle, enc_ok, _ := sevenz.find(&enc, "TEXT.TXT")
-		if testing.expect(t, enc_ok, "find TEXT.TXT in aes.7z") {
+		enc_fi, enc_err := sevenz.find(&enc, "TEXT.TXT")
+		if testing.expect(t, enc_err == nil, "find TEXT.TXT in aes.7z") {
 			append(&buf, "stale")
-			testing.expect_value(t, sevenz.extract(&enc, enc_handle, &buf, {password = "odin"}), archive.Error(archive.General_Error.Wrong_Password))
+			testing.expect_value(t, sevenz.extract(&enc, enc_fi.handle, &buf, {password = "odin"}), archive.Error(archive.General_Error.Wrong_Password))
 			testing.expect_value(t, len(buf), 0)
-			testing.expect_value(t, sevenz.extract(&enc, enc_handle, &buf, {password = PASSWORD}), nil)
+			testing.expect_value(t, sevenz.extract(&enc, enc_fi.handle, &buf, {password = PASSWORD}), nil)
 			testing.expect_value(t, hash.crc32(buf[:]), TEXT_CRC)
 		}
 	}
@@ -662,12 +662,12 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer archive.close(&a)
-	_, generic_handle, found, _ := archive.find(&a, "TEXT.TXT")
-	testing.expect(t, found, "generic find TEXT.TXT")
+	generic, generic_err := archive.find(&a, "TEXT.TXT")
+	testing.expect(t, generic_err == nil, "generic find TEXT.TXT")
 	append(&buf, "stale")
-	testing.expect_value(t, archive.extract(&a, generic_handle, &buf), nil)
+	testing.expect_value(t, archive.extract(&a, generic.handle, &buf), nil)
 	testing.expect_value(t, hash.crc32(buf[:]), TEXT_CRC)
-	testing.expect_value(t, archive.extract(&a, generic_handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, archive.extract(&a, generic.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 	git := archive.iterator_create(&a)
 	defer archive.iterator_destroy(&git)
@@ -699,15 +699,15 @@ test_handles :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, sevenz.current_entry(&it) == nil, "no current entry after the end")
 
-	_, handle, ok, _ := sevenz.find(&r, "TEXT.TXT")
-	testing.expect(t, ok, "find TEXT.TXT")
-	stale := handle
+	fi, find_err := sevenz.find(&r, "TEXT.TXT")
+	testing.expect(t, find_err == nil, "find TEXT.TXT")
+	stale := fi.handle
 	stale.generation += 1
 	testing.expect_value(t, sevenz.extract(&r, stale, strings.to_writer(&sink)), archive.General_Error.Not_Found)
 	_, stale_err := sevenz.open_member(&r, stale)
 	testing.expect_value(t, stale_err, archive.General_Error.Not_Found)
-	_, _, ok, _ = sevenz.find(&r, "missing")
-	testing.expect(t, !ok, "find missing")
+	_, find_err = sevenz.find(&r, "missing")
+	testing.expectf(t, find_err == archive.General_Error.Not_Found, "find missing: %v", find_err)
 }
 
 @(test)
@@ -807,10 +807,10 @@ check_reader :: proc(t: ^testing.T, c: Corpus_Case, r: ^sevenz.Reader, password:
 			delete(streamed)
 		}
 
-		found, handle, ok, find_err := sevenz.find(r, fi.path)
-		testing.expectf(t, ok && find_err == nil && found.path == fi.path, "%s/%s: find", c.name, fi.path)
-		if ok && handle.index == index {
-			m, member_err := sevenz.open_member(r, handle)
+		found, find_err := sevenz.find(r, fi.path)
+		testing.expectf(t, find_err == nil && found.path == fi.path, "%s/%s: find", c.name, fi.path)
+		if find_err == nil && found.handle.index == index {
+			m, member_err := sevenz.open_member(r, found.handle)
 			if testing.expectf(t, member_err == nil, "%s/%s: open_member %v", c.name, fi.path, member_err) {
 				streamed, read_err := read_stream(m, 4096)
 				testing.expectf(t, read_err == nil && bytes.equal(streamed[:], data[:]), "%s/%s: open_member %v", c.name, fi.path, read_err)

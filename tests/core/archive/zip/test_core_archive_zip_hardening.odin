@@ -753,14 +753,14 @@ test_legacy_bomb_memory :: proc(t: ^testing.T) {
 				if !testing.expect_value(t, zip.open(&r, data, {}, mem.tracking_allocator(&track)), nil) {
 					continue
 				}
-				_, handle, ok, _ := zip.find(&r, "bomb")
-				testing.expectf(t, ok, "%v: find bomb", b.method)
+				fi, find_err := zip.find(&r, "bomb")
+				testing.expectf(t, find_err == nil, "%v: find bomb", b.method)
 				if mode == 0 {
 					d: Discard
-					testing.expect_value(t, zip.extract(&r, handle, discard_writer(&d)), nil)
+					testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
 					testing.expectf(t, d.count == i64(size), "%v extract: %d bytes, want %d", b.method, d.count, size)
 				} else {
-					rd, open_err := zip.open_member(&r, handle, {}, mem.tracking_allocator(&track))
+					rd, open_err := zip.open_member(&r, fi.handle, {}, mem.tracking_allocator(&track))
 					if testing.expect_value(t, open_err, nil) {
 						chunk: [4096]u8
 						got: int
@@ -851,15 +851,15 @@ expect_member_tail :: proc(t: ^testing.T, name: string, base: []u8, end, size: i
 				continue
 			}
 			defer zip.close(&r)
-			_, handle, _, _ := zip.find(&r, "a.txt")
+			fi, _ := zip.find(&r, "a.txt")
 			b := strings.builder_make()
-			extract_err := zip.extract(&r, handle, strings.to_writer(&b))
+			extract_err := zip.extract(&r, fi.handle, strings.to_writer(&b))
 			extracted   := len(b.buf) == size && hash.crc32(b.buf[:]) == crc
 			strings.builder_destroy(&b)
 
 			read_err: io.Error = .Unknown
 			read_ok := false
-			if member, open_err := zip.open_member(&r, handle); open_err == nil {
+			if member, open_err := zip.open_member(&r, fi.handle); open_err == nil {
 				got: [dynamic]u8
 				got, read_err = stream_read_all(member, 4093)
 				read_ok = len(got) == size && hash.crc32(got[:]) == crc

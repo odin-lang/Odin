@@ -84,10 +84,10 @@ test_bcj2_memory :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	fi, handle, ok, _ := sevenz.find(&r, "A.EXE")
-	testing.expect(t, ok && .BCJ2 in fi.filters && fi.size == 1 << 30, "A.EXE is a BCJ2 member")
+	fi, find_err := sevenz.find(&r, "A.EXE")
+	testing.expect(t, find_err == nil && .BCJ2 in fi.filters && fi.size == 1 << 30, "A.EXE is a BCJ2 member")
 	d: Discard
-	testing.expect_value(t, sevenz.extract(&r, handle, discard_writer(&d)), compress.Error(compress.BCJ2_Error.Corrupt_Data))
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, discard_writer(&d)), compress.Error(compress.BCJ2_Error.Corrupt_Data))
 	testing.expect_value(t, d.count, 0)
 
 	data := make([]u8, 2 << 20)
@@ -128,11 +128,11 @@ test_bcj2_memory :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&br)
-	_, big_handle, big_ok, _ := sevenz.find(&br, "B.EXE")
-	testing.expect(t, big_ok, "find B.EXE")
+	big_fi, big_err := sevenz.find(&br, "B.EXE")
+	testing.expect(t, big_err == nil, "find B.EXE")
 	out: bytes.Buffer
 	defer bytes.buffer_destroy(&out)
-	testing.expect_value(t, sevenz.extract(&br, big_handle, bytes.buffer_to_stream(&out)), nil)
+	testing.expect_value(t, sevenz.extract(&br, big_fi.handle, bytes.buffer_to_stream(&out)), nil)
 	testing.expect(t, bytes.equal(bytes.buffer_to_bytes(&out), data), "B.EXE decodes under a 1 MiB memory limit")
 }
 
@@ -154,9 +154,9 @@ test_encoded_headers :: proc(t: ^testing.T) {
 		if !testing.expectf(t, err == nil, "depth %d: %v", depth, err) {
 			continue
 		}
-		_, handle, ok, _ := sevenz.find(&r, "A.BIN")
+		fi, find_err := sevenz.find(&r, "A.BIN")
 		sink := strings.builder_make()
-		testing.expectf(t, ok && sevenz.extract(&r, handle, strings.to_writer(&sink)) == nil && bytes.equal(sink.buf[:], data), "depth %d: A.BIN", depth)
+		testing.expectf(t, find_err == nil && sevenz.extract(&r, fi.handle, strings.to_writer(&sink)) == nil && bytes.equal(sink.buf[:], data), "depth %d: A.BIN", depth)
 		strings.builder_destroy(&sink)
 		sevenz.close(&r)
 	}
@@ -192,11 +192,11 @@ test_built_archive :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	fi, handle, ok, _ := sevenz.find(&r, "A.BIN")
-	testing.expect(t, ok && fi.size == 1000 && fi.method == .Store, "find A.BIN")
+	fi, find_err := sevenz.find(&r, "A.BIN")
+	testing.expect(t, find_err == nil && fi.size == 1000 && fi.method == .Store, "find A.BIN")
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), nil)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), nil)
 	testing.expect(t, bytes.equal(sink.buf[:], data), "A.BIN data")
 }
 
@@ -211,10 +211,10 @@ test_data_before_size_mismatch :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	_, handle, ok, _ := sevenz.find(&r, "A.BIN")
-	testing.expect(t, ok, "find A.BIN")
+	fi, find_err := sevenz.find(&r, "A.BIN")
+	testing.expect(t, find_err == nil, "find A.BIN")
 
-	m, open_err := sevenz.open_member(&r, handle)
+	m, open_err := sevenz.open_member(&r, fi.handle)
 	if testing.expect_value(t, open_err, nil) {
 		buf: [4096]u8
 		n, err := io.read(m, buf[:])
@@ -226,7 +226,7 @@ test_data_before_size_mismatch :: proc(t: ^testing.T) {
 
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), SevenZ_Error.Size_Mismatch)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), SevenZ_Error.Size_Mismatch)
 	testing.expect(t, bytes.equal(sink.buf[:], data), "extract writes the data before the error")
 }
 
@@ -241,11 +241,11 @@ test_data_before_folder_crc :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	fi, handle, ok, _ := sevenz.find(&r, "A.BIN")
+	fi, find_err := sevenz.find(&r, "A.BIN")
 	crc, has_crc := fi.crc32.?
-	testing.expect(t, ok && has_crc && crc == ~hash.crc32(data), "the folder CRC is the member's")
+	testing.expect(t, find_err == nil && has_crc && crc == ~hash.crc32(data), "the folder CRC is the member's")
 
-	m, open_err := sevenz.open_member(&r, handle)
+	m, open_err := sevenz.open_member(&r, fi.handle)
 	if testing.expect_value(t, open_err, nil) {
 		buf: [4096]u8
 		n, err := io.read(m, buf[:])
@@ -257,7 +257,7 @@ test_data_before_folder_crc :: proc(t: ^testing.T) {
 
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), SevenZ_Error.CRC_Mismatch)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), SevenZ_Error.CRC_Mismatch)
 	testing.expect_value(t, len(sink.buf), 1000)
 
 	it := sevenz.iterator_create(&r)
@@ -341,13 +341,13 @@ test_unread_pack_tail :: proc(t: ^testing.T) {
 					continue
 				}
 				defer sevenz.close(&r)
-				_, handle, _, _ := sevenz.find(&r, "A.BIN")
+				fi, _ := sevenz.find(&r, "A.BIN")
 				sink := strings.builder_make()
-				err  := sevenz.extract(&r, handle, strings.to_writer(&sink))
+				err  := sevenz.extract(&r, fi.handle, strings.to_writer(&sink))
 				testing.expectf(t, err == want && bytes.equal(sink.buf[:], data), "%v, tail %d, streamed %v: extract %v, %d bytes", codec, tail, streamed, err, len(sink.buf))
 				strings.builder_destroy(&sink)
 
-				m, open_err := sevenz.open_member(&r, handle)
+				m, open_err := sevenz.open_member(&r, fi.handle)
 				if !testing.expectf(t, open_err == nil, "%v, tail %d, streamed %v: open_member %v", codec, tail, streamed, open_err) {
 					continue
 				}
@@ -371,9 +371,9 @@ test_member_limit_before_write :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, sevenz.open(&r, built[:], compress.Options{max_output_size = limit}), nil) {
 			continue
 		}
-		_, handle, _, _ := sevenz.find(&r, "A.BIN")
+		fi, _ := sevenz.find(&r, "A.BIN")
 		sink := strings.builder_make()
-		err := sevenz.extract(&r, handle, strings.to_writer(&sink))
+		err := sevenz.extract(&r, fi.handle, strings.to_writer(&sink))
 		if limit < 1000 {
 			testing.expectf(t, err == compress.Error(compress.General_Error.Output_Too_Short) && len(sink.buf) == 0, "limit %d: %v, %d bytes", limit, err, len(sink.buf))
 		} else {
@@ -395,12 +395,12 @@ test_unknown_method :: proc(t: ^testing.T) {
 		return
 	}
 	defer sevenz.close(&r)
-	fi, handle, ok, _ := sevenz.find(&r, "A.BIN")
-	testing.expect(t, ok && !fi.supported && !fi.encrypted && fi.method == .Unknown && fi.method_id == 0x04F71101, "A.BIN is unsupported")
+	fi, find_err := sevenz.find(&r, "A.BIN")
+	testing.expect(t, find_err == nil && !fi.supported && !fi.encrypted && fi.method == .Unknown && fi.method_id == 0x04F71101, "A.BIN is unsupported")
 	sink := strings.builder_make()
 	defer strings.builder_destroy(&sink)
-	testing.expect_value(t, sevenz.extract(&r, handle, strings.to_writer(&sink)), archive.General_Error.Unsupported_Method)
-	_, open_err := sevenz.open_member(&r, handle)
+	testing.expect_value(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)), archive.General_Error.Unsupported_Method)
+	_, open_err := sevenz.open_member(&r, fi.handle)
 	testing.expect_value(t, open_err, archive.General_Error.Unsupported_Method)
 }
 
@@ -560,13 +560,13 @@ test_coder_properties :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sevenz.open(&r, built[:]) == nil, "%s: open", c.label) {
 			continue
 		}
-		_, handle, found, _ := sevenz.find(&r, "A.BIN")
+		fi, find_err := sevenz.find(&r, "A.BIN")
 		d: Discard
-		err := sevenz.extract(&r, handle, discard_writer(&d))
+		err := sevenz.extract(&r, fi.handle, discard_writer(&d))
 		if c.ok {
-			testing.expectf(t, found && err == nil && d.count == 100, "%s: %v, %d bytes", c.label, err, d.count)
+			testing.expectf(t, find_err == nil && err == nil && d.count == 100, "%s: %v, %d bytes", c.label, err, d.count)
 		} else {
-			testing.expectf(t, found && err == SevenZ_Error.Invalid_Folder, "%s: %v", c.label, err)
+			testing.expectf(t, find_err == nil && err == SevenZ_Error.Invalid_Folder, "%s: %v", c.label, err)
 		}
 		sevenz.close(&r)
 	}
@@ -585,13 +585,13 @@ test_inner_coder_size :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sevenz.open(&r, built[:]) == nil, "%v: open", size) {
 			continue
 		}
-		_, handle, found, _ := sevenz.find(&r, "A.BIN")
+		fi, find_err := sevenz.find(&r, "A.BIN")
 		d: Discard
-		err := sevenz.extract(&r, handle, discard_writer(&d))
+		err := sevenz.extract(&r, fi.handle, discard_writer(&d))
 		if size == 100 {
-			testing.expectf(t, found && err == nil && d.count == 100, "%v: %v, %d bytes", size, err, d.count)
+			testing.expectf(t, find_err == nil && err == nil && d.count == 100, "%v: %v, %d bytes", size, err, d.count)
 		} else {
-			testing.expectf(t, found && err == SevenZ_Error.Size_Mismatch, "%v: %v", size, err)
+			testing.expectf(t, find_err == nil && err == SevenZ_Error.Size_Mismatch, "%v: %v", size, err)
 		}
 		sevenz.close(&r)
 	}
@@ -605,10 +605,10 @@ test_no_pack_streams :: proc(t: ^testing.T) {
 	defer delete(built)
 	r: sevenz.Reader
 	if testing.expect_value(t, sevenz.open(&r, built[:]), nil) {
-		fi, handle, found, _ := sevenz.find(&r, "A.BIN")
-		testing.expect(t, found && !fi.supported, "supported")
+		fi, find_err := sevenz.find(&r, "A.BIN")
+		testing.expect(t, find_err == nil && !fi.supported, "supported")
 		d: Discard
-		testing.expect_value(t, sevenz.extract(&r, handle, discard_writer(&d)), archive.General_Error.Unsupported_Method)
+		testing.expect_value(t, sevenz.extract(&r, fi.handle, discard_writer(&d)), archive.General_Error.Unsupported_Method)
 		sevenz.close(&r)
 	}
 	short := build_archive({packed = data, unpack_size = 100, coders = 2, coder_bytes = {0x10, 0x00, 0x01, 0x10, 0x00, 0x01}, coder_sizes = {100, 100}, name = "A.BIN"})
@@ -638,10 +638,10 @@ test_short_final_byte :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, sevenz.open(&r, built[:]), nil) {
 			return
 		}
-		_, handle, found, _ := sevenz.find(&r, "A.BIN")
+		fi, find_err := sevenz.find(&r, "A.BIN")
 		sink := strings.builder_make()
-		err := sevenz.extract(&r, handle, strings.to_writer(&sink))
-		testing.expectf(t, found && len(sink.buf) == len(data), "cut %d: %d bytes", cut, len(sink.buf))
+		err := sevenz.extract(&r, fi.handle, strings.to_writer(&sink))
+		testing.expectf(t, find_err == nil && len(sink.buf) == len(data), "cut %d: %d bytes", cut, len(sink.buf))
 		if cut == 0 {
 			testing.expect_value(t, err, nil)
 			testing.expect(t, bytes.equal(sink.buf[:], data), "cut 0: data")
@@ -749,14 +749,14 @@ test_aes_folders :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sevenz.open(&r, built[:]) == nil, "%s: open", c.name) {
 			continue
 		}
-		fi, handle, ok, _ := sevenz.find(&r, "A.BIN")
-		testing.expectf(t, ok && fi.encrypted && fi.supported, "%s: A.BIN is encrypted", c.name)
+		fi, find_err := sevenz.find(&r, "A.BIN")
+		testing.expectf(t, find_err == nil && fi.encrypted && fi.supported, "%s: A.BIN is encrypted", c.name)
 		sink := strings.builder_make()
-		testing.expectf(t, sevenz.extract(&r, handle, strings.to_writer(&sink)) == archive.General_Error.Encrypted, "%s: no password", c.name)
+		testing.expectf(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink)) == archive.General_Error.Encrypted, "%s: no password", c.name)
 		strings.builder_reset(&sink)
-		testing.expectf(t, sevenz.extract(&r, handle, strings.to_writer(&sink), {password = "odin"}) == archive.General_Error.Wrong_Password, "%s: wrong password", c.name)
+		testing.expectf(t, sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = "odin"}) == archive.General_Error.Wrong_Password, "%s: wrong password", c.name)
 		strings.builder_reset(&sink)
-		err := sevenz.extract(&r, handle, strings.to_writer(&sink), {password = PASSWORD})
+		err := sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = PASSWORD})
 		testing.expectf(t, err == nil && bytes.equal(sink.buf[:], data), "%s: %v", c.name, err)
 		strings.builder_destroy(&sink)
 		sevenz.close(&r)
@@ -785,10 +785,10 @@ test_aes_folders :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sevenz.open(&r, built[:]) == nil, "%s: open", b.name) {
 			continue
 		}
-		_, handle, ok, _ := sevenz.find(&r, "A.BIN")
-		testing.expectf(t, ok, "%s: find", b.name)
+		fi, find_err := sevenz.find(&r, "A.BIN")
+		testing.expectf(t, find_err == nil, "%s: find", b.name)
 		sink := strings.builder_make()
-		err := sevenz.extract(&r, handle, strings.to_writer(&sink), {password = PASSWORD})
+		err := sevenz.extract(&r, fi.handle, strings.to_writer(&sink), {password = PASSWORD})
 		testing.expectf(t, err == b.want, "%s: %v, want %v", b.name, err, b.want)
 		strings.builder_destroy(&sink)
 		sevenz.close(&r)

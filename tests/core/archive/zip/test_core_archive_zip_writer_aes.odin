@@ -307,9 +307,9 @@ test_write_aes_secrets_freed :: proc(t: ^testing.T) {
 				content, err := extract_to_bytes(&it, {password = password})
 				testing.expectf(t, err == nil && bytes.equal(content[:], want), "%s: extract %v", fi.path, err)
 				delete(content)
-				_, handle, found, _ := zip.find(&r, fi.path)
-				testing.expectf(t, found, "%s: find", fi.path)
-				member, open_err := zip.open_member(&r, handle, {password = password})
+				found, find_err := zip.find(&r, fi.path)
+				testing.expectf(t, find_err == nil, "%s: find", fi.path)
+				member, open_err := zip.open_member(&r, found.handle, {password = password})
 				if testing.expectf(t, open_err == nil, "%s: open_member %v", fi.path, open_err) {
 					streamed, read_err := read_stream(member)
 					testing.expectf(t, read_err == nil && bytes.equal(streamed[:], want), "%s: stream %v", fi.path, read_err)
