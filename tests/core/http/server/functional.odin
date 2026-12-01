@@ -337,7 +337,7 @@ test_graceful_shutdown_with_curl :: proc(t: ^testing.T) {
 	stalled_sock, stalled_dial_err := net.dial_tcp(endpoint)
 	if !testing.expect_value(t, stalled_dial_err, nil) { return }
 	defer net.close(stalled_sock)
-	_, stalled_send_err := net.send_tcp(stalled_sock, transmute([]byte)string("GET /stalled"))
+	_, stalled_send_err := test_send_tcp(stalled_sock, transmute([]byte)string("GET /stalled"))
 	if !testing.expect_value(t, stalled_send_err, nil) { return }
 
 	handle := curl.easy_init()
@@ -384,14 +384,14 @@ test_graceful_shutdown_with_curl :: proc(t: ^testing.T) {
 	testing.expect(t, shutdown_elapsed < 2 * time.Second, "expected shutdown not to hang past request_limits timeout")
 
 	eof_buf: [16]byte
-	idle_n, idle_recv_err := net.recv_tcp(idle_sock, eof_buf[:])
+	idle_n, idle_recv_err := test_recv_tcp(idle_sock, eof_buf[:])
 	testing.expect(t, idle_n == 0 || idle_recv_err != nil, "expected idle socket to be closed by server shutdown")
 
 	_ = net.set_option(stalled_sock, .Receive_Timeout, 2 * time.Second)
 	stalled_buf: [512]byte
 	stalled_total := 0
 	for stalled_total < len(stalled_buf) {
-		n, err := net.recv_tcp(stalled_sock, stalled_buf[stalled_total:])
+		n, err := test_recv_tcp(stalled_sock, stalled_buf[stalled_total:])
 		if n <= 0 || err != nil { break }
 		stalled_total += n
 	}

@@ -233,7 +233,7 @@ test_streaming_body_bounded_memory :: proc(t: ^testing.T) {
 	send_all :: proc(sock: net.TCP_Socket, bytes: []byte) -> bool {
 		sent := 0
 		for sent < len(bytes) {
-			n, serr := net.send_tcp(sock, bytes[sent:])
+			n, serr := test_send_tcp(sock, bytes[sent:])
 			if serr != nil || n <= 0 { return false }
 			sent += n
 		}
@@ -244,7 +244,7 @@ test_streaming_body_bounded_memory :: proc(t: ^testing.T) {
 		resp_buf: [2048]byte
 		total := 0
 		for total < len(resp_buf) {
-			rn, rerr := net.recv_tcp(sock, resp_buf[total:])
+			rn, rerr := test_recv_tcp(sock, resp_buf[total:])
 			if rn > 0 { total += rn }
 			if rn == 0 || rerr != nil { break }
 		}
@@ -894,12 +894,12 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
 
 			req := transmute([]byte)string("GET /stall-file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-			_, serr := net.send_tcp(sock, req)
+			_, serr := test_send_tcp(sock, req)
 			testing.expect_value(t, serr, nil)
 
 			// Read one small buffer, then stall completely past 200ms so the server times out the sendfile.
 			buf: [4096]byte
-			rn, rerr := net.recv_tcp(sock, buf[:])
+			rn, rerr := test_recv_tcp(sock, buf[:])
 			testing.expect(t, rerr == nil && rn > 0, "expected initial response bytes before stall")
 			testing.expect(t, strings.has_prefix(string(buf[:rn]), "HTTP/1.1 200 OK\r\n"), "expected 200 OK from /stall-file")
 
@@ -908,7 +908,7 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			// Drain whatever remained in kernel buffers and verify connection was cut short of full 48 MiB.
 			total := rn
 			for {
-				n, err := net.recv_tcp(sock, buf[:])
+				n, err := test_recv_tcp(sock, buf[:])
 				if n > 0 { total += n }
 				if n == 0 || err != nil { break }
 			}

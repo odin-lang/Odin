@@ -3,6 +3,7 @@ package test_core_http_server
 import "core:container/xar"
 import "core:mem"
 import "core:nbio"
+import "core:net"
 import "core:sync"
 import "core:testing"
 import "core:time"
@@ -207,5 +208,23 @@ expect_slice :: proc(t: ^testing.T, got, want: []$T, loc := #caller_location) {
 	}
 	for v, i in want {
 		testing.expect_value(t, got[i], v, loc = loc)
+	}
+}
+
+// Retries on EINTR: POSIX disables SA_RESTART on sockets with SO_RCVTIMEO/SO_SNDTIMEO set,
+// so signals from parallel tests (e.g. SIGCHLD/SIGUSR1) can interrupt blocking recv/send calls.
+test_recv_tcp :: proc(sock: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_Recv_Error) {
+	for {
+		n, err = net.recv_tcp(sock, buf)
+		if err == .Interrupted { continue }
+		return
+	}
+}
+
+test_send_tcp :: proc(sock: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_Send_Error) {
+	for {
+		n, err = net.send_tcp(sock, buf)
+		if err == .Interrupted { continue }
+		return
 	}
 }

@@ -933,12 +933,12 @@ test_pipelining_and_smuggling_over_tcp :: proc(t: ^testing.T) {
 		sent := 0
 		bytes := transmute([]byte)req
 		for sent < len(bytes) {
-			sn, serr := net.send_tcp(sock, bytes[sent:])
+			sn, serr := test_send_tcp(sock, bytes[sent:])
 			if serr != nil || sn <= 0 { return }
 			sent += sn
 		}
 		for n < len(out) {
-			rn, rerr := net.recv_tcp(sock, out[n:])
+			rn, rerr := test_recv_tcp(sock, out[n:])
 			if rn > 0 { n += rn }
 			if rn == 0 || rerr != nil { break }
 		}
@@ -1110,18 +1110,18 @@ test_send_file_empty_file_methods_and_response_max_size_over_tcp :: proc(t: ^tes
 
 		bytes := transmute([]byte)req
 		for sent := 0; sent < len(bytes); {
-			sn, serr := net.send_tcp(sock, bytes[sent:])
+			sn, serr := test_send_tcp(sock, bytes[sent:])
 			if serr != nil || sn <= 0 { return }
 			sent += sn
 		}
 		for n < len(out) {
-			rn, rerr := net.recv_tcp(sock, out[n:])
+			rn, rerr := test_recv_tcp(sock, out[n:])
 			if rn > 0 { n += rn }
+			if rerr != nil { break }
 			if rn == 0 {
 				closed_cleanly = true
 				break
 			}
-			if rerr != nil { break }
 		}
 		return
 	}
@@ -1228,13 +1228,13 @@ test_idle_keepalive_timeout_closes_silently :: proc(t: ^testing.T) {
 		_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
 
 		req := "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-		_, send_err := net.send_tcp(sock, transmute([]byte)req)
+		_, send_err := test_send_tcp(sock, transmute([]byte)req)
 		testing.expect_value(t, send_err, nil)
 
 		resp_buf: [512]byte
 		got := 0
 		for got < len(resp_buf) && !strings.has_suffix(string(resp_buf[:got]), "\r\n\r\nok") {
-			n, rerr := net.recv_tcp(sock, resp_buf[got:])
+			n, rerr := test_recv_tcp(sock, resp_buf[got:])
 			testing.expectf(t, rerr == nil && n > 0, "expected keep-alive response, got n=%d err=%v", n, rerr)
 			if rerr != nil || n <= 0 { break }
 			got += n
@@ -1243,7 +1243,7 @@ test_idle_keepalive_timeout_closes_silently :: proc(t: ^testing.T) {
 
 		// Now sit idle past request_limits.min; server must close silently without sending 408.
 		eof_buf: [64]byte
-		eof_n, eof_err := net.recv_tcp(sock, eof_buf[:])
+		eof_n, eof_err := test_recv_tcp(sock, eof_buf[:])
 		testing.expectf(t, eof_n == 0 && eof_err == nil, "expected silent EOF on idle keep-alive timeout, got n=%d err=%v data=%q", eof_n, eof_err, string(eof_buf[:max(0, eof_n)]))
 	}
 
@@ -1255,13 +1255,13 @@ test_idle_keepalive_timeout_closes_silently :: proc(t: ^testing.T) {
 		_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
 
 		partial := "GET /partial"
-		_, send_err := net.send_tcp(sock, transmute([]byte)partial)
+		_, send_err := test_send_tcp(sock, transmute([]byte)partial)
 		testing.expect_value(t, send_err, nil)
 
 		buf: [512]byte
 		total := 0
 		for total < len(buf) {
-			n, rerr := net.recv_tcp(sock, buf[total:])
+			n, rerr := test_recv_tcp(sock, buf[total:])
 			if n <= 0 || rerr != nil { break }
 			total += n
 		}
