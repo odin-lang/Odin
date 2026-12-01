@@ -167,7 +167,7 @@ process_rrule :: proc(rrule: datetime.TZ_RRule, tm: time.Time) -> (out: datetime
 	record_sort_proc :: proc(i, j: datetime.TZ_Record) -> bool {
 		return i.time < j.time
 	}
-	slice.sort_by(records, record_sort_proc)
+	slice.cold_sort_by(records, record_sort_proc)
 
 	tm_sec := time.to_unix_seconds(tm)
 	for record in records {

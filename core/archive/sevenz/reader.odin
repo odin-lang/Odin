@@ -1229,7 +1229,7 @@ _build_index :: proc(r: ^Reader) -> (err: Error) {
 	for &e, i in r.index {
 		e = {archive._clean_member_path(r.items[i].path), i}
 	}
-	slice.sort_by(r.index, proc(a, b: Name_Index) -> bool {
+	slice.cold_sort_by(r.index, proc(a, b: Name_Index) -> bool {
 		if a.path != b.path {
 			return a.path < b.path
 		}

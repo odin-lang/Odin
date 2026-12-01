@@ -1149,3 +1149,49 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 		}
 	}
 }
+
+// NOTE(bill): radlink drops a section with nothing in it yet fails on any relocation against that section.
+// A zero-sized global, such as a `struct{}{}` argument, can be all there is of its section: each one is replaced with a global of one byte.
+gb_internal void lb_pad_zero_sized_globals(lbModule *m) {
+	LLVMTargetDataRef data_layout = LLVMGetModuleDataLayout(m->mod);
+	LLVMTypeRef       byte_type   = LLVMInt8TypeInContext(m->ctx);
+
+	LLVMValueRef next = nullptr;
+	for (LLVMValueRef g = LLVMGetFirstGlobal(m->mod); g != nullptr; g = next) {
+		next = LLVMGetNextGlobal(g);
+		if (LLVMIsDeclaration(g) || LLVMABISizeOfType(data_layout, LLVMGlobalGetValueType(g)) != 0) {
+			continue;
+		}
+
+		LLVMValueRef padded = LLVMAddGlobalInAddressSpace(m->mod, byte_type, "", LLVMGetPointerAddressSpace(LLVMTypeOf(g)));
+		LLVMSetInitializer(padded, LLVMConstNull(byte_type));
+		LLVMSetLinkage(padded, LLVMGetLinkage(g));
+		LLVMSetVisibility(padded, LLVMGetVisibility(g));
+		LLVMSetDLLStorageClass(padded, LLVMGetDLLStorageClass(g));
+		LLVMSetUnnamedAddress(padded, LLVMGetUnnamedAddress(g));
+		LLVMSetGlobalConstant(padded, LLVMIsGlobalConstant(g));
+		LLVMSetExternallyInitialized(padded, LLVMIsExternallyInitialized(g));
+		LLVMSetThreadLocalMode(padded, LLVMGetThreadLocalMode(g));
+		LLVMSetAlignment(padded, LLVMGetAlignment(g));
+		LLVMSetComdat(padded, LLVMGetComdat(g));
+		if (char const *section = LLVMGetSection(g)) {
+			LLVMSetSection(padded, section);
+		}
+
+		size_t metadata_count = 0;
+		LLVMValueMetadataEntry *metadata = LLVMGlobalCopyAllMetadata(g, &metadata_count);
+		for (unsigned i = 0; i < metadata_count; i++) {
+			LLVMGlobalSetMetadata(padded, LLVMValueMetadataEntriesGetKind(metadata, i), LLVMValueMetadataEntriesGetMetadata(metadata, i));
+		}
+		LLVMDisposeValueMetadataEntries(metadata);
+
+		size_t name_len = 0;
+		char const *name_text = LLVMGetValueName2(g, &name_len);
+		gbString name = gb_string_make_length(heap_allocator(), name_text, name_len);
+		defer (gb_string_free(name));
+
+		LLVMReplaceAllUsesWith(g, padded);
+		LLVMDeleteGlobal(g);
+		LLVMSetValueName2(padded, name, name_len);
+	}
+}

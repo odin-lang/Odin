@@ -432,7 +432,7 @@ prefix_exclude :: proc(prefix, hole: Prefix, allocator := context.allocator) -> 
 			count += 1
 		}
 	}
-	slice.sort_by(buffer[:count], _prefix_less)
+	slice.cold_sort_by(buffer[:count], _prefix_less)
 	return slice.clone(buffer[:count], allocator)
 }
 
@@ -636,7 +636,7 @@ _merged_spans :: proc(prefixes: []Prefix, allocator: runtime.Allocator) -> (span
 			count += 1
 		}
 	}
-	slice.sort_by(spans[:count], proc(a, b: _Span) -> bool {
+	slice.cold_sort_by(spans[:count], proc(a, b: _Span) -> bool {
 		if a.bits != b.bits {
 			return a.bits < b.bits
 		}

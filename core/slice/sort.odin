@@ -83,22 +83,49 @@ sort_with_indices :: proc(data: $T/[]$E, allocator := context.allocator, loc := 
 	return
 }
 
+// cold_sort, cold_sort_by, and cold_sort_by_cmp sort like sort, sort_by, and sort_by_cmp with a small part of their code, and more slowly on large inputs: for sorts that rarely run, or only on a few items.
+// Equal elements keep their original order
+cold_sort :: proc(data: $T/[]$E) where ORD(E) {
+	hodgepodge_cold_sort(([]E)(data), struct{}{}, .Ordered)
+}
+
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
+cold_sort_by :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool) {
+	hodgepodge_cold_sort(([]E)(data), less, .Less)
+}
+
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
+cold_sort_by_cmp :: proc(data: $T/[]$E, cmp: proc(i, j: E) -> Ordering) {
+	hodgepodge_cold_sort(([]E)(data), cmp, .Cmp)
+}
+
 // sort_by sorts a slice with a given procedure to test whether two values are ordered "i < j"
 // Equal elements keep their original order
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by :: proc{
 	sort_by_runtime,
 	sort_by_constant where ODIN_OPTIMIZATION_MODE >= .Speed,
 }
 
+// sort_by_runtime and sort_by_constant are the forms of sort_by.
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by_runtime :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool) {
 	hodgepodge_sort(([]E)(data), less, .Less)
 }
 
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by_constant :: proc(data: $T/[]$E, $less: proc(i, j: E) -> bool) {
 	Less :: distinct proc(i, j: E) -> bool
 	hodgepodge_sort(([]E)(data), Less(less), .Less_Constant)
 }
 
+// `less` must be a strict weak order. In particular `less(x, x, user_data)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by_with_data :: proc(data: $T/[]$E, less: proc(i, j: E, user_data: rawptr) -> bool, user_data: rawptr) {
 	hodgepodge_sort(([]E)(data), Sort_Less_With_Data(E){less, user_data}, .Less_With_Data)
 }
@@ -106,38 +133,55 @@ sort_by_with_data :: proc(data: $T/[]$E, less: proc(i, j: E, user_data: rawptr) 
 // sort_by_with_indices sorts a slice with a given procedure to test whether two values are ordered "i < j",
 // and returns a slice of the original indices
 // Equal elements keep their original order
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by_with_indices :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool, allocator := context.allocator, loc := #caller_location) -> (indices : []int) {
 	indices = make([]int, len(data), allocator, loc)
 	hodgepodge_sort_indices(([]E)(data), indices, Sort_Indices_Less(E){less, ([]E)(data)}, .Indices_Less)
 	return
 }
 
+// `less` must be a strict weak order. In particular `less(x, x, user_data)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 sort_by_with_indices_with_data :: proc(data: $T/[]$E, less: proc(i, j: E, user_data: rawptr) -> bool, user_data: rawptr, allocator := context.allocator, loc := #caller_location) -> (indices : []int) {
 	indices = make([]int, len(data), allocator, loc)
 	hodgepodge_sort_indices(([]E)(data), indices, Sort_Indices_Less_With_Data(E){less, ([]E)(data), user_data}, .Indices_Less_With_Data)
 	return
 }
 
+// sort_by_cmp sorts a slice with a given procedure that orders two values
+// Equal elements keep their original order
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 sort_by_cmp :: proc{
 	sort_by_cmp_runtime,
 	sort_by_cmp_constant where ODIN_OPTIMIZATION_MODE >= .Speed,
 }
 
+// sort_by_cmp_runtime and sort_by_cmp_constant are the forms of sort_by_cmp.
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 sort_by_cmp_runtime :: proc(data: $T/[]$E, cmp: proc(i, j: E) -> Ordering) {
 	hodgepodge_sort(([]E)(data), cmp, .Cmp)
 }
 
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 sort_by_cmp_constant :: proc(data: $T/[]$E, $cmp: proc(i, j: E) -> Ordering) {
 	Cmp :: distinct proc(i, j: E) -> Ordering
 	hodgepodge_sort(([]E)(data), Cmp(cmp), .Cmp_Constant)
 }
 
 
+// `cmp` must be a strict weak order. In particular `cmp(x, x, user_data)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 sort_by_cmp_with_data :: proc(data: $T/[]$E, cmp: proc(i, j: E, user_data: rawptr) -> Ordering, user_data: rawptr) {
 	hodgepodge_sort(([]E)(data), Sort_Cmp_With_Data(E){cmp, user_data}, .Cmp_With_Data)
 }
 
 
+// `cmp` must be a strict weak order. In particular `cmp(&x, &x, user_data)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 sort_by_generic_cmp :: proc(data: $T/[]$E, cmp: Generic_Cmp, user_data: rawptr) {
 	hodgepodge_sort(([]E)(data), Sort_Generic_Cmp{cmp, user_data}, .Generic_Cmp)
 }
@@ -150,6 +194,9 @@ stable_sort :: sort
 
 /*
 Sorts a slice while maintaining the relative order of elements with the same key. Two items `i` and `j` are ordered if `less(i, j)` returns `true`.
+
+`less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+With any other `less`, the result is a permutation of `data` in no particular order.
 
 Example:
 	import "core:slice"
@@ -180,6 +227,9 @@ stable_sort_by :: sort_by
 
 /*
 Sorts a slice while maintaining the relative order of elements with the same key. The ordering of the any two items is defined by the user-provided `cmp`.
+
+`cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+With any other `cmp`, the result is a permutation of `data` in no particular order.
 
 Example:
 	import "core:slice"
@@ -231,29 +281,47 @@ reverse_sort :: proc(data: $T/[]$E) where ORD(E) {
 }
 
 
+// reverse_sort_by sorts a slice in the reverse of the order `less` gives
+// Equal elements keep their original order
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 reverse_sort_by :: proc{
 	reverse_sort_by_runtime,
 	reverse_sort_by_constant where ODIN_OPTIMIZATION_MODE >= .Speed,
 }
 
+// reverse_sort_by_runtime and reverse_sort_by_constant are the forms of reverse_sort_by.
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 reverse_sort_by_runtime :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool) {
 	hodgepodge_sort(([]E)(data), less, .Less_Reverse)
 }
 
+// `less` must be a strict weak order. In particular `less(x, x)` must be `false`: use `<`, never `<=`.
+// With any other `less`, the result is a permutation of `data` in no particular order.
 reverse_sort_by_constant :: proc(data: $T/[]$E, $less: proc(i, j: E) -> bool) {
 	Less :: distinct proc(i, j: E) -> bool
 	hodgepodge_sort(([]E)(data), Less(less), .Less_Reverse_Constant)
 }
 
+// reverse_sort_by_cmp sorts a slice in the reverse of the order `cmp` gives
+// Equal elements keep their original order
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 reverse_sort_by_cmp :: proc{
 	reverse_sort_by_cmp_runtime,
 	reverse_sort_by_cmp_constant where ODIN_OPTIMIZATION_MODE >= .Speed,
 }
 
+// reverse_sort_by_cmp_runtime and reverse_sort_by_cmp_constant are the forms of reverse_sort_by_cmp.
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 reverse_sort_by_cmp_runtime :: proc(data: $T/[]$E, cmp: proc(i, j: E) -> Ordering) {
 	hodgepodge_sort(([]E)(data), cmp, .Cmp_Reverse)
 }
 
+// `cmp` must be a strict weak order. In particular `cmp(x, x)` must return `.Equal`.
+// With any other `cmp`, the result is a permutation of `data` in no particular order.
 reverse_sort_by_cmp_constant :: proc(data: $T/[]$E, $cmp: proc(i, j: E) -> Ordering) {
 	Cmp :: distinct proc(i, j: E) -> Ordering
 	hodgepodge_sort(([]E)(data), Cmp(cmp), .Cmp_Reverse_Constant)

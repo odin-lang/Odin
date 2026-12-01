@@ -533,6 +533,8 @@ Sort_Api :: enum {
 	Reverse_Sort_By_Cmp,
 	Reverse_Sort_By_Cmp_Constant,
 	Reverse_Sort_By_Key,
+	Cold_Sort_By,
+	Cold_Sort_By_Cmp,
 }
 
 REVERSE_SORT_APIS :: bit_set[Sort_Api]{.Reverse_Sort_By, .Reverse_Sort_By_Constant, .Reverse_Sort_By_Cmp, .Reverse_Sort_By_Cmp_Constant, .Reverse_Sort_By_Key}
@@ -707,6 +709,8 @@ sort_items :: proc(items: []$T, api: Sort_Api) {
 	case .Reverse_Sort_By_Cmp:          slice.reverse_sort_by_cmp_runtime(items, cmp)
 	case .Reverse_Sort_By_Cmp_Constant: slice.reverse_sort_by_cmp_constant(items, cmp)
 	case .Reverse_Sort_By_Key:          slice.reverse_sort_by_key(items, key)
+	case .Cold_Sort_By:                 slice.cold_sort_by(items, less)
+	case .Cold_Sort_By_Cmp:             slice.cold_sort_by_cmp(items, cmp)
 	}
 }
 
@@ -747,7 +751,7 @@ test_sort_patterns :: proc(t: ^testing.T) {
 	check_sorts(t, Sort_Item, sizes[:], ~bit_set[Sort_Api]{})
 
 	// Comparators differ only in being calls or constants. Past these sizes, `sort_by` and `sort_by_constant` stand in for the rest.
-	check_sorts(t, Sort_Item, {16384, 16385, 20011, 70001}, {.Sort_By, .Sort_By_Constant})
+	check_sorts(t, Sort_Item, {16384, 16385, 20011, 70001}, {.Sort_By, .Sort_By_Constant, .Cold_Sort_By})
 }
 
 // Element sizes set the buffer sizes, and with them where each part of the sort takes over.
@@ -755,7 +759,7 @@ test_sort_patterns :: proc(t: ^testing.T) {
 test_sort_element_sizes :: proc(t: ^testing.T) {
 	rand.reset(t.seed)
 
-	APIS :: bit_set[Sort_Api]{.Sort_By, .Sort_By_Constant}
+	APIS :: bit_set[Sort_Api]{.Sort_By, .Sort_By_Constant, .Cold_Sort_By}
 
 	sizes := []int{0, 1, 2, 3, 7, 8, 9, 16, 17, 31, 32, 33, 64, 65, 96, 97, 132, 133, 255, 256, 257, 1000, 1025, 5003, 20011}
 	check_sorts(t, Sort_Item_8,   sizes, APIS)
@@ -1045,6 +1049,48 @@ test_sort_inconsistent_comparator :: proc(t: ^testing.T) {
 		rand.shuffle(items[:n])
 		slice.sort_by_cmp(items[:n], random_cmp)
 		testing.expectf(t, is_permutation_of_indices(items[:n]), "sort_by_cmp lost or duplicated items, n = %d", n)
+
+		rand.shuffle(items[:n])
+		slice.cold_sort_by(items[:n], random_less)
+		testing.expectf(t, is_permutation_of_indices(items[:n]), "cold_sort_by lost or duplicated items, n = %d", n)
+
+		rand.shuffle(items[:n])
+		slice.cold_sort_by_cmp(items[:n], random_cmp)
+		testing.expectf(t, is_permutation_of_indices(items[:n]), "cold_sort_by_cmp lost or duplicated items, n = %d", n)
+	}
+}
+
+// cold_sort orders numbers and strings as sort does, through the cold sorts' merges past their buffer.
+@test
+test_cold_sort :: proc(t: ^testing.T) {
+	rand.reset(t.seed)
+
+	words := []string{"", "a", "ab", "abc", "b", "ba", "bb", "c", "hodge", "hodgepodge", "podge", "alpha", "omega"}
+
+	for n in ([]int{0, 1, 2, 15, 16, 17, 100, 1000, 3000, 70001}) {
+		ints := make([]i32, n)
+		want := make([]i32, n)
+		defer delete(ints)
+		defer delete(want)
+		for &x in ints {
+			x = i32(rand.int_max(n/3 + 1)) - i32(n/6)
+		}
+		copy(want, ints)
+		slice.sort(want)
+		slice.cold_sort(ints)
+		testing.expectf(t, slice.equal(ints, want), "cold_sort of i32, n = %d", n)
+
+		strs      := make([]string, n)
+		want_strs := make([]string, n)
+		defer delete(strs)
+		defer delete(want_strs)
+		for &s, i in strs {
+			s = words[(i*7919 + rand.int_max(5)) % len(words)]
+		}
+		copy(want_strs, strs)
+		slice.sort(want_strs)
+		slice.cold_sort(strs)
+		testing.expectf(t, slice.equal(strs, want_strs), "cold_sort of strings, n = %d", n)
 	}
 }
 

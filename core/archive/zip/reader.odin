@@ -622,7 +622,7 @@ _parse_directory :: proc(r: ^Reader, end: Directory_End) -> (err: Error) {
 		rec := &r.records[r.order[position]]
 		e = {archive._clean_member_path(string(r.names[rec.path:][:rec.path_length])), position}
 	}
-	slice.sort_by(r.index, proc(a, b: Name_Index) -> bool {
+	slice.cold_sort_by(r.index, proc(a, b: Name_Index) -> bool {
 		if a.path != b.path {
 			return a.path < b.path
 		}
@@ -638,7 +638,7 @@ _member_ends :: proc(records: []Record, end: Directory_End, base: i64, allocator
 	for &span, i in spans {
 		span = {records[i].local_offset, i}
 	}
-	slice.sort_by(spans, proc(a, b: Member_Span) -> bool {
+	slice.cold_sort_by(spans, proc(a, b: Member_Span) -> bool {
 		if a.offset != b.offset {
 			return a.offset < b.offset
 		}

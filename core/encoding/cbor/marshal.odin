@@ -330,7 +330,7 @@ _marshal_into_encoder :: proc(e: Encoder, v: any, ti: ^runtime.Type_Info) -> (er
 				})
 			}
 
-			slice.sort_by_cmp(entries[:], proc(a, b: Encoded_Entry_Fast(^[]byte)) -> slice.Ordering {
+			slice.cold_sort_by_cmp(entries[:], proc(a, b: Encoded_Entry_Fast(^[]byte)) -> slice.Ordering {
 				a, b := a, b
 				pre_cmp := slice.Ordering(bytes.compare(a.pre_key[:a.pre_key[9]], b.pre_key[:b.pre_key[9]]))
 				if pre_cmp != .Equal {
@@ -364,7 +364,7 @@ _marshal_into_encoder :: proc(e: Encoder, v: any, ti: ^runtime.Type_Info) -> (er
 				})
 			}
 
-			slice.sort_by_cmp(entries[:], proc(a, b: Encoded_Entry_Fast(^cstring)) -> slice.Ordering {
+			slice.cold_sort_by_cmp(entries[:], proc(a, b: Encoded_Entry_Fast(^cstring)) -> slice.Ordering {
 				a, b := a, b
 				pre_cmp := slice.Ordering(bytes.compare(a.pre_key[:a.pre_key[9]], b.pre_key[:b.pre_key[9]]))
 				if pre_cmp != .Equal {
@@ -407,7 +407,7 @@ _marshal_into_encoder :: proc(e: Encoder, v: any, ti: ^runtime.Type_Info) -> (er
 				}
 			}
 
-			slice.sort_by_cmp(entries[:], proc(a, b: Encoded_Entry) -> slice.Ordering {
+			slice.cold_sort_by_cmp(entries[:], proc(a, b: Encoded_Entry) -> slice.Ordering {
 				return slice.Ordering(bytes.compare(a.key[:], b.key[:]))
 			})
 
@@ -496,7 +496,7 @@ _marshal_into_encoder :: proc(e: Encoder, v: any, ti: ^runtime.Type_Info) -> (er
 			}
 
 			// Sort lexicographic on the bytes of the key.
-			slice.sort_by_cmp(entries[:], proc(a, b: Name) -> slice.Ordering {
+			slice.cold_sort_by_cmp(entries[:], proc(a, b: Name) -> slice.Ordering {
 				return slice.Ordering(bytes.compare(a.name, b.name))
 			})
 
