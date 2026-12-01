@@ -312,8 +312,11 @@ _route_trie_destroy :: proc(t: _Route_Trie, allocator: runtime.Allocator) {
 
 // Rejects overlapping prefix wildcards and equal-specificity (same depth & param count) collisions
 // whose match result would otherwise depend on registration order.
-_route_trie_check_conflicts :: proc(t: _Route_Trie, pattern: string, param_count := 0) -> Maybe(Route) {
+_route_trie_check_conflicts :: proc(t: _Route_Trie, pattern: string, param_count := 0, is_root := true) -> Maybe(Route) {
 	param_count, pattern := param_count, pattern
+	if is_root && pattern == "*" {
+		pattern = "/*"
+	}
 
 	is_prefix := pattern == "*" || strings.has_suffix(pattern, "/*")
 
@@ -344,13 +347,13 @@ _route_trie_check_conflicts :: proc(t: _Route_Trie, pattern: string, param_count
 
 		for &st in curr.segments {
 			if is_param || _is_param(st.segment) {
-				if conflict := _route_trie_check_conflicts(st, pattern, param_count); conflict != nil { return conflict }
+				if conflict := _route_trie_check_conflicts(st, pattern, param_count, is_root = false); conflict != nil { return conflict }
 			}
 		}
 
 		for &st in curr.segments {
 			if st.segment == segment {
-				if conflict := _route_trie_check_conflicts(st, pattern, param_count); conflict != nil { return conflict }
+				if conflict := _route_trie_check_conflicts(st, pattern, param_count, is_root = false); conflict != nil { return conflict }
 				curr = st
 				continue segments
 			}
@@ -389,23 +392,24 @@ _router_add :: proc(r: ^Router, t: ^_Route_Trie, pattern: string, handlers: []Ha
 _route_trie_add :: proc(t: ^_Route_Trie, pattern: string, handlers: []Handler, allocator: runtime.Allocator, loc := #caller_location) {
 	assert(pattern != "", loc=loc)
 
+	orig_pattern := pattern
+	pattern := "/*" if pattern == "*" else pattern
+
 	{
 		check := pattern
 		for segment in _next_pattern_segment(&check) {
 			if segment == "*" {
-				fmt.panicf("wildcard '*' is only allowed at the end of a pattern: %q", pattern, loc=loc)
+				fmt.panicf("wildcard '*' is only allowed at the end of a pattern: %q", orig_pattern, loc=loc)
 			}
 		}
 	}
 
 	if conflict, has_conflict := _route_trie_check_conflicts(t^, pattern).?; has_conflict {
-		fmt.panicf("route determinism conflict: %q and %q can both match the same path", pattern, conflict.pattern, loc=loc)
+		fmt.panicf("route determinism conflict: %q and %q can both match the same path", orig_pattern, conflict.pattern, loc=loc)
 	}
 
-	is_prefix := pattern == "*" || strings.has_suffix(pattern, "/*")
+	is_prefix := strings.has_suffix(pattern, "/*")
 
-	orig_pattern := pattern
-	pattern := pattern
 	curr := t
 	segments: for {
 		segment, ok := _next_pattern_segment(&pattern)

@@ -184,7 +184,7 @@ test_chunked_body_trailers_filtering :: proc(t: ^testing.T) {
 	defer test_env_destroy(&env)
 
 	c: http.Connection
-	test_conn_init(t, &c, &env, payload = "5;ext=1\r\nhello\r\n0\r\nX-Checksum: abc123\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://evil.test\r\nContent-Length: 999\r\nConnection: close\r\nTE: trailers\r\n\r\n", init_budgets = false)
+	test_conn_init(t, &c, &env, payload = "5 \t;ext=1\r\nhello\r\n0 ;last\r\nX-Checksum: abc123\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://evil.test\r\nContent-Length: 999\r\nConnection: close\r\nTE: trailers\r\n\r\n", init_budgets = false)
 	defer test_conn_destroy(&c)
 
 	http.budget_init(&c.req.budget, nil)
@@ -2199,6 +2199,19 @@ test_scanner_offset_splitter_and_chunked_limits :: proc(t: ^testing.T) {
 
 		c: http.Connection
 		test_conn_init(t, &c, &env, payload = wire, mock_handling = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+		http.budget_init(&c.req.budget, &http.DEFAULT_BODY_LIMITS)
+		test_req_set_headers(t, &c, {{"Host", "localhost"}, {"Transfer-Encoding", "chunked"}})
+
+		http.body(&c.ctx, proc(ctx: ^http.Ctx, data: []byte, is_partial: bool) {})
+		testing.expect_value(t, c.res.status, http.Status.Bad_Request)
+		testing.expect(t, c.res._state == .Error)
+	}
+
+	// 6. Trailing whitespace on chunk-size without a ';' extension separator is still rejected as 400.
+	{
+		c: http.Connection
+		test_conn_init(t, &c, &env, payload = "5 \r\nhello\r\n0\r\n\r\n", mock_handling = true, init_budgets = false)
 		defer test_conn_destroy(&c)
 		http.budget_init(&c.req.budget, &http.DEFAULT_BODY_LIMITS)
 		test_req_set_headers(t, &c, {{"Host", "localhost"}, {"Transfer-Encoding", "chunked"}})

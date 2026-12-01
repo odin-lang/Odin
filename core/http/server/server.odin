@@ -925,7 +925,7 @@ _on_rline :: proc(c: ^Connection, line: []byte) {
 		return
 	}
 
-	if line.version.major != 1 || line.version.minor > 1 {
+	if line.version.major != 1 {
 		_invalid_request(c, .HTTP_Version_Not_Supported)
 		return
 	}
@@ -1047,7 +1047,7 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 		}
 	}
 
-	if te_n > 0 && c.req.line.version != {1, 1} {
+	if te_n > 0 && c.req.line.version == {1, 0} {
 		return false
 	}
 
@@ -1089,7 +1089,7 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 
 		// RFC 9112 §3.2: A server MUST respond with a 400 (Bad Request) status code to any
 		// HTTP/1.1 request message that lacks a Host header field, or any request with multiple Host headers.
-		if host_n > 1 || (c.req.line.version == {1, 1} && host_n != 1) {
+		if host_n > 1 || (c.req.line.version != {1, 0} && host_n != 1) {
 			return false
 		}
 	}
@@ -1321,10 +1321,12 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 	status := status_string(res.status)
 	if status == "" {
 		buf: [20]byte
-		status = strconv.write_int(buf[:], i64(res.status), 10)
+		append_str(&res._buf, strconv.write_int(buf[:], i64(res.status), 10)) or_return
+		append_str(&res._buf, " \r\n") or_return
+	} else {
+		append_str(&res._buf, status) or_return
+		append_str(&res._buf, "\r\n") or_return
 	}
-	append_str(&res._buf, status) or_return
-	append_str(&res._buf, "\r\n") or_return
 
 	// Per RFC 9910 6.6.1 a Date header must be added in 2xx, 3xx, 4xx responses.
 	if !headers_has(res.headers, .Date) {

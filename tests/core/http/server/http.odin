@@ -60,6 +60,7 @@ test_requestline_and_header_parse_validation :: proc(t: ^testing.T) {
 
 	// Reject non-digit or malformed HTTP versions.
 	bad_versions := []string{
+		"GET / HTTP/1",
 		"GET / HTTP/1.\r",
 		"GET / HTTP/a.1",
 		"GET / HTTP/1.a",
@@ -71,6 +72,48 @@ test_requestline_and_header_parse_validation :: proc(t: ^testing.T) {
 	for raw in bad_versions {
 		_, err := http.requestline_parse(raw)
 		testing.expectf(t, err == .Invalid_Version_Format, "expected .Invalid_Version_Format for %q, got %v", raw, err)
+	}
+
+	// HTTP/1.2 parses cleanly and is treated as HTTP/1.1 by the server; HTTP/2.0 returns 505.
+	{
+		rl, err := http.requestline_parse("GET / HTTP/1.2")
+		testing.expect_value(t, err, http.Requestline_Error.None)
+		testing.expect_value(t, rl.version, http.Version{1, 2})
+
+		env: Test_Env
+		test_env_init(&env, opts = {handlers = {proc(ctx: ^http.Ctx) {
+			ctx.res.status = http.Status(599)
+			http.respond(ctx)
+		}}})
+		defer test_env_destroy(&env)
+
+		// HTTP/1.2 with Host succeeds and unlisted status 599 includes required trailing space.
+		{
+			c: http.Connection
+			test_conn_init(t, &c, &env, payload = "GET / HTTP/1.2\r\nHost: localhost\r\n\r\n", mock_send = true)
+			defer test_conn_destroy(&c)
+			http.scan_line(&c.scanner, http._on_rline1)
+			testing.expect_value(t, c.res.status, http.Status(599))
+			testing.expect(t, strings.has_prefix(string(c.res._buf[:]), "HTTP/1.1 599 \r\n"), "expected 'HTTP/1.1 599 \\r\\n' status line")
+		}
+
+		// HTTP/1.2 without Host is rejected as 400 (same as HTTP/1.1).
+		{
+			c: http.Connection
+			test_conn_init(t, &c, &env, payload = "GET / HTTP/1.2\r\n\r\n", mock_send = true)
+			defer test_conn_destroy(&c)
+			http.scan_line(&c.scanner, http._on_rline1)
+			testing.expect_value(t, c.res.status, http.Status.Bad_Request)
+		}
+
+		// HTTP/2.0 returns 505 HTTP Version Not Supported.
+		{
+			c: http.Connection
+			test_conn_init(t, &c, &env, payload = "GET / HTTP/2.0\r\nHost: localhost\r\n\r\n", mock_send = true)
+			defer test_conn_destroy(&c)
+			http.scan_line(&c.scanner, http._on_rline1)
+			testing.expect_value(t, c.res.status, http.Status.HTTP_Version_Not_Supported)
+		}
 	}
 
 	// Valid headers: OWS (' ' and '\t') trimmed at edges, internal HTAB and obs-text permitted.

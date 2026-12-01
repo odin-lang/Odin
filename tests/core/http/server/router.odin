@@ -36,6 +36,8 @@ test_route_conflicts :: proc(t: ^testing.T) {
 		{"/static",       "/static/*",         false},
 		{"/*",            "/*",                true},
 		{"*",             "*",                 true},
+		{"*",             "/*",                true},
+		{"/*",            "*",                 true},
 	}
 
 	noop := proc(ctx: ^http.Ctx) {}

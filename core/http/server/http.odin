@@ -15,23 +15,14 @@ Version :: struct {
 	minor: u8,
 }
 
-// Parses an HTTP version string according to RFC 7230, section 2.6.
+// Parses an HTTP version string according to RFC 9112, section 2.3 ("HTTP/" DIGIT "." DIGIT).
 version_parse :: proc(s: string) -> (version: Version, ok: bool) {
-	switch len(s) {
-	case 8:
-		(s[6] == '.') or_return
-		(s[7] >= '0' && s[7] <= '9') or_return
-		version.minor = u8(int(s[7]) - '0')
-		fallthrough
-	case 6:
-		(s[:5] == "HTTP/") or_return
-		(s[5] >= '0' && s[5] <= '9') or_return
-		version.major = u8(int(s[5]) - '0')
-	case:
-		return
-	}
-	ok = true
-	return
+	(len(s) == 8) or_return
+	(s[:5] == "HTTP/") or_return
+	(s[5] >= '0' && s[5] <= '9') or_return
+	(s[6] == '.') or_return
+	(s[7] >= '0' && s[7] <= '9') or_return
+	return Version{major = s[5] - '0', minor = s[7] - '0'}, true
 }
 
 Method :: enum u8 {

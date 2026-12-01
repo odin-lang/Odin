@@ -791,10 +791,10 @@ _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
 
 	size_line := string(data)
 
-	// If there is a semicolon, discard everything after it,
-	// that would be chunk extensions which we currently have no interest in.
+	// If there is a semicolon, discard everything after it (chunk extensions)
+	// and trim optional BWS (SP / HTAB) before ';'.
 	if semi := strings.index_byte(size_line, ';'); semi > -1 {
-		size_line = size_line[:semi]
+		size_line = strings.trim_right(size_line[:semi], " \t")
 	}
 
 	size, ok := parse_int16(size_line)
@@ -936,7 +936,7 @@ _maybe_send_continue :: proc(c: ^Connection) -> bool {
 	if c.res._state != .Handling {
 		return true
 	}
-	if c.req.line.version != {1, 1} {
+	if c.req.line.version == {1, 0} {
 		return true
 	}
 	if c.scanner.write_head > c.scanner.read_head {
