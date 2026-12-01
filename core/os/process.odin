@@ -504,7 +504,7 @@ process_exec :: proc(
 				switch err {
 				case nil:
 					_, err = append(&stdout_b, ..buf[:n])
-				case .EOF, .Broken_Pipe:
+				case .EOF:
 					stdout_done = true
 					err = nil
 				}
@@ -520,7 +520,7 @@ process_exec :: proc(
 				switch err {
 				case nil:
 					_, err = append(&stderr_b, ..buf[:n])
-				case .EOF, .Broken_Pipe:
+				case .EOF:
 					stderr_done = true
 					err = nil
 				}

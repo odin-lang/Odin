@@ -178,45 +178,36 @@ read_entire_file_from_path :: proc(name: string, allocator: runtime.Allocator, l
 @(require_results)
 read_entire_file_from_file :: proc(f: ^File, allocator: runtime.Allocator, loc := #caller_location) -> (data: []byte, err: Error) {
 	size: int
-	has_size := false
-	if size64, serr := file_size(f); serr == nil {
-		if i64(int(size64)) == size64 {
-			has_size = true
-			size = int(size64)
-		}
+	if size64, serr := file_size(f); serr == nil && i64(int(size64)) == size64 {
+		size = int(size64)
 	}
 
-	if has_size && size > 0 {
-		buf := non_zero_make([]byte, size, allocator, loc) or_return
-		total: int
-		for total < len(buf) {
-			n, read_err := read(f, buf[total:])
-			total += n
-			if read_err != nil {
-				if read_err != .EOF {
-					delete(buf, allocator, loc)
-					return nil, read_err
-				}
-				break
-			}
+	buf := make([dynamic]u8, 0, size, allocator, loc) or_return
+	_ = non_zero_resize(&buf, size, loc)
+
+	chunk: [1024]u8
+	total: int
+	for {
+		dst := buf[total:]
+		if len(dst) == 0 {
+			dst = chunk[:]
 		}
-		return buf[:total], nil
-	} else {
-		buffer: [1024]u8
-		out_buffer := make([dynamic]u8, 0, 0, allocator, loc) or_return
-		for {
-			n, read_err := read(f, buffer[:])
-			if _, append_err := non_zero_append_elems(&out_buffer, ..buffer[:n], loc=loc); append_err != nil {
-				delete(out_buffer, loc)
+		n, read_err := read(f, dst)
+		if raw_data(dst) == raw_data(chunk[:]) && n > 0 {
+			_ = non_zero_resize(&buf, total, loc)
+			if _, append_err := non_zero_append_elems(&buf, ..chunk[:n], loc=loc); append_err != nil {
+				delete(buf, loc)
 				return nil, append_err
 			}
-			if read_err != nil {
-				if read_err != .EOF && read_err != .Broken_Pipe {
-					delete(out_buffer, loc)
-					return nil, read_err
-				}
-				return out_buffer[:], nil
-			}
+			_ = non_zero_resize(&buf, cap(buf), loc)
+		}
+		total += n
+		if read_err == .EOF {
+			return buf[:total], nil
+		}
+		if read_err != nil {
+			delete(buf, loc)
+			return nil, read_err
 		}
 	}
 }
