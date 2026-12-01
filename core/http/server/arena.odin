@@ -162,7 +162,38 @@ arena_destroy :: proc(a: ^Arena) {
 	}
 }
 
-arena_free_all :: arena_destroy
+arena_free_all :: proc(a: ^Arena) {
+	if a == nil || a.tail == nil {
+		return
+	}
+	// Release all blocks except the block hosting `a` itself (for `bootstrap_arena`),
+	// resetting that block to immediately after `a` so the arena remains reusable.
+	backing := _arena_backing(a)
+	a_ptr := uintptr(a)
+	self_block: ^_Arena_Block
+	arena := a.tail
+	a.tail = nil
+	for arena != nil {
+		prev := arena.prev
+		start := uintptr(raw_data(arena.data))
+		end   := start + uintptr(len(arena.data))
+		if a_ptr >= start && a_ptr < end {
+			self_block = arena
+		} else {
+			_arena_block_release(backing, arena)
+		}
+		arena = prev
+	}
+	if self_block != nil {
+		self_end := int(a_ptr - uintptr(raw_data(self_block.data))) + size_of(Arena)
+		self_block.offset     = self_end
+		self_block.peak_used  = self_end
+		self_block.temp_count = 0
+		self_block.last       = nil
+		self_block.prev       = nil
+		a.tail = self_block
+	}
+}
 
 @(private)
 _arena_release_exclusive_block :: proc(a: ^Arena, buf: []byte) -> bool {

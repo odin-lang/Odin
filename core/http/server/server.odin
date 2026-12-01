@@ -565,19 +565,34 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 		}
 	}
 
+	drain_err := false
 	for thread.active_connections > 0 {
 		err := nbio.tick()
 		free_all(context.temp_allocator)
 		if err != nil {
 			_server_record_err(thread.s, err)
+			drain_err = true
 			break
 		}
 	}
 
-	if err := nbio.tick(timeout = 0); err != nil {
-		_server_record_err(thread.s, err)
+	if drain_err {
+		if thread.active_connections > 0 {
+			iter := xar.freelist_iterator(&thread.connections)
+			for c, _ in xar.freelist_iterate_by_ptr(&iter) {
+				sock := c.socket
+				_connection_release(c)
+				if sock != {} {
+					net.close(sock)
+				}
+			}
+		}
+	} else {
+		if err := nbio.tick(timeout = 0); err != nil {
+			_server_record_err(thread.s, err)
+		}
+		free_all(context.temp_allocator)
 	}
-	free_all(context.temp_allocator)
 
 	if thread.s.opts.thread_deinitializer != nil {
 		thread.s.opts.thread_deinitializer()
@@ -1183,6 +1198,26 @@ destroy :: proc(s: ^Server) {
 				t.thread = nil
 			}
 		}
+	}
+
+	if op := sync.atomic_exchange(&s._shutdown_op, nil); op != nil {
+		nbio.reattach(op)
+	}
+
+	if s.socket != {} {
+		if s._owns_socket {
+			net.close(s.socket)
+		}
+		s.socket = {}
+		s._owns_socket = false
+	}
+
+	if s._has_event_loop {
+		nbio.release_thread_event_loop()
+		s._has_event_loop = false
+	}
+
+	if s.threads != nil {
 		for &t in s.threads {
 			xar.freelist_destroy(&t.connections)
 			_server_thread_free_arenas_destroy(&t)
@@ -1192,28 +1227,6 @@ destroy :: proc(s: ^Server) {
 		}
 		delete(s.threads, s.allocator)
 		s.threads = nil
-	}
-
-	if op := sync.atomic_exchange(&s._shutdown_op, nil); op != nil {
-		nbio.reattach(op)
-	}
-
-	if s.socket != {} {
-		if s._owns_socket {
-			if err := nbio.acquire_thread_event_loop(); err == nil {
-				defer nbio.release_thread_event_loop()
-				closed: bool
-				nbio.close_poly(s.socket, &closed, proc(op: ^nbio.Operation, closed: ^bool) { closed^ = true })
-				nbio.run_until(&closed)
-			}
-		}
-		s.socket = {}
-		s._owns_socket = false
-	}
-
-	if s._has_event_loop {
-		nbio.release_thread_event_loop()
-		s._has_event_loop = false
 	}
 }
 

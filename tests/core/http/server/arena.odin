@@ -155,6 +155,53 @@ test_bootstrap_arena_destroy :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_bootstrap_arena_free_all :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	test_tracking_init(&track)
+	defer mem.tracking_allocator_destroy(&track)
+
+	{
+		env: Test_Env
+		test_env_init(&env, allocator = mem.tracking_allocator(&track))
+		defer test_env_destroy(&env)
+
+		a, err := http.bootstrap_arena(nil)
+		testing.expect_value(t, err, nil)
+		testing.expect(t, a != nil && a.tail != nil, "expected bootstrapped arena and initial block")
+		init_block := a.tail
+
+		alloc := http.arena_allocator(a)
+		small1, s1_err := mem.alloc_bytes(64, mem.DEFAULT_ALIGNMENT, alloc)
+		testing.expect_value(t, s1_err, nil)
+		for &b in small1 { b = 0xAA }
+
+		large, l_err := mem.alloc_bytes(5000, mem.DEFAULT_ALIGNMENT, alloc)
+		testing.expect_value(t, l_err, nil)
+		for &b in large { b = 0xBB }
+
+		// free_all must release overflow blocks while keeping the block hosting `a` intact and reusable.
+		free_all(alloc)
+		testing.expect_value(t, a.tail, init_block)
+		testing.expect(t, a.tail.prev == nil, "expected overflow block unlinked from chain")
+		testing.expect(t, env.thread.free_arenas[0].head == nil, "expected self-hosting block NOT released by free_all")
+		testing.expect(t, env.thread.free_arenas[1].head != nil, "expected overflow 8 KiB block released by free_all")
+
+		small2, s2_err := mem.alloc_bytes(64, mem.DEFAULT_ALIGNMENT, alloc)
+		testing.expect_value(t, s2_err, nil)
+		testing.expect_value(t, raw_data(small2), raw_data(small1))
+		for &b in small2 { b = 0xCC }
+
+		// Repeated free_all and final destroy clean up completely without UAF or leaks.
+		free_all(alloc)
+		http.arena_destroy(a)
+		testing.expect(t, env.thread.free_arenas[0].head != nil, "expected initial 4 KiB block released by arena_destroy")
+	}
+
+	testing.expect_value(t, track.current_memory_allocated, 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+@(test)
 test_arena_resize_shrink_and_aliasing :: proc(t: ^testing.T) {
 	env: Test_Env
 	test_env_init(&env)
