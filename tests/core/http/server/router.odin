@@ -703,3 +703,242 @@ test_route_middleware_chain_order_short_circuit_and_cleanup :: proc(t: ^testing.
 	testing.expect_value(t, track.current_memory_allocated, 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+@(test)
+test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
+	env: Test_Env
+	test_env_init(&env)
+	defer test_env_destroy(&env)
+
+	track: mem.Tracking_Allocator
+	test_tracking_init(&track)
+	defer mem.tracking_allocator_destroy(&track)
+
+	Capture :: struct {
+		matched:    string,
+		param_buf:  [64]byte,
+		param_len:  int,
+		param2_buf: [64]byte,
+		param2_len: int,
+		target_buf: [128]byte,
+		target_len: int,
+		suffix_buf: [128]byte,
+		suffix_len: int,
+	}
+
+	dispatch :: proc(t: ^testing.T, env: ^Test_Env, r: ^http.Router, method: http.Method, raw_target: string, cap: ^Capture) -> (status: http.Status, allow: string, has_allow: bool) {
+		cap^ = {}
+		c: http.Connection
+		test_conn_init(t, &c, env, mock_send = true, init_budgets = false)
+		defer test_conn_destroy(&c)
+		c.req.has_consumed_body = true
+		c.req.line = {method = method, target = raw_target, version = {1, 1}}
+
+		http.handle({http.router(r)}, &c.ctx)
+		allow_val, ok := http.headers_get(c.res.headers, .Allow)
+		if ok {
+			allow = strings.clone(allow_val, context.temp_allocator)
+		}
+		return c.res.status, allow, ok
+	}
+
+	// 1. ".." segments (raw and percent-encoded) are rejected with 404 across static, param, wildcard, and sub-router routes,
+	// while legitimate dot-containing names still match.
+	{
+		cap: Capture
+		api := http.make_router(mem.tracking_allocator(&track))
+		defer http.router_destroy(api)
+		http.route_get(&api, "/users/:id", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched   = "api-user"
+			st.param_len = copy(st.param_buf[:], http.route_param(ctx, "id"))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+
+		r := http.make_router(mem.tracking_allocator(&track))
+		defer http.router_destroy(r)
+		http.route_get(&r, "/a/b", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			(^Capture)(ud).matched = "static"
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+		http.route_get(&r, "/users/:id", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched   = "user"
+			st.param_len = copy(st.param_buf[:], http.route_param(ctx, "id"))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+		http.route_get(&r, "/static/*", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched    = "static-wild"
+			st.suffix_len = copy(st.suffix_buf[:], http.route_suffix(ctx))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+		http.route_all(&r, "/api/*", http.router(&api))
+
+		for target in ([?]string{
+			"/..",
+			"/a/..",
+			"/a/../b",
+			"/a/../",
+			"/users/..",
+			"/users/%2e%2e",
+			"/users/%2E%2E",
+			"/users/.%2e",
+			"/users/%2e.",
+			"/static/../secret",
+			"/static/a/../b",
+			"/static/a/%2e%2e/b",
+			"/api/users/..",
+		}) {
+			st, _, has_allow := dispatch(t, &env, &r, .Get, target, &cap)
+			testing.expectf(t, st == .Not_Found, "expected 404 for %q, got %v", target, st)
+			testing.expectf(t, !has_allow, "unexpected Allow header for %q", target)
+			testing.expectf(t, cap.matched == "", "expected no handler invoked for %q, got %q", target, cap.matched)
+
+			post_st, _, post_allow := dispatch(t, &env, &r, .Post, target, &cap)
+			testing.expectf(t, post_st == .Not_Found, "expected 404 on POST for %q, got %v", target, post_st)
+			testing.expectf(t, !post_allow, "unexpected Allow header on POST for %q", target)
+		}
+
+		for tc in ([?]struct{target, matched, param, suffix: string}{
+			{"/users/...",          "user",        "...",     ""},
+			{"/users/a..b",         "user",        "a..b",    ""},
+			{"/users/..hidden",     "user",        "..hidden",""},
+			{"/static/foo..bar.txt","static-wild", "",        "/foo..bar.txt"},
+		}) {
+			st, _, _ := dispatch(t, &env, &r, .Get, tc.target, &cap)
+			testing.expect_value(t, st, http.Status.OK)
+			testing.expect_value(t, cap.matched, tc.matched)
+			testing.expect_value(t, string(cap.param_buf[:cap.param_len]), tc.param)
+			testing.expect_value(t, string(cap.suffix_buf[:cap.suffix_len]), tc.suffix)
+		}
+	}
+
+	// 2. %2F stays within a single segment (split before percent-decoding).
+	{
+		cap: Capture
+		r := http.make_router(mem.tracking_allocator(&track))
+		defer http.router_destroy(r)
+
+		http.route_get(&r, "/repos/:owner/:name", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched    = "owner-name"
+			st.param_len  = copy(st.param_buf[:],  http.route_param(ctx, "owner"))
+			st.param2_len = copy(st.param2_buf[:], http.route_param(ctx, "name"))
+			st.target_len = copy(st.target_buf[:], http.route_target(ctx))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+
+		st_ok, _, _ := dispatch(t, &env, &r, .Get, "/repos/a/b", &cap)
+		testing.expect_value(t, st_ok, http.Status.OK)
+		testing.expect_value(t, cap.matched, "owner-name")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a")
+		testing.expect_value(t, string(cap.param2_buf[:cap.param2_len]), "b")
+
+		for target in ([?]string{"/repos/a%2Fb", "/repos/a%2fb"}) {
+			st, _, has_allow := dispatch(t, &env, &r, .Get, target, &cap)
+			testing.expectf(t, st == .Not_Found, "expected 404 for %q against :owner/:name, got %v", target, st)
+			testing.expect(t, !has_allow)
+		}
+		st_post_404, _, has_post_allow := dispatch(t, &env, &r, .Post, "/repos/a%2Fb", &cap)
+		testing.expect_value(t, st_post_404, http.Status.Not_Found)
+		testing.expect(t, !has_post_allow)
+
+		// Add single-segment /repos/:repo route; %2F now matches :repo with decoded "a/b".
+		http.route_get(&r, "/repos/:repo", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched    = "single-repo"
+			st.param_len  = copy(st.param_buf[:],  http.route_param(ctx, "repo"))
+			st.target_len = copy(st.target_buf[:], http.route_target(ctx))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+
+		for target in ([?]string{"/repos/a%2Fb", "/repos/a%2Fb/"}) {
+			st, _, _ := dispatch(t, &env, &r, .Get, target, &cap)
+			testing.expect_value(t, st, http.Status.OK)
+			testing.expect_value(t, cap.matched, "single-repo")
+			testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a/b")
+			testing.expect_value(t, string(cap.target_buf[:cap.target_len]), "/repos/a/b/" if strings.has_suffix(target, "/") else "/repos/a/b")
+		}
+
+		st_post_405, allow_405, has_405 := dispatch(t, &env, &r, .Post, "/repos/a%2Fb", &cap)
+		testing.expect_value(t, st_post_405, http.Status.Method_Not_Allowed)
+		testing.expect(t, has_405 && allow_405 == "GET, HEAD")
+
+		st_enc_static, _, _ := dispatch(t, &env, &r, .Get, "/%72epos/a%2Fb", &cap)
+		testing.expect_value(t, st_enc_static, http.Status.OK)
+		testing.expect_value(t, cap.matched, "single-repo")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a/b")
+
+		st_dotdot_slash, _, _ := dispatch(t, &env, &r, .Get, "/repos/..%2Fb", &cap)
+		testing.expect_value(t, st_dotdot_slash, http.Status.OK)
+		testing.expect_value(t, cap.matched, "single-repo")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "../b")
+
+		st_two_seg, _, _ := dispatch(t, &env, &r, .Get, "/repos/a/b", &cap)
+		testing.expect_value(t, st_two_seg, http.Status.OK)
+		testing.expect_value(t, cap.matched, "owner-name")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a")
+		testing.expect_value(t, string(cap.param2_buf[:cap.param2_len]), "b")
+
+		// Wildcard route_suffix decodes %2F on access.
+		http.route_get(&r, "/static/*", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched    = "wild"
+			st.suffix_len = copy(st.suffix_buf[:], http.route_suffix(ctx))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+		st_wild, _, _ := dispatch(t, &env, &r, .Get, "/static/a%2Fb.txt", &cap)
+		testing.expect_value(t, st_wild, http.Status.OK)
+		testing.expect_value(t, cap.matched, "wild")
+		testing.expect_value(t, string(cap.suffix_buf[:cap.suffix_len]), "/a/b.txt")
+	}
+
+	// 3. Sub-router mounted at /api/* preserves %2F across the outer wildcard boundary.
+	{
+		cap: Capture
+		api := http.make_router(mem.tracking_allocator(&track))
+		defer http.router_destroy(api)
+
+		http.route_get(&api, "/repos/:repo", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched   = "sub-repo"
+			st.param_len = copy(st.param_buf[:], http.route_param(ctx, "repo"))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+		http.route_get(&api, "/repos/:owner/:name", http.handler(&cap, proc(ud: rawptr, ctx: ^http.Ctx) {
+			st := (^Capture)(ud)
+			st.matched    = "sub-owner-name"
+			st.param_len  = copy(st.param_buf[:],  http.route_param(ctx, "owner"))
+			st.param2_len = copy(st.param2_buf[:], http.route_param(ctx, "name"))
+			ctx.res.status = .OK
+			http.respond(ctx)
+		}))
+
+		root := http.make_router(mem.tracking_allocator(&track))
+		defer http.router_destroy(root)
+		http.route_all(&root, "/api/*", http.router(&api))
+
+		st1, _, _ := dispatch(t, &env, &root, .Get, "/api/repos/a%2Fb", &cap)
+		testing.expect_value(t, st1, http.Status.OK)
+		testing.expect_value(t, cap.matched, "sub-repo")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a/b")
+
+		st2, _, _ := dispatch(t, &env, &root, .Get, "/api/repos/a/b", &cap)
+		testing.expect_value(t, st2, http.Status.OK)
+		testing.expect_value(t, cap.matched, "sub-owner-name")
+		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a")
+		testing.expect_value(t, string(cap.param2_buf[:cap.param2_len]), "b")
+	}
+
+	testing.expect_value(t, track.current_memory_allocated, 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}

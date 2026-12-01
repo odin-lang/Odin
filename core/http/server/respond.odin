@@ -1339,6 +1339,9 @@ Asynchronously opens `file` (relative to `dir`), detects `Content-Type` from its
 and serves it with conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`) and
 `Range` / `If-Range` support (closing the opened handle automatically via `response_defer`).
 
+Opens `file` as-is without path-traversal checks, do not pass untrusted request paths directly
+(use `respond_dir` to serve files under a root directory).
+
 Responds with `404 Not Found` if opening fails or the target is not a regular file.
 `file` must stay valid until `nbio.open` completes (use a literal, global, `transaction_allocator`,
 or `temp_allocator`).

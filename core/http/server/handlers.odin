@@ -61,6 +61,8 @@ _validate_handlers :: proc(handlers: []Handler, empty_msg := "handlers cannot be
 		}
 		if i < len(handlers) - 1 {
 			assert(is_middleware, "terminal handler cannot be followed by another handler", loc)
+		} else {
+			assert(!is_middleware, "handler chain must end with a terminal handler", loc)
 		}
 	}
 }

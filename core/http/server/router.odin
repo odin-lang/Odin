@@ -21,8 +21,9 @@ import "core:strings"
 //   `route_param`, or `route_param_int`.
 // - `"*"` or a trailing `"/*"` matches any remaining path under that prefix (e.g. `"/static/*"`).
 //   The matched remainder, starting with `'/'`, is returned by `route_suffix(ctx)`.
-// - Query strings (`?a=1`) are ignored during matching and paths are percent-decoded first
-//   (invalid escapes respond with `404 Not Found`).
+// - Query strings (`?a=1`) are ignored during matching; paths are split on `'/'` before
+//   per-segment percent-decoding (so `%2F` stays within a single segment rather than acting as a
+//   separator), and invalid escapes or `".."` segments respond with `404 Not Found`.
 //
 // **Precedence & Conflicts**:
 // - Method order: exact method -> `HEAD` falls back to `GET` (keeping method `.Head` so no body is
@@ -86,7 +87,9 @@ router :: proc(router: ^Router) -> Handler {
 		router := (^Router)(user_data)
 		rline := ctx.req.line
 
+		tx_alloc := transaction_allocator(ctx)
 		match := context_get(ctx, _Route_Match)
+		target: string
 		if match == nil {
 			add_err: runtime.Allocator_Error
 			match, add_err = context_add(ctx, _Route_Match{})
@@ -94,32 +97,33 @@ router :: proc(router: ^Router) -> Handler {
 				_invalid_request(_connection_of_context(ctx), .Internal_Server_Error)
 				return
 			}
-			match.vars.allocator = transaction_allocator(ctx)
+			match.vars.allocator = tx_alloc
 
-			target, target_ok := _decode_request_target(ctx)
+			without_query, _, _ := strings.partition(rline.target, "?")
+			decoded, target_ok := _validate_and_decode_path(without_query, tx_alloc)
 			if !target_ok {
 				ctx.res.status = .Not_Found
 				respond(ctx)
 				return
 			}
-			match.target = target
-		}
-
-		target := match.target
-		if match.suffix != "" {
+			match.target = decoded
+			target       = without_query
+		} else if match.suffix != "" {
 			target = match.suffix
 			match.suffix = ""
+		} else {
+			target, _, _ = strings.partition(rline.target, "?")
 		}
 
-		route := _route_trie_match(&router.routes[rline.method], target, &match.vars, &match.suffix)
+		route := _route_trie_match(&router.routes[rline.method], target, &match.vars, &match.suffix, tx_alloc)
 		if route == nil && rline.method == .Head {
-			route = _route_trie_match(&router.routes[.Get], target, &match.vars, &match.suffix)
+			route = _route_trie_match(&router.routes[.Get], target, &match.vars, &match.suffix, tx_alloc)
 		}
 		if route == nil {
-			route = _route_trie_match(&router.all, target, &match.vars, &match.suffix)
+			route = _route_trie_match(&router.all, target, &match.vars, &match.suffix, tx_alloc)
 			if route == nil {
 				match.route = nil
-				allow, has_allowed, allow_err := _router_allow_header(router, target, rline.method, transaction_allocator(ctx))
+				allow, has_allowed, allow_err := _router_allow_header(router, target, rline.method, tx_alloc)
 				if allow_err != nil {
 					_connection_abort(_connection_of_context(ctx))
 					return
@@ -192,8 +196,8 @@ e.g. `"/a/b"` or `"/"`), or `""` for non-wildcard routes or outside a `Router`.
 */
 route_suffix :: proc(ctx: ^Ctx) -> string {
 	match := context_get(ctx, _Route_Match)
-	if match == nil { return "" }
-	return match.suffix
+	if match == nil || match.suffix == "" { return "" }
+	return _percent_decode(match.suffix, plus_as_space = false, allocator = transaction_allocator(ctx)) or_else ""
 }
 
 /* Returns the value of the first parameter named `name`, or `""` if not found. */
@@ -385,6 +389,15 @@ _router_add :: proc(r: ^Router, t: ^_Route_Trie, pattern: string, handlers: []Ha
 _route_trie_add :: proc(t: ^_Route_Trie, pattern: string, handlers: []Handler, allocator: runtime.Allocator, loc := #caller_location) {
 	assert(pattern != "", loc=loc)
 
+	{
+		check := pattern
+		for segment in _next_pattern_segment(&check) {
+			if segment == "*" {
+				fmt.panicf("wildcard '*' is only allowed at the end of a pattern: %q", pattern, loc=loc)
+			}
+		}
+	}
+
 	if conflict, has_conflict := _route_trie_check_conflicts(t^, pattern).?; has_conflict {
 		fmt.panicf("route determinism conflict: %q and %q can both match the same path", pattern, conflict.pattern, loc=loc)
 	}
@@ -448,7 +461,7 @@ _router_allow_header :: proc(r: ^Router, target: string, skip_method: Method, al
 		if m == skip_method || len(r.routes[m].segments) == 0 {
 			continue
 		}
-		if _route_trie_match(&r.routes[m], target, nil, nil) != nil {
+		if _route_trie_match(&r.routes[m], target, nil, nil, allocator) != nil {
 			allowed += {m}
 		}
 	}
@@ -484,17 +497,17 @@ _router_allow_header :: proc(r: ^Router, target: string, skip_method: Method, al
 }
 
 @(private="file")
-_route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, suffix: ^string) -> ^Route {
+_route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, suffix: ^string, allocator: runtime.Allocator) -> ^Route {
 	if len(path) == 0 || path[0] != '/' {
 		return nil
 	}
 	vars_start := len(vars) if vars != nil else 0
-	return _trie_match(t, path, vars, vars_start, suffix, at_root = true)
+	return _trie_match(t, path, vars, vars_start, suffix, allocator, at_root = true)
 
-	_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, vars_start: int, suffix: ^string, at_root: bool) -> ^Route {
+	_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_Param, vars_start: int, suffix: ^string, allocator: runtime.Allocator, at_root: bool) -> ^Route {
 		orig_path := path
 		path := path
-		segment, ok := _next_path_segment(&path)
+		raw_segment, ok := _next_path_segment(&path)
 		if !ok {
 			// On "/", an explicit "/" route (registered on the leading `""` node) takes priority over "/*".
 			if t.segment == "" && len(t.route.handlers) > 0 {
@@ -517,6 +530,19 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 			return len(t.route.handlers) > 0 ? &t.route : nil
 		}
 
+		if len(t.segments) == 0 {
+			return nil
+		}
+
+		segment := raw_segment
+		if t.segments[0].segment != "*" {
+			dec_ok: bool
+			segment, dec_ok = _percent_decode(raw_segment, plus_as_space = false, allocator = allocator)
+			if !dec_ok {
+				return nil
+			}
+		}
+
 		// NOTE: could binary search but I don't think it's worth it for the amount of paths you usually have.
 
 		for &ts in t.segments {
@@ -534,7 +560,7 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 				return &ts.route
 
 			case _is_param(ts.segment):
-				if match := _trie_match(&ts, path, vars, vars_start, suffix, at_root = false); match != nil {
+				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator, at_root = false); match != nil {
 					// Inject at `vars_start` as recursion unwinds so params stay in outer-to-inner
 					// path order without mutating `vars` on failed branches or shifting parent sub-router params.
 					if vars != nil {
@@ -547,7 +573,7 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 				}
 
 			case ts.segment == segment:
-				if match := _trie_match(&ts, path, vars, vars_start, suffix, at_root = false); match != nil {
+				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator, at_root = false); match != nil {
 					return match
 				}
 			}
@@ -575,6 +601,24 @@ _route_trie_write :: proc(w: io.Writer, t: _Route_Trie, indent := 0) {
 _decode_request_target :: proc(ctx: ^Ctx) -> (target: string, ok: bool) {
 	without_query, _, _ := strings.partition(ctx.req.line.target, "?")
 	return _percent_decode(without_query, plus_as_space = false, allocator = transaction_allocator(ctx))
+}
+
+@(private="file")
+_validate_and_decode_path :: proc(raw_path: string, allocator: runtime.Allocator) -> (decoded: string, ok: bool) {
+	if len(raw_path) == 0 || raw_path[0] != '/' {
+		return "", false
+	}
+	decoded, ok = _percent_decode(raw_path, plus_as_space = false, allocator = allocator)
+	if !ok {
+		return "", false
+	}
+	rem := raw_path
+	for seg in strings.split_iterator(&rem, "/") {
+		if seg == ".." || strings.equal_fold(seg, ".%2e") || strings.equal_fold(seg, "%2e.") || strings.equal_fold(seg, "%2e%2e") {
+			return "", false
+		}
+	}
+	return decoded, true
 }
 
 @(private="file")
