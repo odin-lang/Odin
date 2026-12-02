@@ -101,6 +101,14 @@ bzip2_round_trip :: proc(t: ^testing.T) {
 		}
 		append(&inputs, noise)
 	}
+	{
+		two_letters := make([]u8, 400_000)
+		r := rand.create(43)
+		for &b in two_letters {
+			b = 'a' + u8(rand.uint32(rand.default_random_generator(&r)) & 1)
+		}
+		append(&inputs, two_letters)
+	}
 
 	for input, i in inputs {
 		for level in ([]bzip2.Level{.Level_1, .Level_9}) {
@@ -445,6 +453,11 @@ bzip2_format_errors :: proc(t: ^testing.T) {
 	}
 	{
 		b := valid
+		b.n_selectors = 18_010
+		append(&cases, Case{"selectors past the maximum", b, nil})
+	}
+	{
+		b := valid
 		b.in_use = {}
 		append(&cases, Case{"no symbols", b, compress.BZip2_Error.No_Symbols_In_Use})
 	}
@@ -535,10 +548,27 @@ bzip2_format_errors :: proc(t: ^testing.T) {
 		if c.want == nil {
 			testing.expect_value(t, string(output[:]), "a")
 		}
+		for kind in Stream_Kind {
+			sinks_err := codec_sinks_check(t, c.name, .BZip2, kind, stream[:])
+			testing.expectf(t, (sinks_err == nil) == (c.want == nil), "%v, %v: %v, want %v", c.name, kind, sinks_err, c.want)
+		}
 	}
 	for c in cases {
 		if len(c.block.symbols) > 2 {
 			delete(c.block.symbols)
+		}
+	}
+	{
+		second := valid
+		second.crc = 1
+		stream := bz_stream('1', {valid, second})
+		defer delete(stream)
+		output: [dynamic]u8
+		defer delete(output)
+		testing.expect_value(t, bzip2.decompress(&output, stream[:]), compress.Error(compress.BZip2_Error.Block_Checksum_Failed))
+		for kind in Stream_Kind {
+			sinks_err := codec_sinks_check(t, "second block crc", .BZip2, kind, stream[:])
+			testing.expectf(t, sinks_err != nil, "second block crc, %v: accepted", kind)
 		}
 	}
 

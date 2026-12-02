@@ -8,7 +8,7 @@ import "core:io"
 import "core:math/rand"
 import "core:testing"
 
-CODEC_SINKS_FUZZ :: #config(CODEC_SINKS_FUZZ, 100)
+CODEC_SINKS_FUZZ :: #config(CODEC_SINKS_FUZZ, 25 when SLIM_TESTS else 100)
 
 Codec :: enum {
 	BZip2,
@@ -423,9 +423,6 @@ codec_writer_errors :: proc(t: ^testing.T) {
 
 @(test)
 codec_sinks_fuzz :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	for _ in 0..<CODEC_SINKS_FUZZ {
 		data: [dynamic]byte
 		defer delete(data)

@@ -7,7 +7,7 @@ import "core:io"
 import "core:math/rand"
 import "core:testing"
 
-INFLATE_SINKS_FUZZ :: #config(INFLATE_SINKS_FUZZ, 150)
+INFLATE_SINKS_FUZZ :: #config(INFLATE_SINKS_FUZZ, 40 when SLIM_TESTS else 150)
 
 Sink :: enum {
 	Writer,
@@ -326,9 +326,6 @@ inflate_sinks_empty_and_tiny :: proc(t: ^testing.T) {
 
 @(test)
 inflate_sinks_fuzz :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	for _ in 0..<INFLATE_SINKS_FUZZ {
 		data: [dynamic]byte
 		defer delete(data)

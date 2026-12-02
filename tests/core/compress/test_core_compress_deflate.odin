@@ -176,6 +176,51 @@ compress_gzip_bad_trailer :: proc(t: ^testing.T) {
 		}
 		raw[c.offset] ~= 0x55
 	}
+
+	long := make([]byte, 1000)
+	defer delete(long)
+	for &b, i in long {
+		b = u8(i)
+	}
+	stored: [dynamic]byte
+	defer delete(stored)
+	testing.expect_value(t, deflate.compress_gzip(&stored, long, .Stored), nil)
+	copy(stored[len(stored) - 4:], []byte{1, 0, 0, 0})
+	output: [dynamic]byte
+	defer delete(output)
+	testing.expect_value(t, deflate.decompress_gzip(&output, stored[:]), compress.Error(compress.GZIP_Error.Payload_Length_Invalid))
+
+	// A size of 1 leaves 256 bytes of room, too little for the fast loop, and the match leaves
+	// `written` odd, so the second literal of a pair reaches the end of the room.
+	c: D64_Code
+	d64_fixed_code(&c)
+	b: D64_Bits
+	defer delete(b.buf)
+	d64_put(&b, 1, 1)
+	d64_put(&b, 1, 2)
+	want: [dynamic]byte
+	defer delete(want)
+	for x in "abc" {
+		d64_put_literal(&b, &c, int(x))
+		append(&want, u8(x))
+	}
+	d64_put_match(&b, &c, 258, 0, 0, 0, .Deflate)
+	append(&want, 'c', 'c', 'c', 'c')
+	for _ in 0..<300 {
+		d64_put_literal(&b, &c, 'x')
+		append(&want, 'x')
+	}
+	d64_put_literal(&b, &c, 256)
+	d64_align(&b)
+
+	short: [dynamic]byte
+	defer delete(short)
+	append(&short, 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff)
+	append(&short, ..b.buf[:])
+	crc := hash.crc32(want[:])
+	append(&short, u8(crc), u8(crc >> 8), u8(crc >> 16), u8(crc >> 24), 1, 0, 0, 0)
+	clear(&output)
+	testing.expect_value(t, deflate.decompress_gzip(&output, short[:]), compress.Error(compress.GZIP_Error.Payload_Length_Invalid))
 }
 
 @(test)

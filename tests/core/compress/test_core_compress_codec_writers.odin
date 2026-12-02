@@ -9,7 +9,7 @@ import "core:math/rand"
 import "core:mem"
 import "core:testing"
 
-CODEC_WRITERS_FUZZ :: #config(CODEC_WRITERS_FUZZ, 60)
+CODEC_WRITERS_FUZZ :: #config(CODEC_WRITERS_FUZZ, 15 when SLIM_TESTS else 60)
 
 Write_Pattern :: enum {
 	Whole,
@@ -375,9 +375,6 @@ codec_writer_as_stream :: proc(t: ^testing.T) {
 
 @(test)
 codec_writer_fuzz :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	inputs := lz4_test_inputs()
 	defer lz4_test_inputs_destroy(inputs)
 	for _ in 0..<CODEC_WRITERS_FUZZ {

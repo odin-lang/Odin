@@ -169,10 +169,15 @@ import "core:log"
 
 @(test)
 test_big_math_vectors :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
+	// Slim runs only the first vectors of each operation, which hold its edge cases.
+	SLIM_PER_OP :: 8
+	ran: [Big_Test_Operation]int
 	for vec in big_test_vectors {
+		if SLIM_TESTS && ran[vec.op] == SLIM_PER_OP {
+			continue
+		}
+		ran[vec.op] += 1
+
 		a, b, res, expected := &big.Int{}, &big.Int{}, &big.Int{}, &big.Int{}
 		defer big.destroy(a, b, res, expected)
 
