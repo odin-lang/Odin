@@ -6325,38 +6325,11 @@ gb_internal void lb_build_addr_struct_compound_lit_populate(lbProcedure *p, Ast 
 			Entity *field = nullptr;
 
 			ast_node(fv, FieldValue, elem);
-			InternedString interned = fv->field->Ident.interned;
-			Selection sel = lookup_field(bt, interned, false);
+			Selection sel = lookup_field_value(bt, fv->field, false);
 			GB_ASSERT(!sel.indirect);
+			GB_ASSERT(sel.index.count == 1);
 
 			elem = fv->value;
-			if (sel.index.count > 1) {
-				if (consts.kind != lbStructLitConsts_PerElement && lb_is_nested_possibly_constant(type, sel, elem)) {
-					continue;
-				}
-				field_expr = lb_build_expr(p, elem);
-				field_expr = lb_emit_conv(p, field_expr, sel.entity->type);
-				if (sel.is_bit_field) {
-					Selection sub_sel = trim_selection(sel);
-					lbValue trimmed_dst = lb_emit_deep_field_gep(p, comp_lit_ptr, sub_sel);
-					Type *bf = base_type(type_deref(trimmed_dst.type));
-					if (is_type_pointer(bf)) {
-						trimmed_dst = lb_emit_load(p, trimmed_dst);
-						bf = base_type(type_deref(trimmed_dst.type));
-					}
-					GB_ASSERT(bf->kind == Type_BitField);
-
-					isize idx = sel.index[sel.index.count-1];
-					lbAddr dst = lb_addr_bit_field(trimmed_dst, bf->BitField.fields[idx]->type, bf->BitField.bit_offsets[idx], bf->BitField.bit_sizes[idx]);
-					lb_addr_store(p, dst, field_expr);
-
-				} else {
-					lbValue dst = lb_emit_deep_field_gep(p, comp_lit_ptr, sel);
-					lb_emit_store(p, dst, field_expr);
-				}
-				continue;
-			}
-
 			isize index = sel.index[0];
 
 			field = st->fields[index];

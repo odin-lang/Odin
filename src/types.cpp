@@ -4234,6 +4234,26 @@ gb_internal Selection lookup_field(Type *type_, InternedString field_name, bool 
 	return lookup_field_with_selection(type_, field_name, is_type, empty_selection, allow_blank_ident);
 }
 
+gb_internal Selection lookup_field_value(Type *type, Ast *ident, bool is_type) {
+	if (ident->kind == Ast_ImplicitSelectorExpr) {
+		ident = ident->ImplicitSelectorExpr.selector;
+	}
+	if (ident->kind != Ast_Ident) {
+		return empty_selection;
+	}
+	Entity *e = ident->Ident.entity;
+	Type *bt = base_type(type);
+	if (e != nullptr && e->kind == Entity_Variable && bt->kind == Type_Struct) {
+		i32 index = e->Variable.field_index;
+		if (0 <= index && index < bt->Struct.fields.count && bt->Struct.fields[index] == e) {
+			Selection sel = make_selection(e, {}, false);
+			selection_add_index(&sel, index);
+			return sel;
+		}
+	}
+	return lookup_field(type, ident->Ident.interned, is_type);
+}
+
 gb_internal Selection lookup_field_from_index(Type *type, i64 index) {
 	GB_ASSERT(is_type_struct(type) || is_type_union(type) || is_type_tuple(type));
 	type = base_type(type);
