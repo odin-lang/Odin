@@ -4229,7 +4229,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		// once the user trusts its directory; lldb reads no such section.
 		// The section is written in assembly, as a global cannot be made a section that is never loaded into memory,
 		// which is what keeps the linker from dropping it, and lets it merge the copies of several objects.
-		if (build_context.metrics.os != TargetOs_windows && build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
+		if (!string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) && build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
 			String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
 			gbFileContents fc = gb_file_read_contents(heap_allocator(), false, alloc_cstring(temporary_allocator(), path));
 			if (fc.data != nullptr) {
