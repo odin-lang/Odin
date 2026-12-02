@@ -156,6 +156,7 @@ arena_free_last_memory_block :: proc(arena: ^Arena, loc := #caller_location) {
 	if free_block := arena.curr_block; free_block != nil {
 		arena.curr_block = free_block.prev
 
+		arena.total_used     -= free_block.used
 		arena.total_capacity -= free_block.capacity
 		memory_block_dealloc(free_block, loc)
 	}

@@ -11,6 +11,8 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+SLIM_TESTS :: #config(ODIN_TEST_SLIM, false)
+
 @test
 test_parse_demo :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -199,6 +201,10 @@ f :: proc(#soa_split v: V) {}`,
 
 @test
 test_parse_base_core_vendor :: proc(t: ^testing.T) {
+	// Slim skips the whole tree: `test_parse_tree_constructs` reaches every parser and tokenizer line it does.
+	if SLIM_TESTS {
+		return
+	}
 	for root in ([]string{ODIN_ROOT + "base", ODIN_ROOT + "core", ODIN_ROOT + "vendor"}) {
 		w := os.walker_create(root)
 		defer os.walker_destroy(&w)
@@ -231,6 +237,125 @@ test_parse_base_core_vendor :: proc(t: ^testing.T) {
 		path, err := os.walker_error(&w)
 		testing.expectf(t, err == nil, "failed walking %v: %v", path, err)
 	}
+}
+
+// The constructs only `test_parse_base_core_vendor` reached, each as the tree writes it.
+@test
+test_parse_tree_constructs :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	src := strings.concatenate({`
+package main
+
+@require foreign import "system:int64.lib"
+@(require, private) import fmt_alias "core:fmt"
+@(extra_linker_flags="-lfoo") foreign import libs { "system:a.lib", "system:b.lib" }
+foreign import more {
+	"system:c.lib",
+	"system:d.lib",
+}
+
+foreign { f0 :: proc() --- }
+foreign libs { f1 :: proc "c" (rawptr, ^u64) -> i32 --- }
+foreign more {
+	f2 :: proc(int, ..int) ---;
+	when CONFIG == 1 {
+		f3 :: proc() -> typeid ---
+	}
+}
+
+#assert(size_of(int) >= 4)
+CONFIG :: #config(CONFIG, 1)
+FILE :: #file
+π :: 3.14159
+
+Matrix     :: #row_major matrix[4, 4]f32
+Equal_Proc :: distinct proc "contextless" (rawptr, rawptr) -> bool
+Callback   :: #type proc "c" () -> !
+when size_of(rawptr) == 8 {
+	when CONFIG == 1 { Bits :: u64 } else { Bits :: u32 }
+}
+
+S     :: struct #all_or_none #min_field_align(4) #max_field_align(8) { a: int }
+U     :: union #no_nil {
+	int,
+	f32,
+}
+V     :: union #shared_nil { ^int, ^f32 }
+Soa   :: #soa[dynamic; 4]S
+Fixed :: [dynamic; 4]int
+Vec   :: #simd[4]f32
+group :: proc{f0, f1 where CONFIG == 1}
+lines :: proc{
+	f0,
+	f1,
+}
+
+generic :: proc(a: proc(), b: [^]int, c: [dynamic]int, d: bit_set[0..<8], e: map[int]int, f: matrix[2, 2]f32, T: typeid, args: ..int) {}
+
+lookup :: proc(m: map[int]int, k: int) -> (int, bool) #optional_ok #no_bounds_check {
+	return m[k]
+}
+
+alloc :: proc() -> (int, Allocator_Error) #optional_allocator_error {
+	return 0, nil
+}
+
+udiv :: asm(u1, u0, v: u64) -> (q, r: u64) [
+	u0 -> q = %rax,
+	u1 -> r = %rdx,
+] {
+	div v
+}
+
+body :: proc(arr: []int, m: map[string]int, o: ^Obj) -> (int, bool) {
+	x: int = ---
+	x %= 3; x %%= 3; x *= 2; x ~= 1; x /= 2; x <<= 1; x >>= 1; x &~= 1; x &= 1; x |= 1
+	x = x %% 3 << 1 >> 1
+	n := size_of(proc())
+	r := '\u00e9'
+	ok := true
+	ok &&= x > 0
+	ok ||= x < 0
+	ok = ok || x == 0
+	y := 0b1010 + 0o17 + 0xAB + 1.5e+3 + 0h3f80_0000
+	s := "\101\x41\u0041\U0001F600"
+	q := """a \"quoted\" line"""
+	w := x \
+		+ 1
+	#no_bounds_check { x = arr[0] }
+	#no_type_assert { }
+	#force_inline helper()
+	#force_no_inline helper()
+	v1 := #force_inline helper() or_return
+	v2 := #force_inline (helper())
+	fp := #force_inline proc() {}
+	pa := #partial [E]int{.A = 1}
+	ac: f32 = auto_cast x
+	o->method()
+	ce := #caller_expression
+	for first := true; key, val in m {}
+	for i := 0; i < 4; i += 1 {}
+	for i := 0; ; i += 1 { break }
+	for i := 0; !ok; i += 1 {}
+	#reverse for e in arr {}
+	#unroll for i in 0..<4 {}
+	blk: {}
+	cond: if ok {}
+	sw: switch x {}
+	outer: for e in arr {}
+	rev: #reverse for e in arr {}
+	switch z := x; z {}
+	switch z := x; {}
+	return x, ok
+}
+`, "// a line comment ending in CRLF\r\n"})
+
+	file := ast.File{src = src, fullpath = "constructs.odin"}
+	p := parser.default_parser()
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
 }
 
 @test
