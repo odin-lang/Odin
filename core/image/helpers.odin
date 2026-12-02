@@ -22,8 +22,7 @@ compute_buffer_size :: proc(width, height, channels, depth: int, extra_row_bytes
 // Take a slice of pixels (`[]RGBA_Pixel`, etc), and return an `Image`
 // Don't call `destroy` on the resulting `Image`. Instead, delete the original `pixels` slice.
 pixels_to_image :: proc(pixels: [][$N]$E, width: int, height: int) -> (img: Image, ok: bool) where E == u8 || E == u16, N >= 1, N <= 4 {
-	count, count_err := compute_buffer_size(i64(width), i64(height), 1, 8)
-	if count_err != nil || count != len(pixels) {
+	if width < 0 || height < 0 || i128(width) * i128(height) != i128(len(pixels)) {
 		return {}, false
 	}
 
