@@ -516,6 +516,13 @@ $ODIN build ../test_issue_5043 $COMMON
 $ODIN build ../test_issue_8554 -build-mode:obj $COMMON
 $ODIN build ../test_issue_8555 -build-mode:obj -target:linux_arm64 -target-features:contextidrel2,NeoverseV3ae,-CRC $COMMON_CHECK
 $ODIN build ../test_issue_8555 -build-mode:obj -target:linux_arm32 -target-features:+slow-load-d-subreg $COMMON_CHECK
+$ODIN run ../test_issue_8703 -no-entry-point $COMMON
+if [[ $($ODIN build ../test_issue_8703_missing -no-entry-point $COMMON 2>&1 >/dev/null | grep -c "needs a procedure exported as 'main'") -eq 1 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
 $ODIN build ../test_issue_5097 $COMMON
 $ODIN build ../test_issue_5097-2 $COMMON
 $ODIN build ../test_issue_5265 $COMMON
