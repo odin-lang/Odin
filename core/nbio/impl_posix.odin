@@ -954,9 +954,11 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 						op.sendfile.err = FS_Error.Invalid_Argument
 						return .Done
 					}
+					nbytes = op.sendfile.nbytes
 				}
 			} else {
 				nbytes -= op.sendfile.sent
+				assert(nbytes > 0)
 			}
 
 			n, ok := posix_sendfile(op.sendfile.file, op.sendfile.socket, op.sendfile.offset + op.sendfile.sent, nbytes)
@@ -968,6 +970,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				op.sendfile.err = posix_tcp_send_error()
 				if op.sendfile.err == .Would_Block {
 					op.sendfile.err = nil
+					// Darwin's `sendfile` can return EAGAIN even after sending all requested bytes
+					// (e.g. when the final byte fills the socket send buffer). Continuing would pass
+					// `nbytes = 0` on the next tick, which means "send until EOF" on Darwin/FreeBSD.
+					if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent >= op.sendfile.nbytes {
+						return .Done
+					}
 					if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 						op.cb(op)
 					}
@@ -982,7 +990,11 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				return .Done
 			}
 
-			assert(op.sendfile.nbytes == SEND_ENTIRE_FILE || op.sendfile.sent == op.sendfile.nbytes)
+			if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent < op.sendfile.nbytes {
+				op.sendfile.err = FS_Error.EOF
+			} else {
+				assert(op.sendfile.nbytes == SEND_ENTIRE_FILE || op.sendfile.sent == op.sendfile.nbytes)
+			}
 			return .Done
 		}
 	}
