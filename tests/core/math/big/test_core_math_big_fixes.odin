@@ -1242,7 +1242,10 @@ test_fix_random_prime_size_and_flags :: proc(t: ^testing.T) {
 		{64, {.Safe},            4},
 	}
 	for c in cases {
-		for _ in 0..<c.rounds {
+		// Slim runs a quarter of the rounds above 16 bits, one safe prime among them: the cheap small sizes keep
+		// all of theirs, and `speed.odin` runs every round.
+		rounds := c.rounds / 4 if SLIM_TESTS && c.bits > 16 else c.rounds
+		for _ in 0..<rounds {
 			big.set(a, -5)
 			trials := 0 if c.bits == 32 else -1
 			testing.expect_value(t, big.internal_random_prime(a, c.bits, trials, c.flags), nil)
