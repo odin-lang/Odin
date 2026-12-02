@@ -103,7 +103,7 @@ _unparse_to_writer :: proc(w: io.Writer, value: Value, opt: ^Marshal_Options) ->
 				_, _ = append(&entries, Map_Entry{key, val})
 			}
 
-			slice.sort_by(entries[:], proc(i, j: Map_Entry) -> bool { return i.key < j.key })
+			slice.cold_sort_by(entries[:], proc(i, j: Map_Entry) -> bool { return i.key < j.key })
 
 			opt_write_start(w, opt, '{') or_return
 			for e, i in entries {

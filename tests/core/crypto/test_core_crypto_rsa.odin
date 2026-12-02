@@ -8,10 +8,6 @@ import "core:testing"
 import "core:crypto"
 import "core:crypto/rsa"
 
-// BUG/yawning: RISC-V fails the PSS test in CI with a nonsensical
-// bounds-checking error suggesting something spooky, as the failure
-// was not reproducible on qemu whole system emulation.
-
 @(private="file")
 TEST_MSG: string : "don't let them immanentize the eschaton"
 @(private="file", rodata)

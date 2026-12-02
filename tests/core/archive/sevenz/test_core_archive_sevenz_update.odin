@@ -528,9 +528,9 @@ test_no_sync :: proc(t: ^testing.T) {
 
 		r: sevenz.Reader
 		if testing.expect_value(t, sevenz.open(&r, tw.data[:]), nil) {
-			_, _, a, _ := sevenz.find(&r, "a.txt")
-			_, _, b, _ := sevenz.find(&r, "b.txt")
-			testing.expectf(t, a && b, "no_sync %v: a.txt %v, b.txt %v", no_sync, a, b)
+			_, a := sevenz.find(&r, "a.txt")
+			_, b := sevenz.find(&r, "b.txt")
+			testing.expectf(t, a == nil && b == nil, "no_sync %v: a.txt %v, b.txt %v", no_sync, a, b)
 			sevenz.close(&r)
 		}
 	}
@@ -595,6 +595,9 @@ test_update_errors :: proc(t: ^testing.T) {
 
 @(test)
 test_update_locks :: proc(t: ^testing.T) {
+	when !archive.FILE_LOCKS_SUPPORTED {
+		return
+	}
 	root, root_ok := update_root(t, "odin_7z_update_locks_*")
 	if !root_ok {
 		return

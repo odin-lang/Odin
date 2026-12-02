@@ -339,15 +339,15 @@ test_find_and_extract :: proc(t: ^testing.T) {
 		testing.expectf(t, err == nil, "%s: %v", name, err)
 		defer tar.close(&r)
 
-		fi, handle, ok, find_err := tar.find(&r, "tree/TEXT.TXT")
-		testing.expectf(t, ok && find_err == nil && fi.size == 80_000, "%s: find TEXT %v %v", name, ok, find_err)
-		text_handle := handle
+		fi, find_err := tar.find(&r, "tree/TEXT.TXT")
+		testing.expectf(t, find_err == nil && fi.size == 80_000, "%s: find TEXT %v", name, find_err)
+		text_handle := fi.handle
 
-		fi, handle, ok, find_err = tar.find(&r, "./tree/EMPTY.TXT")
-		testing.expectf(t, ok && find_err == nil && fi.size == 0, "%s: find EMPTY behind %v %v", name, ok, find_err)
+		fi, find_err = tar.find(&r, "./tree/EMPTY.TXT")
+		testing.expectf(t, find_err == nil && fi.size == 0, "%s: find EMPTY behind %v", name, find_err)
 
-		_, _, ok, find_err = tar.find(&r, "tree/missing")
-		testing.expectf(t, !ok && find_err == nil, "%s: find missing %v %v", name, ok, find_err)
+		_, find_err = tar.find(&r, "tree/missing")
+		testing.expectf(t, find_err == archive.General_Error.Not_Found, "%s: find missing %v", name, find_err)
 
 		buf: bytes.Buffer
 		defer bytes.buffer_destroy(&buf)
@@ -373,10 +373,10 @@ test_find_and_extract :: proc(t: ^testing.T) {
 	err := tar.open(&r, non_seekable_stream(&wrapper))
 	testing.expect_value(t, err, nil)
 	defer tar.close(&r)
-	_, _, ok, find_err := tar.find(&r, "tree/TEXT.TXT")
-	testing.expect(t, ok && find_err == nil)
-	_, _, ok, find_err = tar.find(&r, "tree/EMPTY.TXT")
-	testing.expectf(t, !ok && find_err == archive.General_Error.Not_Seekable, "rewinding a pipe: %v %v", ok, find_err)
+	_, find_err := tar.find(&r, "tree/TEXT.TXT")
+	testing.expect_value(t, find_err, nil)
+	_, find_err = tar.find(&r, "tree/EMPTY.TXT")
+	testing.expectf(t, find_err == archive.General_Error.Not_Seekable, "rewinding a pipe: %v", find_err)
 }
 
 @(test)
@@ -469,7 +469,7 @@ test_stream_memory :: proc(t: ^testing.T) {
 	for size, i in sizes {
 		want_crc[i] = hash.crc32(payload[:size])
 	}
-	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ}) {
+	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ, .Lzip}) {
 		packed: [2][dynamic]u8
 		defer for &p in packed {
 			delete(p)
@@ -493,7 +493,7 @@ test_stream_memory :: proc(t: ^testing.T) {
 test_stream_trailer :: proc(t: ^testing.T) {
 	payload := stream_payload(3 * STREAM_MEMBER_SIZE)
 	defer delete(payload)
-	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .XZ}) {
+	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .XZ, .Lzip}) {
 		packed := stream_archive(t, method, payload)
 		defer delete(packed)
 		if !testing.expectf(t, len(packed) > 16, "%v: %d bytes", method, len(packed)) {
@@ -504,6 +504,7 @@ test_stream_trailer :: proc(t: ^testing.T) {
 		case .BZip2:   packed[len(packed) - 2] ~= 0x01
 		case .LZ4:     packed[len(packed) - 1] ~= 0x01
 		case .XZ:      packed[len(packed) - 12] ~= 0x01
+		case .Lzip:    packed[len(packed) - 20] ~= 0x01
 		}
 		for source in ([?]Source_Kind{.Bytes, .Stream, .Non_Seekable}) {
 			reader: bytes.Reader
@@ -567,10 +568,9 @@ test_broken_reader :: proc(t: ^testing.T) {
 	_, _, again := tar.iterate(&it)
 	testing.expect(t, !again, "iterate after an error must stay done")
 
-	fi, handle, ok, find_err := tar.find(&r, "a.txt")
-	testing.expect(t, ok && find_err == nil && handle.index == 0 && fi.size == 10, "find before the break")
-	_, _, ok, find_err = tar.find(&r, "c.txt")
-	testing.expect(t, !ok, "c.txt is past the break")
+	fi, find_err := tar.find(&r, "a.txt")
+	testing.expect(t, find_err == nil && fi.handle.index == 0 && fi.size == 10, "find before the break")
+	_, find_err = tar.find(&r, "c.txt")
 	testing.expect_value(t, find_err, archive.Error(archive.Tar_Error.Invalid_Checksum))
 
 	buf: bytes.Buffer
@@ -589,8 +589,7 @@ test_broken_reader :: proc(t: ^testing.T) {
 	defer tar.iterator_destroy(&forward_it)
 	for _ in tar.iterate(&forward_it) {
 	}
-	_, _, ok, find_err = tar.find(&forward, "a.txt")
-	testing.expect(t, !ok, "find on a forward-only reader")
+	_, find_err = tar.find(&forward, "a.txt")
 	testing.expect_value(t, find_err, archive.Error(archive.General_Error.Not_Seekable))
 	testing.expect_value(t, tar.extract(&forward, {index = 2}, bytes.buffer_to_stream(&buf)), archive.Error(archive.Tar_Error.Invalid_Checksum))
 }
@@ -623,8 +622,8 @@ test_clean_paths :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, count, len(wants))
-	fi, _, ok, err := tar.find(&r, "./dir/")
-	testing.expectf(t, ok && err == nil && fi.path == "dir", "find ./dir/: %v %v %q", ok, err, fi.path)
+	fi, err := tar.find(&r, "./dir/")
+	testing.expectf(t, err == nil && fi.path == "dir", "find ./dir/: %v %q", err, fi.path)
 }
 
 @(test)
@@ -758,8 +757,8 @@ test_iterator_rewind :: proc(t: ^testing.T) {
 		testing.expectf(t, count == 3 && err == nil, "pass %v: %v members, %v", pass, count, err)
 		tar.iterator_destroy(&it)
 	}
-	_, _, ok, find_err := tar.find(&r, "b.txt")
-	testing.expect(t, ok && find_err == nil, "find b.txt")
+	_, find_err := tar.find(&r, "b.txt")
+	testing.expect(t, find_err == nil, "find b.txt")
 	it := tar.iterator_create(&r)
 	fi, index, first := tar.iterate(&it)
 	testing.expect(t, first && index == 0 && fi.path == "a.txt", "an iterator after find starts at a.txt")
@@ -772,8 +771,8 @@ test_iterator_rewind :: proc(t: ^testing.T) {
 	for _ in archive.iterate(&git) {
 	}
 	archive.iterator_destroy(&git)
-	_, _, found, _ := archive.find(&a, "b.txt")
-	testing.expect(t, found, "generic find b.txt")
+	_, generic_err := archive.find(&a, "b.txt")
+	testing.expect(t, generic_err == nil, "generic find b.txt")
 	a_buf, c_buf: [dynamic]u8
 	defer delete(a_buf)
 	defer delete(c_buf)
@@ -817,15 +816,15 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer tar.close(&r)
-	_, handle, ok, _ := tar.find(&r, "big.txt")
-	if !testing.expect(t, ok, "find big.txt") {
+	fi, find_err := tar.find(&r, "big.txt")
+	if !testing.expect(t, find_err == nil, "find big.txt") {
 		return
 	}
 
 	buf: [dynamic]u8
 	defer delete(buf)
 	append(&buf, "stale")
-	testing.expect_value(t, tar.extract(&r, handle, &buf), nil)
+	testing.expect_value(t, tar.extract(&r, fi.handle, &buf), nil)
 	testing.expect(t, bytes.equal(buf[:], want[:]), "extract replaces the buffer")
 	testing.expect_value(t, tar.extract(&r, archive.Handle{index = -1}, &buf), archive.Error(archive.General_Error.Not_Found))
 	testing.expect_value(t, len(buf), 0)
@@ -835,7 +834,7 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 	mem.arena_init(&arena, backing[:])
 	small: [dynamic]u8
 	small.allocator = mem.arena_allocator(&arena)
-	testing.expect_value(t, tar.extract(&r, handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, tar.extract(&r, fi.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 
 	it := tar.iterator_create(&r)
@@ -853,12 +852,12 @@ test_extract_to_dynamic :: proc(t: ^testing.T) {
 		return
 	}
 	defer archive.close(&a)
-	_, generic_handle, found, _ := archive.find(&a, "big.txt")
-	testing.expect(t, found, "generic find big.txt")
+	generic, generic_err := archive.find(&a, "big.txt")
+	testing.expect(t, generic_err == nil, "generic find big.txt")
 	append(&buf, "stale")
-	testing.expect_value(t, archive.extract(&a, generic_handle, &buf), nil)
+	testing.expect_value(t, archive.extract(&a, generic.handle, &buf), nil)
 	testing.expect(t, bytes.equal(buf[:], want[:]), "generic extract replaces the buffer")
-	testing.expect_value(t, archive.extract(&a, generic_handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
+	testing.expect_value(t, archive.extract(&a, generic.handle, &small), archive.Error(runtime.Allocator_Error.Out_Of_Memory))
 	testing.expect_value(t, len(small), 0)
 	git := archive.iterator_create(&a)
 	defer archive.iterator_destroy(&git)
@@ -1262,7 +1261,7 @@ stream_archive :: proc(t: ^testing.T, method: archive.Method, payload: []u8) -> 
 	wrap    := method == .LZ4 || method == .LZMA || method == .XZ
 	options := tar.Writer_Options{compression = .Store if wrap else method}
 	if !wrap {
-		options.level = 1
+		options.level = 0 if method == .Lzip else 1
 	}
 	out := strings.builder_make()
 	tw: tar.Writer

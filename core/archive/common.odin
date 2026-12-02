@@ -71,6 +71,7 @@ Method :: enum u16 {
 	PPMd_H,    // PPMd variant H, as 7z uses it
 	PPMd_I,    // PPMd variant I, revision 1, as zip uses it
 	LZ4,
+	Lzip,
 }
 
 // A 7z filter applied before compression: delta, a branch converter (BCJ) or a byte swap
@@ -92,7 +93,7 @@ Filter :: enum u8 {
 // The filters a member's data passes through
 Filters :: bit_set[Filter; u16]
 
-// Identifies a member for `extract` and `open_member`; take it from `File_Info.handle` or `find`
+// Identifies a member for `extract` and `open_member`; take it from a `File_Info.handle`, like `find`'s `fi`
 Handle :: struct {
 	index:      int,
 	generation: u32,
@@ -292,6 +293,9 @@ Error :: union #shared_nil {
 	OS_Error,
 	runtime.Allocator_Error,
 }
+
+// Whether readers and writers at a path lock the file against each other; without locks, `Busy` is never returned
+FILE_LOCKS_SUPPORTED :: _FILE_LOCKS_SUPPORTED
 
 // How many leading bytes `which` looks at
 DETECT_HEAD_SIZE :: 1024

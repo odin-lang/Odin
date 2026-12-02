@@ -217,7 +217,7 @@ typedef struct MIX_Group MIX_Group;
  *
  * \since This macro is available since SDL_mixer 3.0.0.
  */
-#define SDL_MIXER_MICRO_VERSION   4
+#define SDL_MIXER_MICRO_VERSION   6
 
 /**
  * This is the current version number macro of the SDL_mixer headers.
@@ -572,9 +572,9 @@ extern SDL_DECLSPEC void SDLCALL MIX_LockMixer(MIX_Mixer *mixer);
  * internal state another thread. Those other threads will block until the
  * mixer is unlocked again.
  *
- * Under the hood, this function calls SDL_LockMutex(), so all the same rules
- * apply: the lock can be recursive, it must be unlocked the same number of
- * times from the same thread that locked it, etc.
+ * Under the hood, this function calls SDL_UnlockMutex(), so all the same
+ * rules apply: the lock can be recursive, it must be unlocked the same number
+ * of times from the same thread that locked it, etc.
  *
  * Unlocking a NULL mixer is a safe no-op.
  *

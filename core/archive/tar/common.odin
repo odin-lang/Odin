@@ -2,12 +2,12 @@
 Reads and writes tar archives: v7, ustar and pax as specified by POSIX.1-2024, and GNU tar's.
 
 `open` reads an archive from a path, a byte slice or any `io.Stream`; one that can't seek, such
-as a pipe, is read in a single forward pass. gzip, bzip2, LZ4 (frame), LZMA (`.lzma`) and XZ
-compression are detected from the content. `create` starts a new archive at a path or on any
-`io.Stream`, as pax (the default), ustar or GNU, compressed with gzip, bzip2, LZ4, LZMA or XZ,
-or not at all. `write_entry` adds a member from a byte slice or an `io.Reader`, reading one of
-unknown size into memory first, `write_directory` adds a whole tree, and `commit` finishes the
-archive. `close` releases a reader or a writer.
+as a pipe, is read in a single forward pass. gzip, bzip2, LZ4 (frame), LZMA (`.lzma`), lzip
+and XZ compression are detected from the content. `create` starts a new archive at a path or on
+any `io.Stream`, as pax (the default), ustar or GNU, compressed with gzip, bzip2, LZ4, LZMA,
+lzip or XZ, or not at all. `write_entry` adds a member from a byte slice or an `io.Reader`,
+reading one of unknown size into memory first, `write_directory` adds a whole tree, and
+`commit` finishes the archive. `close` releases a reader or a writer.
 
 Members are read through an iterator: `iterator_create` walks them in storage order, `iterate`
 gives each one's `archive.File_Info`, and `extract_current` unpacks it to an `io.Writer`, or
@@ -152,7 +152,7 @@ Entry_Data :: union {
 	io.Reader,
 }
 
-// A writer's settings; `compression` is Store, Deflate (gzip), BZip2, LZ4, LZMA or XZ
+// A writer's settings; `compression` is Store, Deflate (gzip), BZip2, LZ4, LZMA, Lzip or XZ
 Writer_Options :: struct {
 	compression:   archive.Method,    // The whole archive's; `.Unknown` for Store
 	level:         Maybe(int),        // `nil` for the method's default; else in its range
@@ -200,6 +200,7 @@ _sniff :: proc "contextless" (head: []u8) -> (sniffed: Sniffed) {
 	case .BZip2:     return .BZip2
 	case .LZ4_Frame: return .LZ4
 	case .XZ:        return .XZ
+	case .Lzip:      return .Lzip
 	case .LZMA_Alone, .Zlib, .Unknown:
 	}
 	if len(head) >= 262 && string(head[257:262]) == "ustar" {

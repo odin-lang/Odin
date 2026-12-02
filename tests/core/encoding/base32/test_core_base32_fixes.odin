@@ -188,3 +188,98 @@ test_fix_into :: proc(t: ^testing.T) {
 	testing.expect_value(t, len_err, base32.Decode_Error.None)
 	testing.expect_value(t, length, 6)
 }
+
+@(private="file")
+Write_Counter :: struct {
+	calls: int,
+	sb:    strings.Builder,
+}
+
+@(private="file")
+write_counter_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	c := (^Write_Counter)(stream_data)
+	#partial switch mode {
+	case .Write:
+		c.calls += 1
+		strings.write_bytes(&c.sb, p)
+		return i64(len(p)), nil
+	case .Query:
+		return io.query_utility({.Write, .Query})
+	}
+	return 0, .Unsupported
+}
+
+@(private="file")
+fail_write_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	#partial switch mode {
+	case .Write:
+		return 0, .Unexpected_EOF
+	case .Query:
+		return io.query_utility({.Write, .Query})
+	}
+	return 0, .Unsupported
+}
+
+@(test)
+test_fix_writer_chunks :: proc(t: ^testing.T) {
+	data: [3000]byte
+	for &b, i in data {
+		b = byte(i * 7)
+	}
+	want := base32.encode(data[:])
+	defer delete(want)
+
+	c: Write_Counter
+	strings.builder_init(&c.sb)
+	defer strings.builder_destroy(&c.sb)
+	w := io.Writer{procedure = write_counter_proc, data = &c}
+
+	testing.expect_value(t, base32.encode_into(w, data[:]), nil)
+	testing.expect_value(t, strings.to_string(c.sb), want)
+	testing.expect_value(t, c.calls, 5)
+
+	c.calls = 0
+	strings.builder_reset(&c.sb)
+	testing.expect_value(t, base32.decode_into(w, want), nil)
+	testing.expect(t, strings.to_string(c.sb) == string(data[:]))
+	testing.expect_value(t, c.calls, 3)
+}
+
+@(test)
+test_fix_writer_chunk_boundaries :: proc(t: ^testing.T) {
+	data: [3400]byte
+	for &b, i in data {
+		b = byte(i * 13 + 5)
+	}
+
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	w := strings.to_writer(&sb)
+
+	for n in 0 ..= len(data) {
+		for options in ([]base32.Encode_Options{{}, {.No_Padding}}) {
+			want := base32.encode(data[:n], options = options)
+			defer delete(want)
+
+			strings.builder_reset(&sb)
+			err := base32.encode_into(w, data[:n], options = options)
+			if !testing.expectf(t, err == nil && strings.to_string(sb) == want, "encode_into(%d bytes, %v): %v", n, options, err) {
+				return
+			}
+
+			strings.builder_reset(&sb)
+			derr := base32.decode_into(w, want)
+			if !testing.expectf(t, derr == nil && strings.to_string(sb) == string(data[:n]), "decode_into(%d chars, %v): %v", len(want), options, derr) {
+				return
+			}
+		}
+	}
+}
+
+@(test)
+test_fix_writer_error :: proc(t: ^testing.T) {
+	w := io.Writer{procedure = fail_write_proc}
+	testing.expect_value(t, base32.encode_into(w, transmute([]byte)string("foobar")), io.Error.Unexpected_EOF)
+	testing.expect(t, base32.decode_into(w, "MZXW6YTBOI======") == io.Error.Unexpected_EOF)
+}

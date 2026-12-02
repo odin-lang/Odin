@@ -11,7 +11,7 @@ import "core:reflect"
 import "core:strings"
 import "core:time"
 
-// Tags defined in RFC 7049 that we provide implementations for.
+// Tags defined in RFC 8949 that we provide implementations for.
 
 // UTC time in seconds, unmarshalled into a `core:time` `time.Time` or integer.
 // Use the struct tag `cbor_tag:"1"` or `cbor_tag:"epoch"` to have your `time.Time` field en/decoded as epoch time.
@@ -127,21 +127,6 @@ tags_register_defaults :: proc "contextless" () {
 tag_time_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, v: any) -> (err: Unmarshal_Error) {
 	hdr := _decode_header(d.reader) or_return
 	#partial switch hdr {
-	case .U8, .U16, .U32, .U64, .Neg_U8, .Neg_U16, .Neg_U32, .Neg_U64:
-		switch &dst in v {
-		case time.Time:
-			secs: i128
-			_unmarshal_any_ptr(d, &secs, hdr) or_return
-			nsecs := secs * 1e9
-			if nsecs < i128(min(i64)) || nsecs > i128(max(i64)) {
-				return .Bad_Tag_Value
-			}
-			dst = time.from_nanoseconds(i64(nsecs))
-			return
-		case:
-			return _unmarshal_value(d, v, hdr)
-		}
-
 	case .F16, .F32, .F64:
 		switch &dst in v {
 		case time.Time:
@@ -157,32 +142,27 @@ tag_time_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, v:
 			}
 			dst = time.from_nanoseconds(i64(nsecs))
 			return
-		case:
-			return _unmarshal_value(d, v, hdr)
 		}
 
 	case:
-		maj, add := _header_split(hdr)
-		secs: u8
-		#partial switch maj {
-		case .Unsigned:
-			secs = _decode_tiny_u8(add) or_return
-		case .Other:
-			secs = u8(_decode_tiny_simple(add) or_return)
-		case:
+		if maj, _ := _header_split(hdr); maj != .Unsigned && maj != .Negative {
 			return .Bad_Tag_Value
 		}
 
 		switch &dst in v {
 		case time.Time:
-			dst = time.unix(i64(secs), 0)
+			secs: i128
+			_unmarshal_any_ptr(d, &secs, hdr) or_return
+			nsecs := secs * 1e9
+			if nsecs < i128(min(i64)) || nsecs > i128(max(i64)) {
+				return .Bad_Tag_Value
+			}
+			dst = time.from_nanoseconds(i64(nsecs))
 			return
-		case:
-			if _assign_int(v, secs) { return }
 		}
 	}
 
-	return _unsupported(v, hdr)
+	return _unmarshal_value(d, v, hdr, 0)
 }
 
 @(private)
@@ -231,6 +211,18 @@ tag_big_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, tnr: Tag_Number, v
 }
 
 @(private)
+_unmarshal_big_int :: proc(v: any, n: i128) -> (handled: bool, err: Unmarshal_Error) {
+	switch &dst in v {
+	case big.Int:
+		if berr := big.int_set_from_integer(&dst, n); berr != nil {
+			return true, _big_unmarshal_error(berr)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+@(private)
 _big_unmarshal_error :: proc(err: big.Error) -> Unmarshal_Error {
 	#partial switch err {
 	case .Out_Of_Memory, .Invalid_Pointer, .Invalid_Argument, .Mode_Not_Implemented:
@@ -243,13 +235,15 @@ _big_unmarshal_error :: proc(err: big.Error) -> Unmarshal_Error {
 tag_big_marshal :: proc(_: ^Tag_Implementation, e: Encoder, v: any) -> Marshal_Error {
 	switch &vv in v {
 	case big.Int:
-		if !big.int_is_initialized(&vv) {
-			_encode_u8(e.writer, TAG_UNSIGNED_BIG_NR, .Tag) or_return
-			return _encode_u8(e.writer, 0, .Bytes)
-		}
-
 		if .NaN in vv.flags || .Inf in vv.flags {
 			return .Bad_Tag_Value
+		}
+
+		if bits, _ := big.count_bits(&vv); bits <= 65 {
+			x, _ := big.int_get(&vv, i128)
+			if u, major := _int_to_uint(x); u <= u128(max(u64)) {
+				return err_conv(_encode_u64(e, u64(u), major))
+			}
 		}
 
 		is_neg, err := big.is_negative(&vv)
@@ -313,7 +307,12 @@ tag_cbor_marshal :: proc(_: ^Tag_Implementation, e: Encoder, v: any) -> Marshal_
 	ti := runtime.type_info_base(type_info_of(v.id))
 	#partial switch t in ti.variant {
 	case ^runtime.Type_Info_String:
-		return marshal_into(e, v)
+		a := any{v.data, ti.id}
+		switch s in a {
+		case string:  return err_conv(_encode_bytes(e, transmute([]byte)s))
+		case cstring: return err_conv(_encode_bytes(e, transmute([]byte)string(s)))
+		}
+		return .Bad_Tag_Value
 	case ^runtime.Type_Info_Array:
 		elem_base := reflect.type_info_base(t.elem)
 		if elem_base.id != byte { return .Bad_Tag_Value }
@@ -341,12 +340,12 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 		return .Bad_Tag_Value
 	}
 
-	bytes := string(err_conv(_decode_bytes(d, add, allocator=context.temp_allocator)) or_return)
+	bytes := string(err_conv(_decode_bytes(d, add, major, context.temp_allocator)) or_return)
 	defer delete(bytes, context.temp_allocator)
 
 	#partial switch t in ti.variant {
 	case ^reflect.Type_Info_String:
-		assert(t.encoding == .UTF_8)
+		if t.encoding != .UTF_8 { return _unsupported(v, hdr) }
 		if t.is_cstring {
 			// Convert this using an auxiliary builder so we get a terminating null character.
 			length, derr := base64.decoded_len(bytes)
@@ -408,6 +407,7 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 		// TODO: base64 can decode directly into a byte buffer.
 		decoded := b64_decode(bytes) or_return
 		defer delete(decoded)
+		mem.zero_slice(slice)
 		copy(slice, decoded)
 		return
 	}

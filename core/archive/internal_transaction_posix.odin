@@ -7,6 +7,8 @@ import "core:c"
 import "core:os"
 import "core:sys/posix"
 
+_FILE_LOCKS_SUPPORTED :: true
+
 when ODIN_OS == .Darwin {
 	foreign import libc "system:System"
 } else {

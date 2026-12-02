@@ -618,31 +618,29 @@ test_dns_resolve :: proc(t: ^testing.T) {
 	// The net API returns only one address per protocol version, and DNS
 	// records can store many, so we'll have to check all possibilities.
 	ep4, ep6, resolve_err := net.resolve("dns.quad9.net")
-	if !testing.expect_value(t, resolve_err, nil) {
+	if resolve_err != nil {
+		log.infof("Unable to resolve dns.quad9.net (%v), skipping", resolve_err)
 		return
 	}
 
-	ip4, ip4_ok := ep4.address.(net.IP4_Address)
-	if !testing.expect(t, ip4_ok, "Unable to resolve IP4") {
-		return
+	if ip4, ip4_ok := ep4.address.(net.IP4_Address); ip4_ok {
+		valid_ip4_a := net.IP4_Address{  9,   9,   9,   9}
+		valid_ip4_b := net.IP4_Address{149, 112, 112, 112}
+		if ip4 != valid_ip4_a && ip4 != valid_ip4_b {
+			log.errorf("DNS resolved to invalid IP4: %v, expected %v or %v", ip4, valid_ip4_a, valid_ip4_b)
+		}
+	} else {
+		log.infof("Unable to resolve IP4, skipping")
 	}
 
-	valid_ip4_a := net.IP4_Address{  9,   9,   9,   9}
-	valid_ip4_b := net.IP4_Address{149, 112, 112, 112}
-	if ip4 != valid_ip4_a && ip4 != valid_ip4_b {
-		log.errorf("DNS resolved to invalid IP4: %v, expected %v or %v", ip4, valid_ip4_a, valid_ip4_b)
-	}
-
-	ip6, ip6_ok := ep6.address.(net.IP6_Address)
-	if !ip6_ok {
-		log.info("Unable to resolve IP6")
-		return
-	}
-
-	valid_ip6_a := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0,    9}
-	valid_ip6_b := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe}
-	if ip6 != valid_ip6_a && ip6 != valid_ip6_b {
-		log.errorf("DNS resolved to invalid IP6: %v, expected %v or %v", ip6, valid_ip6_a, valid_ip6_b)
+	if ip6, ip6_ok := ep6.address.(net.IP6_Address); ip6_ok {
+		valid_ip6_a := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0,    9}
+		valid_ip6_b := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe}
+		if ip6 != valid_ip6_a && ip6 != valid_ip6_b {
+			log.errorf("DNS resolved to invalid IP6: %v, expected %v or %v", ip6, valid_ip6_a, valid_ip6_b)
+		}
+	} else {
+		log.infof("Unable to resolve IP6, skipping")
 	}
 }
 

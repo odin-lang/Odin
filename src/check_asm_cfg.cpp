@@ -729,7 +729,7 @@ gb_internal void check_asm_cfg_liveness(AsmCtx *asm_ctx, AsmCfg *cfg, Entity *en
 		return;
 	}
 
-	u16 const REG_TOP = asm_ctx->CLOBBER_REGS_NAMED;
+	u16 const REG_TOP = asm_ctx->CLOBBER_REGS_NAMED | asm_stack_pointer_bit(asm_ctx);
 
 	u16 exit_live   = asm_stack_pointer_bit(asm_ctx);
 	u16 output_regs = 0;

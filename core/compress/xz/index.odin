@@ -6,10 +6,26 @@ import "core:encoding/endian"
 import "core:hash"
 import "core:io"
 
+// Reads a .xz file's index from a buffer or a seekable stream
 read_index :: proc{read_index_from_bytes, read_index_from_stream}
 
+// Decompresses one block of a .xz file from a buffer or a seekable stream
 decompress_block :: proc{decompress_block_from_bytes, decompress_block_from_stream}
 
+/*
+Reads the index of a .xz file held in memory, from its end, without decoding any block
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- input: The whole .xz file
+- allocator: (default: context.allocator)
+
+Returns:
+- index: Every stream and block in the file; `index_destroy` it when done
+- err: `.Stream_Too_Short`, an `XZ_Error` for a corrupt or mismatched header, index or footer, an
+  allocation error, or `nil`
+*/
 read_index_from_bytes :: proc(input: []u8, allocator := context.allocator) -> (index: Index, err: Error) {
 	context.allocator = allocator
 	src := Index_Source{bytes = input, size = i64(len(input))}
@@ -19,6 +35,20 @@ read_index_from_bytes :: proc(input: []u8, allocator := context.allocator) -> (i
 	return
 }
 
+/*
+Reads the index of a .xz file from a stream, from its end, without decoding any block
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- input: The .xz file; it must support size and read-at
+- allocator: (default: context.allocator)
+
+Returns:
+- index: Every stream and block in the file; `index_destroy` it when done
+- err: `.Stream_Too_Short`, an `XZ_Error` for a corrupt or mismatched header, index or footer, the
+  stream's error, an allocation error, or `nil`
+*/
 read_index_from_stream :: proc(input: io.Stream, allocator := context.allocator) -> (index: Index, err: Error) {
 	context.allocator = allocator
 	size := io.size(input) or_return
@@ -30,6 +60,7 @@ read_index_from_stream :: proc(input: io.Stream, allocator := context.allocator)
 	return
 }
 
+// Frees an `Index` and zeroes it
 index_destroy :: proc(index: ^Index) {
 	if index == nil {
 		return
@@ -39,6 +70,17 @@ index_destroy :: proc(index: ^Index) {
 	index^ = {}
 }
 
+/*
+Finds the block that holds an uncompressed offset
+
+Inputs:
+- index: The index, from `read_index`
+- uncompressed_offset: The offset in the decompressed data
+
+Returns:
+- block: The block's position in `index.blocks`
+- ok: `false` if the offset is past the end or negative
+*/
 find_block :: proc(index: ^Index, uncompressed_offset: i64) -> (block: int, ok: bool) {
 	if index == nil || uncompressed_offset < 0 || uncompressed_offset >= index.uncompressed_size {
 		return
@@ -58,6 +100,26 @@ find_block :: proc(index: ^Index, uncompressed_offset: i64) -> (block: int, ok: 
 	return lo - 1, true
 }
 
+/*
+Decompresses one block of a .xz file held in memory
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The array to replace the contents of with the block's data
+- input: The whole .xz file the index was read from
+- index: The index, from `read_index`
+- block: The block's position in `index.blocks`, see `find_block`
+- flags: Decoder options (default: {})
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` or `index` is nil, `block` is out of range or an option
+  is invalid, `.Output_Too_Short` past `max_output_size`, `.Stream_Too_Short`,
+  `XZ_Error.Index_Mismatch` if the block disagrees with the index, another `XZ_Error` or LZMA
+  error for corrupt data, an allocation error, or `nil`
+*/
 decompress_block_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, index: ^Index, block: int, flags := Decode_Flags{}, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	b, check_id := _index_block(output, index, block, options) or_return
@@ -68,6 +130,26 @@ decompress_block_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, index: ^I
 	return _decode_indexed_block(output, input[int(b.compressed_offset):][:int(padded)], b, check_id, flags, options, compress.memory_limit(options))
 }
 
+/*
+Decompresses one block of a .xz file from a stream
+
+The block's compressed data is read into memory first, within `max_memory`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: The array to replace the contents of with the block's data
+- input: The .xz file the index was read from; it must support size and read-at
+- index: The index, from `read_index`
+- block: The block's position in `index.blocks`, see `find_block`
+- flags: Decoder options (default: {})
+- options: Limits and progress callback, see `compress.Options` (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `decompress_block_from_bytes`, `.Memory_Limit_Exceeded`, `XZ_Error.Input_Too_Large`, or
+  the stream's error
+*/
 decompress_block_from_stream :: proc(output: ^[dynamic]u8, input: io.Stream, index: ^Index, block: int, flags := Decode_Flags{}, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	b, check_id := _index_block(output, index, block, options) or_return

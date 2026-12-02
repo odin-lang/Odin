@@ -325,12 +325,11 @@ Inputs:
 - path: The member's path, ignoring a leading `./` or trailing `/`
 
 Returns:
-- fi: The member's info; its strings last until `close`
-- handle: The member, for `extract` and `open_member`
-- ok: `false` if no member has the path
-- err: Always `nil`: the header was read at open
+- fi: The member's info, with the `handle` for `extract` and `open_member`; its strings last
+  until `close`
+- err: `General_Error.Not_Found` if no member has the path, or `nil`
 */
-find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, err: Error) {
 	want := archive._clean_member_path(path)
 	lo, hi := 0, len(r.index)
 	for lo < hi {
@@ -342,10 +341,9 @@ find :: proc(r: ^Reader, path: string) -> (fi: archive.File_Info, handle: archiv
 		}
 	}
 	if lo >= len(r.index) || r.index[lo].path != want {
-		return {}, {}, false, nil
+		return {}, archive.General_Error.Not_Found
 	}
-	fi = _info(r, r.index[lo].position)
-	return fi, fi.handle, true, nil
+	return _info(r, r.index[lo].position), nil
 }
 
 /*
@@ -355,7 +353,7 @@ In a solid folder, the folder is decoded from its start up to the member.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - w: Where the member's data is written
 - options: The member's password, if encrypted; else the one given at open (default: {})
 
@@ -374,7 +372,7 @@ In a solid folder, the folder is decoded from its start up to the member.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - output: Replaced by the member's data, grown with its own allocator; emptied on an error
 - options: The member's password, if encrypted; else the one given at open (default: {})
 
@@ -397,7 +395,7 @@ In a solid folder, the folder is decoded from its start up to the member.
 
 Inputs:
 - r: An open reader
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - options: The member's password, if encrypted; else the one given at open (default: {})
 - allocator: (default: context.allocator)
 
@@ -1231,7 +1229,7 @@ _build_index :: proc(r: ^Reader) -> (err: Error) {
 	for &e, i in r.index {
 		e = {archive._clean_member_path(r.items[i].path), i}
 	}
-	slice.sort_by(r.index, proc(a, b: Name_Index) -> bool {
+	slice.cold_sort_by(r.index, proc(a, b: Name_Index) -> bool {
 		if a.path != b.path {
 			return a.path < b.path
 		}
@@ -2580,7 +2578,7 @@ _archive_read_link :: proc(it: ^archive.Iterator, options: archive.Read_Options,
 }
 
 @(private)
-_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, handle: archive.Handle, ok: bool, err: Error) {
+_archive_find :: proc(a: ^archive.Archive, path: string) -> (fi: archive.File_Info, err: Error) {
 	return find((^Reader)(a.state), path)
 }
 

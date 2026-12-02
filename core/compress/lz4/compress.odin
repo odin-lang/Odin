@@ -28,9 +28,12 @@ import "core:io"
 // https://github.com/emmanuel-marty/lz4ultra/blob/master/src/shrink_block.c
 // Its Odin-compatible Zlib license is found at the bottom of this file.
 
+// Compresses a byte slice to a raw LZ4 block, into a slice or a dynamic array
 compress_block :: proc{compress_block_to_slice, compress_block_to_dynamic}
+// Compresses a byte slice to an LZ4 frame, into a slice or a dynamic array
 compress_frame :: proc{compress_frame_to_slice, compress_frame_to_dynamic}
 
+// Returns the most bytes a block can take for an input size, or -1 if it's out of range
 compress_block_bound :: proc(length: int) -> int {
 	if length < 0 || length > LZ4_INPUT_MAX {
 		return -1
@@ -38,6 +41,16 @@ compress_block_bound :: proc(length: int) -> int {
 	return length + length / 255 + 16
 }
 
+/*
+Returns the most bytes a frame can take for an input size
+
+Inputs:
+- length: The input size
+- frame_options: The frame's layout (default: {flags = DEFAULT_FRAME_FLAGS})
+
+Returns:
+- The bound, or -1 if `length` is out of range
+*/
 compress_frame_bound :: proc(length: int, frame_options := Frame_Options{flags = DEFAULT_FRAME_FLAGS}) -> int {
 	if length < 0 || length > LZ4_INPUT_MAX {
 		return -1
@@ -47,6 +60,28 @@ compress_frame_bound :: proc(length: int, frame_options := Frame_Options{flags =
 	return FRAME_HEADER_MAX + FRAME_FOOTER_MAX + 4 + blocks * 8 + length + block_max / 255 + 16
 }
 
+/*
+Compresses a byte slice to a raw LZ4 block into a slice, using the caller's state
+
+An `output` of at least `compress_block_bound(len(input))` bytes always fits. A dictionary is
+joined to the input in temporary memory, freed before returning.
+
+*Allocates Using Context's Temporary Allocator*
+
+Inputs:
+- s: The compressor's state; its contents don't matter
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and reports progress (default: {})
+- dictionary: Data the block may refer back to, up to its last 65535 bytes; decoding needs it
+  (default: nil)
+
+Returns:
+- written: The compressed size
+- err: `.Incompatible_Options` if `s` is nil or an option negative, `.Input_Too_Large`,
+  `.Output_Too_Short`, `.Canceled`, an allocation error, or `nil`
+*/
 compress_block_to_slice :: proc(s: ^LZ4, output, input: []u8, level := Level.Default, options: compress.Options = {}, dictionary: []u8 = nil) -> (written: int, err: Error) {
 	lz4_check_options(options) or_return
 	bound := compress_block_bound(len(input))
@@ -72,15 +107,60 @@ compress_block_to_slice :: proc(s: ^LZ4, output, input: []u8, level := Level.Def
 	if check.err != nil {
 		return 0, check.err
 	}
-	compress.report_progress(options, i64(len(input)), i64(written), i64(len(input)), -1) or_return
+	if progress_err := compress.report_progress(options, i64(len(input)), i64(written), i64(len(input)), -1); progress_err != nil {
+		return 0, progress_err
+	}
 	return written, nil
 }
 
+/*
+Compresses a byte slice to a raw LZ4 block into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- dictionary: As for `compress_block_to_slice` (default: nil)
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil or an option negative, `.Input_Too_Large`,
+  `.Memory_Limit_Exceeded`, `.Output_Too_Short` if the output limit is too small, `.Canceled`,
+  an allocation error, or `nil`
+*/
 compress_block_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.Default, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	return lz4_to_dynamic(output, input, compress_block_bound(len(input)), level, {}, options, dictionary, false)
 }
 
+/*
+Compresses a byte slice to an LZ4 frame into a slice, using the caller's state
+
+A block that doesn't shrink is stored. An `output` of at least
+`compress_frame_bound(len(input), frame_options)` bytes always fits. A dictionary is joined to
+the input in temporary memory, freed before returning.
+
+*Allocates Using Context's Temporary Allocator*
+
+Inputs:
+- s: The compressor's state; its contents don't matter
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- frame_options: The frame's layout (default: {flags = DEFAULT_FRAME_FLAGS})
+- options: Caps the output size and reports progress (default: {})
+- dictionary: Data the blocks may refer back to, up to its last 65535 bytes; decoding needs it
+  (default: nil)
+
+Returns:
+- written: The compressed size
+- err: `.Incompatible_Options` if `s` is nil or an option negative, `.Input_Too_Large`,
+  `.Output_Too_Short`, `.Canceled`, an allocation error, or `nil`
+*/
 compress_frame_to_slice :: proc(s: ^LZ4, output, input: []u8, level := Level.Default, frame_options := Frame_Options{flags = DEFAULT_FRAME_FLAGS}, options: compress.Options = {}, dictionary: []u8 = nil) -> (written: int, err: Error) #no_bounds_check {
 	lz4_check_options(options) or_return
 	lz4_check_arguments(s, compress_frame_bound(len(input), frame_options)) or_return
@@ -127,11 +207,56 @@ compress_frame_to_slice :: proc(s: ^LZ4, output, input: []u8, level := Level.Def
 	return op, nil
 }
 
+/*
+Compresses a byte slice to an LZ4 frame into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- frame_options: The frame's layout (default: {flags = DEFAULT_FRAME_FLAGS})
+- options: Caps the output size and working memory, and reports progress (default: {})
+- dictionary: As for `compress_frame_to_slice` (default: nil)
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `output` is nil or an option negative, `.Input_Too_Large`,
+  `.Memory_Limit_Exceeded`, `.Output_Too_Short` if the output limit is too small, `.Canceled`,
+  an allocation error, or `nil`
+*/
 compress_frame_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Level.Default, frame_options := Frame_Options{flags = DEFAULT_FRAME_FLAGS}, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	return lz4_to_dynamic(output, input, compress_frame_bound(len(input), frame_options), level, frame_options, options, dictionary, true)
 }
 
+/*
+Sets up a `Frame_Writer` that compresses to one LZ4 frame on an `io.Writer`
+
+The header goes out with the first block. Without an input size the header leaves out the
+content size. The writer holds the compressor's state, an output buffer for a block, and an
+input window of 128 KiB of history plus a block, plus `options.chunk_size` or
+`WRITER_CHUNK_SIZE` as `options.max_memory` allows; `options.buffer` replaces the window.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- fw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- level: (default: .Default)
+- frame_options: The frame's layout (default: {flags = DEFAULT_FRAME_FLAGS})
+- input_size: The exact bytes that will be written, or -1 if unknown (default: -1)
+- options: Caps the working memory, sets the window size, and reports progress (default: {})
+- dictionary: Data the blocks may refer back to, up to its last 65535 bytes; it must stay
+  valid while the writer is used (default: nil)
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option or `input_size` is negative or `options.buffer` too
+  small, `.Memory_Limit_Exceeded`, an allocation error, or `nil`; on error `fw` is destroyed
+*/
 frame_writer_init :: proc(fw: ^Frame_Writer, w: io.Writer, level := Level.Default, frame_options := Frame_Options{flags = DEFAULT_FRAME_FLAGS}, input_size: i64 = -1, options: compress.Options = {}, dictionary: []u8 = nil, allocator := context.allocator) -> (err: Error) {
 	fw^ = {}
 	fw.level         = level
@@ -152,14 +277,13 @@ frame_writer_init :: proc(fw: ^Frame_Writer, w: io.Writer, level := Level.Defaul
 	minimum   := 2 * LZ4_WINDOW_SIZE + fw.block_max + 4
 	out_size  := FRAME_HEADER_MAX + compress_block_bound(fw.block_max) + 8 + FRAME_FOOTER_MAX
 	available := compress.memory_limit(options) - size_of(LZ4) - out_size
-	if options.buffer != nil {
-		if len(options.buffer) < minimum {
-			return General_Error.Incompatible_Options
-		}
-		fw.window = options.buffer
-	} else if available < minimum {
+	if options.buffer != nil && len(options.buffer) < minimum {
+		return General_Error.Incompatible_Options
+	}
+	if available < (0 if options.buffer != nil else minimum) {
 		return General_Error.Memory_Limit_Exceeded
 	}
+	fw.window = options.buffer
 
 	state := runtime.mem_alloc_non_zeroed(size_of(LZ4), align_of(LZ4), allocator) or_return
 	fw.state = (^LZ4)(raw_data(state))
@@ -173,6 +297,19 @@ frame_writer_init :: proc(fw: ^Frame_Writer, w: io.Writer, level := Level.Defaul
 	return nil
 }
 
+/*
+Starts a new frame on a `Frame_Writer`, keeping its buffers, level, frame options and dictionary
+
+It clears an earlier error. The previous frame isn't finished.
+
+Inputs:
+- fw: The writer, set up by `frame_writer_init`
+- w: Where the new frame goes; it's never closed
+- input_size: The exact bytes that will be written, or -1 if unknown (default: -1)
+
+Returns:
+- err: `.Incompatible_Options` if `fw` isn't set up or `input_size` is below -1, or `nil`
+*/
 frame_writer_reset :: proc(fw: ^Frame_Writer, w: io.Writer, input_size: i64 = -1) -> (err: Error) {
 	defer fw.err = err
 	if fw.state == nil || fw.out == nil || fw.window == nil || input_size < -1 {
@@ -182,6 +319,18 @@ frame_writer_reset :: proc(fw: ^Frame_Writer, w: io.Writer, input_size: i64 = -1
 	return nil
 }
 
+/*
+Compresses data into a `Frame_Writer`, writing blocks out as they fill
+
+Inputs:
+- fw: The writer
+- p: The data to compress
+
+Returns:
+- n: The bytes taken
+- err: `.Size_Mismatch` if it goes past the input size given, taking nothing, `.Closed` after
+  `frame_writer_finish`, the `io.Writer`'s error, `.Canceled`, an earlier error, or `nil`
+*/
 frame_writer_write :: proc(fw: ^Frame_Writer, p: []u8) -> (n: int, err: Error) {
 	if fw.err != nil {
 		return 0, fw.err
@@ -212,6 +361,19 @@ frame_writer_write :: proc(fw: ^Frame_Writer, p: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Compresses what a `Frame_Writer` still holds and ends the frame
+
+Calling it again does nothing. It doesn't free the writer; `frame_writer_reset` starts another
+frame.
+
+Inputs:
+- fw: The writer
+
+Returns:
+- err: `.Size_Mismatch` if fewer bytes came than the input size given, the `io.Writer`'s error,
+  `.Canceled`, an earlier error, or `nil`
+*/
 frame_writer_finish :: proc(fw: ^Frame_Writer) -> (err: Error) {
 	if fw.err != nil {
 		return fw.err
@@ -238,12 +400,16 @@ frame_writer_finish :: proc(fw: ^Frame_Writer) -> (err: Error) {
 	return compress.report_progress(fw.options, fw.total, fw.flushed, fw.input_size, -1)
 }
 
+// Wraps a `Frame_Writer` as an `io.Stream`: closing it finishes the writer, destroying it
+// destroys it; errors that aren't `io.Error`s read as `.Unknown`
 frame_writer_to_stream :: proc(fw: ^Frame_Writer) -> (s: io.Stream) {
 	s.data      = fw
 	s.procedure = lz4_writer_stream_proc
 	return
 }
 
+// Frees a `Frame_Writer`'s state, output buffer and window, unless the window is
+// `options.buffer`, without finishing it; the `io.Writer` is left open
 frame_writer_destroy :: proc(fw: ^Frame_Writer) {
 	if fw.owns_window {
 		delete(fw.window, fw.allocator)

@@ -1,19 +1,21 @@
 package test_vendor_kb_text_shape
 
 import "base:runtime"
+import "core:encoding/endian"
 import "core:log"
 import "core:os"
+import "core:slice"
 import "core:testing"
 import kb "vendor:kb_text_shape"
 
 FONT_PATH :: ODIN_ROOT + "tests/core/assets/Fonts/"
 
-NOTO_SANS          :: FONT_PATH + "NotoSans-Regular.ttf"
-NOTO_SANS_VARIABLE :: FONT_PATH + "NotoSans-Variable.ttf"
-NOTO_SANS_ARABIC   :: FONT_PATH + "NotoSansArabic-Regular.ttf"
+NOTO_SANS            :: FONT_PATH + "NotoSans-Regular.ttf"
+NOTO_SANS_VARIABLE   :: FONT_PATH + "NotoSans-Variable.ttf"
+NOTO_SANS_ARABIC     :: FONT_PATH + "NotoSansArabic-Regular.ttf"
 NOTO_SANS_DEVANAGARI :: FONT_PATH + "NotoSansDevanagari-Regular.ttf"
-NOTO_SANS_THAI     :: FONT_PATH + "NotoSansThai-Regular.ttf"
-NOTO_SANS_MONO     :: FONT_PATH + "NotoSansMono-Regular.ttf"
+NOTO_SANS_THAI       :: FONT_PATH + "NotoSansThai-Regular.ttf"
+NOTO_SANS_MONO       :: FONT_PATH + "NotoSansMono-Regular.ttf"
 
 WEIGHT :: u32('w') | u32('g')<<8 | u32('h')<<16 | u32('t')<<24
 
@@ -76,6 +78,7 @@ layout :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, int(kb.font_info_string_id.TYPOGRAPHIC_SUBFAMILY) + 1, kb.FONT_INFO_STRING_ID_COUNT0)
 	testing.expect_value(t, len(kb.font_info{}.Strings), kb.FONT_INFO_STRING_ID_COUNT0)
+	testing.expect_value(t, kb.FONT_INFO_STRING_ID_COUNT1, 27)
 	testing.expect_value(t, kb.version.CURRENT, kb.version._2_28)
 	testing.expect_value(t, kb.VARIATION_VALUE_UNSET, f32(-100000))
 }
@@ -159,22 +162,50 @@ text_properties :: proc(t: ^testing.T) {
 
 read_font :: proc(t: ^testing.T, path: string) -> (data: []byte, ok: bool) {
 	bytes, err := os.read_entire_file(path, context.temp_allocator)
-	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.py to fetch the test assets", path) {
+	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.sh or .bat to fetch the test assets", path) {
 		return
 	}
 	return bytes, true
 }
 
+create_shape_context :: proc(t: ^testing.T, allocator: ^runtime.Allocator) -> ^kb.shape_context {
+	shape_context := kb.CreateShapeContext(kb.AllocatorFromOdinAllocator(allocator))
+	testing.expect(t, shape_context != nil, "CreateShapeContext failed")
+	return shape_context
+}
+
 shape :: proc(t: ^testing.T, font_data: []byte, text: string, variations: []kb.variation = nil, features: []kb.feature_tag = nil) -> (glyphs: []Shaped_Glyph, ok: bool) {
 	allocator := context.allocator
-	shape_context := kb.CreateShapeContext(kb.AllocatorFromOdinAllocator(&allocator))
-	if !testing.expect(t, shape_context != nil, "CreateShapeContext failed") { return }
+	shape_context := create_shape_context(t, &allocator)
+	if shape_context == nil { return }
 	defer kb.DestroyShapeContext(shape_context)
 
-	if variations != nil {
-		if !testing.expect(t, kb.ShapePushFontFromMemory2(shape_context, font_data, 0, variations) != nil, "the font did not load") { return }
-	} else {
-		if !testing.expect(t, kb.ShapePushFontFromMemory(shape_context, font_data, 0) != nil, "the font did not load") { return }
+	if !testing.expect(t, kb.ShapePushFontFromMemory2(shape_context, font_data, 0, variations) != nil, "the font did not load") { return }
+	return shape_in(t, shape_context, text, features)
+}
+
+shape_quietly :: proc(font_data: []byte, text: string, variations: []kb.variation = nil) -> (glyph_count: int) {
+	allocator := context.allocator
+	shape_context := kb.CreateShapeContext(kb.AllocatorFromOdinAllocator(&allocator))
+	if shape_context == nil { return }
+	defer kb.DestroyShapeContext(shape_context)
+
+	if kb.ShapePushFontFromMemory2(shape_context, font_data, 0, variations) == nil { return }
+	kb.ShapeBegin(shape_context, .DONT_KNOW, .DONT_KNOW)
+	kb.ShapeUtf8(shape_context, text, .CODEPOINT_INDEX)
+	kb.ShapeEnd(shape_context)
+	for run in kb.ShapeRun(shape_context) {
+		run := run
+		for _ in kb.GlyphIteratorNext(&run.Glyphs) {
+			glyph_count += 1
+		}
+	}
+	return
+}
+
+shape_in :: proc(t: ^testing.T, shape_context: ^kb.shape_context, text: string, features: []kb.feature_tag = nil) -> (glyphs: []Shaped_Glyph, ok: bool) {
+	defer for feature in features {
+		_ = kb.ShapePopFeature(shape_context, feature)
 	}
 
 	kb.ShapeBegin(shape_context, .DONT_KNOW, .DONT_KNOW)
@@ -431,22 +462,213 @@ invalid_font :: proc(t: ^testing.T) {
 	}
 
 	for cut in ([?]int{12, 64, 1024, 4096, len(data) / 2, len(data) - 1}) {
-		shape_context := kb.CreateShapeContext(kb.AllocatorFromOdinAllocator(&allocator))
-		if !testing.expect(t, shape_context != nil, "CreateShapeContext failed") { return }
-		if kb.ShapePushFontFromMemory(shape_context, data[:cut], 0) != nil {
-			kb.ShapeBegin(shape_context, .DONT_KNOW, .DONT_KNOW)
-			kb.ShapeUtf8(shape_context, "Hello", .CODEPOINT_INDEX)
-			kb.ShapeEnd(shape_context)
-			for run in kb.ShapeRun(shape_context) {
-				run := run
-				for _ in kb.GlyphIteratorNext(&run.Glyphs) {}
-			}
-		}
-		kb.DestroyShapeContext(shape_context)
+		_ = shape_quietly(data[:cut], "Hello")
 	}
 
 	garbage := [?]byte{1, 2, 3, 4, 5, 6, 7, 8}
 	font2 := kb.FontFromMemory(garbage[:], 0, kb.AllocatorFromOdinAllocator(&allocator))
 	defer kb.FreeFont(&font2)
 	testing.expect(t, !bool(kb.FontIsValid(&font2)), "garbage is not a font")
+}
+
+@(test)
+invalid_font_glyph_ids :: proc(t: ^testing.T) {
+	allocator := context.allocator
+	garbage := [?]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	font := kb.FontFromMemory(garbage[:], 0, kb.AllocatorFromOdinAllocator(&allocator))
+	defer kb.FreeFont(&font)
+
+	testing.expect(t, !bool(kb.FontIsValid(&font)), "garbage is not a font")
+	for codepoint in ([?]rune{'A', 'z', 0x20AC, 0x10FFFF}) {
+		testing.expect_value(t, kb.CodepointToGlyphId(&font, codepoint), i32(codepoint))
+	}
+}
+
+CACHE_TEXT :: "AVATAR Toyota Wave fi"
+
+check_cached_variations :: proc(t: ^testing.T, weights: []f32) {
+	data, found := read_font(t, NOTO_SANS_VARIABLE)
+	if !found { return }
+
+	expected := make([][]Shaped_Glyph, len(weights), context.temp_allocator)
+	for weight, i in weights {
+		variation := [?]kb.variation{{Tag = WEIGHT, Value = weight}}
+		ok: bool
+		expected[i], ok = shape(t, data, CACHE_TEXT, variation[:])
+		if !ok { return }
+	}
+
+	allocator := context.allocator
+	font: kb.font
+	if !open_font(t, data, &font, &allocator) { return }
+	defer kb.FreeFont(&font)
+
+	shape_context := create_shape_context(t, &allocator)
+	if shape_context == nil { return }
+	defer kb.DestroyShapeContext(shape_context)
+
+	handle: u32
+	if !testing.expect(t, kb.ShapePushFont2(shape_context, &font, nil, 0, &handle) != nil, "the font did not load") { return }
+
+	for pass in 0..<2 {
+		for i in 0..<len(weights) {
+			index := pass == 0 ? i : len(weights) - 1 - i
+			testing.expect(t, bool(kb.ShapeSetFontVariation(shape_context, handle, WEIGHT, weights[index])), "the weight axis exists")
+			glyphs, ok := shape_in(t, shape_context, CACHE_TEXT)
+			if !ok { return }
+			testing.expectf(t, slice.equal(glyphs, expected[index]), "pass %v, weight %v: shaping through the cache differs from a fresh context", pass, weights[index])
+		}
+	}
+}
+
+@(test)
+variations_through_the_cache :: proc(t: ^testing.T) {
+	check_cached_variations(t, {100, 900, 100, 400, 900, 100})
+}
+
+@(test)
+shape_config_cache_eviction :: proc(t: ^testing.T) {
+	weights: [128]f32
+	for &weight, i in weights {
+		weight = 100 + 800 * f32(i) / f32(len(weights) - 1)
+	}
+	check_cached_variations(t, weights[:])
+}
+
+@(test)
+break_counts :: proc(t: ^testing.T) {
+	text := "Hello, world. مرحبا 123\nこんにちは"
+	needed: i32
+	kb.BreakEntireStringUtf8(.DONT_KNOW, .NORMAL, {}, text, nil, &needed, nil, nil)
+	if !testing.expect(t, needed > 0, "the text has breaks") { return }
+
+	breaks := make([]kb.break_type, int(needed) + 8, context.temp_allocator)
+	written: i32
+	kb.BreakEntireStringUtf8(.DONT_KNOW, .NORMAL, {}, text, breaks, &written, nil, nil)
+	testing.expect(t, written > 0 && written <= needed, "the text has breaks")
+	for b, i in breaks[:written] {
+		testing.expectf(t, b.Flags != {}, "break %v has no flags", i)
+		if i > 0 {
+			testing.expectf(t, b.Position > breaks[i - 1].Position, "break %v does not come after break %v", i, i - 1)
+		}
+	}
+}
+
+@(test)
+variation_names :: proc(t: ^testing.T) {
+	data, found := read_font(t, NOTO_SANS_VARIABLE)
+	if !found { return }
+
+	allocator := context.allocator
+	font: kb.font
+	if !open_font(t, data, &font, &allocator) { return }
+	defer kb.FreeFont(&font)
+
+	buffer: [256]byte
+	lookup :: proc(font: ^kb.font, id: u16, buffer: []byte) -> string {
+		length := kb.LookupFontString(font, kb.font_info_string_id(id), .ENGLISH_UNITED_STATES, buffer)
+		return string(buffer[:max(length, 0)])
+	}
+
+	axis_names := [?]string{"Weight", "Width"}
+	for name, i in axis_names {
+		info: kb.variation_axis_info
+		if !testing.expect(t, bool(kb.GetVariationAxisInfo(&font, i32(i), &info)), "axis in range") { return }
+		testing.expect_value(t, lookup(&font, info.NameStringId, buffer[:]), name)
+	}
+
+	instance_names := [?]string{"Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"}
+	vector: [len(axis_names)]f32
+	for name, i in instance_names {
+		info: kb.variation_instance_info
+		if !testing.expect(t, bool(kb.GetVariationInstance(&font, i32(i), &info, raw_data(vector[:]))), "instance in range") { return }
+		testing.expect_value(t, lookup(&font, info.SubfamilyNameStringId, buffer[:]), name)
+	}
+}
+
+CORRUPTION_TEXT :: "Hello, world"
+
+TABLE_TAGS         :: [?]string{"GDEF", "GPOS", "GSUB", "cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "fvar", "avar", "HVAR", "MVAR", "gvar", "STAT"}
+RECOVERABLE_TABLES :: [?]string{"GDEF", "GPOS", "GSUB", "cmap", "maxp", "name", "MVAR", "HVAR"}
+
+Damage :: enum {
+	Zero_Header,
+	Fill_Header,
+	Huge_Length,
+	Offset_Past_End,
+}
+
+Damaged_Table :: struct {
+	tag:  string,
+	mode: Damage,
+}
+
+KNOWN_CRASHES :: [?]Damaged_Table{{"fvar", .Fill_Header}}
+
+is_known_crash :: proc(damage: Damaged_Table) -> bool {
+	for known in KNOWN_CRASHES {
+		if known == damage { return true }
+	}
+	return false
+}
+
+corrupt_table :: proc(data: []byte, damage: Damaged_Table) -> (corrupted: []byte, found: bool) {
+	table_count, _ := endian.get_u16(data[4:], .Big)
+	for i in 0..<int(table_count) {
+		record := 12 + 16 * i
+		if string(data[record:][:4]) != damage.tag { continue }
+
+		corrupted = slice.clone(data, context.temp_allocator)
+		table_offset, _ := endian.get_u32(data[record + 8:], .Big)
+		header := corrupted[table_offset:][:min(16, len(data) - int(table_offset))]
+		switch damage.mode {
+		case .Zero_Header:     slice.zero(header)
+		case .Fill_Header:     slice.fill(header, 0xFF)
+		case .Huge_Length:     _ = endian.put_u32(corrupted[record + 12:], .Big, max(u32))
+		case .Offset_Past_End: _ = endian.put_u32(corrupted[record + 8:], .Big, u32(len(data)))
+		}
+		return corrupted, true
+	}
+	return
+}
+
+shape_corrupted :: proc(data: []byte, damage: Damaged_Table) -> (valid: bool, glyph_count: int, found: bool) {
+	corrupted: []byte
+	corrupted, found = corrupt_table(data, damage)
+	if !found { return }
+
+	allocator := context.allocator
+	font := kb.FontFromMemory(corrupted, 0, kb.AllocatorFromOdinAllocator(&allocator))
+	defer kb.FreeFont(&font)
+
+	variations := [?]kb.variation{{Tag = WEIGHT, Value = 900}}
+	return bool(kb.FontIsValid(&font)), shape_quietly(corrupted, CORRUPTION_TEXT, variations[:]), true
+}
+
+@(test)
+corrupted_tables :: proc(t: ^testing.T) {
+	data, found := read_font(t, NOTO_SANS_VARIABLE)
+	if !found { return }
+
+	for tag in TABLE_TAGS {
+		for mode in Damage {
+			damage := Damaged_Table{tag, mode}
+			if is_known_crash(damage) { continue }
+
+			valid, glyph_count, ok := shape_corrupted(data, damage)
+			if !ok { continue }
+			testing.expectf(t, glyph_count == (len(CORRUPTION_TEXT) if valid else 0), "%v: valid %v, %v glyphs", damage, valid, glyph_count)
+		}
+	}
+}
+
+@(test)
+corrupted_tables_are_dropped_individually :: proc(t: ^testing.T) {
+	data, found := read_font(t, NOTO_SANS_VARIABLE)
+	if !found { return }
+
+	for tag in RECOVERABLE_TABLES {
+		valid, glyph_count, ok := shape_corrupted(data, {tag, .Zero_Header})
+		testing.expectf(t, ok && valid && glyph_count == len(CORRUPTION_TEXT), "with %v damaged the font should still shape, got valid %v and %v glyphs", tag, valid, glyph_count)
+	}
 }

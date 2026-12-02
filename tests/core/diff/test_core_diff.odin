@@ -410,11 +410,8 @@ test_cost_cap_disjoint :: proc(t: ^testing.T) {
 
 @(test)
 test_random :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	rand.reset(t.seed)
-	for _ in 0..<300 {
+	for _ in 0..<(50 if SLIM_TESTS else 300) {
 		alphabet := 2 + rand.int_max(7)
 		a := random_sequence(rand.int_max(121), alphabet)
 		defer delete(a)

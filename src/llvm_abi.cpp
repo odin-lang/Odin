@@ -113,6 +113,16 @@ gb_internal gbAllocator lb_function_type_args_allocator(void) {
 	return heap_allocator();
 }
 
+// The LLVM parameter, after any hidden return pointer, of the first pointer a split multiple-value result goes through.
+// An ignored argument has no LLVM parameter, and a padded or split one has several. It is not `original_arg_count`.
+gb_internal isize lb_function_type_split_results_index(lbFunctionType *ft) {
+	isize index = 0;
+	for (isize i = 0; i < ft->original_arg_count; i++) {
+		index += lb_arg_param_count(&ft->args[i]);
+	}
+	return index;
+}
+
 
 gb_internal gb_inline i64 llvm_align_formula(i64 off, i64 a) {
 	return (off + a - 1) / a * a;
@@ -1014,6 +1024,10 @@ namespace lbAbi386 {
 		Registers regs       = {calling_convention == ProcCC_FastCall ? 2 : 0, 3};
 		for (unsigned i = 0; i < arg_count; i++) {
 			if (by_ptr[i] || (is_odin && lb_is_wide_vector(arg_types[i]))) {
+				args[i] = indirect(arg_types[i], &regs);
+			} else if (is_odin && is_aggregate(arg_types[i], srcs[i]) && lb_sizeof(arg_types[i]) > 16) {
+				// A large aggregate goes as a pointer, the same as on the other targets.
+				// The caller copies it only when something could write it during the call.
 				args[i] = indirect(arg_types[i], &regs);
 			} else {
 				args[i] = arg_type(c, arg_types[i], srcs[i], msvc_rules, &regs);

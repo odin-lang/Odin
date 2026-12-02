@@ -242,14 +242,15 @@ test_v7 :: proc(t: ^testing.T) {
 @(test)
 test_sorting_v1 :: proc(t: ^testing.T) {
 	// This test is to make sure that the v1 UUIDs do _not_ sort.
-	// They are incapable of sorting properly by the nature their time bit ordering.
+	// They put the timestamp's low 32 bits first, which wrap every 429.5 s; points d and e
+	// fall after the first wrap since 1970.
 	//
 	// Something is very strange if they do sort correctly.
 	point_a := time.unix(1, 0)
 	point_b := time.unix(3, 0)
 	point_c := time.unix(5, 0)
-	point_d := time.unix(7, 0)
-	point_e := time.unix(11, 0)
+	point_d := time.unix(397, 0)
+	point_e := time.unix(399, 0)
 
 	mac: [6]byte
 	v1_a := uuid.generate_v1(0, mac, point_a)

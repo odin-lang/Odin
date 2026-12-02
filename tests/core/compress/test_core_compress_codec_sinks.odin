@@ -8,7 +8,7 @@ import "core:io"
 import "core:math/rand"
 import "core:testing"
 
-CODEC_SINKS_FUZZ :: #config(CODEC_SINKS_FUZZ, 100)
+CODEC_SINKS_FUZZ :: #config(CODEC_SINKS_FUZZ, 25 when SLIM_TESTS else 100)
 
 Codec :: enum {
 	BZip2,
@@ -361,11 +361,7 @@ codec_sinks_options :: proc(t: ^testing.T) {
 			output: [dynamic]byte
 			defer delete(output)
 			err, _, _ := codec_unpack(.Writer, codec, .Memory, packed[:], &output, -1, options, nil, nil)
-			want := compress.Error(compress.General_Error.Incompatible_Options)
-			if codec == .LZ4 && options.max_output_size < 0 {
-				want = compress.General_Error.Output_Too_Short
-			}
-			testing.expectf(t, err == want, "%v, %v: %v", codec, options, err)
+			testing.expectf(t, err == compress.General_Error.Incompatible_Options, "%v, %v: %v", codec, options, err)
 		}
 	}
 
@@ -427,9 +423,6 @@ codec_writer_errors :: proc(t: ^testing.T) {
 
 @(test)
 codec_sinks_fuzz :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	for _ in 0..<CODEC_SINKS_FUZZ {
 		data: [dynamic]byte
 		defer delete(data)

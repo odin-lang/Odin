@@ -1271,11 +1271,8 @@ gb_internal bool lb_is_result_slot_param(lbProcedure *p, LLVMValueRef v) {
 		return false;
 	}
 
-	// NOTE(bill): the result pointers follow the parameters, the same as in `lb_build_return_stmt_internal`
 	isize param_offset = return_by_pointer ? 1 : 0;
-	for (isize i = 0; i < ft->original_arg_count; i++) {
-		param_offset += lb_arg_param_count(&ft->args[i]);
-	}
+	param_offset += lb_function_type_split_results_index(ft);
 	for (isize i = 0; i+1 < p->type->Proc.result_count; i++) {
 		if (v == LLVMGetParam(p->value, cast(unsigned)(param_offset+i))) {
 			return true;

@@ -82,16 +82,16 @@ test_stream_members :: proc(t: ^testing.T) {
 			defer zip.close(&r)
 			for mem, i in members {
 				label := fmt.tprintf("%v/%d/%s", store, read_size, mem.name)
-				fi, handle, found, find_err := zip.find(&r, mem.name)
-				if !testing.expectf(t, found && find_err == nil, "%s: find %v", label, find_err) {
+				fi, find_err := zip.find(&r, mem.name)
+				if !testing.expectf(t, find_err == nil, "%s: find %v", label, find_err) {
 					continue
 				}
 				b := strings.builder_make()
-				extract_err := zip.extract(&r, handle, strings.to_writer(&b))
+				extract_err := zip.extract(&r, fi.handle, strings.to_writer(&b))
 				testing.expectf(t, extract_err == nil && string(b.buf[:]) == string(contents[i]), "%s: extract %v", label, extract_err)
 				strings.builder_destroy(&b)
 
-				m, open_err := zip.open_member(&r, handle)
+				m, open_err := zip.open_member(&r, fi.handle)
 				if !testing.expectf(t, open_err == nil, "%s: open_member %v", label, open_err) {
 					continue
 				}
@@ -126,18 +126,18 @@ test_stream_progress :: proc(t: ^testing.T) {
 
 		for mem, i in members {
 			label := fmt.tprintf("%v/%s", store, mem.name)
-			fi, handle, _, _ := zip.find(&r, mem.name)
+			fi, _ := zip.find(&r, mem.name)
 
 			clear(&log.calls)
 			b := strings.builder_make()
-			extract_err := zip.extract(&r, handle, strings.to_writer(&b))
+			extract_err := zip.extract(&r, fi.handle, strings.to_writer(&b))
 			testing.expectf(t, extract_err == nil && string(b.buf[:]) == string(contents[i]), "%s: extract %v", label, extract_err)
 			strings.builder_destroy(&b)
 			stream_check_calls(t, log.calls[:], fi, len(members), i64(len(data)), fmt.tprintf("%s: extract", label))
 			extract_calls := len(log.calls)
 
 			clear(&log.calls)
-			m, open_err := zip.open_member(&r, handle)
+			m, open_err := zip.open_member(&r, fi.handle)
 			if testing.expectf(t, open_err == nil, "%s: open_member %v", label, open_err) {
 				got, read_err := stream_read_all(m, 3000)
 				testing.expectf(t, read_err == nil && bytes.equal(got[:], contents[i]), "%s: read %v", label, read_err)
@@ -153,12 +153,12 @@ test_stream_progress :: proc(t: ^testing.T) {
 			defer delete(canceled.calls)
 			r.options.progress_data = &canceled
 			sink: Discard
-			cancel_err := zip.extract(&r, handle, discard_writer(&sink))
+			cancel_err := zip.extract(&r, fi.handle, discard_writer(&sink))
 			testing.expectf(t, cancel_err == compress.Error(compress.General_Error.Canceled), "%s: canceled extract %v", label, cancel_err)
 			testing.expectf(t, len(canceled.calls) == 1 && (extract_calls == 1 || sink.count < fi.size), "%s: canceled after %d calls, %d bytes", label, len(canceled.calls), sink.count)
 
 			clear(&canceled.calls)
-			cm, cm_err := zip.open_member(&r, handle)
+			cm, cm_err := zip.open_member(&r, fi.handle)
 			if testing.expectf(t, cm_err == nil, "%s: canceled open_member %v", label, cm_err) {
 				partial, read_err := stream_read_all(cm, 3000)
 				delete(partial)
@@ -257,9 +257,9 @@ test_stream_duplicates :: proc(t: ^testing.T) {
 		}
 		defer archive.close(&a)
 
-		fi, handle, found, _ := archive.find(&a, "dup.txt")
+		fi, find_err := archive.find(&a, "dup.txt")
 		b := strings.builder_make()
-		testing.expect(t, found && archive.extract(&a, handle, strings.to_writer(&b)) == nil, "find dup.txt")
+		testing.expect(t, find_err == nil && archive.extract(&a, fi.handle, strings.to_writer(&b)) == nil, "find dup.txt")
 		testing.expectf(t, string(b.buf[:]) == string(contents[0]) && fi.size == i64(len(contents[0])), "reverse %v: find takes the first stored copy", reverse)
 		strings.builder_destroy(&b)
 
@@ -276,6 +276,9 @@ test_stream_duplicates :: proc(t: ^testing.T) {
 
 @(test)
 test_stream_threads :: proc(t: ^testing.T) {
+	when !thread.IS_SUPPORTED {
+		return
+	}
 	THREADS :: 4
 	members := STREAM_MEMBERS
 	contents := stream_contents(members[:])
@@ -299,7 +302,8 @@ test_stream_threads :: proc(t: ^testing.T) {
 		defer delete(handles)
 		defer delete(crcs)
 		for mem, i in members {
-			_, handles[i], _, _ = zip.find(&r, mem.name)
+			fi, _ := zip.find(&r, mem.name)
+			handles[i] = fi.handle
 			crcs[i] = hash.crc32(contents[i])
 		}
 		workers: [THREADS]Stream_Worker

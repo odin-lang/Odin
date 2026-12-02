@@ -5,18 +5,58 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// Decompresses a bzip2 stream from a byte slice or a `compress.Context` into a dynamic array
 decompress :: proc{decompress_from_bytes, decompress_from_context}
 
+/*
+Decompresses a bzip2 stream from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's blocks, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `decompress_from_context`
+*/
 decompress_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a bzip2 stream from a `compress.Context` into its `output` array
+
+Concatenated streams are decoded as one; anything after them that doesn't start with a bzip2
+header is left unread. Up to `BZIP2_INTERLEAVE` blocks of about 5 bytes per block byte are held
+at once, fewer to fit `options.max_memory`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the decoder's blocks, freed before returning, and for `z.output` if it has no
+  allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Stream_Too_Short`,
+  `.Size_Mismatch` if the decoded size isn't the expected one, `.Output_Too_Short` past the
+  output limit, `.Memory_Limit_Exceeded` if one block doesn't fit `options.max_memory`, a
+  `BZip2_Error` for corrupt data, the input stream's error, `.Canceled`, an allocation error, or
+  `nil`
+*/
 decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	max_output_size := compress.output_limit(options)
-	if z.output == nil || max_output_size < 0 || options.progress_interval < 0 {
+	if z.output == nil || max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
 	}
 
@@ -65,6 +105,16 @@ decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1
 		nblock_max, at_end := bzip2_stream_header(&br, streams) or_return
 		if at_end {
 			break stream_loop
+		}
+		interleave := min(BZIP2_INTERLEAVE, compress.memory_limit(options) / (5 * nblock_max))
+		if interleave == 0 {
+			return General_Error.Memory_Limit_Exceeded
+		}
+		for j in interleave..<BZIP2_INTERLEAVE {
+			delete(tts[j])
+			delete(scratch[j])
+			tts[j]     = nil
+			scratch[j] = nil
 		}
 
 		combined: u32
@@ -137,7 +187,7 @@ decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1
 			}
 			pending[np] = {nblock, orig_ptr, stored_crc}
 			np += 1
-			if np == BZIP2_INTERLEAVE {
+			if np == interleave {
 				written, err = bzip2_flush(z.output, written, limit, tts[:], scratch[:], pending[:np], &combined)
 				if err != nil {
 					break stream_loop
@@ -160,6 +210,30 @@ decompress_from_context :: proc(z: ^compress.Context, expected_output_size := -1
 	return
 }
 
+/*
+Decompresses a bzip2 stream from a `compress.Context` to an `io.Writer`
+
+Concatenated streams are decoded as for `decompress_from_context`. The decoder keeps an output
+window and up to `BZIP2_INTERLEAVE` blocks of 5 bytes per block byte in memory, within
+`options.max_memory`; `options.buffer` replaces the window.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the window size, and reports progress
+  (default: {})
+- allocator: For the decoder's state, freed before returning (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative or `options.buffer` empty,
+  `.Output_Too_Short` past `options.max_output_size`, `.Size_Mismatch` if the decoded size isn't
+  the expected one, `.Memory_Limit_Exceeded`, `.Stream_Too_Short`, a `BZip2_Error` for corrupt
+  data, the input stream's error, `.Canceled`, the `io.Writer`'s error, an allocation error, or
+  `nil`
+*/
 decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -184,12 +258,43 @@ decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output
 	return nil
 }
 
+/*
+Sets up a `Reader` that decompresses a bzip2 stream from a `compress.Context`
+
+Nothing is read until the first `reader_read`. Streams and memory use are as for
+`decompress_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The input; it must stay valid while the reader is used
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, sets the window size, and reports progress
+  (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: As `decompress_to_writer`, without the `io.Writer`'s; on error `r` is destroyed
+*/
 reader_init :: proc(r: ^Reader, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = bzip2_stream_init(r, z, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Reads decompressed data from a `Reader`, decoding more as needed
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` once all data has been read, a decoding error once the bytes before it have been
+  read, or `nil`; an error sticks
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	for n < len(p) {
@@ -220,12 +325,16 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` as an `io.Stream` that reads and destroys it; errors that aren't `io.Error`s
+// read as `.Unknown`
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = bzip2_reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s decoder, blocks and window, unless the window is `options.buffer`; its
+// `compress.Context` is left alone
 reader_destroy :: proc(r: ^Reader) {
 	if r.owns_window {
 		delete(r.window, r.allocator)

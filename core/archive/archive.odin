@@ -267,12 +267,12 @@ Inputs:
 - path: The member's path, ignoring a leading `./` or trailing `/`
 
 Returns:
-- fi: The member's info; its strings last as long as those from `iterate`
-- handle: The member, for `extract` and `open_member`
-- ok: `false` if no member has the path
-- err: An error reading the archive (tar), or `nil`
+- fi: The member's info, with the `handle` for `extract` and `open_member`; its strings last
+  as long as those from `iterate`
+- err: `General_Error.Not_Found` if no member has the path, an error reading the archive
+  (tar), or `nil`
 */
-find :: proc(a: ^Archive, path: string) -> (fi: File_Info, handle: Handle, ok: bool, err: Error) {
+find :: proc(a: ^Archive, path: string) -> (fi: File_Info, err: Error) {
 	return _procs[a.format].find(a, path)
 }
 
@@ -281,7 +281,7 @@ Writes a member's data to a writer, decompressed and checked
 
 Inputs:
 - a: An open archive
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - w: Where the member's data is written
 - options: The member's password, if encrypted (default: {})
 
@@ -297,7 +297,7 @@ Reads a member's data into a buffer, decompressed and checked
 
 Inputs:
 - a: An open archive
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - output: Replaced by the member's data, grown with its own allocator; emptied on an error
 - options: The member's password, if encrypted (default: {})
 
@@ -316,7 +316,7 @@ Opens a member's data as a reader, which decompresses as it is read
 
 Inputs:
 - a: An open archive
-- handle: The member, from `File_Info.handle` or `find`
+- handle: The member, from a `File_Info.handle`, like `find`'s `fi`
 - options: The member's password, if encrypted (default: {})
 
 Returns:

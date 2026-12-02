@@ -12,7 +12,7 @@ Build it with `odin build core/archive/tar/example -out:otar`, then run:
 	                                      with the default options, unless the archive exists
 	otar -help                            shows the usage
 
-An archive to read may be compressed with gzip, bzip2, LZ4, LZMA or XZ. tar stores its members
+An archive to read may be compressed with gzip, bzip2, LZ4, LZMA, lzip or XZ. tar stores its members
 uncompressed, so the method listed for every member is the whole archive's, and only that
 compression has a checksum `test` can check. `create` writes an uncompressed pax archive.
 `core:archive/tar` can't update an archive, so there is no `update` command.
@@ -169,11 +169,8 @@ test :: proc(r: ^tar.Reader) -> bool {
 }
 
 unpack :: proc(r: ^tar.Reader, path: string) -> bool {
-	fi, handle, found, err := tar.find(r, path)
-	if !found {
-		if err == nil {
-			err = archive.General_Error.Not_Found
-		}
+	fi, err := tar.find(r, path)
+	if err != nil {
 		fmt.eprintfln("%v: %v", path, err)
 		return false
 	}
@@ -187,7 +184,7 @@ unpack :: proc(r: ^tar.Reader, path: string) -> bool {
 		fmt.eprintfln("%v: %v", name, open_err)
 		return false
 	}
-	err = tar.extract(r, handle, os.to_stream(f))
+	err = tar.extract(r, fi.handle, os.to_stream(f))
 	if close_err := os.close(f); err == nil && close_err != nil {
 		err = close_err
 	}

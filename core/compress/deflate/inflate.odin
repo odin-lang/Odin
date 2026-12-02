@@ -7,9 +7,29 @@ import "core:hash"
 import "core:io"
 import "core:simd"
 
+// Decompresses raw Deflate from a `compress.Context` or a byte slice into memory
 decompress_raw  :: proc{decompress_raw_from_context, decompress_raw_from_bytes}
+// Decompresses a zlib stream from a `compress.Context` or a byte slice into memory
 decompress_zlib :: proc{decompress_zlib_from_context, decompress_zlib_from_bytes}
 
+/*
+Decompresses raw Deflate from a `compress.Context` into its `output` array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data, and its input is left just
+  past the stream
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `z.output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Output_Too_Short`
+  if the output is over the limit, `.Size_Mismatch` if it isn't `expected_output_size`,
+  `.Stream_Too_Short`, a `Deflate_Error` for bad data, the input stream's error, `.Canceled`,
+  an allocation error, or `nil`
+*/
 decompress_raw_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	p: Inflate_Progress
@@ -21,6 +41,22 @@ decompress_raw_from_context :: proc(z: ^compress.Context, expected_output_size :
 	return inflate_progress_step(&p, p.bytes_in, i64(len(output)))
 }
 
+/*
+Decompresses a zlib stream from a `compress.Context` into its `output` array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data, and its input is left just
+  past the stream
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `z.output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_raw_from_context`, `.Unknown_Compression_Method`, a `ZLIB_Error` for a bad
+  header or a preset dictionary, or `.Checksum_Failed`
+*/
 decompress_zlib_from_context :: proc(z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	p: Inflate_Progress
@@ -46,32 +82,130 @@ decompress_zlib_from_context :: proc(z: ^compress.Context, expected_output_size 
 	return inflate_progress_step(&p, p.bytes_in, i64(len(output)))
 }
 
+/*
+Decompresses raw Deflate from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_raw_from_context`
+*/
 decompress_raw_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_raw_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a zlib stream from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size, and reports progress (default: {})
+- allocator: For `output` if it has no allocator yet (default: context.allocator)
+
+Returns:
+- err: As `decompress_zlib_from_context`
+*/
 decompress_zlib_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_zlib_from_context(&ctx, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses raw Deflate from a `compress.Context` to an `io.Writer`
+
+The window holds the history and `options.chunk_size` (default `INFLATE_CHUNK_SIZE`) more,
+within `options.max_memory`, or the whole output if it's smaller; `options.buffer` replaces it.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the output goes
+- z: The context; its input is left just past the stream
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the window (default: context.allocator)
+
+Returns:
+- err: As `decompress_raw_from_context`, `.Memory_Limit_Exceeded`, `.Incompatible_Options` if
+  `options.buffer` is too small, or the `io.Writer`'s error
+*/
 decompress_raw_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	return inflate_stream_to_writer(w, z, .Raw, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a zlib stream from a `compress.Context` to an `io.Writer`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the output goes
+- z: The context; its input is left just past the stream
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the window, sized as for `decompress_raw_to_writer` (default: context.allocator)
+
+Returns:
+- err: As `decompress_zlib_from_context` and `decompress_raw_to_writer`
+*/
 decompress_zlib_to_writer :: proc(w: io.Writer, z: ^compress.Context, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	return inflate_stream_to_writer(w, z, .Zlib, expected_output_size, options, allocator)
 }
 
+/*
+Sets up a `Reader` that decompresses from a `compress.Context` as it is read
+
+Reads the zlib or gzip header now. The window is sized as for `decompress_raw_to_writer`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first
+- z: The context; it must stay valid while `r` is used
+- format: `.Raw`, `.Zlib`, `.Gzip` or `.Raw64`
+- expected_output_size: The exact output size, or -1 if unknown (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the window (default: context.allocator)
+
+Returns:
+- err: A header error, `.Output_Too_Short` if `expected_output_size` is over the output limit,
+  `.Memory_Limit_Exceeded`, `.Incompatible_Options`, an allocation error, or `nil`;
+  `reader_destroy` the reader either way
+*/
 reader_init :: proc(r: ^Reader, z: ^compress.Context, format: Format, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = inflate_stream_init(r, z, format, expected_output_size, options, allocator)
 	r.err = err
 	return
 }
 
+/*
+Reads decompressed data from a `Reader`
+
+Data decoded before an error is returned first, the error after it.
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` at the end, a decoding or input error as `decompress_raw_from_context` lists it,
+  the zlib or gzip trailer's error, or `nil`
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	was_done := r.done
 	for n < len(p) {
@@ -102,12 +236,14 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Returns an `io.Stream` over a `Reader`: read, and destroy frees it
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = inflate_reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s window, unless it came from `options.buffer`; the context is left alone
 reader_destroy :: proc(r: ^Reader) {
 	if r.owns_window {
 		delete(r.window, r.allocator)

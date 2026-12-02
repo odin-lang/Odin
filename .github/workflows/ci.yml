@@ -51,11 +51,11 @@ jobs:
 
       - name: Fetch the Lua libraries from Git LFS
         if: matrix.os == 'ubuntu-latest'
-        run: git lfs pull --include="vendor/lua/*/linux/*"
+        run: sh ci/lfs_pull.sh "vendor/lua/*/linux/*"
 
       - name: Fetch the OpenEXRCore library from Git LFS
         if: matrix.os == 'macos-latest'
-        run: git lfs pull --include="vendor/OpenEXRCore/darwin/*"
+        run: sh ci/lfs_pull.sh "vendor/OpenEXRCore/darwin/*"
 
       - name: Download LLVM (MacOS ARM)
         if: matrix.os == 'macos-latest'
@@ -117,10 +117,12 @@ jobs:
         run: ./odin check examples/all -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do
       - name: Odin check examples/all/sdl3
         run: ./odin check examples/all/sdl3 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -no-entry-point
+      - name: Test fixture download
+        run: ./tests/core/download_assets.sh
       - name: Normal Core library tests
-        run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+        run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -sanitize:address
       - name: Compression and archive tests
-        run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+        run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -sanitize:address
       - name: Optimized Core library tests
         run: ./odin test tests/core/speed.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
       - name: LZMA match finder normalization tests
@@ -230,6 +232,7 @@ jobs:
         run: |
           export ODIN_ROOT="$(pwd)"
           ./vendor/stb/src/build_stb.sh
+          ./vendor/stb/src/build_stb_android.sh
           ./vendor/cgltf/src/build_cgltf.sh
           ./vendor/kb_text_shape/src/build_unix.sh
           ./vendor/miniaudio/src/build_miniaudio_android.sh
@@ -272,11 +275,13 @@ jobs:
     env:
       ODIN_TARGET: -target:windows_${{ matrix.arch }}
       ODIN_ASAN: ${{ matrix.arch == 'amd64' && '-sanitize:address -define:JSON_MAX_DEPTH=64' || '' }}
+      ODIN_SLIM: ${{ matrix.arch == 'amd64' && '-define:ODIN_TEST_SLIM=true' || '' }}
     steps:
       - uses: actions/checkout@v7
       - name: Fetch vendor libraries under test from Git LFS
         if: matrix.arch == 'amd64'
-        run: git lfs pull --include="vendor/lua/*/windows/*,vendor/OpenEXRCore/*.lib,vendor/sdl2/,vendor/sdl3/"
+        shell: bash
+        run: sh ci/lfs_pull.sh "vendor/lua/*/windows/*,vendor/OpenEXRCore/*.lib,vendor/sdl2/,vendor/sdl3/"
       - name: build Odin
         shell: cmd
         run: |
@@ -311,16 +316,21 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           odin check examples/all/sdl3 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -no-entry-point %ODIN_TARGET%
+      - name: Test fixture download
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          call tests\core\download_assets.bat
       - name: Core library tests
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN% %ODIN_TARGET%
+          odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN% %ODIN_SLIM% %ODIN_TARGET%
       - name: Compression and archive tests
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN% %ODIN_TARGET%
+          odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN% %ODIN_SLIM% %ODIN_TARGET%
       - name: Optimized core library tests
         shell: cmd
         run: |

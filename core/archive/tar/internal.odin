@@ -103,4 +103,5 @@ Sniffed :: enum u8 {
 	LZ4,
 	LZMA,
 	XZ,
+	Lzip,
 }

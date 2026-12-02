@@ -5,10 +5,15 @@ import "core:compress"
 import "core:hash"
 import "core:io"
 
+// Compresses a byte slice to raw Deflate, into a slice or a dynamic array
 compress_raw  :: proc{compress_raw_to_slice,  compress_raw_to_dynamic}
+// Compresses a byte slice to a zlib stream, into a slice or a dynamic array
 compress_zlib :: proc{compress_zlib_to_slice, compress_zlib_to_dynamic}
+// Compresses a byte slice to a single-member gzip file, into a slice or a dynamic array
 compress_gzip :: proc{compress_gzip_to_slice, compress_gzip_to_dynamic}
 
+// Returns the most bytes raw Deflate output can take for an input size, at any level, or -1 if
+// the size is negative or above `DEFLATE_INPUT_MAX`
 compress_raw_bound :: proc(len: int) -> int {
 	if len < 0 || len > DEFLATE_INPUT_MAX {
 		return -1
@@ -18,10 +23,12 @@ compress_raw_bound :: proc(len: int) -> int {
 	return len + blocks * (5 * raw_per_block + 8) + 2 + 4 + 16
 }
 
+// Returns the most bytes a zlib stream can take for an input size, as `compress_raw_bound`
 compress_zlib_bound :: proc(len: int) -> int {
 	return compress_raw_bound(len)
 }
 
+// Returns the most bytes a gzip file can take for an input size, or -1 if it's out of range
 compress_gzip_bound :: proc(len: int) -> int {
 	bound := compress_raw_bound(len)
 	if bound < 0 {
@@ -30,21 +37,92 @@ compress_gzip_bound :: proc(len: int) -> int {
 	return bound + size_of(Gzip_Header) + size_of(Gzip_Trailer)
 }
 
+/*
+Compresses a byte slice to raw Deflate into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Output_Too_Short` if the output limit is too small, `.Memory_Limit_Exceeded`,
+  `.Incompatible_Options` if `output` is nil, the input too large or an option negative, `.Canceled`,
+  an allocation error, or `nil`
+*/
 compress_raw_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	return deflate_to_dynamic(output, input, level, options, compress_raw_bound(len(input)), compress_raw_to_slice)
 }
 
+/*
+Compresses a byte slice to a zlib stream into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `compress_raw_to_dynamic`
+*/
 compress_zlib_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	return deflate_to_dynamic(output, input, level, options, compress_zlib_bound(len(input)), compress_zlib_to_slice)
 }
 
+/*
+Compresses a byte slice to a single-member gzip file into a dynamic array
+
+The header records no file name or time, and `.Unknown` as the OS.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the compressed data; emptied on error
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the compressor's state, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `compress_raw_to_dynamic`
+*/
 compress_gzip_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	return deflate_to_dynamic(output, input, level, options, compress_gzip_bound(len(input)), compress_gzip_to_slice)
 }
 
+/*
+Compresses a byte slice to raw Deflate into a slice
+
+An `output` of at least `compress_raw_bound(len(input))` bytes always fits. A shorter one is
+filled through a scratch block allocated with `context.allocator`.
+
+Inputs:
+- s: The compressor's state; see `Deflate`
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+
+Returns:
+- written: The compressed size
+- err: `.Output_Too_Short`, `.Memory_Limit_Exceeded` if the scratch block is over the memory
+  limit, `.Incompatible_Options` if `s` is nil, the input too large or an option negative,
+  `.Canceled`, an allocation error, or `nil`
+*/
 compress_raw_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
 	output := output
 	output  = deflate_check_arguments(s, output, compress_raw_bound(len(input)), options) or_return
@@ -56,6 +134,23 @@ compress_raw_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate
 	return deflate_finish_slice(output, q, input, options)
 }
 
+/*
+Compresses a byte slice to a zlib stream into a slice
+
+An `output` of at least `compress_zlib_bound(len(input))` bytes always fits. A shorter one is
+filled through a scratch block allocated with `context.allocator`.
+
+Inputs:
+- s: The compressor's state; see `Deflate`
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+
+Returns:
+- written: The compressed size
+- err: As `compress_raw_to_slice`
+*/
 compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
 	output := output
 	output  = deflate_check_arguments(s, output, compress_zlib_bound(len(input)), options) or_return
@@ -68,8 +163,9 @@ compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflat
 
 	s.bit_buffer = 0
 	s.bit_count = 0
-	deflate_put_bits(&q, s, 0x78, 8) // deflate, 32k window
-	deflate_put_bits(&q, s, 0x01, 8) // fast compression
+	header := deflate_zlib_header(level)
+	deflate_put_bits(&q, s, i32(header[0]), 8)
+	deflate_put_bits(&q, s, i32(header[1]), 8)
 	deflate_compress(s, output, &q, input, level, options) or_return
 	if len(q) < size_of(u32be) {
 		return 0, General_Error.Output_Too_Short
@@ -84,6 +180,24 @@ compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflat
 	return deflate_finish_slice(output, q, input, options)
 }
 
+/*
+Compresses a byte slice to a single-member gzip file into a slice
+
+The header records no file name or time, and `.Unknown` as the OS. An `output` of at least
+`compress_gzip_bound(len(input))` bytes always fits. A shorter one is filled through a scratch
+block allocated with `context.allocator`.
+
+Inputs:
+- s: The compressor's state; see `Deflate`
+- output: The buffer to compress into; `options.max_output_size` can shorten it
+- input: The data to compress
+- level: (default: .Default)
+- options: Caps the output size and working memory, and reports progress (default: {})
+
+Returns:
+- written: The compressed size
+- err: As `compress_raw_to_slice`
+*/
 compress_gzip_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
 	output := output
 	output  = deflate_check_arguments(s, output, compress_gzip_bound(len(input)), options) or_return
@@ -110,6 +224,26 @@ compress_gzip_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflat
 	return deflate_finish_slice(output, q, input, options)
 }
 
+/*
+Sets up a `Writer` that compresses to an `io.Writer`
+
+The window holds twice the history plus a block and its lookahead, and `options.chunk_size`
+(default `DEFLATE_CHUNK_SIZE`) more, within `options.max_memory`; `options.buffer` replaces it.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- dw: The writer; it's cleared first
+- w: Where the compressed stream goes; it's never closed
+- format: `.Raw`, `.Zlib`, `.Gzip` or `.Raw64`
+- level: Clamped to `.Stored` through `.Best` (default: .Default)
+- options: Caps the working memory, sets the buffer size, and reports progress (default: {})
+- allocator: (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `format` is unknown, an option negative or `options.buffer` too
+  small, `.Memory_Limit_Exceeded`, an allocation error, or `nil`; on error `dw` is destroyed
+*/
 writer_init :: proc(dw: ^Writer, w: io.Writer, format: Format, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	dw^ = {}
 	dw.format    = format
@@ -153,6 +287,18 @@ writer_init :: proc(dw: ^Writer, w: io.Writer, format: Format, level := Deflate_
 	return nil
 }
 
+/*
+Compresses data into a `Writer`, writing whole blocks out as they fill
+
+Inputs:
+- dw: The writer
+- data: The data to compress
+
+Returns:
+- n: The bytes taken
+- err: `.Closed` after `writer_finish`, the `io.Writer`'s error, `.Canceled`, an earlier error,
+  or `nil`
+*/
 writer_write :: proc(dw: ^Writer, data: []u8) -> (n: int, err: Error) {
 	if dw.err != nil {
 		return 0, dw.err
@@ -183,6 +329,17 @@ writer_write :: proc(dw: ^Writer, data: []u8) -> (n: int, err: Error) {
 	return
 }
 
+/*
+Compresses everything a `Writer` holds and ends it with an empty stored block, so a decoder can
+produce all of it; flushing often costs compression
+
+Inputs:
+- dw: The writer
+
+Returns:
+- err: `.Closed` after `writer_finish`, the `io.Writer`'s error, `.Canceled`, an earlier error,
+  or `nil`
+*/
 writer_flush :: proc(dw: ^Writer) -> (err: Error) {
 	if dw.err != nil {
 		return dw.err
@@ -197,6 +354,17 @@ writer_flush :: proc(dw: ^Writer) -> (err: Error) {
 	return deflate_writer_sync(dw, dw.state)
 }
 
+/*
+Compresses the rest of a `Writer`'s data and writes the final block and the zlib or gzip trailer
+
+It doesn't close the `io.Writer` or free the writer; `writer_destroy` does the latter.
+
+Inputs:
+- dw: The writer
+
+Returns:
+- err: The `io.Writer`'s error, `.Canceled`, an earlier error, or `nil`; `nil` once finished
+*/
 writer_finish :: proc(dw: ^Writer) -> (err: Error) {
 	if dw.err != nil {
 		return dw.err
@@ -214,12 +382,14 @@ writer_finish :: proc(dw: ^Writer) -> (err: Error) {
 	return nil
 }
 
+// Returns an `io.Stream` over a `Writer`: write, flush, close finishes and destroy frees it
 writer_to_stream :: proc(dw: ^Writer) -> (s: io.Stream) {
 	s.data      = dw
 	s.procedure = deflate_writer_stream_proc
 	return
 }
 
+// Frees a `Writer`'s state and buffers, but not a buffer from `options.buffer`; it doesn't finish it
 writer_destroy :: proc(dw: ^Writer) {
 	if dw.owns_window {
 		delete(dw.window, dw.allocator)
@@ -1429,6 +1599,20 @@ deflate_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level: Deflate_Lev
 }
 
 @(private)
+deflate_zlib_header :: proc "contextless" (level: Deflate_Level) -> (header: [2]u8) {
+	flevel: u16
+	switch {
+	case level < .Level_2:  flevel = 0
+	case level < .Level_6:  flevel = 1
+	case level == .Level_6: flevel = 2
+	case:                   flevel = 3
+	}
+	cmf_flg := u16(0x7800) | flevel << 6
+	cmf_flg += 31 - cmf_flg % 31
+	return {u8(cmf_flg >> 8), u8(cmf_flg)}
+}
+
+@(private)
 deflate_gzip_header :: proc(level: Deflate_Level) -> (header: Gzip_Header) {
 	header = Gzip_Header{
 		magic              = .GZIP,
@@ -1454,8 +1638,9 @@ deflate_writer_start :: proc(dw: ^Writer, w: io.Writer) {
 	case .Raw, .Raw64:
 		dw.digest = 0
 	case .Zlib:
-		dw.out[0]  = 0x78
-		dw.out[1]  = 0x01
+		header    := deflate_zlib_header(dw.level)
+		dw.out[0]  = header[0]
+		dw.out[1]  = header[1]
 		dw.out_len = 2
 		dw.digest  = 1
 	case .Gzip:

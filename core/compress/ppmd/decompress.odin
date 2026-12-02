@@ -4,14 +4,55 @@ import "base:runtime"
 import "core:compress"
 import "core:io"
 
+// Decompresses a raw PPMd stream from a byte slice or a `compress.Context` into a dynamic array
 decompress :: proc{decompress_from_bytes, decompress_from_context}
 
+/*
+Decompresses a raw PPMd stream from a byte slice into a dynamic array
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- output: Replaced by the decompressed data
+- input: The compressed data
+- props: The properties it was compressed with
+- expected_output_size: The exact output size, or -1 if the stream ends with an end marker
+  (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the model, freed before returning, and for `output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: As `decompress_from_context`
+*/
 decompress_from_bytes :: proc(output: ^[dynamic]u8, input: []u8, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	input := input
 	ctx   := compress.init_context_from_slice(&input, output=output)
 	return decompress_from_context(&ctx, props, expected_output_size, options, allocator)
 }
 
+/*
+Decompresses a raw PPMd stream from a `compress.Context` into its output
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- z: The context; its `output` is replaced by the decompressed data
+- props: The properties it was compressed with
+- expected_output_size: The exact output size, or -1 if the stream ends with an end marker
+  (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the model, freed before returning, and for `z.output` if it has no allocator yet
+  (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if `z.output` is nil or an option negative, `.Invalid_Properties` or
+  `.Unsupported_Restore_Method` for bad `props`, `.Memory_Limit_Exceeded` if the model's memory
+  exceeds `options.max_memory` or `MEMORY_MAX`, `.Output_Too_Short` past the output cap,
+  `.Stream_Too_Short`, `.Size_Mismatch` if the data ends before `expected_output_size` bytes or
+  goes on past them, `.Corrupt_Data`, `.Canceled`, the input stream's error, an allocation error,
+  or `nil`
+*/
 decompress_from_context :: proc(z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 	max_output_size := compress.output_limit(options)
@@ -50,6 +91,26 @@ decompress_from_context :: proc(z: ^compress.Context, props: Properties, expecte
 	return PPMd_Error.Invalid_Properties
 }
 
+/*
+Decompresses a raw PPMd stream to a writer, a chunk at a time
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- w: Where the decompressed data goes; it's never closed
+- z: The input
+- props: The properties it was compressed with
+- expected_output_size: The exact output size, or -1 if the stream ends with an end marker
+  (default: -1)
+- options: Caps the output size and working memory, sizes or supplies the chunk buffer
+  (`CHUNK_SIZE` by default), and reports progress once per chunk (default: {})
+- allocator: For the model and the chunk buffer, freed before returning (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative or `options.buffer` empty but not nil,
+  `.Memory_Limit_Exceeded` if the model's memory and chunk buffer exceed `options.max_memory`,
+  `w`'s error, else as `reader_init` and `decompress_from_context`
+*/
 decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	r: Reader
 	defer reader_destroy(&r)
@@ -70,12 +131,45 @@ decompress_to_writer :: proc(w: io.Writer, z: ^compress.Context, props: Properti
 	return nil
 }
 
+/*
+Sets up a `Reader` that decompresses a raw PPMd stream as it is read
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- r: The reader; it's cleared first, and destroyed on an error
+- z: The input; it must stay valid while the reader is used
+- props: The properties it was compressed with
+- expected_output_size: The exact output size, or -1 if the stream ends with an end marker
+  (default: -1)
+- options: Caps the output size and working memory, and reports progress (default: {})
+- allocator: For the model, freed by `reader_destroy` (default: context.allocator)
+
+Returns:
+- err: `.Incompatible_Options` if an option is negative, `.Output_Too_Short` if
+  `expected_output_size` exceeds `options.max_output_size`, `.Invalid_Properties` or
+  `.Unsupported_Restore_Method` for bad `props`, `.Memory_Limit_Exceeded` if the model's memory
+  exceeds `options.max_memory` or `MEMORY_MAX`, `.Stream_Too_Short` or `.Corrupt_Data` for a bad
+  stream start, the input stream's error, an allocation error, or `nil`
+*/
 reader_init :: proc(r: ^Reader, z: ^compress.Context, props: Properties, expected_output_size := -1, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
 	err   = stream_init(r, z, props, expected_output_size, options, allocator, false)
 	r.err = err
 	return
 }
 
+/*
+Decompresses into a buffer
+
+Inputs:
+- r: The reader
+- p: The buffer to fill
+
+Returns:
+- n: The bytes read
+- err: `.EOF` once all data has been read, a decoding error once the bytes before it have been
+  returned, or `nil`
+*/
 reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	if len(p) > 0 && r.err == nil && !r.decoder.done {
 		n, r.err = decoder_fill(&r.decoder, p)
@@ -96,12 +190,15 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	return 0, nil
 }
 
+// Wraps a `Reader` as an `io.Stream` that reads and destroys it; errors that aren't `io.Error`s
+// read as `.Unknown`
 reader_to_stream :: proc(r: ^Reader) -> (s: io.Stream) {
 	s.data      = r
 	s.procedure = reader_stream_proc
 	return
 }
 
+// Frees a `Reader`'s model; its `compress.Context` is left alone
 reader_destroy :: proc(r: ^Reader) {
 	d := &r.decoder
 	if d.model_h != nil {
