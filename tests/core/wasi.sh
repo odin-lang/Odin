@@ -4,6 +4,15 @@ set -eu
 cd "$(dirname "$0")/../.."
 ROOT="$(pwd -P)"
 FLAGS="-build-mode:test -target:wasi_wasm32 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+JOBS=4
+
+SPEED_PACKAGES="
+	compress
+	crypto/wycheproof
+	crypto
+	crypto/x509_limbo
+	crypto/noise
+"
 
 NORMAL_PACKAGES="
 	bytes
@@ -58,36 +67,43 @@ NORMAL_PACKAGES="
 	unicode
 "
 
-SPEED_PACKAGES="
-	compress
-	crypto
-	crypto/noise
-	crypto/wycheproof
-	crypto/x509_limbo
-"
-
 ./tests/core/download_assets.sh
 
 TEMP="$(mktemp -d)"
 trap 'rm -rf "$TEMP"' EXIT
-FAILED=""
 
 run_package() {
-	echo "tests/core/$1"
-	if ./odin build "tests/core/$1" $FLAGS $2 -out:"$TEMP/test.wasm" && wasmtime run --dir "$ROOT::$ROOT" --dir /usr/share/zoneinfo::/usr/share/zoneinfo --dir "$TEMP::/tmp" --dir "$TEMP::." "$TEMP/test.wasm"; then
-		return 0
+	local dir="$TEMP/${1//\//_}"
+	local flags="$2"
+	if grep -qs ODIN_TEST_SLIM "tests/core/$1"/*.odin; then
+		flags="$flags -define:ODIN_TEST_SLIM=true"
 	fi
-	FAILED="$FAILED $1"
+	mkdir -p "$dir/tmp"
+	if ./odin build "tests/core/$1" $FLAGS $flags -out:"$dir/test.wasm" > "$dir/log" 2>&1 &&
+	   wasmtime run --dir "$ROOT::$ROOT" --dir /usr/share/zoneinfo::/usr/share/zoneinfo --dir "$dir/tmp::/tmp" --dir "$dir/tmp::." "$dir/test.wasm" >> "$dir/log" 2>&1; then
+		echo "tests/core/$1: ok"
+	else
+		echo "$1" > "$dir/failed"
+		echo "tests/core/$1: FAILED"
+		cat "$dir/log"
+	fi
 }
 
-for package in $NORMAL_PACKAGES; do
-	run_package "$package" ""
-done
-for package in $SPEED_PACKAGES; do
-	run_package "$package" -o:speed
-done
+run_all() {
+	for package in $1; do
+		while [ "$(jobs -rp | wc -l)" -ge $JOBS ]; do
+			wait -n || true
+		done
+		run_package "$package" "$2" &
+	done
+}
 
+run_all "$SPEED_PACKAGES" -o:speed
+run_all "$NORMAL_PACKAGES" ""
+wait
+
+FAILED="$(cat "$TEMP"/*/failed 2>/dev/null | tr '\n' ' ')"
 if [ -n "$FAILED" ]; then
-	echo "Failed:$FAILED"
+	echo "Failed: $FAILED"
 	exit 1
 fi
