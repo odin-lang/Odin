@@ -1507,6 +1507,13 @@ gb_internal isize escape_field_index(Slice<Entity *> const &fields, Ast *name) {
 	if (name->kind != Ast_Ident) {
 		return -1;
 	}
+	if (Entity *e = name->Ident.entity) {
+		for_array(i, fields) {
+			if (fields[i] == e) {
+				return i;
+			}
+		}
+	}
 	for_array(i, fields) {
 		if (fields[i]->token.string == name->Ident.token.string) {
 			return i;
