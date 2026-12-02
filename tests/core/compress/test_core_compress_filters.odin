@@ -157,6 +157,11 @@ filters_branch_references :: proc(t: ^testing.T) {
 	filters.branch_init(&st, .X86)
 	filters.branch_decode(&st, calls)
 	testing.expect_value(t, hash.crc32(calls), 0x3da18db7)
+
+	tail := [12]byte{8 = 0x48, 11 = 0x01}
+	filters.branch_init(&st, .PowerPC)
+	testing.expect_value(t, filters.branch_encode(&st, tail[:]), 12)
+	testing.expect_value(t, tail, [12]byte{8 = 0x48, 11 = 0x09})
 }
 
 @(test)

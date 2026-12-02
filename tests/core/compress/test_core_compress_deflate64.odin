@@ -785,6 +785,50 @@ deflate_truncated_end_code :: proc(t: ^testing.T) {
 	}
 }
 
+/*
+	A dynamic header whose first code length is a repeat (precode symbol 16), with no length to repeat.
+*/
+@(test)
+deflate_repeat_first_length :: proc(t: ^testing.T) {
+	b: D64_Bits
+	defer delete(b.buf)
+	d64_put(&b, 1, 1)
+	d64_put(&b, 2, 2)
+	d64_put(&b, 0, 5 + 5 + 4)
+	d64_put(&b, 1, 3)
+	d64_put(&b, 1, 3)
+	d64_put(&b, 0, 3 + 3)
+	d64_put(&b, 0, 1 + 2)
+	d64_align(&b)
+	append(&b.buf, ..[]byte{0, 0, 0, 0, 0, 0, 0, 0})
+
+	for format in D64_Format {
+		for kind in ([]Stream_Kind{.Memory, .Bytes_Reader}) {
+			output: [dynamic]byte
+			defer delete(output)
+			err := d64_unpack(t, format, kind, b.buf[:], &output)
+			testing.expectf(t, err == compress.Deflate_Error.Huffman_Bad_Code_Lengths, "%v, %v: %v", format, kind, err)
+		}
+	}
+}
+
+/*
+	A final stored block of 100 bytes cut after its first byte, short enough that the header read already
+	met the end of the input.
+*/
+@(test)
+deflate_truncated_stored :: proc(t: ^testing.T) {
+	stored := []byte{0x01, 100, 0, ~u8(100), 0xff, 'a'}
+	for format in D64_Format {
+		for kind in Stream_Kind {
+			output: [dynamic]byte
+			defer delete(output)
+			err := d64_unpack(t, format, kind, stored, &output)
+			testing.expectf(t, err == compress.General_Error.Stream_Too_Short, "%v, %v: %v", format, kind, err)
+		}
+	}
+}
+
 @(test)
 deflate64_limits :: proc(t: ^testing.T) {
 	data := make([]byte, 1 << 20)

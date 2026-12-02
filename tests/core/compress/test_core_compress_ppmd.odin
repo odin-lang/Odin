@@ -204,6 +204,18 @@ ppmd_round_trip :: proc(t: ^testing.T) {
 		props := ppmd.level_properties(rand.choice_enum(ppmd.Variant), ppmd.Level(rand.int_max(10)), len(input))
 		ppmd_test_round_trip(t, input, props, rand.int_max(2) == 0)
 	}
+
+	skewed: [dynamic]byte
+	defer delete(skewed)
+	for i in 0..<1000 {
+		append(&skewed, 'a')
+		if i % 13 == 0 {
+			append(&skewed, u8(i / 13 + 1))
+		}
+	}
+	for order in ([]u8{2, 4}) {
+		ppmd_test_round_trip(t, skewed[:], {variant = .I, order = order, mem_size = 1 << 16, restore = .Restart}, false)
+	}
 }
 
 @(test)
@@ -339,7 +351,7 @@ ppmd_corrupt :: proc(t: ^testing.T) {
 		interior   := len(c.packed) - 2 * edge
 		accepted   := 0
 		tried      := 0
-		for k in 0..<2 * edge * 3 + interior / 7 * 3 {
+		for k in 0..<2 * edge * 3 + interior / (28 if SLIM_TESTS else 7) * 3 {
 			copy(data, c.packed)
 			i:    int
 			mask: byte
@@ -491,6 +503,11 @@ ppmd_invalid :: proc(t: ^testing.T) {
 	testing.expect_value(t, ppmd.decompress(&output, {1, 0, 0, 0, 0}, h, 10), compress.PPMd_Error.Corrupt_Data)
 	testing.expect_value(t, ppmd.decompress(&output, {0, 0xff, 0xff, 0xff, 0xff}, h, 10), compress.PPMd_Error.Corrupt_Data)
 	testing.expect_value(t, ppmd.decompress(&output, {0xff, 0xff, 0xff, 0xff}, i, 10), compress.PPMd_Error.Corrupt_Data)
+	escape := make([]byte, len(PPMD_VECTOR_7Z))
+	defer delete(escape)
+	copy(escape, PPMD_VECTOR_7Z)
+	escape[8] ~= 0xe0
+	testing.expect_value(t, ppmd.decompress(&output, escape, PPMD_VECTOR_7Z_PROPS, -1, {max_output_size = 200_000}), compress.PPMd_Error.Corrupt_Data)
 	testing.expect_value(t, ppmd.decompress(&output, {0, 0, 0}, h, 10), compress.General_Error.Stream_Too_Short)
 	testing.expect_value(t, ppmd.decompress(&output, {}, i, 10), compress.General_Error.Stream_Too_Short)
 	testing.expect_value(t, ppmd.decompress(&output, {}, i, 0), compress.General_Error.Stream_Too_Short)

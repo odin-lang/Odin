@@ -33,13 +33,19 @@ lzma_writer_identity :: proc(t: ^testing.T) {
 	defer delete(text)
 
 	inputs := [][]byte{match, random, runs, text, {}, {7}, text[:5], runs[:LZMA_WRITER_STEP], runs[:LZMA_WRITER_STEP + 1]}
-	for input in inputs {
+	for input, i in inputs {
 		for kind in Lzma_Stream_Kind {
-			for level in ([]lzma.Level{.Level_0, .Level_3, .Level_5}) {
+			for level, j in ([]lzma.Level{.Level_0, .Level_3, .Level_5}) {
+				if SLIM_TESTS && j != (i + int(kind)) % 3 {
+					continue
+				}
 				options := lzma.level_options(level)
 				options.dict_size = 4096 if level == .Level_0 else 64 << 10
 				for pattern in Write_Pattern {
 					if pattern == .Bytes && len(input) > 200_000 {
+						continue
+					}
+					if SLIM_TESTS && int(pattern) != (i + int(kind) + j) % len(Write_Pattern) {
 						continue
 					}
 					lzma_writer_check(t, "identity", {kind = kind, level = level, options = options, input_size = i64(len(input))}, input, pattern)
@@ -58,8 +64,12 @@ lzma_writer_identity :: proc(t: ^testing.T) {
 	for kind in Lzma_Stream_Kind {
 		options := lzma.level_options(.Level_1)
 		options.dict_size = 4096
-		lzma_writer_check(t, "big", {kind = kind, level = .Level_1, options = options, input_size = i64(len(big))}, big[:], .Random)
-		lzma_writer_check(t, "big", {kind = kind, level = .Level_1, options = options, input_size = -1}, big[:], .Edges)
+		if !SLIM_TESTS || kind != .Raw {
+			lzma_writer_check(t, "big", {kind = kind, level = .Level_1, options = options, input_size = i64(len(big))}, big[:], .Random)
+		}
+		if !SLIM_TESTS || kind == .Raw {
+			lzma_writer_check(t, "big", {kind = kind, level = .Level_1, options = options, input_size = -1}, big[:], .Edges)
+		}
 	}
 }
 

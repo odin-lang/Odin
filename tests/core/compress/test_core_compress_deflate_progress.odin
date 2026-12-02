@@ -291,7 +291,10 @@ deflate_output_limit :: proc(t: ^testing.T) {
 	for input, i in ([][]byte{text, random, mixed, text[:20], nil}) {
 		for format in deflate.Format {
 			levels := all_levels if format == .Raw || format == .Raw64 else some_levels
-			for level in levels {
+			for level, j in levels {
+				if SLIM_TESTS && i < 3 && (i + int(format) + j) % 3 != 0 {
+					continue
+				}
 				codec_limit_deflate(t, s, s64, fmt.tprintf("deflate %v input %v, level %v", format, i, level), input, format, level)
 			}
 		}

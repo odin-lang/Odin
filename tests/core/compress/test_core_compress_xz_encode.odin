@@ -22,11 +22,14 @@ test_xz_round_trip :: proc(t: ^testing.T) {
 	}
 	checks := [?]xz.Check{.None, .CRC32, .CRC64, .SHA256}
 
-	for source in sources {
+	for source, i in sources {
 		block_sizes := [?]int{-1, 0, 16 * 1024, max(len(source) / 2, 1), max(len(source) / 2, 1) + 1}
-		for chain in chains {
-			for check in checks {
-				for block_size in block_sizes {
+		for chain, j in chains {
+			for check, k in checks {
+				for block_size, l in block_sizes {
+					if SLIM_TESTS && (i + j + k + l) % 4 != 0 {
+						continue
+					}
 					options := xz.Options{check = check, block_size = block_size, filter_count = len(chain)}
 					copy(options.filters[:], chain)
 					xz_round_trip(t, source, .Level_1, options)

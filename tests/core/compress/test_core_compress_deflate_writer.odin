@@ -28,7 +28,7 @@ deflate_writer_identity :: proc(t: ^testing.T) {
 	for n in ([]int{4, 5, 65534, 65535, 65536, 65539, 65540, 65541, 131070, 131075, 131080, 196605}) {
 		append(&inputs, match[:n])
 	}
-	for input in inputs {
+	for input, i in inputs {
 		for format in DEFLATE_WRITER_FORMATS {
 			framed := format == .Zlib || format == .Gzip
 			if framed && len(input) > 70_000 {
@@ -37,6 +37,9 @@ deflate_writer_identity :: proc(t: ^testing.T) {
 			for l in 0..=10 {
 				level := deflate.Deflate_Level(l)
 				if framed && level != .Stored && level != .Level_1 && level != .Level_6 && level != .Level_10 {
+					continue
+				}
+				if SLIM_TESTS && len(input) > 1000 && (i + l) % 3 != 0 {
 					continue
 				}
 				if len(input) > 200_000 {

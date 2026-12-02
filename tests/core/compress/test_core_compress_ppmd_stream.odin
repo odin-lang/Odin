@@ -128,6 +128,9 @@ ppmd_stream_truncated :: proc(t: ^testing.T) {
 		defer delete(packed)
 		testing.expect_value(t, ppmd.compress(&packed, input, props, true), nil)
 		for n in 0..=len(packed) {
+			if SLIM_TESTS && n > 64 && n < len(packed) - 64 && n % 4 != 0 {
+				continue
+			}
 			kind := Stream_Kind.Memory if n % 7 != 0 else Stream_Kind(rand.int_max(len(Stream_Kind)))
 			ppmd_stream_check(t, "truncated", kind, packed[:n], props, len(input))
 			ppmd_stream_check(t, "truncated unsized", kind, packed[:n], props, -1, {max_output_size = 2 * len(input)})
@@ -135,7 +138,7 @@ ppmd_stream_truncated :: proc(t: ^testing.T) {
 
 		mutated := make([]byte, len(packed))
 		defer delete(mutated)
-		for _ in 0..<200 {
+		for _ in 0..<(50 if SLIM_TESTS else 200) {
 			copy(mutated, packed[:])
 			mutated[rand.int_max(len(mutated))] ~= u8(1 + rand.int_max(255))
 			kind := Stream_Kind(rand.int_max(len(Stream_Kind)))

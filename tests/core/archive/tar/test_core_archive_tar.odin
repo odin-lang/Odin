@@ -22,6 +22,7 @@ TEST_SUITE_PATH_TAR :: ODIN_ROOT + "tests/core/assets/TAR/"
 
 README_CRC :: 0x917123cb
 TEXT_CRC   :: 0x61c54dab
+SLIM_TESTS :: #config(ODIN_TEST_SLIM, false)
 
 Entry :: struct {
 	type:     archive.Entry_Type,
@@ -469,7 +470,7 @@ test_stream_memory :: proc(t: ^testing.T) {
 	for size, i in sizes {
 		want_crc[i] = hash.crc32(payload[:size])
 	}
-	for method in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ, .Lzip}) {
+	for method, m in ([?]archive.Method{.Deflate, .BZip2, .LZ4, .LZMA, .XZ, .Lzip}) {
 		packed: [2][dynamic]u8
 		defer for &p in packed {
 			delete(p)
@@ -477,7 +478,10 @@ test_stream_memory :: proc(t: ^testing.T) {
 		for size, i in sizes {
 			packed[i] = stream_archive(t, method, payload[:size])
 		}
-		for source in ([?]Source_Kind{.Bytes, .Stream, .Non_Seekable}) {
+		for source, s in ([?]Source_Kind{.Bytes, .Stream, .Non_Seekable}) {
+			if SLIM_TESTS && s != m % 3 {
+				continue
+			}
 			peaks: [2]i64
 			for size, i in sizes {
 				sink: Sink

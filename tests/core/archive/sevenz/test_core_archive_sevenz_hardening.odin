@@ -672,9 +672,12 @@ test_corruption :: proc(t: ^testing.T) {
 		sevenz.close(&r)
 		work := make([]u8, len(data))
 		defer delete(work)
-		for _ in 0..<FLIPS {
-			copy(work, data)
+		for flip in 0..<FLIPS {
 			seed = seed * 6364136223846793005 + 1442695040888963407
+			if SLIM_TESTS && flip % 4 != 0 && name != "bcj2.7z" && name != "delta-4.7z" {
+				continue
+			}
+			copy(work, data)
 			at := 32 + int((seed >> 33) % u64(packed_end - 32))
 			work[at] ~= u8(1) << ((seed >> 29) & 7)
 			check_corrupt(t, name, work)

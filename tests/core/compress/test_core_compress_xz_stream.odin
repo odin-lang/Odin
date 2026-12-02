@@ -10,6 +10,8 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+XZ_STREAM_MUTATIONS :: #config(XZ_STREAM_MUTATIONS, 60 when SLIM_TESTS else 300)
+
 @(test)
 test_xz_stream_differential :: proc(t: ^testing.T) {
 	inputs := lzma_test_inputs()
@@ -69,7 +71,7 @@ test_xz_stream_corpus :: proc(t: ^testing.T) {
 		if !testing.expectf(t, dir_err == nil, "%s: %v", dir, dir_err) {
 			continue
 		}
-		for e in entries {
+		for e, i in entries {
 			if !strings.has_suffix(e.name, ".xz") {
 				continue
 			}
@@ -81,9 +83,12 @@ test_xz_stream_corpus :: proc(t: ^testing.T) {
 			want: [dynamic]u8
 			defer delete(want)
 			want_err := xz.decompress(&want, data)
-			for streamed in ([2]bool{false, true}) {
-				for read_size in ([?]int{0, 1, 4096, -1}) {
+			for streamed, j in ([2]bool{false, true}) {
+				for read_size, k in ([?]int{0, 1, 4096, -1}) {
 					if read_size == 1 && len(want) > 1 << 18 {
+						continue
+					}
+					if SLIM_TESTS && k != (i + 2 * j) % 4 {
 						continue
 					}
 					out, err := xz_stream_decode(data, {}, -1, {}, streamed, read_size)
@@ -115,7 +120,7 @@ test_xz_stream_errors :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, xz.compress(&packed, inputs.mixed, .Level_1, options), nil) {
 			continue
 		}
-		for n := 0; n < len(packed); n += max(1, len(packed) / 151) {
+		for n := 0; n < len(packed); n += max(1, len(packed) / (50 if SLIM_TESTS else 151)) {
 			xz_stream_expect_parity(t, packed[:n], i, n, -1)
 		}
 		for n in len(packed) - 64 ..< len(packed) {
@@ -123,7 +128,7 @@ test_xz_stream_errors :: proc(t: ^testing.T) {
 		}
 		mutated := make([]u8, len(packed))
 		defer delete(mutated)
-		for _ in 0..<300 {
+		for _ in 0..<XZ_STREAM_MUTATIONS {
 			copy(mutated, packed[:])
 			at := rand.int_max(len(mutated))
 			if rand.int_max(2) == 0 {
@@ -132,11 +137,11 @@ test_xz_stream_errors :: proc(t: ^testing.T) {
 			mutated[at] ~= u8(1 << uint(rand.int_max(8)))
 			xz_stream_expect_parity(t, mutated, i, -1, at)
 		}
-		for _ in 0..<300 {
+		for _ in 0..<XZ_STREAM_MUTATIONS {
 			copy(mutated, packed[:])
 			at := rand.int_max(len(mutated))
 			mutated[at] ~= u8(1 << uint(rand.int_max(8)))
-			cut := at + rand.int_max(len(mutated) - at)
+			cut :=at + rand.int_max(len(mutated) - at)
 			xz_stream_expect_agreement(t, mutated[:cut], i, cut, at)
 		}
 	}
@@ -324,9 +329,12 @@ test_xz_writer_round_trip :: proc(t: ^testing.T) {
 	sources := [?][]u8{{}, {'A'}, inputs.random, inputs.mixed}
 	option_sets := xz_stream_option_sets()
 	for options, i in option_sets {
-		for source in sources {
-			for block_size in ([?]int{0, 16 * 1024, 4096 + 1, -1}) {
-				for write_size in ([?]int{0, 1000, -1}) {
+		for source, j in sources {
+			for block_size, k in ([?]int{0, 16 * 1024, 4096 + 1, -1}) {
+				for write_size, l in ([?]int{0, 1000, -1}) {
+					if SLIM_TESTS && l != (i + j + k) % 3 {
+						continue
+					}
 					opts := options
 					opts.block_size = block_size
 					label := fmt.tprintf("options %d, %d bytes, block %d, write %d", i, len(source), block_size, write_size)

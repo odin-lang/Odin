@@ -19,6 +19,7 @@ SOURCE_TIME        :: 1_794_139_200
 TEXT_CRC           :: 0x61c54dab
 TEXT_SIZE          :: 80_000
 PASSWORD           :: "ODIN"
+SLIM_TESTS         :: #config(ODIN_TEST_SLIM, false)
 
 SevenZ_Error :: archive.SevenZ_Error
 
@@ -109,8 +110,11 @@ CORPUS :: [?]Corpus_Case{
 
 @(test)
 test_corpus :: proc(t: ^testing.T) {
-	for c in CORPUS {
+	for c, i in CORPUS {
 		for source in Source_Kind {
+			if SLIM_TESTS && int(source) != i % len(Source_Kind) {
+				continue
+			}
 			check_archive(t, c, source)
 		}
 	}
