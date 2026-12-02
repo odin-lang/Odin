@@ -1729,6 +1729,7 @@ struct lbCopySlotRange {
 	LLVMValueRef call;
 	LLVMValueRef fn;
 	LLVMTypeRef  type;
+	LLVMValueRef first; // its first use
 	isize        start; // the position of its first use in the procedure
 	isize        end;   // the position of its call
 };
@@ -1823,12 +1824,141 @@ gb_internal void lb_copy_slot_positions(lbCopySlotRange *ranges, isize count) {
 		lbCopySlotRange &r = ranges[i];
 		r.end   = *map_get(&pos, r.call);
 		r.start = r.end;
+		r.first = r.call;
 		for (LLVMUseRef use = LLVMGetFirstUse(r.temp); use != nullptr; use = LLVMGetNextUse(use)) {
-			r.start = gb_min(r.start, *map_get(&pos, LLVMGetUser(use)));
+			isize at = *map_get(&pos, LLVMGetUser(use));
+			if (at < r.start) {
+				r.start = at;
+				r.first = LLVMGetUser(use);
+			}
 		}
 	}
 	ptr_set_destroy(&blocks);
 	map_destroy(&pos);
+}
+
+// NOTE(bill): A temporary over this size gets a slot only from its first write until its call returns.
+// A slot in the frame stays through the procedure's other calls, and recursion stacks one in each frame.
+enum { LB_FRAME_SLOT_MAX_SIZE = 4096 };
+
+// The large temporaries of one call
+struct lbCallScope {
+	LLVMValueRef      call;
+	LLVMValueRef      first; // the first use of any of them
+	isize             start;
+	isize             end;
+	lbCopySlotRange **ranges;
+	isize             count;
+};
+
+gb_internal GB_COMPARE_PROC(lb_copy_slot_range_end_cmp) {
+	lbCopySlotRange const *x = *cast(lbCopySlotRange *const *)a;
+	lbCopySlotRange const *y = *cast(lbCopySlotRange *const *)b;
+	if (x->end != y->end) {
+		return x->end < y->end ? -1 : +1;
+	}
+	return (x->start > y->start) - (x->start < y->start);
+}
+
+gb_internal GB_COMPARE_PROC(lb_call_scope_cmp) {
+	lbCallScope const *x = cast(lbCallScope const *)a;
+	lbCallScope const *y = cast(lbCallScope const *)b;
+	return (x->start > y->start) - (x->start < y->start);
+}
+
+// NOTE(bill): Whether these are overloaded on their pointer type differs between LLVM versions.
+gb_internal LLVMValueRef lb_build_stack_intrinsic(LLVMBuilderRef b, LLVMModuleRef mod, char const *name, LLVMValueRef *args, unsigned arg_count) {
+	LLVMContextRef ctx   = LLVMGetModuleContext(mod);
+	unsigned       id    = LLVMLookupIntrinsicID(name, gb_strlen(name));
+	LLVMTypeRef    ptr   = LLVMPointerTypeInContext(ctx, 0);
+	unsigned       count = LLVMIntrinsicIsOverloaded(id) ? 1 : 0;
+	LLVMValueRef   fn    = LLVMGetIntrinsicDeclaration(mod, id, &ptr, count);
+	LLVMTypeRef    type  = LLVMIntrinsicGetType(ctx, id, &ptr, count);
+	return LLVMBuildCall2(b, type, fn, args, arg_count, "");
+}
+
+gb_internal void lb_scope_call_slots(LLVMBuilderRef b, lbCallScope const &s) {
+	LLVMValueRef      fn     = LLVMGetBasicBlockParent(LLVMGetInstructionParent(s.call));
+	LLVMModuleRef     mod    = LLVMGetGlobalParent(fn);
+	LLVMTargetDataRef layout = LLVMGetModuleDataLayout(mod);
+	LLVMContextRef    ctx    = LLVMGetModuleContext(mod);
+	LLVMTypeRef       word   = LLVMIntPtrTypeInContext(ctx, layout);
+
+	LLVMSetCurrentDebugLocation2(b, LLVMInstructionGetDebugLoc(s.call));
+	LLVMPositionBuilderBefore(b, s.first);
+	LLVMValueRef sp = lb_build_stack_intrinsic(b, mod, "llvm.stacksave", nullptr, 0);
+
+	// NOTE(bill): A constant-size `alloca` in the entry block is part of the frame, wherever it is in the block.
+	// Passes may merge a call's block into the entry block.
+	// The top bit of the saved stack pointer keeps the size from being a constant, and adds at most one byte.
+	LLVMValueRef shift = LLVMConstInt(word, LLVMGetIntTypeWidth(word)-1, false);
+	LLVMValueRef top   = LLVMBuildLShr(b, LLVMBuildPtrToInt(b, sp, word, ""), shift, "");
+	for (isize i = 0; i < s.count; i++) {
+		lbCopySlotRange *r    = s.ranges[i];
+		LLVMValueRef     size = LLVMBuildAdd(b, LLVMConstInt(word, LLVMABISizeOfType(layout, r->type), false), top, "");
+		LLVMValueRef     slot = LLVMBuildArrayAlloca(b, LLVMInt8TypeInContext(ctx), size, "");
+
+		LLVMSetAlignment(slot, LLVMGetAlignment(r->temp));
+		LLVMReplaceAllUsesWith(r->temp, slot);
+		LLVMInstructionEraseFromParent(r->temp);
+		r->temp = nullptr;
+	}
+	LLVMPositionBuilderBefore(b, LLVMGetNextInstruction(s.call));
+	lb_build_stack_intrinsic(b, mod, "llvm.stackrestore", &sp, 1);
+}
+
+// NOTE(bill): The stack pointer is saved before the first write into a call's large temporaries and restored after the call.
+// The saved ranges must nest, as calls nested in arguments do.
+// A call whose range would cross another's keeps its temporaries in the frame.
+// A tail call keeps them too: nothing may come between it and its `ret`.
+gb_internal void lb_scope_large_copy_slots(lbCopySlotRange *ranges, isize count) {
+	LLVMTargetDataRef        layout = LLVMGetModuleDataLayout(LLVMGetGlobalParent(ranges[0].fn));
+	Array<lbCopySlotRange *> large  = {};
+
+	array_init(&large, heap_allocator());
+	for (isize i = 0; i < count; i++) {
+		if (LLVMABISizeOfType(layout, ranges[i].type) > LB_FRAME_SLOT_MAX_SIZE && !LLVMIsTailCall(ranges[i].call)) {
+			array_add(&large, &ranges[i]);
+		}
+	}
+	if (large.count == 0) {
+		array_free(&large);
+		return;
+	}
+
+	// NOTE(bill): A call's temporaries share its end, and the first of them starts first.
+	array_sort(large, lb_copy_slot_range_end_cmp);
+	Array<lbCallScope> scopes = {};
+	array_init(&scopes, heap_allocator());
+	for (isize i = 0; i < large.count; /**/) {
+		isize j = i+1;
+		while (j < large.count && large[j]->call == large[i]->call) {
+			j += 1;
+		}
+		lbCopySlotRange *r = large[i];
+		array_add(&scopes, lbCallScope{r->call, r->first, r->start, r->end, large.data+i, j-i});
+		i = j;
+	}
+	array_sort(scopes, lb_call_scope_cmp);
+
+	LLVMBuilderRef b    = LLVMCreateBuilderInContext(LLVMGetTypeContext(LLVMTypeOf(ranges[0].fn)));
+	Array<isize>   ends = {}; // of the scopes the next one lies within
+	array_init(&ends, heap_allocator());
+	for (lbCallScope const &s : scopes) {
+		while (ends.count > 0 && ends[ends.count-1] < s.start) {
+			array_pop(&ends);
+		}
+		if (ends.count > 0 && ends[ends.count-1] < s.end) {
+			continue;
+		}
+		array_add(&ends, s.end);
+		lb_scope_call_slots(b, s);
+	}
+	LLVMDisposeBuilder(b);
+
+	array_free(&ends);
+	array_free(&scopes);
+	array_free(&large);
 }
 
 // NOTE(bill): Each by-value argument's temporary is made in a slot of its own.
@@ -1867,11 +1997,15 @@ gb_internal void lb_share_copy_slots(lbGenerator *gen) {
 		}
 		lb_copy_slot_positions(ranges.data+i, j-i);
 		gb_sort_array(ranges.data+i, j-i, lb_copy_slot_range_cmp);
+		lb_scope_large_copy_slots(ranges.data+i, j-i);
 
 		for (isize k = i; k < j; k++) {
 			lbCopySlotRange const &r = ranges[k];
 			if (k == i || r.type != ranges[k-1].type) {
 				array_clear(&slots);
+			}
+			if (r.temp == nullptr) {
+				continue;
 			}
 
 			lbCopySlot *slot = nullptr;

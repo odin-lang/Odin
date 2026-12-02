@@ -259,6 +259,44 @@ test_by_value_params_huge_copies_share_a_slot :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_huge_sum, 0+1+2+3+4+5)
 }
 
+@(private="file")
+Deep :: struct {
+	cells: [16*1024]u8,
+}
+
+@(private="file")
+deep_first :: proc(d: Deep) -> int {
+	return int(d.cells[0])
+}
+
+@(private="file")
+descend :: proc(p: ^Deep, f: proc(d: Deep) -> int, n: int) -> int {
+	if n == 0 {
+		return 0
+	}
+	return f(p^) + descend(p, f, n-1)
+}
+
+@(private="file")
+descend_first :: proc(p: ^Deep, f: proc(d: Deep) -> int, n: int) -> int {
+	r := f(p^)
+	if n == 0 {
+		return r
+	}
+	return r + descend_first(p, f, n-1)
+}
+
+// A call through a procedure value keeps its copy of `p^`, which is only live until that call returns.
+// A slot in each frame would take 1.6 MB, more than a thread's stack on Windows.
+@(test)
+test_by_value_params_huge_copies_end_with_their_call :: proc(t: ^testing.T) {
+	d := new(Deep)
+	defer free(d)
+	d.cells[0] = 1
+	testing.expect_value(t, descend(d, deep_first, 100), 100)
+	testing.expect_value(t, descend_first(d, deep_first, 100), 101)
+}
+
 // The address is taken after the first call: the loop brings the call back round.
 @(test)
 test_by_value_params_address_taken_later :: proc(t: ^testing.T) {
