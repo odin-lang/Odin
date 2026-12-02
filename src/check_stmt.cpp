@@ -930,6 +930,41 @@ gb_internal void error_var_decl_identifier(Ast *name) {
 	}
 }
 
+// Whether a for loop's value can refer to the elements of what it iterates over (`for &x in ...`)
+gb_internal bool check_range_elems_are_addressable(Operand const &operand) {
+	bool is_var = operand.mode == Addressing_Variable || is_type_pointer(operand.type);
+	Type *t = base_type(type_deref(operand.type));
+	switch (t->kind) {
+	case Type_Array:
+		// for #soa container with array element type, the element carries Addressing_SoaVariable,
+		// rather than Addressing_Variable; the element itself has no address,
+		// but each component does, so for &v in soa[i] is addressable
+		return is_var || operand.mode == Addressing_SoaVariable;
+	case Type_EnumeratedArray:
+	case Type_FixedCapacityDynamicArray:
+		return is_var;
+	case Type_DynamicArray:
+	case Type_Slice:
+	case Type_Map:
+		return true;
+	case Type_Struct:
+		return t->Struct.soa_kind != StructSoa_None && (!soa_has_inline_fields(t) || is_var);
+	}
+	return false;
+}
+
+// A for loop's value made to refer to the element itself (`for &x in ...`)
+gb_internal void check_range_value_by_ref(CheckerContext *ctx, Ast *node, Ast *expr, Entity *entity) {
+	entity->flags &= ~EntityFlag_Value;
+	entity->flags |= EntityFlag_ForValue;
+	entity->Variable.for_loop_parent_type = type_of_expr(expr);
+	if (analysis_in_use(AnalysisFlag_Atomic)) {
+		if (Entity *e = check_atomic_location(expr)) {
+			per_thread_array_add(&ctx->info->checked_addresses_queue, CheckedAddress{node, e});
+		}
+	}
+}
+
 gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 	ast_node(irs, UnrollRangeStmt, node);
 	check_open_scope(ctx, node);
@@ -984,6 +1019,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 	Ast *expr = unparen_expr(irs->expr);
 
 	ExactValue inline_for_depth = exact_value_i64(0);
+	bool is_possibly_addressable = false;
 
 	if (is_ast_range(expr)) {
 		ast_node(ie, BinaryExpr, expr);
@@ -1079,6 +1115,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				}
 				break;
 			}
+			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
 
 		if (val0 == nullptr) {
@@ -1112,8 +1149,9 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		Ast * name = irs->vals[i];
 		Type *type = rhs[i];
 
+		bool is_addressed = false;
 		if (name->kind == Ast_UnaryExpr && name->UnaryExpr.op.kind == Token_And) {
-			error(name, "'#unroll for' values cannot be made addressable");
+			is_addressed = true;
 			name = name->UnaryExpr.expr;
 		}
 
@@ -1129,6 +1167,13 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			if (found == nullptr) {
 				entity = alloc_entity_variable(ctx->scope, token, type, EntityState_Resolved);
 				entity->flags |= EntityFlag_Value;
+				if (is_addressed) {
+					if (is_possibly_addressable && i == 0) {
+						check_range_value_by_ref(ctx, node, expr, entity);
+					} else {
+						error(token, "The %s variable '%.*s' cannot be made addressable", i == 0 ? "element" : "index", LIT(str));
+					}
+				}
 				add_entity_definition(&ctx->checker->info, name, entity);
 			} else {
 				TokenPos pos = found->token.pos;
@@ -1873,7 +1918,7 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 	Operand rhs_operand = {};
 
 	bool is_range = false;
-	bool is_possibly_addressable = true;
+	bool is_possibly_addressable = false;
 	isize max_val_count = 2;
 
 	if (is_ast_range(expr)) {
@@ -1881,7 +1926,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 		Operand x = {};
 		Operand y = {};
 
-		is_possibly_addressable = false;
 		is_range = true;
 
 		bool ok = check_range(ctx, expr, true, &x, &y, nullptr);
@@ -1906,8 +1950,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				gb_string_free(t);
 				goto skip_expr_range_stmt;
 			} else {
-				is_possibly_addressable = false;
-
 				if (is_reverse) {
 					error(node, "#reverse for is not supported for enum types");
 				}
@@ -1930,13 +1972,11 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 					}
 				}
 			}
-			bool is_ptr = is_type_pointer(operand.type);
 			Type *t = base_type(type_deref(operand.type));
 
 			switch (t->kind) {
 			case Type_Basic:
 				if (t->Basic.kind == Basic_string16) {
-					is_possibly_addressable = false;
 					array_add(&vals, t_rune);
 					array_add(&vals, t_int);
 					if (is_reverse) {
@@ -1945,7 +1985,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 						add_package_dependency(ctx, "runtime", "string16_decode_rune");
 					}
 				} else if (t->Basic.kind == Basic_string || t->Basic.kind == Basic_UntypedString) {
-					is_possibly_addressable = false;
 					array_add(&vals, t_rune);
 					array_add(&vals, t_int);
 					if (is_reverse) {
@@ -1960,7 +1999,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				array_add(&vals, t->BitSet.elem);
 				max_val_count = 1;
 				is_bit_set = true;
-				is_possibly_addressable = false;
 				add_type_info_type(ctx, operand.type);
 				if (build_context.no_rtti && is_type_enum(t->BitSet.elem)) {
 					error(node, "Iteration over a bit_set of an enum is not allowed runtime type information (RTTI) has been disallowed");
@@ -1980,42 +2018,31 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				break;
 
 			case Type_EnumeratedArray:
-				is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
 				array_add(&vals, t->EnumeratedArray.elem);
 				array_add(&vals, t->EnumeratedArray.index);
 				break;
 
 			case Type_Array:
-				// for #soa container with array element type, the element carries Addressing_SoaVariable,
-				// rather than Addressing_Variable; the element itself has no address,
-				// but each component does, so for &v in soa[i] is addressable
-				is_possibly_addressable = operand.mode == Addressing_Variable ||
-				                          operand.mode == Addressing_SoaVariable ||
-				                          is_ptr;
 				array_add(&vals, t->Array.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_FixedCapacityDynamicArray:
-				is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
 				array_add(&vals, t->FixedCapacityDynamicArray.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_DynamicArray:
-				is_possibly_addressable = true;
 				array_add(&vals, t->DynamicArray.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_Slice:
-				is_possibly_addressable = true;
 				array_add(&vals, t->Slice.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_Map:
-				is_possibly_addressable = true;
 				is_map = true;
 				array_add(&vals, t->Map.key);
 				array_add(&vals, t->Map.value);
@@ -2038,8 +2065,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 			case Type_Tuple:
 				{
-					is_possibly_addressable = false;
-
 					isize count = t->Tuple.variables.count;
 					if (count < 1) {
 						ERROR_BLOCK();
@@ -2102,17 +2127,13 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 			case Type_Struct:
 				if (t->Struct.soa_kind != StructSoa_None) {
-					if (soa_has_inline_fields(t)) {
-						is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
-					} else {
-						is_possibly_addressable = true;
-					}
 					is_soa = true;
 					array_add(&vals, t->Struct.soa_elem);
 					array_add(&vals, t_int);
 				}
 				break;
 			}
+			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
 
 		if (vals.count == 0 || vals[0] == nullptr) {
@@ -2181,12 +2202,7 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 				if (is_addressed) {
 					if (is_possibly_addressable && i == addressable_index) {
-						entity->flags &= ~EntityFlag_Value;
-						if (analysis_in_use(AnalysisFlag_Atomic)) {
-							if (Entity *e = check_atomic_location(expr)) {
-								per_thread_array_add(&ctx->info->checked_addresses_queue, CheckedAddress{node, e});
-							}
-						}
+						check_range_value_by_ref(ctx, node, expr, entity);
 					} else {
 						char const *idx_name = is_map ? "key" : (is_bit_set || i == 0) ? "element" : "index";
 						error(token, "The %s variable '%.*s' cannot be made addressable", idx_name, LIT(str));

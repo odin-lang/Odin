@@ -1936,6 +1936,7 @@ struct lbUnrollLoop {
 	lbAddr              val1;
 	Type *              val0_type;
 	Type *              val1_type;
+	Entity *            val0_ref;       // in place of `val0` when the value refers to each element (`&x`)
 
 	// with N, see `lb_build_unroll_loop`
 	i64                 N;
@@ -1955,9 +1956,14 @@ struct lbUnrollLoop {
 	lbValue             lower;
 };
 
-// A copy of the body, given the loop's values
+// A copy of the body, given the loop's values; `val` is the element's address when the value refers to it (`&x`)
 gb_internal void lb_build_unroll_copy(lbProcedure *p, lbUnrollLoop const &u, lbValue val, lbValue idx) {
-	if (u.val0_type) lb_addr_store(p, u.val0, lb_emit_conv(p, val, u.val0_type));
+	if (u.val0_ref != nullptr) {
+		lb_add_entity(p->module, u.val0_ref, val);
+		lb_add_debug_local_variable(p, val.value, u.val0_ref->type, u.val0_ref->token);
+	} else if (u.val0_type) {
+		lb_addr_store(p, u.val0, lb_emit_conv(p, val, u.val0_type));
+	}
 	if (u.val1_type) lb_addr_store(p, u.val1, idx);
 	lb_build_stmt(p, u.rs->body);
 
@@ -1994,6 +2000,11 @@ gb_internal void lb_unroll_array_source(lbProcedure *p, lbUnrollLoop *u, Ast *ex
 	u->op   = Token_Lt;
 	u->type = base_type(type_of_expr(expr));
 	switch (u->type->kind) {
+	case Type_EnumeratedArray:
+		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
+		u->constant_count = exact_value_i64(u->type->EnumeratedArray.count);
+		u->bound = lb_const_int(p->module, t_int, u->type->EnumeratedArray.count);
+		break;
 	case Type_Array: {
 		lbAddr addr = lb_build_addr(p, expr);
 		switch (addr.kind) {
@@ -2028,20 +2039,22 @@ gb_internal void lb_unroll_array_source(lbProcedure *p, lbUnrollLoop *u, Ast *ex
 	}
 }
 
-gb_internal lbValue lb_unroll_array_elem(lbProcedure *p, lbUnrollLoop const &u, lbValue idx) {
+gb_internal lbValue lb_unroll_array_elem_ptr(lbProcedure *p, lbUnrollLoop const &u, lbValue idx) {
 	switch (u.type->kind) {
 	case Type_Array:
 		if (u.soa_elem.kind == lbAddr_SoaVariable) {
 			lbValue ptr = lb_soa_array_component_elem_ptr(p, u.soa_elem, idx, u.type->Array.count);
-			return lb_emit_load(p, lb_addr_soa_field_elem(ptr).addr);
+			return lb_addr_soa_field_elem(ptr).addr;
 		}
-		return lb_emit_load(p, lb_emit_array_ep(p, u.array, idx));
+		return lb_emit_array_ep(p, u.array, idx);
+	case Type_EnumeratedArray:
+		return lb_emit_array_ep(p, u.array, idx);
 	case Type_Slice:
-		return lb_emit_load(p, lb_emit_ptr_offset(p, lb_slice_elem(p, u.array), idx));
+		return lb_emit_ptr_offset(p, lb_slice_elem(p, u.array), idx);
 	case Type_DynamicArray:
-		return lb_emit_load(p, lb_emit_ptr_offset(p, lb_emit_load(p, lb_emit_struct_ep(p, u.array, 0)), idx));
+		return lb_emit_ptr_offset(p, lb_emit_load(p, lb_emit_struct_ep(p, u.array, 0)), idx);
 	case Type_FixedCapacityDynamicArray:
-		return lb_emit_load(p, lb_emit_array_ep(p, lb_emit_struct_ep(p, u.array, 0), idx));
+		return lb_emit_array_ep(p, lb_emit_struct_ep(p, u.array, 0), idx);
 	}
 	GB_PANIC("Invalid '#unroll for' type");
 	return {};
@@ -2066,9 +2079,9 @@ gb_internal void lb_unroll_range_source(lbProcedure *p, lbUnrollLoop *u, AstBina
 	}
 }
 
-// A copy of the body of an `#unroll(N)` loop at `idx`. With `check`, it first leaves the loop unless the key is within
-// the bound. With `check_last`, a copy of a ..= range leaves the loop after the upper bound, so the value never wraps.
-gb_internal void lb_build_unroll_n_copy(lbProcedure *p, lbUnrollLoop const &u, lbValue idx, bool check, bool check_last) {
+// A copy of the body at `idx` of what the loop iterates over. With `check`, it first leaves the loop unless the key is
+// within the bound. With `check_last`, a copy of a ..= range leaves the loop after the upper bound, so the value never wraps.
+gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, lbValue idx, bool check, bool check_last) {
 	lbValue key   = lb_unroll_key(p, u, idx);
 	lbValue bound = u.bound;
 	if (check) {
@@ -2080,11 +2093,22 @@ gb_internal void lb_build_unroll_n_copy(lbProcedure *p, lbUnrollLoop const &u, l
 		lb_start_block(p, body);
 	}
 
-	lbValue val = key; // a range's value
-	if (u.counter == nullptr && u.val0_type) {
-		val = lb_unroll_array_elem(p, u, idx);
+	lbValue val   = key; // a range's value
+	lbValue index = idx;
+	if (u.counter == nullptr) {
+		if (u.val0_type) {
+			val = lb_unroll_array_elem_ptr(p, u, idx);
+			if (u.val0_ref == nullptr) {
+				val = lb_emit_load(p, val);
+			}
+		}
+		if (u.type->kind == Type_EnumeratedArray) {
+			// an enumerated array's index starts from its lowest value
+			Type *it = u.type->EnumeratedArray.index;
+			index = lb_emit_arith(p, Token_Add, idx, lb_const_value(p->module, it, *u.type->EnumeratedArray.min_value), it);
+		}
 	}
-	lb_build_unroll_copy(p, u, val, idx);
+	lb_build_unroll_copy(p, u, val, index);
 
 	if (check_last && u.op == Token_LtEq) {
 		lbBlock *next = lb_create_block(p, "for.unroll.next");
@@ -2128,7 +2152,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 		lb_start_block(p, loop);
 		lbValue b = lb_addr_load(p, base);
 		for (i64 k = 0; k < N; k++) {
-			lb_build_unroll_n_copy(p, u, lb_unroll_add(p, b, k), true, true);
+			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), true, true);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
 		lb_emit_jump(p, loop);
@@ -2176,7 +2200,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 
 		lb_start_block(p, group);
 		for (i64 k = 0; k < N; k++) {
-			lb_build_unroll_n_copy(p, u, lb_unroll_add(p, b, k), false, k == N-1);
+			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), false, k == N-1);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
 		lb_emit_jump(p, loop);
@@ -2187,7 +2211,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	if (has_tail) {
 		lb_start_block(p, tail);
 		lbValue t = lb_addr_load(p, base);
-		lb_build_unroll_n_copy(p, u, t, true, true);
+		lb_build_unroll_copy_at(p, u, t, true, true);
 		lb_addr_store(p, base, lb_unroll_add(p, t, 1));
 		lb_emit_jump(p, tail);
 	}
@@ -2210,7 +2234,11 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	if (val0 != nullptr && !is_blank_ident(val0)) {
 		Entity *e = entity_of_node(val0);
 		u.val0_type = type_of_expr(val0);
-		u.val0 = lb_add_local(p, e->type, e, true);
+		if ((e->flags & EntityFlag_Value) != 0) {
+			u.val0 = lb_add_local(p, e->type, e, true);
+		} else {
+			u.val0_ref = e;
+		}
 	}
 	if (val1 != nullptr && !is_blank_ident(val1)) {
 		Entity *e = entity_of_node(val1);
@@ -2278,36 +2306,17 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 			}
 			break;
 		case Type_Array:
-			if (t->Array.count > 0) {
-				lbValue val = lb_build_expr(p, expr);
-				lbValue val_addr = lb_address_from_load_or_generate_local(p, val);
-
-				for (i64 i = 0; i < t->Array.count; i++) {
-					lbValue elem = {};
-					if (u.val0_type) {
-						// NOTE(bill): Due to weird legacy issues in LLVM, this needs to be an i32
-						elem = lb_emit_load(p, lb_emit_array_epi(p, val_addr, cast(i32)i));
-					}
-					lb_build_unroll_copy(p, u, elem, lb_const_int(m, t_int, i));
+		case Type_EnumeratedArray: {
+			// the elements are read, or referred to, where they are, as the plain 'for' loop does
+			i64 count = t->kind == Type_Array ? t->Array.count : t->EnumeratedArray.count;
+			if (count > 0) {
+				lb_unroll_array_source(p, &u, expr);
+				for (i64 i = 0; i < count; i++) {
+					lb_build_unroll_copy_at(p, u, lb_const_int(m, t_int, i), false, false);
 				}
 			}
 			break;
-		case Type_EnumeratedArray:
-			if (t->EnumeratedArray.count > 0) {
-				lbValue val = lb_build_expr(p, expr);
-				lbValue val_addr = lb_address_from_load_or_generate_local(p, val);
-
-				for (i64 i = 0; i < t->EnumeratedArray.count; i++) {
-					lbValue elem = {};
-					if (u.val0_type) {
-						// NOTE(bill): Due to weird legacy issues in LLVM, this needs to be an i32
-						elem = lb_emit_load(p, lb_emit_array_epi(p, val_addr, cast(i32)i));
-					}
-					ExactValue idx = exact_value_add(exact_value_i64(i), *t->EnumeratedArray.min_value);
-					lb_build_unroll_copy(p, u, elem, lb_const_value(m, t->EnumeratedArray.index, idx));
-				}
-			}
-			break;
+		}
 		default:
 			GB_PANIC("Invalid '#unroll for' type");
 			break;

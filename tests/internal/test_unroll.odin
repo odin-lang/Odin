@@ -367,6 +367,87 @@ unroll_soa_elem :: proc(t: ^testing.T, seen: ^Visits, $N: int) {
 }
 
 @(private="file")
+log_elems :: proc(visits: ^[dynamic]Visit, s: []int) {
+	for x, i in s { append(visits, Visit{x, i}) }
+}
+
+// &x refers to the element itself: a write through it lands in what the loop iterates over
+@(private="file")
+unroll_by_ref :: proc(t: ^testing.T, seen: ^Visits, $N: int) {
+	for count in 0..=3*N {
+		a := make([]int, count)
+		b := make([]int, count)
+		defer delete(a)
+		defer delete(b)
+		for i in 0..<count {
+			a[i] = i
+			b[i] = i
+		}
+		for &x, i in a { x = 3*x + i }
+		#unroll(N) for &x, i in b { x = 3*x + i }
+		log_elems(&seen.plain, a)
+		log_elems(&seen.unrolled, b)
+		expect_visits(t, seen)
+
+		c, d: [dynamic]int
+		defer delete(c)
+		defer delete(d)
+		append(&c, ..a)
+		append(&d, ..a)
+		for &x, i in c { x = 3*x + i }
+		#unroll(N) for &x, i in d { x = 3*x + i }
+		log_elems(&seen.plain, c[:])
+		log_elems(&seen.unrolled, d[:])
+		expect_visits(t, seen)
+
+		e, f: [dynamic; 32]int
+		append(&e, ..a)
+		append(&f, ..a)
+		for &x, i in e { x = 3*x + i }
+		#unroll(N) for &x, i in f { x = 3*x + i }
+		log_elems(&seen.plain, e[:])
+		log_elems(&seen.unrolled, f[:])
+		expect_visits(t, seen)
+	}
+
+	g := [9]int{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	h := g
+	for &x, i in g { x = 3*x + i }
+	#unroll(N) for &x, i in h { x = 3*x + i }
+	log_elems(&seen.plain, g[:])
+	log_elems(&seen.unrolled, h[:])
+	expect_visits(t, seen)
+
+	// the components of an #soa element
+	soa_a, _ := make(#soa[dynamic][4]int, 2)
+	soa_b, _ := make(#soa[dynamic][4]int, 2)
+	defer delete(soa_a)
+	defer delete(soa_b)
+	soa_a[1] = [4]int{1, 2, 3, 4}
+	soa_b[1] = soa_a[1]
+	for &x, i in soa_a[1] { x = 3*x + i }
+	#unroll(N) for &x, i in soa_b[1] { x = 3*x + i }
+	for x, i in soa_a[1] { append(&seen.plain, Visit{x, i}) }
+	for x, i in soa_b[1] { append(&seen.unrolled, Visit{x, i}) }
+	expect_visits(t, seen)
+
+	s := []int{5, 6, 7, 8, 9, 10, 11}
+	ptr := unroll_find_ptr(s, 9, N)
+	testing.expect(t, ptr == &s[4])
+}
+
+// what &x refers to is the slice's element, not a copy on the stack, so it may be returned
+@(private="file")
+unroll_find_ptr :: proc(s: []int, key: int, $N: int) -> ^int {
+	#unroll(N) for &x in s {
+		if x == key {
+			return &x
+		}
+	}
+	return nil
+}
+
+@(private="file")
 unroll_all :: proc(t: ^testing.T, $N: int) {
 	seen := Visits{N = N}
 	defer delete(seen.plain)
@@ -381,6 +462,50 @@ unroll_all :: proc(t: ^testing.T, $N: int) {
 	unroll_range_ends(t, &seen, N)
 	unroll_bodies(t, &seen, N)
 	unroll_soa_elem(t, &seen, N)
+	unroll_by_ref(t, &seen, N)
+}
+
+// a full unroll reads its elements, or refers to them, where they are
+@test
+unroll_full_arrays :: proc(t: ^testing.T) {
+	a := [5]int{1, 2, 3, 4, 5}
+	b := a
+	for &x, i in a { x = 3*x + i }
+	#unroll for &x, i in b { x = 3*x + i }
+	testing.expect_value(t, b, a)
+
+	ptrs: [5]^int
+	#unroll for &x, i in b { ptrs[i] = &x }
+	for p, i in ptrs { testing.expect(t, p == &b[i]) }
+
+	Letter :: enum {A, B, C, D}
+	e := [Letter]int{.A = 1, .B = 2, .C = 3, .D = 4}
+	f := e
+	for &x, k in e { x = 10*x + int(k) }
+	#unroll for &x, k in f { x = 10*x + int(k) }
+	testing.expect_value(t, f, e)
+
+	plain, unrolled := 0, 0
+	for x, k in e { plain = 7*plain + x*int(k) }
+	#unroll for x, k in f { unrolled = 7*unrolled + x*int(k) }
+	testing.expect_value(t, unrolled, plain)
+
+	Gappy :: enum {A = 2, B = 5, C = 6}
+	g := #sparse[Gappy]int{.A = 1, .B = 2, .C = 3}
+	h := g
+	for &x, k in g { x = 10*x + int(k) }
+	#unroll for &x, k in h { x = 10*x + int(k) }
+	testing.expect_value(t, h, g)
+
+	soa_a, _ := make(#soa[dynamic][4]int, 2)
+	soa_b, _ := make(#soa[dynamic][4]int, 2)
+	defer delete(soa_a)
+	defer delete(soa_b)
+	soa_a[1] = [4]int{1, 2, 3, 4}
+	soa_b[1] = soa_a[1]
+	for &x, i in soa_a[1] { x = 3*x + i }
+	#unroll for &x, i in soa_b[1] { x = 3*x + i }
+	testing.expect_value(t, soa_b[1], soa_a[1])
 }
 
 @test
