@@ -1001,9 +1001,6 @@ test_update_corpus :: proc(t: ^testing.T) {
 
 @(test)
 test_update_large :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	root, root_ok := update_root(t, "odin_zip_update_large_*")
 	if !root_ok {
 		return
@@ -1025,9 +1022,11 @@ test_update_large :: proc(t: ^testing.T) {
 			fi, find_err := zip.find(&r, "renamed.bin")
 			testing.expect(t, find_err == nil, "find renamed.bin")
 			testing.expect_value(t, fi.size, 4_831_838_208)
-			d: Discard
-			testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
-			testing.expect_value(t, d.count, 4_831_838_208)
+			when !SLIM_TESTS {
+				d: Discard
+				testing.expect_value(t, zip.extract(&r, fi.handle, discard_writer(&d)), nil)
+				testing.expect_value(t, d.count, 4_831_838_208)
+			}
 			zip.close(&r)
 		}
 		big_out, _ := os.read_entire_file(p.path, context.temp_allocator)

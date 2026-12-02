@@ -16,8 +16,8 @@ D64_Format :: enum {
 
 D64_TEST_LEVELS :: [?]deflate.Deflate_Level{.Stored, .Level_1, .Level_2, .Level_5, .Level_6, .Level_9, .Level_10}
 
-D64_FUZZ_CRAFTED :: #config(D64_FUZZ_CRAFTED, 2000)
-D64_FUZZ_PACKED  :: #config(D64_FUZZ_PACKED, 30)
+D64_FUZZ_CRAFTED :: #config(D64_FUZZ_CRAFTED, 500 when SLIM_TESTS else 2000)
+D64_FUZZ_PACKED  :: #config(D64_FUZZ_PACKED, 8 when SLIM_TESTS else 30)
 
 @(rodata)
 D64_LENGTH_BASE := [29]int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
@@ -756,6 +756,35 @@ deflate64_truncated :: proc(t: ^testing.T) {
 	}
 }
 
+/*
+	A final fixed block cut inside its end code, whose 7 zero bits the decoder would otherwise read from
+	the zero padding past the input.
+*/
+@(test)
+deflate_truncated_end_code :: proc(t: ^testing.T) {
+	c: D64_Code
+	d64_fixed_code(&c)
+	b: D64_Bits
+	defer delete(b.buf)
+	d64_put(&b, 1, 1)
+	d64_put(&b, 1, 2)
+	d64_put_literal(&b, &c, 'a')
+	for _ in 0..<400 {
+		d64_put_match(&b, &c, 285, 0, 0, 0, .Deflate)
+	}
+	kept := len(b.buf) + (1 if b.n > 0 else 0)
+	d64_put_literal(&b, &c, 256)
+	d64_align(&b)
+	testing.expect(t, kept < len(b.buf), "the end code fits in the kept bytes")
+
+	for kind in ([]Stream_Kind{.Memory, .Bytes_Reader}) {
+		output: [dynamic]byte
+		defer delete(output)
+		err := d64_unpack(t, .Deflate, kind, b.buf[:kept], &output)
+		testing.expectf(t, err == compress.General_Error.Stream_Too_Short, "%v: %v", kind, err)
+	}
+}
+
 @(test)
 deflate64_limits :: proc(t: ^testing.T) {
 	data := make([]byte, 1 << 20)
@@ -1278,9 +1307,6 @@ d64_differential :: proc(t: ^testing.T, format: D64_Format, stream: []byte, labe
 
 @(test)
 deflate64_fuzz_crafted :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	ok_count: [D64_Format]int
 	for i in 0..<D64_FUZZ_CRAFTED {
 		format := D64_Format.Deflate64 if i % 4 != 3 else D64_Format.Deflate
@@ -1304,9 +1330,6 @@ deflate64_fuzz_crafted :: proc(t: ^testing.T) {
 
 @(test)
 deflate64_fuzz_packed :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
 	for _ in 0..<D64_FUZZ_PACKED {
 		data: [dynamic]byte
 		defer delete(data)

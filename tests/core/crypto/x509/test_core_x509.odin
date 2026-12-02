@@ -853,10 +853,8 @@ test_verify_signature_tamper_sweep_ECDSA_1 :: proc(t: ^testing.T) {
 
 @(test)
 test_verify_signature_tamper_sweep_ECDSA_2 :: proc(t: ^testing.T) {
-	when SLIM_TESTS {
-		return
-	}
-	check_tamper_sweep(t, EC_CHAIN_LEAF, EC_CHAIN_INTER, .high)
+	// Slim sweeps only the signature at the end, where flips reach the ASN.1 signature checks.
+	check_tamper_sweep(t, EC_CHAIN_LEAF, EC_CHAIN_INTER, .high, tail = 128 if SLIM_TESTS else 0)
 }
 
 @(test)
@@ -882,7 +880,7 @@ check_tamper_sweep_range :: enum {
 // or by the signature. A survivor would mean a trusted region the
 // signature does not actually protect.
 @(private="file")
-check_tamper_sweep :: proc(t: ^testing.T, der, issuer_der: []byte, range: check_tamper_sweep_range) {
+check_tamper_sweep :: proc(t: ^testing.T, der, issuer_der: []byte, range: check_tamper_sweep_range, tail := 0) {
 	issuer, ierr := x509.parse(issuer_der)
 	defer x509.destroy(&issuer)
 	testing.expect_value(t, ierr, x509.Error.None)
@@ -897,6 +895,9 @@ check_tamper_sweep :: proc(t: ^testing.T, der, issuer_der: []byte, range: check_
 	case .low:   min, max = 0, pivot
 	case .high:  min, max = pivot, len(der)
 	case: unreachable()
+	}
+	if tail > 0 {
+		min = len(der) - tail
 	}
 
 	for pos in min ..< max {
