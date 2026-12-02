@@ -8353,12 +8353,26 @@ gb_internal void check_parsed_files(Checker *c) {
 	thread_pool_wait();
 
 	TIME_SECTION("check entry point");
-	if (build_context.build_mode == BuildMode_Executable && !build_context.no_entry_point && build_context.command_kind != Command_test) {
+	if (build_context.build_mode == BuildMode_Executable && build_context.command_kind != Command_test) {
 		Scope *s = c->info.init_scope;
 		GB_ASSERT(s != nullptr);
 		GB_ASSERT(s->flags&ScopeFlag_Init);
-		Entity *e = scope_lookup_current(s, string_interner_insert(str_lit("main")));
-		if (e == nullptr) {
+		char const *missing = nullptr;
+		if (!build_context.no_entry_point) {
+			if (scope_lookup_current(s, string_interner_insert(str_lit("main"))) == nullptr) {
+				missing = "Undefined entry point procedure 'main'";
+			}
+		} else if (!build_context.no_crt && !is_arch_wasm() && build_context.metrics.os != TargetOs_freestanding &&
+		           (build_context.command_kind & Command__does_build) != 0) {
+			missing = "-no-entry-point with the C run-time needs a procedure exported as 'main', or -no-crt";
+			for (LinkNameUse const &u : c->info.link_names) {
+				if (u.name == "main" && u.kind == LinkNameUse_Procedure) {
+					missing = nullptr;
+					break;
+				}
+			}
+		}
+		if (missing != nullptr) {
 			Token token = {};
 			token.pos.file_id = 0;
 			token.pos.line    = 1;
@@ -8368,7 +8382,7 @@ gb_internal void check_parsed_files(Checker *c) {
 				token = f->first_token;
 			}
 
-			error(token, "Undefined entry point procedure 'main'");
+			error(token, "%s", missing);
 		}
 	} else if (build_context.build_mode == BuildMode_DynamicLibrary && build_context.no_entry_point) {
 		c->info.entry_point = nullptr;
