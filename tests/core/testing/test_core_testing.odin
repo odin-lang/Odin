@@ -3,6 +3,7 @@ package test_core_testing
 import "core:c/libc"
 import "core:log"
 import "core:math/rand"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -40,6 +41,7 @@ test_fail_timeout_will_restart :: proc(t: ^testing.T) {
 }
 
 _ :: libc
+_ :: posix
 _ :: rand
 
 when !testing.INLINE {
@@ -92,7 +94,12 @@ when !testing.INLINE {
 
 	@test
 	test_array_bounds_trap_signal :: proc(t: ^testing.T) {
-		testing.expect_signal(t, libc.SIGILL)
+		// A trap is `brk` on arm64, which raises SIGTRAP, and an illegal instruction elsewhere, which raises SIGILL.
+		when ODIN_ARCH == .arm64 {
+			testing.expect_signal(t, posix.SIGTRAP)
+		} else {
+			testing.expect_signal(t, libc.SIGILL)
+		}
 		_ = make([]u8, -1)
 	}
 }
