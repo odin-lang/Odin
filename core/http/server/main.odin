@@ -24,6 +24,7 @@ main :: proc() {
 
 	server := server_make({
 		handlers = {logged, serve_pwd},
+		address  = IP4_Any,
 		port     = port,
 	}, context.allocator)
 
@@ -32,7 +33,7 @@ main :: proc() {
 	}, rawptr(&server))
 	defer terminal.set_termination_handler(nil, nil)
 
-	fmt.printfln("Serving on http://127.0.0.1:%v", port)
+	fmt.printfln("Serving on http://0.0.0.0:%v", port)
 	err := listen_and_serve(&server)
 	if err != nil {
 		fmt.eprintfln("Error serving: %v", err)

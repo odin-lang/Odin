@@ -70,8 +70,13 @@ Options :: struct {
 	max_headers: int,
 }
 
+IP4_Any      :: nbio.IP4_Any
+IP6_Any      :: nbio.IP6_Any
+IP4_Loopback :: nbio.IP4_Loopback
+IP6_Loopback :: nbio.IP6_Loopback
+
 DEFAULT_BACKLOG     :: 1000
-DEFAULT_ADDRESS     :: nbio.IP4_Loopback
+DEFAULT_ADDRESS     :: IP4_Loopback
 DEFAULT_PORT        :: 8080
 OS_ASSIGNED_PORT    :: 0
 DEFAULT_MAX_HEADERS :: 128
