@@ -12,7 +12,7 @@ if not defined UEFI_QEMU_ACCEL set "UEFI_QEMU_ACCEL=-accel whpx -accel tcg"
 
 set "FLAGS=-build-mode:test -target:uefi_amd64 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
-set NORMAL_PACKAGES=archive/sevenz archive/tar archive/zip bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime simd sort strconv strings sys/info sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
+set NORMAL_PACKAGES=sys/info archive/sevenz archive/tar archive/zip bytes container crypto/bigint crypto/x509 diff encoding/asn1 encoding/base32 encoding/base64 encoding/cbor encoding/csv encoding/endian encoding/entity encoding/hex encoding/hxa encoding/ini encoding/json encoding/json/differential encoding/json/user_unmarshaler encoding/pem encoding/uuid encoding/varint encoding/xml flags fmt hash io math/big math/big_cutoffs math/bits math/fixed math/linalg/hlsl math/noise mem odin os path/filepath reflect runtime simd sort strconv strings sys/uefi terminal/ansi text/edit text/i18n text/match text/regex text/scanner time unicode
 set SPEED_PACKAGES=compress crypto crypto/noise crypto/wycheproof crypto/x509_limbo slice
 set SKIP_PACKAGES=
 if "%~1"=="" if "%UEFI_QEMU_ACCEL:whpx=%"=="%UEFI_QEMU_ACCEL%" set SKIP_PACKAGES=archive/sevenz archive/zip compress crypto crypto/wycheproof diff encoding/json/differential math/big slice
@@ -27,10 +27,11 @@ set "ROOT_PATH=%ROOT:~3%"
 	echo map %ROOT_DRIVE% fs1:
 	echo set TZDIR %ROOT_DRIVE%:\%ROOT_PATH%\tests\core\assets\TZif
 	echo fs1:
+	echo echo ODIN_TEST_START
 	echo fs0:\test.efi
+	echo echo ODIN_TEST_END %%lasterror%%
 	echo reset -s
 ) > "%OUT%\startup.nsh"
-copy /y "%OVMF_VARS%" "%OUT%\vars.fd" >nul || goto :error
 set "IMG_ROOT=%ROOT_PATH:\=/%"
 "%MKFAT%" "%OUT%\assets.img" -size:1G -label:ODINASSETS "%ROOT%\base=%IMG_ROOT%/base" "%ROOT%\core=%IMG_ROOT%/core" "%ROOT%\vendor=%IMG_ROOT%/vendor" "%ROOT%\examples=%IMG_ROOT%/examples" "%ROOT%\tests\core=%IMG_ROOT%/tests/core" >nul || goto :error
 
@@ -62,7 +63,8 @@ echo  %SKIP_PACKAGES% | findstr /c:" %PKG% " >nul && (
 	echo   SKIP ^(no hardware acceleration^)
 	exit /b 0
 )
-del /q "%OUT%\test.efi" "%OUT%\test.img" "%OUT%\test.log" "%OUT%\qemu.pid" 2>nul
+del /q "%OUT%\test.efi" "%OUT%\test.img" "%OUT%\test.log" "%OUT%\qemu.pid" "%OUT%\qemu.log" 2>nul
+copy /y "%OVMF_VARS%" "%OUT%\vars.fd" >nul
 "%ROOT%\odin.exe" build "tests/core/%PKG%" %FLAGS% %~2 -out:"%OUT%\test.efi" || (
 	echo   BUILD FAILED
 	set "FAILED=!FAILED! %PKG%"
@@ -75,7 +77,7 @@ if defined UEFI_SHELL set "SHELL_ARG="%UEFI_SHELL%=EFI/BOOT/BOOTX64.EFI""
 	set "FAILED=!FAILED! %PKG%"
 	exit /b 0
 )
-start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 2048 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "format=raw,file=%OUT%\test.img" -drive "format=raw,file=%OUT%\assets.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
+start "" /b "%QEMU_DIR%\qemu-system-x86_64.exe" -machine q35 -m 2048 %UEFI_QEMU_ACCEL% -display none -monitor none -serial "file:%OUT%\test.log" -no-reboot -net none -d cpu_reset,guest_errors -D "%OUT%\qemu.log" -device virtio-rng-pci -drive "if=pflash,format=raw,readonly=on,file=%OVMF_CODE%" -drive "if=pflash,format=raw,file=%OUT%\vars.fd" -drive "if=virtio,format=raw,file=%OUT%\test.img" -drive "if=virtio,format=raw,file=%OUT%\assets.img" -pidfile "%OUT%\qemu.pid" %UEFI_QEMU_FLAGS%
 
 set QPID=
 set RESULT=TIMEOUT
@@ -96,11 +98,18 @@ if defined QPID (
 if "%RESULT%"=="EXITED" findstr /c:"ODIN_TEST_RESULT" "%OUT%\test.log" >nul 2>&1 && set RESULT=DONE
 findstr /c:"ODIN_TEST_RESULT" "%OUT%\test.log" 2>nul
 if "%RESULT%"=="DONE" (
-	findstr /c:"ODIN_TEST_RESULT" "%OUT%\test.log" | findstr /c:" fail=0" >nul && exit /b 0
+	findstr /c:"ODIN_TEST_RESULT" "%OUT%\test.log" | findstr /c:" fail=0" >nul && (
+		if "%PKG%"=="sys/info" type "%OUT%\test.log"
+		exit /b 0
+	)
 	set RESULT=FAIL
 )
 echo   %RESULT%
 type "%OUT%\test.log"
 echo.
+if exist "%OUT%\qemu.log" for %%f in ("%OUT%\qemu.log") do if %%~zf gtr 0 (
+	echo QEMU log:
+	type "%OUT%\qemu.log"
+)
 set "FAILED=!FAILED! %PKG%"
 exit /b 0

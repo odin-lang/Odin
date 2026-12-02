@@ -1,0 +1,58 @@
+name: UEFI
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: 0 21 * * *
+  pull_request:
+    paths:
+      - .github/workflows/uefi.yml
+      - tests/core/uefi.sh
+
+jobs:
+  build_uefi:
+    runs-on: ubuntu-latest
+    name: UEFI Build and Test
+    if: github.repository == 'odin-lang/Odin'
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download LLVM
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
+
+      - name: Install QEMU, OVMF, the UEFI Shell and mtools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf efi-shell-x64 mtools
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm || true
+          if [ -w /dev/kvm ]; then echo "KVM available"; else echo "No KVM, falling back to TCG"; fi
+
+      - name: Build Odin
+        run: ./build_odin.sh release
+
+      - name: Odin version
+        run: ./odin version
+
+      - name: Odin report
+        run: ./odin report
+
+      - name: Build demo for UEFI AMD64
+        run: ./odin build examples/demo -target:uefi_amd64 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -out:demo.efi
+
+      - name: Test fixture download
+        run: ./tests/core/download_assets.sh
+
+      - name: Core library tests on UEFI AMD64
+        run: ./tests/core/uefi.sh

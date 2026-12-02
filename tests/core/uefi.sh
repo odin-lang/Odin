@@ -7,6 +7,7 @@ TIMEOUT="${UEFI_TIMEOUT:-300}"
 QEMU="${QEMU:-qemu-system-x86_64}"
 
 NORMAL_PACKAGES="
+	sys/info
 	archive/sevenz
 	archive/tar
 	archive/zip
@@ -52,7 +53,6 @@ NORMAL_PACKAGES="
 	sort
 	strconv
 	strings
-	sys/info
 	sys/uefi
 	terminal/ansi
 	text/edit
@@ -112,9 +112,7 @@ TEMP="$(mktemp -d)"
 QEMU_PID=""
 trap '[ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null; rm -rf "$TEMP"' EXIT
 ROOT="$(pwd -P)"
-printf '@echo -off\r\nset TZDIR %s\\tests\\core\\assets\\TZif\r\nfs1:\r\nfs0:\\test.efi\r\nreset -s\r\n' "${ROOT//\//\\}" > "$TEMP/startup.nsh"
-cp "$OVMF_VARS" "$TEMP/vars.fd"
-chmod u+w "$TEMP/vars.fd"
+printf '@echo -off\r\nset TZDIR %s\\tests\\core\\assets\\TZif\r\nfs1:\r\necho ODIN_TEST_START\r\nfs0:\\test.efi\r\necho ODIN_TEST_END %%lasterror%%\r\nreset -s\r\n' "${ROOT//\//\\}" > "$TEMP/startup.nsh"
 
 mformat -i "$TEMP/assets.img" -C -F -T 2097152 -v ODINASSETS ::
 dir=""
@@ -132,7 +130,9 @@ run_package() {
 	case " $(echo $SKIP_PACKAGES) " in
 		*" $1 "*) echo "  SKIP (no hardware acceleration)"; return 0;;
 	esac
-	rm -f "$TEMP/test.efi" "$TEMP/test.img" "$TEMP/test.log"
+	rm -f "$TEMP/test.efi" "$TEMP/test.img" "$TEMP/test.log" "$TEMP/qemu.log"
+	cp "$OVMF_VARS" "$TEMP/vars.fd"
+	chmod u+w "$TEMP/vars.fd"
 	if ! ./odin build "tests/core/$1" $FLAGS $2 -out:"$TEMP/test.efi"; then
 		echo "  BUILD FAILED"
 		FAILED="$FAILED $1"
@@ -146,11 +146,12 @@ run_package() {
 	fi
 
 	"$QEMU" -machine q35 -m 2048 $ACCEL -display none -monitor none -serial file:"$TEMP/test.log" -no-reboot -net none \
+		-d cpu_reset,guest_errors -D "$TEMP/qemu.log" \
 		-device virtio-rng-pci \
 		-drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
 		-drive if=pflash,format=raw,file="$TEMP/vars.fd" \
-		-drive format=raw,file="$TEMP/test.img" \
-		-drive format=raw,file="$TEMP/assets.img" \
+		-drive if=virtio,format=raw,file="$TEMP/test.img" \
+		-drive if=virtio,format=raw,file="$TEMP/assets.img" \
 		${UEFI_QEMU_FLAGS:-} &
 	QEMU_PID=$!
 
@@ -177,7 +178,8 @@ run_package() {
 		done
 	fi
 	kill "$QEMU_PID" 2>/dev/null || true
-	wait "$QEMU_PID" 2>/dev/null || true
+	status=0
+	wait "$QEMU_PID" 2>/dev/null || status=$?
 	QEMU_PID=""
 
 	line="$(grep -a "ODIN_TEST_RESULT" "$TEMP/test.log" | tr -d '\r' || true)"
@@ -189,13 +191,19 @@ run_package() {
 	fi
 	if [ "$result" = DONE ]; then
 		case "$line" in
-			*" fail=0"*) return 0;;
+			*" fail=0"*)
+				if [ "$1" = sys/info ]; then cat "$TEMP/test.log"; echo; fi
+				return 0;;
 		esac
 		result=FAIL
 	fi
-	echo "  $result"
+	echo "  $result (QEMU exit status $status)"
 	cat "$TEMP/test.log"
 	echo
+	if [ -s "$TEMP/qemu.log" ]; then
+		echo "QEMU log:"
+		cat "$TEMP/qemu.log"
+	fi
 	FAILED="$FAILED $1"
 }
 
