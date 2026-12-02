@@ -70,9 +70,9 @@ _release_thread_event_loop :: proc() {
 	if l.refs > 0 {
 		l.refs -= 1
 		if l.refs == 0 {
+			_destroy(l)
 			mpsc_destroy(&l.queue, l.allocator)
 			pool.destroy(&l.operation_pool)
-			_destroy(l)
 			l^ = {}
 		}
 	}

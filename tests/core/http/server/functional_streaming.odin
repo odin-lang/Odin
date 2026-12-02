@@ -886,7 +886,8 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 	}
 
 	// 4. Stalled client on /stall-file is disconnected shortly after the 200ms min timeout (no credit hoarding).
-	{
+	// Skipped on Windows: loopback TransmitFile buffers >128 MiB in AFD even with small SO_SNDBUF/SO_RCVBUF.
+	when ODIN_OS != .Windows {
 		sock, derr := net.dial_tcp(net.Endpoint{net.IP4_Loopback, port})
 		if testing.expect_value(t, derr, nil) {
 			defer net.close(sock)
