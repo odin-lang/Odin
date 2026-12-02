@@ -122,6 +122,17 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 				LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), 1, true)));
 			break;
 
+		case TargetOs_uefi:
+			LLVMAddModuleFlag(m->mod,
+				LLVMModuleFlagBehaviorWarning,
+				"CodeView", 8,
+				LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), 1, true)));
+			LLVMAddModuleFlag(m->mod,
+				LLVMModuleFlagBehaviorWarning,
+				"Dwarf Version", 13,
+				LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), 5, true)));
+			break;
+
 		case TargetOs_darwin:
 		case TargetOs_linux:
 			// NOTE: other targets keep LLVM's default, DWARF 4

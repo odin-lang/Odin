@@ -556,6 +556,9 @@ try_cross_linking:;
 
 			if (build_context.ODIN_DEBUG) {
 				link_settings = gb_string_append_fmt(link_settings, " /DEBUG");
+				if (build_context.metrics.os == TargetOs_uefi && build_context.linker_choice == Linker_lld) {
+					link_settings = gb_string_append_fmt(link_settings, " /ignore:longsections");
+				}
 				if (build_context.build_mode != BuildMode_StaticLibrary) {
 					// NOTE(bill): `/opt:ref` would also fold identical functions, which is slow and confuses the debugger
 					link_settings = gb_string_append_fmt(link_settings, " /OPT:NOICF");
