@@ -8,6 +8,8 @@ import "core:log"
 import "core:mem"
 import "base:runtime"
 
+SLIM_TESTS :: #config(ODIN_TEST_SLIM, false)
+
 @test
 test_sort_with_indices :: proc(t: ^testing.T) {
 	// Test sizes are all prime.
@@ -745,13 +747,20 @@ test_sort_patterns :: proc(t: ^testing.T) {
 	sizes: [dynamic]int
 	defer delete(sizes)
 	for n in 0..=200 {
+		// Slim keeps every size to 17 and both sides of where the sort changes course: 32, 64 and 96 are
+		// `hodgepodge_sort.odin`'s HODGEPODGE_INSERTION_LARGE, HODGEPODGE_INSERTION_HUGE and HODGEPODGE_SMALL,
+		// and 132 is where quadsort hands over to the analysis. Keep them in step with those.
+		if SLIM_TESTS && n > 17 && abs(n - 32) > 1 && abs(n - 64) > 1 && abs(n - 96) > 1 && abs(n - 132) > 1 {
+			continue
+		}
 		append(&sizes, n)
 	}
 	append(&sizes, 255, 256, 257, 511, 512, 513, 1000, 1024, 1025, 2048, 2049, 4097)
 	check_sorts(t, Sort_Item, sizes[:], ~bit_set[Sort_Api]{})
 
+	// Slim sorts only 20011 items: the other large sizes reach no line it doesn't.
 	// Comparators differ only in being calls or constants. Past these sizes, `sort_by` and `sort_by_constant` stand in for the rest.
-	check_sorts(t, Sort_Item, {16384, 16385, 20011, 70001}, {.Sort_By, .Sort_By_Constant, .Cold_Sort_By})
+	check_sorts(t, Sort_Item, []int{20011} if SLIM_TESTS else []int{16384, 16385, 20011, 70001}, {.Sort_By, .Sort_By_Constant, .Cold_Sort_By})
 }
 
 // Element sizes set the buffer sizes, and with them where each part of the sort takes over.
@@ -762,17 +771,29 @@ test_sort_element_sizes :: proc(t: ^testing.T) {
 	APIS :: bit_set[Sort_Api]{.Sort_By, .Sort_By_Constant, .Cold_Sort_By}
 
 	sizes := []int{0, 1, 2, 3, 7, 8, 9, 16, 17, 31, 32, 33, 64, 65, 96, 97, 132, 133, 255, 256, 257, 1000, 1025, 5003, 20011}
-	check_sorts(t, Sort_Item_8,   sizes, APIS)
-	check_sorts(t, Sort_Item_12,  sizes, APIS)
-	check_sorts(t, Sort_Item_24,  sizes, APIS)
-	check_sorts(t, Sort_Item_64,  sizes, APIS)
-	check_sorts(t, Sort_Item_96,  sizes, APIS)
-	check_sorts(t, Sort_Item_136, sizes, APIS)
+	// Slim leaves out 5003 and 20011 for items up to 136 bytes: only the 264- and 600-byte items reach lines there.
+	small := sizes[:len(sizes)-2] if SLIM_TESTS else sizes
+	check_sorts(t, Sort_Item_8,   small, APIS)
+	check_sorts(t, Sort_Item_12,  small, APIS)
+	check_sorts(t, Sort_Item_24,  small, APIS)
+	check_sorts(t, Sort_Item_64,  small, APIS)
+	check_sorts(t, Sort_Item_96,  small, APIS)
+	check_sorts(t, Sort_Item_136, small, APIS)
 	check_sorts(t, Sort_Item_264, sizes, APIS)
 	check_sorts(t, Sort_Item_600, sizes[:len(sizes)-1], APIS)
 
 	huge_sizes := []int{0, 1, 2, 15, 16, 17, 18, 33, 64, 100, 257}
 	check_sorts(t, Sort_Item_20000, huge_sizes, APIS)
+
+	// Keys reversed in groups of three are sorted at scale and out of order everywhere: past HODGEPODGE_FAR_FROM
+	// items, a comparator sort merges them instead of partitioning. The random patterns reach that only by chance.
+	far := make([]Sort_Item_264, 8192)
+	defer delete(far)
+	for &x, i in far {
+		x = {key = i64(i/3*3 + 2 - i%3), index = i64(i)}
+	}
+	sort_items(far, .Sort_By)
+	testing.expect(t, is_sorted_items(far, false), "Sort_By, Sort_Item_264, keys reversed in groups of three")
 }
 
 // Nearly sorted elements over 512 bytes: drop-merge notes where its set-aside items are, in segments that end where the
@@ -886,6 +907,10 @@ test_sort_ordered_stable :: proc(t: ^testing.T) {
 
 	for pattern in Sort_Pattern {
 		for n in SIZES {
+			// Slim stops at 4097: the larger sizes reach no line the smaller ones don't.
+			if SLIM_TESTS && n > 4097 {
+				continue
+			}
 			sort_pattern_keys(keys[:n], pattern)
 			floats(t, f32, keys[:n], pattern)
 			floats(t, f64, keys[:n], pattern)
@@ -916,6 +941,10 @@ test_sort_integers :: proc(t: ^testing.T) {
 
 		for pattern in Sort_Pattern {
 			for n in SIZES {
+				// Slim leaves out 20011: the last size that reaches a line is 5000.
+				if SLIM_TESTS && n > 5000 {
+					continue
+				}
 				// Random keys use every bit. The others shift down by n/2, which crosses zero or wraps.
 				sort_pattern_keys(keys[:n], pattern)
 				for &v, i in values[:n] {
