@@ -6096,7 +6096,7 @@ gb_internal bool check_index_value(CheckerContext *c, Operand *indexable_operand
 	return true;
 }
 
-gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue value, i32 index, bool *success_, bool *finish_) {
+gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue value, i32 index, bool *success_, bool *finish_, Entity *field = nullptr) {
 	if (value.kind == ExactValue_String) {
 		GB_ASSERT(0 <= index && index < value.value_string.len);
 		u8 val = value.value_string[index];
@@ -6133,6 +6133,9 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 				return empty_exact_value;
 			} else if ((is_type_struct(node->tav.type) && !is_type_soa_struct(node->tav.type)) || is_type_bit_field(node->tav.type)) {
 				bool found = false;
+				// NOTE: fields promoted through `using` (e.g. `B{x = 1}` setting `B.u.x`) are part of `field`
+				// but are not its value, so they are gathered into a compound literal of its type
+				Array<Ast *> promoted = {};
 				for (Ast *elem : cl->elems) {
 					if (elem->kind != Ast_FieldValue) {
 						continue;
@@ -6140,12 +6143,44 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 					ast_node(fv, FieldValue, elem);
 					auto name = fv->field->Ident.interned;
 					Selection sub_sel = lookup_field(node->tav.type, name, false);
-					if (sub_sel.index.count > 0 &&
-					    sub_sel.index[0] == index) {
+					if (field == nullptr) {
+						if (sub_sel.index.count > 0 &&
+						    sub_sel.index[0] == index) {
+							value = fv->value->tav.value();
+							found = true;
+							break;
+						}
+						continue;
+					}
+					if (sub_sel.entity == field) {
 						value = fv->value->tav.value();
 						found = true;
 						break;
 					}
+					Type *t = node->tav.type;
+					for (isize i = 0; i+1 < sub_sel.index.count; i++) {
+						Type *bt = base_type(t);
+						if (bt->kind != Type_Struct) {
+							break;
+						}
+						Entity *f = bt->Struct.fields[sub_sel.index[i]];
+						if (f == field) {
+							if (promoted.data == nullptr) {
+								array_init(&promoted, permanent_allocator());
+							}
+							array_add(&promoted, elem);
+							break;
+						}
+						t = f->type;
+					}
+				}
+				if (!found && promoted.count > 0) {
+					Ast *sub = ast_compound_lit(node->file(), nullptr, promoted, cl->open, cl->close);
+					sub->tav.mode = Addressing_Constant;
+					sub->tav.type = field->type;
+					sub->tav.set_value(exact_value_compound(sub));
+					value = sub->tav.value();
+					found = true;
 				}
 				if (!found) {
 					// Use the zero value if it is not found
@@ -6424,12 +6459,24 @@ gb_internal ExactValue get_constant_field(CheckerContext *c, Operand const *oper
 		return get_constant_soa_field(base_type(operand->type), value, sel, success_);
 	}
 	if (value.kind == ExactValue_Compound) {
+		Type *type = operand->type;
 		while (sel.index.count > 0) {
 			i32 index = sel.index[0];
 			sel = sub_selection(sel, 1);
 
+			// NOTE: the field itself, as the literal may be of a type that embeds `type` through `using`
+			Entity *field = nullptr;
+			Type *bt = base_type(type);
+			if (bt != nullptr && bt->kind == Type_Struct && !is_type_soa_struct(bt) &&
+			    0 <= index && index < bt->Struct.fields.count) {
+				field = bt->Struct.fields[index];
+				type = field->type;
+			} else {
+				type = nullptr;
+			}
+
 			bool finish = false;
-			value = get_constant_field_single(c, value, index, success_, &finish);
+			value = get_constant_field_single(c, value, index, success_, &finish, field);
 			if (finish) {
 				return value;
 			}
