@@ -990,9 +990,16 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		Operand x = {};
 		Operand y = {};
 
-		bool ok = check_range(ctx, expr, true, &x, &y, &inline_for_depth);
+		// with N, the bounds may be known only at run time
+		bool ok = check_range(ctx, expr, true, &x, &y, unroll_count > 0 ? nullptr : &inline_for_depth);
 		if (!ok) {
 			goto skip_expr;
+		}
+		if (unroll_count > 0) {
+			if (is_type_float(x.type)) {
+				error(expr, "#unroll(%lld) does not support float ranges", cast(long long)unroll_count);
+			}
+			inline_for_depth = exact_value_i64(unroll_count);
 		}
 
 		val0 = x.type;
