@@ -30,6 +30,8 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 
 @rem "odin test" - All simple tests that can be tested without special arguments or error handling:
 %ODIN% test "..\test_simple.odin" -file -all-packages %COMMON% || exit /b
+%ODIN% test "..\test_speed.odin" -file -all-packages %COMMON% -o:speed || exit /b
+%ODIN% test "..\test_speed_lifetime_markers.odin" -file -all-packages %COMMON% -o:speed -lifetime-markers || exit /b
 
 @rem #########################################################################################################
 
@@ -54,7 +56,6 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_soa_conversion_errors" %COMMON% 2>&1 | find /c "an #soa array and an array convert only" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_soa_conversion_errors" %COMMON% 2>&1 | find /c "'copy' copies the elements" | findstr /x "2" || exit /b
 %ODIN% test "..\..\core\runtime" %COMMON% -microarch:native -define:ODIN_TEST_NAMES=test_core_runtime.test_copy_soa_blocks || exit /b
-%ODIN% test "..\test_range_snapshot" %COMMON% -o:speed || exit /b
 %ODIN% check "..\test_issue_soa_split_errors" %COMMON% 2>&1 | find /c "'#soa_split' cannot be applied" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_soa_split_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "8" || exit /b
 %ODIN% check "..\test_issue_soa_split_address" %COMMON% 2>&1 | find /c "which is a '#soa_split' field of an #soa element" | findstr /x "8" || exit /b
@@ -206,11 +207,6 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 
 %ODIN% test "..\test_issue_6809_6816" %COMMON% || exit /b
 
-%ODIN% test "..\test_issue_6344" %COMMON% -o:speed || exit /b
-
-%ODIN% test "..\test_issue_max_simd_align" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_8072" %COMMON% -o:speed -lifetime-markers || exit /b
-
 %ODIN% test "..\test_pr_6470" %COMMON% -define:TEST_EXPECT_FAILURE=true 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 
 %ODIN% test "..\test_issue_define_config" %COMMON% -define:DEFINE_VERSION=1.0 -define:DEFINE_MODE=true -define:DEFINE_HEX=-0x7f -define:DEFINE_MAX_U8=255 -define:DEFINE_MIN_I32=-2_147_483_648 -define:DEFINE_INTEGRAL_FLOAT=2.0 -define:DEFINE_INT_FOR_FLOAT=3 -define:DEFINE_EXPONENT=1_000e-3 -define:DEFINE_SEPARATORS=1_000_000 -define:DEFINE_RUNE=65 -define:DEFINE_ENUM=C -define:DEFINE_QUOTED='x' -define:DEFINE_EMPTY= "-define:DEFINE_SPACED=a b" -define:DEFINE_CSTRING=c -define:DEFINE_DISTINCT_STRING=d || exit /b
@@ -247,10 +243,6 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 %ODIN% check "..\test_issue_asm_deferred_errors" %COMMON% 2>&1 | find /c "Unknown mnemonic" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_asm_target_features" %COMMON% 2>&1 | find /c "Error:" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_asm_target_features" %COMMON% 2>&1 | find /c "enables target feature 'avx'" | findstr /x "3" || exit /b
-%ODIN% test "..\test_issue_asm_pinned_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_named_register_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_call_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_written_inputs" %COMMON% -o:speed || exit /b
 %ODIN% check "..\test_issue_asm_clobber_pinned_output" %COMMON% 2>&1 | find /c "which '#clobber' also names" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_asm_call_flow" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_asm_call_flow" %COMMON% 2>&1 | find /c "can fall through the end" | findstr /x "1" || exit /b
@@ -285,7 +277,6 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 %ODIN% build "..\test_issue_wasm_union_i128" -target:wasi_wasm32 -build-mode:obj %COMMON% || exit /b
 
 %ODIN% test "..\test_lifetime_markers" %COMMON% -o:size -lifetime-markers || exit /b
-%ODIN% test "..\test_lifetime_markers" %COMMON% -o:speed -lifetime-markers || exit /b
 
 %ODIN% test "..\test_issue_udivmod128_zero_divisor" %COMMON% -integer-division-by-zero:zero     || exit /b
 %ODIN% test "..\test_issue_udivmod128_zero_divisor" %COMMON% -integer-division-by-zero:self     || exit /b

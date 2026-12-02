@@ -35,6 +35,8 @@ set -x
 # "odin test" - All simple tests that can be tested without special arguments or error handling:
 #
 $ODIN test ../test_simple.odin -file -all-packages $COMMON
+$ODIN test ../test_speed.odin -file -all-packages $COMMON -o:speed
+$ODIN test ../test_speed_lifetime_markers.odin -file -all-packages $COMMON -o:speed -lifetime-markers
 
 #########################################################################################################
 
@@ -134,7 +136,6 @@ else
 fi
 
 $ODIN test ../../core/runtime $COMMON -define:ODIN_TEST_NAMES=test_core_runtime.test_copy_soa_blocks
-$ODIN test ../test_range_snapshot $COMMON -o:speed
 
 if [[ $($ODIN check ../test_issue_soa_split_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "'#soa_split' cannot be applied") -eq 7 ]] &&
    [[ $($ODIN check ../test_issue_soa_split_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 8 ]] &&
@@ -641,12 +642,9 @@ if [[ -z ${ODIN_TESTS_NO_CLANG+x} ]]; then
 	$ODIN test ../test_issue_6809_6816 -o:speed $COMMON
 fi
 
-$ODIN test ../test_issue_6344 $COMMON -o:speed
-
 if [[ "$(uname)" != "NetBSD" && "$(uname)" != "OpenBSD" ]]; then
 	$ODIN test ../test_issue_8072 -o:minimal --sanitize:address $COMMON
 fi
-$ODIN test ../test_issue_8072 -o:speed -lifetime-markers $COMMON
 
 if [[ $($ODIN test ../test_pr_6470 -define:TEST_EXPECT_FAILURE=true $COMMON 2>&1 >/dev/null | grep -c "Error:") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/1"
@@ -716,10 +714,6 @@ if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
 		echo "SUCCESSFUL 0/1"
 		exit 1
 	fi
-	$ODIN test ../test_issue_asm_pinned_clobbers $COMMON -o:speed
-	$ODIN test ../test_issue_asm_named_register_clobbers $COMMON -o:speed
-	$ODIN test ../test_issue_asm_call_clobbers $COMMON -o:speed
-	$ODIN test ../test_issue_asm_written_inputs $COMMON -o:speed
 	if [[ $($ODIN check ../test_issue_asm_clobber_pinned_output $COMMON_CHECK 2>&1 >/dev/null | grep -c "which '#clobber' also names") -eq 3 ]]; then
 		echo "SUCCESSFUL 1/1"
 	else
@@ -799,7 +793,6 @@ if command -v wasmtime > /dev/null; then
 fi
 
 $ODIN test ../test_lifetime_markers $COMMON -o:size -lifetime-markers
-$ODIN test ../test_lifetime_markers $COMMON -o:speed -lifetime-markers
 
 $ODIN test ../test_issue_udivmod128_zero_divisor $COMMON -integer-division-by-zero:zero
 $ODIN test ../test_issue_udivmod128_zero_divisor $COMMON -integer-division-by-zero:self
@@ -827,8 +820,6 @@ if [[ -z ${ODIN_TESTS_NO_CLANG+x} ]]; then
 fi
 
 $ODIN test ../test_issue_disabled_proc_value $COMMON -disable-assert
-$ODIN test ../test_issue_loaded_pointer_alignment $COMMON -o:speed
-$ODIN test ../test_issue_max_simd_align $COMMON -o:speed
 
 $ODIN build ../test_issue_wasi_wasm64p32_target -target:wasi_wasm32 -build-mode:obj $COMMON_CHECK
 $ODIN build ../test_issue_wasi_wasm64p32_target -target:wasi_wasm64p32 -build-mode:obj $COMMON_CHECK
