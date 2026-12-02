@@ -433,11 +433,12 @@ gb_internal Ast *clone_ast(Ast *node, AstFile *f) {
 		n->RangeStmt.body  = clone_ast(n->RangeStmt.body, f);
 		break;
 	case Ast_UnrollRangeStmt:
-		n->UnrollRangeStmt.args = clone_ast_array(n->UnrollRangeStmt.args, f);
-		n->UnrollRangeStmt.init = clone_ast(n->UnrollRangeStmt.init, f);
-		n->UnrollRangeStmt.vals = clone_ast_array(n->UnrollRangeStmt.vals, f);
-		n->UnrollRangeStmt.expr = clone_ast(n->UnrollRangeStmt.expr, f);
-		n->UnrollRangeStmt.body = clone_ast(n->UnrollRangeStmt.body, f);
+		n->UnrollRangeStmt.label = clone_ast(n->UnrollRangeStmt.label, f);
+		n->UnrollRangeStmt.args  = clone_ast_array(n->UnrollRangeStmt.args, f);
+		n->UnrollRangeStmt.init  = clone_ast(n->UnrollRangeStmt.init, f);
+		n->UnrollRangeStmt.vals  = clone_ast_array(n->UnrollRangeStmt.vals, f);
+		n->UnrollRangeStmt.expr  = clone_ast(n->UnrollRangeStmt.expr, f);
+		n->UnrollRangeStmt.body  = clone_ast(n->UnrollRangeStmt.body, f);
 		break;
 	case Ast_CaseClause:
 		n->CaseClause.list  = clone_ast_array(n->CaseClause.list, f);
@@ -4626,6 +4627,7 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 		if ((flags&StmtAllowFlag_Label) && lhs.count == 1) {
 			bool is_partial = false;
 			bool is_reverse = false;
+			bool is_unroll  = false;
 			Token partial_token = {};
 			if (f->curr_token.kind == Token_Hash) {
 				// NOTE(bill): This is purely for error messages
@@ -4640,9 +4642,12 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 					partial_token = expect_token(f, Token_Hash);
 					expect_token(f, Token_Ident);
 					is_reverse = true;
+				} else if (name.kind == Token_Ident && name.string == "unroll") {
+					is_unroll = true;
 				}
 			}
-			switch (f->curr_token.kind) {
+			// `parse_stmt` takes `#unroll(...) for` whole, with its arguments
+			switch (is_unroll ? Token_for : f->curr_token.kind) {
 			case Token_OpenBrace: // block statement
 			case Token_if:
 			case Token_for:
@@ -4656,8 +4661,12 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 				_SET_LABEL(IfStmt, label);
 				_SET_LABEL(ForStmt, label);
 				_SET_LABEL(RangeStmt, label);
+				_SET_LABEL(UnrollRangeStmt, label);
 				_SET_LABEL(SwitchStmt, label);
 				_SET_LABEL(TypeSwitchStmt, label);
+				case Ast_BadStmt:
+					// its error has been reported
+					break;
 				default:
 					syntax_error(token, "Labels can only be applied to a loop or switch statement");
 					break;

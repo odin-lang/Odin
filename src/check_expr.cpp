@@ -11782,12 +11782,12 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 	case Token_or_break:
 		node->viral_state_flags |= ViralStateFlag_ContainsOrBreak;
 		if ((c->stmt_flags & Stmt_BreakAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops or 'switch' statements", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops or 'switch' statements", LIT(name));
 		}
 		break;
 	case Token_or_continue:
 		if ((c->stmt_flags & Stmt_ContinueAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops", LIT(name));
 		}
 		break;
 	}
@@ -11825,6 +11825,7 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 			}
 			break;
 		case Ast_RangeStmt:
+		case Ast_UnrollRangeStmt:
 		case Ast_ForStmt:
 			if ((be->token.kind != Token_or_break) && (be->token.kind != Token_or_continue)) {
 				error(label, "Label '%.*s' can only be used with 'or_break' and 'or_continue'", LIT(e->token.string));

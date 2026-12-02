@@ -448,6 +448,222 @@ unroll_find_ptr :: proc(s: []int, key: int, $N: int) -> ^int {
 }
 
 @(private="file")
+Branches :: struct {
+	skip: u64,
+	stop: int,
+}
+
+@(private="file")
+skips :: proc(b: Branches, i: int) -> bool {
+	return b.skip & (1 << uint(i)) != 0
+}
+
+// `ok` is false where the body is to leave, for `or_break` and `or_continue`
+@(private="file")
+leave_if :: proc(leave: bool) -> (int, bool) {
+	return 0, !leave
+}
+
+// Each place a loop of `count` elements can leave from: one `continue`, one `break`, and every other `continue` before a `break`
+@(private="file")
+branch_cases :: proc(count: int) -> (cases: [dynamic]Branches) {
+	for p in 0..=count {
+		append(&cases, Branches{1 << uint(p), -1}, Branches{0, p}, Branches{0x5555_5555_5555_5555, p})
+	}
+	return
+}
+
+// a range's upper bound made of parameters is read once; a local one is read again for each element
+@(private="file")
+range_branches :: proc(t: ^testing.T, seen: ^Visits, lo, hi: int, b: Branches, $N: int) {
+	for v, i in lo..<hi {
+		defer append(&seen.plain, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.plain, Visit{v, i})
+	}
+	#unroll(N) for v, i in lo..<hi {
+		defer append(&seen.unrolled, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.unrolled, Visit{v, i})
+	}
+	expect_visits(t, seen)
+
+	for v, i in lo..=hi {
+		defer append(&seen.plain, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.plain, Visit{v, i})
+	}
+	#unroll(N) for v, i in lo..=hi {
+		defer append(&seen.unrolled, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.unrolled, Visit{v, i})
+	}
+	expect_visits(t, seen)
+
+	n := hi
+	for v, i in lo..=n {
+		defer append(&seen.plain, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.plain, Visit{v, i})
+	}
+	#unroll(N) for v, i in lo..=n {
+		defer append(&seen.unrolled, Visit{-v, i})
+		if i == b.stop { break }
+		if skips(b, i) { continue }
+		append(&seen.unrolled, Visit{v, i})
+	}
+	expect_visits(t, seen)
+}
+
+// `break` and `continue` from each copy, in a group and in the tail, with a defer which runs on both
+@(private="file")
+unroll_branches :: proc(t: ^testing.T, seen: ^Visits, $N: int) {
+	for count in 0..=3*N {
+		s := make([]int, count)
+		defer delete(s)
+		for &x, i in s { x = 10*i + 1 }
+		d: [dynamic]int
+		defer delete(d)
+		append(&d, ..s)
+
+		cases := branch_cases(count)
+		defer delete(cases)
+		for b in cases {
+			for x, i in s {
+				defer append(&seen.plain, Visit{-x, i})
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.plain, Visit{x, i})
+			}
+			#unroll(N) for x, i in s {
+				defer append(&seen.unrolled, Visit{-x, i})
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.unrolled, Visit{x, i})
+			}
+			expect_visits(t, seen)
+
+			for x, i in d {
+				defer append(&seen.plain, Visit{-x, i})
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.plain, Visit{x, i})
+			}
+			#unroll(N) for x, i in d {
+				defer append(&seen.unrolled, Visit{-x, i})
+				_ = leave_if(i == b.stop) or_break
+				_ = leave_if(skips(b, i)) or_continue
+				append(&seen.unrolled, Visit{x, i})
+			}
+			expect_visits(t, seen)
+
+			range_branches(t, seen, -1, count-1, b, N)
+		}
+	}
+
+	// a body which always leaves makes the rest of its copy unreachable
+	s := []int{1, 2, 3, 4, 5}
+	for x, i in s { append(&seen.plain, Visit{x, i}); break }
+	#unroll(N) for x, i in s { append(&seen.unrolled, Visit{x, i}); break }
+	expect_visits(t, seen)
+
+	for x, i in s { append(&seen.plain, Visit{x, i}); continue }
+	#unroll(N) for x, i in s { append(&seen.unrolled, Visit{x, i}); continue }
+	expect_visits(t, seen)
+
+	// `continue` from the last copy still stops a ..= range at the largest value of its type
+	cases := branch_cases(6)
+	defer delete(cases)
+	for b in cases {
+		for v, i in u8(250)..=255 {
+			defer append(&seen.plain, Visit{-int(v), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.plain, Visit{int(v), i})
+		}
+		#unroll(N) for v, i in u8(250)..=255 {
+			defer append(&seen.unrolled, Visit{-int(v), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.unrolled, Visit{int(v), i})
+		}
+		expect_visits(t, seen)
+	}
+}
+
+// labelled `break` and `continue` from an inner loop, plain or unrolled, to an outer one
+@(private="file")
+unroll_labelled_branches :: proc(t: ^testing.T, seen: ^Visits, $N: int) {
+	s := []int{1, 2, 3, 4, 5, 6, 7}
+	cases := branch_cases(len(s))
+	defer delete(cases)
+
+	want: [dynamic]Visit
+	defer delete(want)
+
+	for b in cases {
+		clear(&want)
+		plain: for x, i in s {
+			for y in 0..<3 {
+				defer append(&want, Visit{-x, y})
+				if y == 1 && i == b.stop { break plain }
+				if y == 1 && skips(b, i) { continue plain }
+				append(&want, Visit{x, y})
+			}
+		}
+
+		unrolled_in_unrolled: #unroll(N) for x, i in s {
+			#unroll(2) for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-x, y})
+				if y == 1 && i == b.stop { break unrolled_in_unrolled }
+				if y == 1 && skips(b, i) { continue unrolled_in_unrolled }
+				append(&seen.unrolled, Visit{x, y})
+			}
+		}
+		append(&seen.plain, ..want[:])
+		expect_visits(t, seen)
+
+		plain_in_unrolled: #unroll(N) for x, i in s {
+			for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-x, y})
+				_ = leave_if(y == 1 && i == b.stop) or_break plain_in_unrolled
+				_ = leave_if(y == 1 && skips(b, i)) or_continue plain_in_unrolled
+				append(&seen.unrolled, Visit{x, y})
+			}
+		}
+		append(&seen.plain, ..want[:])
+		expect_visits(t, seen)
+
+		unrolled_in_plain: for x, i in s {
+			#unroll(N) for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-x, y})
+				if y == 1 && i == b.stop { break unrolled_in_plain }
+				if y == 1 && skips(b, i) { continue unrolled_in_plain }
+				append(&seen.unrolled, Visit{x, y})
+			}
+		}
+		append(&seen.plain, ..want[:])
+		expect_visits(t, seen)
+
+		full_in_unrolled: #unroll(N) for x, i in s {
+			#unroll for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-x, y})
+				if y == 1 && i == b.stop { break full_in_unrolled }
+				if y == 1 && skips(b, i) { continue full_in_unrolled }
+				append(&seen.unrolled, Visit{x, y})
+			}
+		}
+		append(&seen.plain, ..want[:])
+		expect_visits(t, seen)
+	}
+}
+
+@(private="file")
 unroll_all :: proc(t: ^testing.T, $N: int) {
 	seen := Visits{N = N}
 	defer delete(seen.plain)
@@ -463,6 +679,8 @@ unroll_all :: proc(t: ^testing.T, $N: int) {
 	unroll_bodies(t, &seen, N)
 	unroll_soa_elem(t, &seen, N)
 	unroll_by_ref(t, &seen, N)
+	unroll_branches(t, &seen, N)
+	unroll_labelled_branches(t, &seen, N)
 }
 
 // a full unroll reads its elements, or refers to them, where they are
@@ -506,6 +724,104 @@ unroll_full_arrays :: proc(t: ^testing.T) {
 	for &x, i in soa_a[1] { x = 3*x + i }
 	#unroll for &x, i in soa_b[1] { x = 3*x + i }
 	testing.expect_value(t, soa_b[1], soa_a[1])
+}
+
+// `break` and `continue` in a full unroll, which has no loop of its own
+@test
+unroll_full_branches :: proc(t: ^testing.T) {
+	seen: Visits
+	defer delete(seen.plain)
+	defer delete(seen.unrolled)
+
+	Letter :: enum {A, B, C, D, E, F, G}
+	a := [7]int{1, 2, 3, 4, 5, 6, 7}
+	cases := branch_cases(len(a))
+	defer delete(cases)
+
+	for b in cases {
+		for x, i in a {
+			defer append(&seen.plain, Visit{-x, i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.plain, Visit{x, i})
+		}
+		#unroll for x, i in a {
+			defer append(&seen.unrolled, Visit{-x, i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.unrolled, Visit{x, i})
+		}
+		expect_visits(t, &seen)
+
+		for v, i in 3..<10 {
+			defer append(&seen.plain, Visit{-v, i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.plain, Visit{v, i})
+		}
+		#unroll for v, i in 3..<10 {
+			defer append(&seen.unrolled, Visit{-v, i})
+			_ = leave_if(i == b.stop) or_break
+			_ = leave_if(skips(b, i)) or_continue
+			append(&seen.unrolled, Visit{v, i})
+		}
+		expect_visits(t, &seen)
+
+		for e, i in Letter {
+			defer append(&seen.plain, Visit{-int(e), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.plain, Visit{int(e), i})
+		}
+		#unroll for e, i in Letter {
+			defer append(&seen.unrolled, Visit{-int(e), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.unrolled, Visit{int(e), i})
+		}
+		expect_visits(t, &seen)
+
+		for r, i in "abcdefg" {
+			defer append(&seen.plain, Visit{-int(r), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.plain, Visit{int(r), i})
+		}
+		#unroll for r, i in "abcdefg" {
+			defer append(&seen.unrolled, Visit{-int(r), i})
+			if i == b.stop { break }
+			if skips(b, i) { continue }
+			append(&seen.unrolled, Visit{int(r), i})
+		}
+		expect_visits(t, &seen)
+
+		plain: for x, i in a {
+			for y in 0..<3 {
+				defer append(&seen.plain, Visit{-x, y})
+				if y == 1 && i == b.stop { break plain }
+				if y == 1 && skips(b, i) { continue plain }
+				append(&seen.plain, Visit{x, y})
+			}
+		}
+		full_in_full: #unroll for x, i in a {
+			#unroll for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-x, y})
+				if y == 1 && i == b.stop { break full_in_full }
+				if y == 1 && skips(b, i) { continue full_in_full }
+				append(&seen.unrolled, Visit{x, y})
+			}
+		}
+		expect_visits(t, &seen)
+	}
+
+	// a body which always leaves makes the rest of the copies unreachable
+	for x, i in a { append(&seen.plain, Visit{x, i}); break }
+	#unroll for x, i in a { append(&seen.unrolled, Visit{x, i}); break }
+	expect_visits(t, &seen)
+
+	for x, i in a { append(&seen.plain, Visit{x, i}); continue }
+	#unroll for x, i in a { append(&seen.unrolled, Visit{x, i}); continue }
+	expect_visits(t, &seen)
 }
 
 @test

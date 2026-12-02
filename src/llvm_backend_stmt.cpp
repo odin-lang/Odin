@@ -1938,9 +1938,10 @@ struct lbUnrollLoop {
 	Type *              val1_type;
 	Entity *            val0_ref;       // in place of `val0` when the value refers to each element (`&x`)
 
+	lbBlock *           done;           // where `break` goes
+
 	// with N, see `lb_build_unroll_loop`
 	i64                 N;
-	lbBlock *           done;
 	TokenKind           op;             // how a copy's key is compared with the bound
 	lbValue             bound;          // the count, or a range's upper bound, when it is read once
 	ExactValue          constant_count; // when it is known
@@ -1956,7 +1957,6 @@ struct lbUnrollLoop {
 	lbValue             lower;
 };
 
-// A copy of the body, given the loop's values; `val` is the element's address when the value refers to it (`&x`)
 gb_internal void lb_build_unroll_copy(lbProcedure *p, lbUnrollLoop const &u, lbValue val, lbValue idx) {
 	if (u.val0_ref != nullptr) {
 		lb_add_entity(p->module, u.val0_ref, val);
@@ -1965,10 +1965,17 @@ gb_internal void lb_build_unroll_copy(lbProcedure *p, lbUnrollLoop const &u, lbV
 		lb_addr_store(p, u.val0, lb_emit_conv(p, val, u.val0_type));
 	}
 	if (u.val1_type) lb_addr_store(p, u.val1, idx);
-	lb_build_stmt(p, u.rs->body);
 
-	// a body which always returns leaves the rest of the loop unreachable, which still needs a block
-	if (!lb_can_emit_at_curr_block(p)) {
+	lbBlock *next = lb_create_block(p, "for.unroll.continue");
+	lb_push_target_list(p, u.rs->label, u.done, next, nullptr);
+	lb_build_stmt(p, u.rs->body);
+	lb_pop_target_list(p);
+
+	if (next->preds.count != 0) {
+		lb_emit_jump(p, next);
+		lb_start_block(p, next);
+	} else if (!lb_can_emit_at_curr_block(p)) {
+		// a body which always returns leaves the rest of the loop unreachable, which still needs a block
 		lb_start_block(p, lb_create_block(p, "for.unroll.unreachable"));
 	}
 }
@@ -2227,7 +2234,8 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	}
 
 	lbUnrollLoop u = {};
-	u.rs = rs;
+	u.rs   = rs;
+	u.done = lb_create_block(p, "for.unroll.done");
 
 	Ast *val0 = rs->vals.count > 0 ? lb_strip_and_prefix(rs->vals[0]) : nullptr;
 	Ast *val1 = rs->vals.count > 1 ? lb_strip_and_prefix(rs->vals[1]) : nullptr;
@@ -2254,15 +2262,9 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 		unroll_count = rs->args[0]->tav.value();
 	}
 	if (unroll_count.kind == ExactValue_Integer && tav.mode != Addressing_Type) {
-		u.N    = exact_value_to_i64(unroll_count);
-		u.done = lb_create_block(p, "for.unroll.done");
+		u.N = exact_value_to_i64(unroll_count);
 		lb_build_unroll_loop(p, u);
-		lb_start_block(p, u.done);
-		lb_close_scope(p, lbDeferExit_Default, nullptr, rs->body);
-		return;
-	}
-
-	if (is_ast_range(expr)) {
+	} else if (is_ast_range(expr)) {
 		ast_node(ie, BinaryExpr, expr);
 		GB_ASSERT(ie->left->tav.mode == Addressing_Constant);
 		GB_ASSERT(ie->right->tav.mode == Addressing_Constant);
@@ -2323,6 +2325,10 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 		}
 	}
 
+	if (u.done->preds.count != 0) {
+		lb_emit_jump(p, u.done);
+		lb_start_block(p, u.done);
+	}
 	lb_close_scope(p, lbDeferExit_Default, nullptr, rs->body);
 }
 

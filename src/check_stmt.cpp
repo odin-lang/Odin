@@ -259,6 +259,12 @@ gb_internal bool check_has_break(Ast *stmt, String const &label, bool implicit) 
 		}
 		break;
 
+	case Ast_UnrollRangeStmt:
+		if (label != "" && check_has_break(stmt->UnrollRangeStmt.body, label, false)) {
+			return true;
+		}
+		break;
+
 	case Ast_ExprStmt:
 		if (stmt->ExprStmt.expr->viral_state_flags & ViralStateFlag_ContainsOrBreak) {
 			return true;
@@ -969,6 +975,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 	ast_node(irs, UnrollRangeStmt, node);
 	check_open_scope(ctx, node);
 	defer (check_close_scope(ctx));
+	check_label(ctx, irs->label, node);
 
 	Type *val0 = nullptr;
 	Type *val1 = nullptr;
@@ -1226,8 +1233,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		}
 	}
 
-	u32 new_flags = mod_flags & ~Stmt_BreakAllowed & ~Stmt_ContinueAllowed;
-	check_stmt(ctx, irs->body, new_flags);
+	check_stmt(ctx, irs->body, mod_flags | Stmt_BreakAllowed | Stmt_ContinueAllowed);
 }
 
 gb_internal void check_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
@@ -3057,12 +3063,12 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 		switch (token.kind) {
 		case Token_break:
 			if ((flags & Stmt_BreakAllowed) == 0 && bs->label == nullptr) {
-				error(token, "'break' only allowed in non-inline loops or 'switch' statements");
+				error(token, "'break' only allowed in loops or 'switch' statements");
 			}
 			break;
 		case Token_continue:
 			if ((flags & Stmt_ContinueAllowed) == 0 && bs->label == nullptr) {
-				error(token, "'continue' only allowed in non-inline loops");
+				error(token, "'continue' only allowed in loops");
 			}
 			break;
 		case Token_fallthrough:
@@ -3112,6 +3118,7 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 				}
 				break;
 			case Ast_RangeStmt:
+			case Ast_UnrollRangeStmt:
 			case Ast_ForStmt:
 				if ((token.kind != Token_break) && (token.kind != Token_continue)) {
 					error(bs->label, "Label '%.*s' can only be used with 'break' and 'continue'", LIT(e->token.string));
