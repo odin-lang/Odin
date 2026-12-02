@@ -734,8 +734,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *init; \
 		Slice<Ast *> args; \
 		Token for_token; \
-		Ast *val0; \
-		Ast *val1; \
+		Slice<Ast *> vals; \
 		Token in_token; \
 		Ast *expr; \
 		Ast *body; \

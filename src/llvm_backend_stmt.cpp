@@ -1892,8 +1892,8 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 		lb_build_stmt(p, rs->init);
 	}
 
-	Ast *val0 = lb_strip_and_prefix(rs->val0);
-	Ast *val1 = lb_strip_and_prefix(rs->val1);
+	Ast *val0 = rs->vals.count > 0 ? lb_strip_and_prefix(rs->vals[0]) : nullptr;
+	Ast *val1 = rs->vals.count > 1 ? lb_strip_and_prefix(rs->vals[1]) : nullptr;
 	Type *val0_type = nullptr;
 	Type *val1_type = nullptr;
 	if (val0 != nullptr && !is_blank_ident(val0)) {

@@ -5308,9 +5308,15 @@ gb_internal void escape_stmt(EscapeAnalysis *ea, Ast *node) {
 	case_ast_node(rs, UnrollRangeStmt, node);
 		escape_open_defers(ea);
 		escape_stmt(ea, rs->init);
-		escape_scan_range(ea, rs->expr, escape_is_by_ref(rs->val0) || escape_is_by_ref(rs->val1), EscapeScan_Stmt);
+		Ast *val0 = rs->vals.count > 0 ? rs->vals[0] : nullptr;
+		Ast *val1 = rs->vals.count > 1 ? rs->vals[1] : nullptr;
+		bool by_ref = false;
+		for (Ast *val : rs->vals) {
+			by_ref |= escape_is_by_ref(val);
+		}
+		escape_scan_range(ea, rs->expr, by_ref, EscapeScan_Stmt);
 		escape_bounds_flush(ea);
-		escape_loop(ea, node, nullptr, nullptr, rs->body, rs->val0, rs->val1, rs->expr, nullptr);
+		escape_loop(ea, node, nullptr, nullptr, rs->body, val0, val1, rs->expr, nullptr);
 		escape_close_defers(ea);
 		escape_forget(ea, rs->init);
 	case_end;

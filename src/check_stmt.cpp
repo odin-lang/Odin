@@ -940,6 +940,11 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 	Entity *entities[2] = {};
 	isize entity_count = 0;
 
+	if (irs->init != nullptr) {
+		error(irs->init, "'#unroll for' does not support an init statement");
+		check_stmt(ctx, irs->init, mod_flags);
+	}
+
 	i64 unroll_count = -1;
 
 	if (irs->args.count > 0) {
@@ -1090,15 +1095,20 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	skip_expr:; // NOTE(zhiayang): again, declaring a variable immediately after a label... weird.
 
-	Ast * lhs[2] = {irs->val0, irs->val1};
+	if (irs->vals.count > 2) {
+		error(irs->vals[2], "Expected a maximum of 2 identifiers, got %td", irs->vals.count);
+	}
+
 	Type *rhs[2] = {val0, val1};
 
-	for (isize i = 0; i < 2; i++) {
-		if (lhs[i] == nullptr) {
-			continue;
-		}
-		Ast * name = lhs[i];
+	for (isize i = 0; i < gb_min(irs->vals.count, 2); i++) {
+		Ast * name = irs->vals[i];
 		Type *type = rhs[i];
+
+		if (name->kind == Ast_UnaryExpr && name->UnaryExpr.op.kind == Token_And) {
+			error(name, "'#unroll for' values cannot be made addressable");
+			name = name->UnaryExpr.expr;
+		}
 
 		Entity *entity = nullptr;
 		if (name->kind == Ast_Ident) {
