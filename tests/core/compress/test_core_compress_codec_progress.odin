@@ -526,10 +526,17 @@ lz4_output_limit :: proc(t: ^testing.T) {
 	linked      := lz4.Frame_Options{block_max_size = .Max_64KiB, flags = lz4.DEFAULT_FRAME_FLAGS}
 	independent := lz4.Frame_Options{block_max_size = .Max_64KiB, flags = {.Independent_Blocks, .Block_Checksum, .Content_Checksum}}
 	for input, i in ([][]byte{text, random, mixed, text[:20], nil}) {
-		for level in ([]lz4.Level{.Level_1, .Level_2, .Level_3, .Level_10}) {
-			codec_limit_lz4(t, s, fmt.tprintf("lz4 block input %v, level %v", i, level), input, level, nil, nil)
-			codec_limit_lz4(t, s, fmt.tprintf("lz4 linked frame input %v, level %v", i, level), input, level, linked, nil)
-			codec_limit_lz4(t, s, fmt.tprintf("lz4 independent frame input %v, level %v", i, level), input, level, independent, nil)
+		for level, j in ([]lz4.Level{.Level_1, .Level_2, .Level_3, .Level_10}) {
+			slim := SLIM_TESTS && i < 3
+			if !slim || (i + j) % 3 == 0 {
+				codec_limit_lz4(t, s, fmt.tprintf("lz4 block input %v, level %v", i, level), input, level, nil, nil)
+			}
+			if !slim || (i + j) % 3 == 1 {
+				codec_limit_lz4(t, s, fmt.tprintf("lz4 linked frame input %v, level %v", i, level), input, level, linked, nil)
+			}
+			if !slim || (i + j) % 3 == 2 {
+				codec_limit_lz4(t, s, fmt.tprintf("lz4 independent frame input %v, level %v", i, level), input, level, independent, nil)
+			}
 		}
 		codec_limit_lz4(t, s, fmt.tprintf("lz4 block input %v, dictionary", i), input, .Level_9, nil, text[:30_000])
 		codec_limit_lz4(t, s, fmt.tprintf("lz4 independent frame input %v, dictionary", i), input, .Level_9, independent, text[:30_000])

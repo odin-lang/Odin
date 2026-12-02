@@ -81,7 +81,7 @@ legacy_stream_test_damaged :: proc(t: ^testing.T) {
 
 	cases := make([dynamic]Legacy_Stream_Case, context.temp_allocator)
 	for m in members {
-		if m.method != .Stored && m.unpacked > 0 {
+		if m.method != .Stored && m.unpacked > 0 && (!SLIM_TESTS || len(m.data) < 10_000) {
 			append(&cases, Legacy_Stream_Case{m.name, m.method, m.flags, m.data, m.unpacked})
 		}
 	}

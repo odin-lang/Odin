@@ -55,7 +55,10 @@ inflate_sinks_round_trip :: proc(t: ^testing.T) {
 			append(&packed, ..trailer[:])
 
 			for kind in Stream_Kind {
-				for chunk in ([]int{0, 300, 32 * 1024, 1 << 20}) {
+				for chunk, i in ([]int{0, 300, 32 * 1024, 1 << 20}) {
+					if SLIM_TESTS && i != int(kind) {
+						continue
+					}
 					sinks_check(t, "round trip", format, kind, packed[:], options = {chunk_size = chunk})
 				}
 			}

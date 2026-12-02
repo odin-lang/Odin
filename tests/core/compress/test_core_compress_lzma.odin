@@ -186,7 +186,10 @@ lzma_corrupt :: proc(t: ^testing.T) {
 		limit := len(c.want) + 1000
 		accepted := 0
 		for i in 0..<len(c.packed) {
-			for mask in ([]byte{0x01, 0x80, 0xff}) {
+			for mask, m in ([]byte{0x01, 0x80, 0xff}) {
+				if SLIM_TESTS && m != i % 3 {
+					continue
+				}
 				copy(data, c.packed)
 				data[i] ~= mask
 				output: [dynamic]byte
@@ -585,7 +588,10 @@ lzma_round_trip :: proc(t: ^testing.T) {
 	}
 
 	for input, i in inputs {
-		for v in variants {
+		for v, j in variants {
+			if SLIM_TESTS && len(input) > 10_000 && (i + j) % 3 != 0 {
+				continue
+			}
 			packed: [dynamic]byte
 			props, err := lzma.compress_raw(&packed, input, v.options)
 			testing.expectf(t, err == nil, "input %v %v %v: compress_raw %v", i, v.name, v.options.match_finder, err)

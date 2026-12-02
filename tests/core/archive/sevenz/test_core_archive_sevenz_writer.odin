@@ -111,8 +111,11 @@ test_write_filters :: proc(t: ^testing.T) {
 		{.Swap2,     0, {.Swap2}},
 		{.Swap4,     0, {.Swap4}},
 	}
-	for c in cases {
-		for method in ([?]archive.Method{.LZMA2, .Store, .Deflate}) {
+	for c, i in cases {
+		for method, j in ([?]archive.Method{.LZMA2, .Store, .Deflate}) {
+			if SLIM_TESTS && j != i % 3 {
+				continue
+			}
 			for solid in ([?]bool{false, true}) {
 				label := fmt.tprintf("%v %v solid=%v", c.filter, method, solid)
 				m := Memory_File{seekable = true}

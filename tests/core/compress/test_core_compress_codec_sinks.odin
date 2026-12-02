@@ -34,7 +34,10 @@ codec_sinks_round_trip :: proc(t: ^testing.T) {
 				if kind == .One_Byte_No_Seek && len(input) > 400_000 {
 					continue
 				}
-				for chunk in ([]int{0, 300, 32 * 1024, 1 << 20}) {
+				for chunk, i in ([]int{0, 300, 32 * 1024, 1 << 20}) {
+					if SLIM_TESTS && i != int(kind) {
+						continue
+					}
 					codec_sinks_check(t, "bzip2 round trip", .BZip2, kind, packed[:], options = {chunk_size = chunk})
 				}
 			}
@@ -52,7 +55,10 @@ codec_sinks_round_trip :: proc(t: ^testing.T) {
 						if kind == .One_Byte_No_Seek && len(input) > 400_000 {
 							continue
 						}
-						for chunk in ([]int{0, 300, 100_000}) {
+						for chunk, i in ([]int{0, 300, 100_000}) {
+							if SLIM_TESTS && i != (int(kind) + int(level)) % 3 {
+								continue
+							}
 							codec_sinks_check(t, "lz4 round trip", .LZ4, kind, packed[:], options = {chunk_size = chunk})
 						}
 					}
@@ -108,7 +114,10 @@ codec_sinks_vectors :: proc(t: ^testing.T) {
 	}
 	append(&streams, ..trailer[:])
 	for kind in Stream_Kind {
-		for chunk in ([]int{0, 1, 1000, 70_000}) {
+		for chunk, i in ([]int{0, 1, 1000, 70_000}) {
+			if SLIM_TESTS && i != int(kind) {
+				continue
+			}
 			codec_sinks_check(t, "bzip2 concatenated", .BZip2, kind, streams[:], options = {chunk_size = chunk})
 		}
 	}
@@ -121,13 +130,14 @@ codec_sinks_vectors :: proc(t: ^testing.T) {
 		codec_sinks_check(t, "bzip2 empty, expected", .BZip2, kind, empty, 1 << 20)
 	}
 
-	bomb := bz_bomb(40_000)
+	BOMB :: 5_000 when SLIM_TESTS else 40_000
+	bomb := bz_bomb(BOMB)
 	defer delete(bomb)
 	for chunk in ([]int{0, 1, 300, 4096}) {
 		codec_sinks_check(t, "bzip2 bomb", .BZip2, .Memory, bomb[:], options = {chunk_size = chunk})
 		codec_sinks_check(t, "bzip2 bomb", .BZip2, .Odd_Chunks_Seekable, bomb[:], options = {chunk_size = chunk})
 	}
-	for limit in ([]int{1, 3, 259 * 1000 + 100, 259 * 40_000 - 1}) {
+	for limit in ([]int{1, 3, 259 * 1000 + 100, 259 * BOMB - 1}) {
 		codec_sinks_check(t, "bzip2 bomb limit", .BZip2, .Memory, bomb[:], options = {max_output_size = limit})
 		codec_sinks_check(t, "bzip2 bomb limit", .BZip2, .Bytes_Reader, bomb[:], options = {max_output_size = limit, chunk_size = 777})
 	}
@@ -283,6 +293,9 @@ codec_truncated :: proc(t: ^testing.T) {
 				cut := len(packed) * step / cuts if step < cuts else len(packed) - 1 - (step - cuts)
 				for kind in Stream_Kind {
 					if kind == .One_Byte_No_Seek && step % 8 != 3 {
+						continue
+					}
+					if SLIM_TESTS && kind != .One_Byte_No_Seek && int(kind) != step % 4 {
 						continue
 					}
 					want_err := codec_sinks_check(t, "truncated", codec, kind, packed[:cut])

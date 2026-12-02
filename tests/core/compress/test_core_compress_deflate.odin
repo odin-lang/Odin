@@ -165,6 +165,8 @@ compress_gzip_bad_trailer :: proc(t: ^testing.T) {
 		{len(raw) - 8, compress.GZIP_Error.Payload_CRC_Invalid},
 		{len(raw) - 4, compress.GZIP_Error.Payload_Length_Invalid},
 		{0,            compress.GZIP_Error.Invalid_GZIP_Signature},
+		{2,            compress.General_Error.Unknown_Compression_Method},
+		{3,            compress.GZIP_Error.Reserved_Flag_Set},
 	}) {
 		raw[c.offset] ~= 0x55
 		output: [dynamic]byte

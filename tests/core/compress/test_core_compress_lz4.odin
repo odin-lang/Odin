@@ -448,6 +448,33 @@ compress_lz4_frame_errors :: proc(t: ^testing.T) {
 	oversized[6] = u8(xxhash.XXH32(oversized[4:6]) >> 8)
 	clear(&output)
 	testing.expect_value(t, lz4.decompress_frame(&output, oversized), compress.Error(lz4.LZ4_Error.Block_Too_Large))
+	lz4_sinks_reject(t, "oversized block", oversized)
+}
+
+@(test)
+compress_lz4_many_matches :: proc(t: ^testing.T) {
+	g := Lz4_Test_Lcg{state = 0x6d61}
+	text: [200]byte
+	for &c in text {
+		c = 'a' + byte(lz4_test_lcg_next(&g) % 26)
+	}
+	data: [dynamic]byte
+	defer delete(data)
+	for k := 80; k >= 4; k -= 1 {
+		append(&data, ..text[:k])
+		append(&data, 128 + byte(k))
+	}
+	append(&data, ..text[:])
+
+	for level in ([]lz4.Level{.Level_10, .Level_12}) {
+		packed: [dynamic]byte
+		defer delete(packed)
+		testing.expect_value(t, lz4.compress_frame(&packed, data[:], level), nil)
+		output: [dynamic]byte
+		defer delete(output)
+		testing.expect_value(t, lz4.decompress_frame(&output, packed[:]), nil)
+		testing.expectf(t, bytes.equal(output[:], data[:]), "%v: round trip differs", level)
+	}
 }
 
 @(test)

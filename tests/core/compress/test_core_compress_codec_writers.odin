@@ -38,7 +38,7 @@ codec_writer_bzip2_identity :: proc(t: ^testing.T) {
 	defer delete(runs)
 
 	inputs := [][]byte{data, random, runs, {}, {7}, data[:5]}
-	for input in inputs {
+	for input, i in inputs {
 		for l in 1..=9 {
 			level := bzip2.Level(l)
 			if len(input) > 200_000 && level != .Level_1 && level != .Level_2 && level != .Level_9 {
@@ -48,16 +48,23 @@ codec_writer_bzip2_identity :: proc(t: ^testing.T) {
 				if pattern == .Bytes && len(input) > 200_000 {
 					continue
 				}
+				if SLIM_TESTS && int(pattern) != (i + l) % len(Write_Pattern) {
+					continue
+				}
 				codec_writer_check(t, "bzip2", .BZip2, input, pattern, {bzip2_level = level})
 			}
 		}
 	}
 
-	for extra in ([]int{-3, -1, 0, 1, 2, 3, 4, 5, 6, 300}) {
-		for run in ([]int{0, 4, 300, 600}) {
+	edge_patterns := []Write_Pattern{.Whole, .Random, .Edges}
+	for extra, i in ([]int{-3, -1, 0, 1, 2, 3, 4, 5, 6, 300}) {
+		for run, j in ([]int{0, 4, 300, 600}) {
 			edge := codec_block_edge(99_981, extra, run)
 			defer delete(edge)
-			for pattern in ([]Write_Pattern{.Whole, .Random, .Edges}) {
+			for pattern, k in edge_patterns {
+				if SLIM_TESTS && k != (i + j) % len(edge_patterns) {
+					continue
+				}
 				codec_writer_check(t, "bzip2 block edge", .BZip2, edge, pattern, {bzip2_level = .Level_1})
 			}
 		}
@@ -76,14 +83,17 @@ codec_writer_lz4_identity :: proc(t: ^testing.T) {
 
 	sources := [][]byte{data, text, inputs.random, {}, {1, 2, 3}, data[:13]}
 	flag_sets := []lz4.Frame_Flags{{}, lz4.DEFAULT_FRAME_FLAGS, {.Independent_Blocks, .Block_Checksum}, {.Content_Checksum, .Block_Checksum, .Content_Size, .Independent_Blocks}}
-	for input in sources {
+	for input, i in sources {
 		for l in 1..=12 {
 			level := lz4.Level(l)
 			if len(input) > 300_000 && level != .Level_1 && level != .Level_2 && level != .Level_4 && level != .Level_10 {
 				continue
 			}
-			for block in ([]lz4.Block_Max_Size{.Max_64KiB, .Max_256KiB}) {
-				for flags in flag_sets {
+			for block, j in ([]lz4.Block_Max_Size{.Max_64KiB, .Max_256KiB}) {
+				for flags, k in flag_sets {
+					if SLIM_TESTS && k != (i + l + j) % len(flag_sets) {
+						continue
+					}
 					setup := Codec_Writer_Setup{lz4_level = level, frame_options = {block_max_size = block, flags = flags}, input_size = -1, options = {chunk_size = 1}}
 					if .Content_Size in flags {
 						setup.input_size = i64(len(input))
@@ -111,8 +121,11 @@ codec_writer_lz4_identity :: proc(t: ^testing.T) {
 
 	big := lz4_test_lcg_text(&g, 9 << 20 if !SLIM_TESTS else 5 << 20)
 	defer delete(big)
-	for level in ([]lz4.Level{.Level_1, .Level_2}) {
-		for flags in flag_sets {
+	for level, i in ([]lz4.Level{.Level_1, .Level_2}) {
+		for flags, k in flag_sets {
+			if SLIM_TESTS && k % 2 != i {
+				continue
+			}
 			setup := Codec_Writer_Setup{lz4_level = level, frame_options = {block_max_size = .Max_4MiB, flags = flags}, input_size = -1}
 			codec_writer_check(t, "lz4 4 MiB blocks", .LZ4, big, .Random, setup)
 			setup.options.chunk_size = 1
