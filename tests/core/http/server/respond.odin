@@ -415,6 +415,7 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		wire := string(c.res._buf[:])
 		testing.expect(t, strings.has_prefix(wire, "HTTP/1.1 400 Bad Request\r\n"), "expected 400 heading")
 		testing.expect(t, strings.contains(wire, "Content-Length: 0\r\n"), "expected Content-Length: 0 on error response")
+		testing.expect(t, strings.contains(wire, "Connection: close\r\n"), "expected Connection: close on error response")
 		testing.expect(t, !strings.contains(wire, "999"), "unexpected stale Content-Length")
 		testing.expect(t, !strings.contains(wire, "X-Stale"), "unexpected stale response header")
 		testing.expect(t, !strings.contains(wire, "application/json"), "unexpected stale Content-Type")

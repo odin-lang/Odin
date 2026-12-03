@@ -892,11 +892,12 @@ _invalid_request :: proc(c: ^Connection, status: Status) {
 		_check_send_done(c)
 		return
 	}
-	c.res._content_length = 0
-	c.res._content_type   = 0
-	c.res.headers         = {allocator = transaction_allocator(c)}
-	c.res.status          = status
-	headers_set(&c.res.headers, .Connection, "close")
+	// Force `_response_must_close` so `Connection: close` is emitted without allocating a header table.
+	c.req.has_consumed_body = false
+	c.res._content_length   = 0
+	c.res._content_type     = 0
+	c.res.headers           = {allocator = transaction_allocator(c)}
+	c.res.status            = status
 	respond(&c.ctx)
 }
 
