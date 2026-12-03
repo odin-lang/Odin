@@ -101,7 +101,7 @@ login :: proc(ctx: ^http.Ctx) {
 }
 
 list_notes :: proc(ctx: ^http.Ctx) {
-	query, has_query := http.query_get_decoded(ctx, "q")
+	query, has_query := http.query_get(ctx, "q")
 
 	matching := make([dynamic]Note, context.temp_allocator)
 	sync.shared_guard(&store.mu)

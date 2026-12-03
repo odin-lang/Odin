@@ -572,19 +572,18 @@ query :: proc(ctx: ^Ctx) -> string {
 	return query_of_url(ctx.req.line.target)
 }
 
-/* Returns the raw (un-decoded) value for the first query parameter named `key` on `ctx`. */
 @(require_results)
-query_get :: proc(ctx: ^Ctx, key: string) -> (val: string, ok: bool) #optional_ok {
+_query_find :: proc(ctx: ^Ctx, key: string) -> (entry: Query_Entry, ok: bool) {
 	q := query(ctx)
-	for entry in #force_inline query_iter(&q) {
-		if entry.key == key {
-			return entry.value, true
+	for e in #force_inline query_iter(&q) {
+		if _url_encoded_equal(e.key, key) {
+			return e, true
 		}
 	}
 	return
 }
 
-@(private="file")
+@(require_results)
 _url_encoded_equal :: proc(encoded, plain: string) -> bool {
 	if strings.index_any(encoded, "%+") < 0 {
 		return encoded == plain
@@ -621,22 +620,17 @@ percent-escapes.
 Returns a slice aliasing the request target without allocating when the matched value needs no decoding.
 */
 @(require_results)
-query_get_decoded :: proc(ctx: ^Ctx, key: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
-	q := query(ctx)
-	for entry in #force_inline query_iter(&q) {
-		if _url_encoded_equal(entry.key, key) {
-			return url_encoded_decode(entry.value, allocator)
-		}
-	}
-	return
+query_get :: proc(ctx: ^Ctx, key: string, allocator := context.temp_allocator) -> (val: string, ok: bool) #optional_ok {
+	entry := _query_find(ctx, key) or_return
+	return url_encoded_decode(entry.value, allocator)
 }
 
 /*
-Parses the first query parameter named `key` on `ctx` as a boolean.
+Parses the decoded value of the first query parameter on `ctx` whose decoded key matches `key` as a boolean.
 
 Returns `(false, false, false)` if absent, `(result, true, true)` if present and valid, or
-`(false, false, true)` if present with an unrecognized value (including an explicit empty value
-such as `?flag=`).
+`(false, false, true)` if present with an unrecognized or malformed value (including an explicit
+empty value such as `?flag=`).
 
 A bare key without `=` (e.g. `?debug`) returns `(true, true, true)`. Otherwise accepts
 `"1"`, `"t"`, `"true"`, `"yes"`, `"on"` as `true` and `"0"`, `"f"`, `"false"`, `"no"`, `"off"`
@@ -644,53 +638,59 @@ as `false` (ASCII case-insensitive).
 */
 @(require_results)
 query_get_bool :: proc(ctx: ^Ctx, key: string) -> (result: bool, ok: bool, set: bool) {
-	q := query(ctx)
-	for entry in #force_inline query_iter(&q) {
-		if entry.key != key { continue }
-		if !entry.has_value {
-			return true, true, true
-		}
-
-		lower_buf: [5]byte
-		if len(entry.value) == 0 || len(entry.value) > len(lower_buf) {
-			return false, false, true
-		}
-		for b, i in transmute([]byte)entry.value {
-			lower_buf[i] = b | (u8(b >= 'A' && b <= 'Z') << 5)
-		}
-
-		switch string(lower_buf[:len(entry.value)]) {
-		case "1", "t", "true", "yes", "on":
-			return true, true, true
-		case "0", "f", "false", "no", "off":
-			return false, true, true
-		}
-		return false, false, true
+	entry := _query_find(ctx, key) or_return
+	set = true
+	if !entry.has_value {
+		return true, true, true
 	}
 
-	return
+	buf: [5]byte
+	val, val_ok := _percent_decode_into(entry.value, buf[:], plus_as_space = true)
+	if !val_ok || len(val) == 0 {
+		return false, false, true
+	}
+	for i in 0 ..< len(val) {
+		b := buf[i]
+		buf[i] = b | (u8(b >= 'A' && b <= 'Z') << 5)
+	}
+
+	switch string(buf[:len(val)]) {
+	case "1", "t", "true", "yes", "on":
+		return true, true, true
+	case "0", "f", "false", "no", "off":
+		return false, true, true
+	}
+	return false, false, true
 }
 
 /*
-Parses the first query parameter named `key` on `ctx` as an integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
+Parses the decoded value of the first query parameter on `ctx` whose decoded key matches `key`
+as an integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
 @(require_results)
 query_get_int :: proc(ctx: ^Ctx, key: string, base := 0) -> (result: int, ok: bool, set: bool) {
-	str := query_get(ctx, key) or_return
+	entry := _query_find(ctx, key) or_return
 	set = true
+	buf: [128]byte
+	str, str_ok := _url_encoded_decode_buf(entry.value, buf[:])
+	if !str_ok { return }
 	result, ok = strconv.parse_int(str, base)
 	return
 }
 
 /*
-Parses the first query parameter named `key` on `ctx` as an unsigned integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
+Parses the decoded value of the first query parameter on `ctx` whose decoded key matches `key`
+as an unsigned integer (`base == 0` auto-detects `0x`/`0o`/`0b`).
 Returns `(0, false, false)` if absent, or `(result, ok, true)` when present.
 */
 @(require_results)
 query_get_uint :: proc(ctx: ^Ctx, key: string, base := 0) -> (result: uint, ok: bool, set: bool) {
-	str := query_get(ctx, key) or_return
+	entry := _query_find(ctx, key) or_return
 	set = true
+	buf: [128]byte
+	str, str_ok := _url_encoded_decode_buf(entry.value, buf[:])
+	if !str_ok { return }
 	result, ok = strconv.parse_uint(str, base)
 	return
 }
@@ -706,6 +706,38 @@ url_encoded_decode :: proc(s: string, allocator := context.temp_allocator) -> (d
 	return _percent_decode(s, plus_as_space = true, allocator = allocator)
 }
 
+@(private="file")
+_url_encoded_decode_buf :: proc(s: string, buf: []byte) -> (string, bool) {
+	if strings.index_any(s, "%+") < 0 {
+		return s, true
+	}
+	return _percent_decode_into(s, buf, plus_as_space = true)
+}
+
+@(private="file")
+_percent_decode_into :: proc(s: string, buf: []byte, plus_as_space: bool) -> (decoded: string, ok: bool) {
+	n := 0
+	for i := 0; i < len(s); {
+		if n >= len(buf) { return }
+		switch s[i] {
+		case '+':
+			buf[n] = ' ' if plus_as_space else '+'
+			n += 1
+			i += 1
+		case '%':
+			if i+2 >= len(s) { return }
+			buf[n] = hex.decode_sequence(s[i+1:i+3]) or_return
+			n += 1
+			i += 3
+		case:
+			buf[n] = s[i]
+			n += 1
+			i += 1
+		}
+	}
+	return string(buf[:n]), true
+}
+
 @(private)
 _percent_decode :: proc(s: string, plus_as_space: bool, allocator := context.temp_allocator) -> (decoded: string, ok: bool) {
 	has_encoded := (strings.index_any(s, "%+") >= 0) if plus_as_space else (strings.index_byte(s, '%') >= 0)
@@ -715,29 +747,11 @@ _percent_decode :: proc(s: string, plus_as_space: bool, allocator := context.tem
 
 	buf, err := make([]byte, len(s), allocator)
 	if err != nil { return }
-	defer if !ok { delete(buf, allocator) }
-
-	n := 0
-	for i := 0; i < len(s); {
-		switch s[i] {
-		case '+':
-			buf[n] = ' ' if plus_as_space else '+'
-			n += 1
-			i += 1
-		case '%':
-			if i+2 >= len(s) { return }
-			val := hex.decode_sequence(s[i+1:i+3]) or_return
-			buf[n] = val
-			n += 1
-			i += 3
-		case:
-			buf[n] = s[i]
-			n += 1
-			i += 1
-		}
+	decoded, ok = _percent_decode_into(s, buf, plus_as_space)
+	if !ok {
+		delete(buf, allocator)
 	}
-
-	return string(buf[:n]), true
+	return
 }
 
 /*

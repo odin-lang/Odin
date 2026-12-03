@@ -212,7 +212,7 @@ test_query_parsing :: proc(t: ^testing.T) {
 		testing.expect(t, !missing_ok)
 	}
 
-	// query_get_decoded: form-style decoding (+ -> space, %XX -> byte), zero-copy undecoded, and leak-free errors.
+	// query_get: form-style decoding (+ -> space, %XX -> byte), zero-copy undecoded, and leak-free errors.
 	{
 		track: mem.Tracking_Allocator
 		test_tracking_init(&track)
@@ -221,94 +221,119 @@ test_query_parsing :: proc(t: ^testing.T) {
 
 		// Undecoded value aliases the input without allocating.
 		raw_ctx := ctx_with_target("/search?q=plain&space=hello+world%20%2B&utf8=%C3%A9&raw=%FF%FE")
-		plain_val, plain_ok := http.query_get_decoded(&raw_ctx, "q", alloc)
+		plain_val, plain_ok := http.query_get(&raw_ctx, "q", alloc)
 		testing.expect(t, plain_ok)
 		testing.expect_value(t, plain_val, "plain")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		space_val, space_ok := http.query_get_decoded(&raw_ctx, "space", alloc)
+		space_val, space_ok := http.query_get(&raw_ctx, "space", alloc)
 		testing.expect(t, space_ok)
 		testing.expect_value(t, space_val, "hello world +")
 		delete(space_val, alloc)
 
-		utf8_val, utf8_ok := http.query_get_decoded(&raw_ctx, "utf8", alloc)
+		utf8_val, utf8_ok := http.query_get(&raw_ctx, "utf8", alloc)
 		testing.expect(t, utf8_ok)
 		testing.expect_value(t, utf8_val, "é")
 		delete(utf8_val, alloc)
 
-		raw_val, raw_ok := http.query_get_decoded(&raw_ctx, "raw", alloc)
+		raw_val, raw_ok := http.query_get(&raw_ctx, "raw", alloc)
 		testing.expect(t, raw_ok)
 		testing.expect_value(t, raw_val, "\xff\xfe")
 		delete(raw_val, alloc)
 
-		_, miss_ok := http.query_get_decoded(&raw_ctx, "missing", alloc)
+		_, miss_ok := http.query_get(&raw_ctx, "missing", alloc)
 		testing.expect(t, !miss_ok)
 
 		for bad_url in ([?]string{"?q=%", "?q=%2", "?q=%ZZ", "?q=%%", "?q=%0x1"}) {
 			bad_ctx := ctx_with_target(bad_url)
-			_, bad_ok := http.query_get_decoded(&bad_ctx, "q", alloc)
-			testing.expectf(t, !bad_ok, "expected query_get_decoded(%q) to fail", bad_url)
+			_, bad_ok := http.query_get(&bad_ctx, "q", alloc)
+			testing.expectf(t, !bad_ok, "expected query_get(%q) to fail", bad_url)
 		}
 
 		// Encoded keys (+ and %XX) are matched without allocating; malformed keys are ignored.
 		key_ctx := ctx_with_target("/search?bad%ZZkey=1&filter%5Bname%5D=alice&a+b=hello+world&%2520=pct")
-		filter_val, filter_ok := http.query_get_decoded(&key_ctx, "filter[name]", alloc)
+		filter_val, filter_ok := http.query_get(&key_ctx, "filter[name]", alloc)
 		testing.expect(t, filter_ok)
 		testing.expect_value(t, filter_val, "alice")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		plus_val, plus_ok := http.query_get_decoded(&key_ctx, "a b", alloc)
+		plus_val, plus_ok := http.query_get(&key_ctx, "a b", alloc)
 		testing.expect(t, plus_ok)
 		testing.expect_value(t, plus_val, "hello world")
 		delete(plus_val, alloc)
 
-		pct_val, pct_ok := http.query_get_decoded(&key_ctx, "%20", alloc)
+		pct_val, pct_ok := http.query_get(&key_ctx, "%20", alloc)
 		testing.expect(t, pct_ok)
 		testing.expect_value(t, pct_val, "pct")
 		testing.expect_value(t, len(track.allocation_map), 0)
 
-		_, raw_key_ok := http.query_get_decoded(&key_ctx, "filter%5Bname%5D", alloc)
+		_, raw_key_ok := http.query_get(&key_ctx, "filter%5Bname%5D", alloc)
 		testing.expect(t, !raw_key_ok)
 
 		testing.expect_value(t, len(track.allocation_map), 0)
 		testing.expect_value(t, len(track.bad_free_array), 0)
 	}
 
-	// query_get_bool: bare flag -> true, case-insensitive truthy/falsy, invalid/empty -> (false, false, true).
+	// query_get_bool: bare flag -> true, case-insensitive truthy/falsy, decoded keys/values, invalid/empty -> (false, false, true).
 	{
 		Bool_Case :: struct {
 			url:    string,
+			key:    string,
 			result: bool,
 			ok:     bool,
 			set:    bool,
 		}
 		cases := [?]Bool_Case{
-			{"/p",                 false, false, false},
-			{"/p?other=1",         false, false, false},
-			{"/p?debug",           true,  true,  true},
-			{"/p?debug&x=1",       true,  true,  true},
-			{"/p?debug=1",         true,  true,  true},
-			{"/p?debug=t",         true,  true,  true},
-			{"/p?debug=TRUE",      true,  true,  true},
-			{"/p?debug=Yes",       true,  true,  true},
-			{"/p?debug=on",        true,  true,  true},
-			{"/p?debug=0",         false, true,  true},
-			{"/p?debug=F",         false, true,  true},
-			{"/p?debug=FALSE",     false, true,  true},
-			{"/p?debug=No",        false, true,  true},
-			{"/p?debug=OFF",       false, true,  true},
-			{"/p?debug=",          false, false, true},
-			{"/p?debug=banana",    false, false, true},
-			{"/p?debug=fasle",     false, false, true},
-			{"/p?debug=toolongval", false, false, true},
+			{"/p",                      "debug",       false, false, false},
+			{"/p?other=1",              "debug",       false, false, false},
+			{"/p?debug",                "debug",       true,  true,  true},
+			{"/p?debug&x=1",            "debug",       true,  true,  true},
+			{"/p?debug=1",              "debug",       true,  true,  true},
+			{"/p?debug=t",              "debug",       true,  true,  true},
+			{"/p?debug=TRUE",           "debug",       true,  true,  true},
+			{"/p?debug=Yes",            "debug",       true,  true,  true},
+			{"/p?debug=on",             "debug",       true,  true,  true},
+			{"/p?debug=0",              "debug",       false, true,  true},
+			{"/p?debug=F",              "debug",       false, true,  true},
+			{"/p?debug=FALSE",          "debug",       false, true,  true},
+			{"/p?debug=No",             "debug",       false, true,  true},
+			{"/p?debug=OFF",            "debug",       false, true,  true},
+			{"/p?debug=",               "debug",       false, false, true},
+			{"/p?debug=banana",         "debug",       false, false, true},
+			{"/p?debug=fasle",          "debug",       false, false, true},
+			{"/p?debug=toolongval",     "debug",       false, false, true},
+			{"/p?debug=%74rue",         "debug",       true,  true,  true},
+			{"/p?debug=%ZZ",            "debug",       false, false, true},
+			{"/p?my+flag=1",            "my flag",     true,  true,  true},
+			{"/p?filter%5Bactive%5D",   "filter[active]", true, true, true},
 		}
 		for tc in cases {
 			ctx := ctx_with_target(tc.url)
-			res, ok, set := http.query_get_bool(&ctx, "debug")
+			res, ok, set := http.query_get_bool(&ctx, tc.key)
 			testing.expectf(t, res == tc.result && ok == tc.ok && set == tc.set,
-				"query_get_bool(%q): got (%v, %v, %v), want (%v, %v, %v)",
-				tc.url, res, ok, set, tc.result, tc.ok, tc.set)
+				"query_get_bool(%q, %q): got (%v, %v, %v), want (%v, %v, %v)",
+				tc.url, tc.key, res, ok, set, tc.result, tc.ok, tc.set)
 		}
+	}
+
+	// query_get_int / query_get_uint: decoded keys and values.
+	{
+		ctx := ctx_with_target("/p?filter%5Bpage%5D=2&pos=%2B5&space=+5&bad=%ZZ&u=%34%32")
+
+		page, page_ok, page_set := http.query_get_int(&ctx, "filter[page]")
+		testing.expect(t, page_set && page_ok && page == 2)
+
+		pos, pos_ok, pos_set := http.query_get_int(&ctx, "pos")
+		testing.expect(t, pos_set && pos_ok && pos == 5)
+
+		_, space_ok, space_set := http.query_get_int(&ctx, "space")
+		testing.expect(t, space_set && !space_ok)
+
+		_, bad_ok, bad_set := http.query_get_int(&ctx, "bad")
+		testing.expect(t, bad_set && !bad_ok)
+
+		u, u_ok, u_set := http.query_get_uint(&ctx, "u")
+		testing.expect(t, u_set && u_ok && u == 42)
 	}
 }
 
