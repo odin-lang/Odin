@@ -2,6 +2,7 @@ package test_internal
 
 import "base:intrinsics"
 import "core:c/libc"
+import "core:sys/posix"
 import "core:testing"
 
 // An `#unroll(N, tail=TAIL)` loop must visit what the plain 'for' loop visits, in the same order,
@@ -620,14 +621,14 @@ unroll_by_ref :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.U
 	ps, _ := make(#soa[]Pair, 7)
 	defer delete(ps)
 	for i in 0..<7 { ps[i] = Pair{i + 5, i} }
-	soa_ptr := unroll_find_soa_ptr(ps, 9, N, TAIL)
+	soa_ptr := unroll_find_soa_ptr(&ps, 9, N, TAIL)
 	testing.expect(t, soa_ptr == &ps[4])
 }
 
-// &p of an #soa element is an #soa pointer to it
+// &p of an #soa element is an #soa pointer to it. It holds the address of `s^`, the caller's #soa slice.
 @(private="file")
-unroll_find_soa_ptr :: proc(s: #soa[]Pair, key: int, $N: int, $TAIL: intrinsics.Unroll_Tail) -> #soa^#soa[]Pair {
-	#unroll(N, tail=TAIL) for &p in s {
+unroll_find_soa_ptr :: proc(s: ^#soa[]Pair, key: int, $N: int, $TAIL: intrinsics.Unroll_Tail) -> #soa^#soa[]Pair {
+	#unroll(N, tail=TAIL) for &p in s^ {
 		if p.a == key {
 			return &p
 		}
@@ -1320,6 +1321,9 @@ sum_without_tail :: proc(lo, hi: int) -> (sum: int) {
 	return
 }
 
+_ :: libc
+_ :: posix
+
 when !testing.INLINE {
 	@test
 	unroll_without_tail_left_over :: proc(t: ^testing.T) {
@@ -1348,7 +1352,12 @@ when !testing.INLINE {
 	// `backing` keeps the unchecked read in memory, so a missing check ends the loop instead of trapping.
 	@test
 	unroll_reread_bound_keeps_bounds_check :: proc(t: ^testing.T) {
-		testing.expect_signal(t, libc.SIGILL)
+		// A trap is `brk` on arm64, which raises SIGTRAP, and an illegal instruction elsewhere, which raises SIGILL.
+		when ODIN_ARCH == .arm64 {
+			testing.expect_signal(t, posix.SIGTRAP)
+		} else {
+			testing.expect_signal(t, libc.SIGILL)
+		}
 		backing := [8]int{0 = 3}
 		a := backing[:2]
 		j := 0
