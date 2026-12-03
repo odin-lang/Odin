@@ -6271,8 +6271,7 @@ gb_internal bool escape_range_snapshot_stmt(EscapeRangeSnapshot *s, Ast *stmt) {
 		       escape_range_snapshot_stmt(s, fs->post) && escape_range_snapshot_stmt(s, fs->body);
 	case_end;
 	case_ast_node(rs, RangeStmt, stmt);
-		return escape_range_snapshot_stmt(s, rs->init) && escape_range_snapshot_exprs(s, rs->unroll_args) &&
-		       escape_range_snapshot_expr(s, rs->expr) && escape_range_snapshot_stmt(s, rs->body);
+		return escape_range_snapshot_stmt(s, rs->init) && escape_range_snapshot_expr(s, rs->expr) && escape_range_snapshot_stmt(s, rs->body);
 	case_end;
 	case_ast_node(ss, SwitchStmt, stmt);
 		return escape_range_snapshot_stmt(s, ss->init) && escape_range_snapshot_expr(s, ss->tag) && escape_range_snapshot_stmt(s, ss->body);
@@ -6298,29 +6297,36 @@ gb_internal void escape_range_targets_free(Array<EscapeRangeTarget> *targets) {
 	array_free(targets);
 }
 
-gb_internal AstRangeSnapshot *escape_range_snapshot(Ast *expr, Slice<Ast *> const &vals, Ast *body, bool bounds_off) {
-	expr = unparen_expr(expr);
-	if (expr->tav.mode == Addressing_Type || body->kind != Ast_BlockStmt) {
-		return nullptr;
+gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
+	Ast *expr = unparen_expr(rs->expr);
+	bool is_range  = is_ast_range(expr);
+	bool is_unroll = rs->unroll_token.kind != Token_Invalid;
+	if (is_unroll && rs->unroll_args.count == 0) {
+		return;
 	}
-	bool is_range = is_ast_range(expr);
-	bool is_soa   = false;
+	if (is_range && (!is_unroll || unroll_bound_is_invariant(expr->BinaryExpr.right))) {
+		return;
+	}
+	if (expr->tav.mode == Addressing_Type || rs->body->kind != Ast_BlockStmt) {
+		return;
+	}
+	bool is_soa = false;
 	if (!is_range) {
 		// NOTE(bill): the columns of `#soa[N]T` and `#soa[dynamic; N]T` are within the header, and need not be read from it
 		Type *t = base_type(type_deref(expr->tav.type));
 		is_soa = is_type_soa_struct(t) && !soa_has_inline_fields(t);
 		if (t == nullptr || (t->kind != Type_DynamicArray && t->kind != Type_FixedCapacityDynamicArray && !is_soa)) {
-			return nullptr;
+			return;
 		}
 	}
 
-	Ast *val0 = vals.count > 0 ? unparen_expr(vals[0]) : nullptr;
+	Ast *val0 = rs->vals.count > 0 ? unparen_expr(rs->vals[0]) : nullptr;
 	if (val0 != nullptr && val0->kind == Ast_UnaryExpr && val0->UnaryExpr.op.kind == Token_And) {
 		val0 = val0->UnaryExpr.expr;
 	}
 
 	EscapeRangeSnapshot s = {};
-	s.body_scope  = body->BlockStmt.scope;
+	s.body_scope  = rs->body->BlockStmt.scope;
 	s.elem        = val0 != nullptr ? entity_of_node(val0) : nullptr;
 	s.soa_elem    = is_soa ? s.elem : nullptr;
 	s.bounds_off  = bounds_off;
@@ -6333,20 +6339,20 @@ gb_internal AstRangeSnapshot *escape_range_snapshot(Ast *expr, Slice<Ast *> cons
 	defer (escape_range_targets_free(&s.targets));
 	defer (array_free(&s.bound_reads));
 	if (is_range && !escape_range_snapshot_bound(&s, expr->BinaryExpr.right)) {
-		return nullptr;
+		return;
 	}
-	if (!escape_range_snapshot_stmt(&s, body)) {
-		return nullptr;
+	if (!escape_range_snapshot_stmt(&s, rs->body)) {
+		return;
 	}
 	// NOTE(bill): a base or bound read from a variable the body stores to would not be the one read before the loop
 	for (EscapeRangeTarget const &t : s.targets) {
 		if (escape_contains(s.outer, t.root)) {
-			return nullptr;
+			return;
 		}
 	}
 	for (Ast *read : s.bound_reads) {
 		if (escape_contains(s.outer, escape_range_snapshot_fixed(&s, read))) {
-			return nullptr;
+			return;
 		}
 	}
 
@@ -6360,7 +6366,7 @@ gb_internal AstRangeSnapshot *escape_range_snapshot(Ast *expr, Slice<Ast *> cons
 		snapshot->targets[i].base = s.targets[i].base;
 		snapshot->targets[i].uses = slice_clone_from_array(permanent_allocator(), s.targets[i].uses);
 	}
-	return snapshot;
+	rs->snapshot = snapshot;
 }
 
 // The range loops of a body, wherever they are in it
@@ -6388,14 +6394,7 @@ gb_internal void escape_range_snapshots_in(Ast *stmt, bool bounds_off) {
 		escape_range_snapshots_in(fs->body, bounds_off);
 	case_end;
 	case_ast_node(rs, RangeStmt, stmt);
-		Ast *expr = unparen_expr(rs->expr);
-		bool snapshot = !is_ast_range(expr);
-		if (rs->unroll_token.kind != Token_Invalid) {
-			snapshot = rs->unroll_args.count != 0 && !(is_ast_range(expr) && unroll_bound_is_invariant(expr->BinaryExpr.right));
-		}
-		if (snapshot) {
-			rs->snapshot = escape_range_snapshot(rs->expr, rs->vals, rs->body, bounds_off);
-		}
+		escape_range_snapshot(rs, bounds_off);
 		escape_range_snapshots_in(rs->body, bounds_off);
 	case_end;
 	case_ast_node(ss, SwitchStmt, stmt);

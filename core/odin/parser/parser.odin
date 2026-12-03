@@ -1411,7 +1411,6 @@ parse_unrolled_for_loop :: proc(p: ^Parser, unroll_tok: tokenizer.Token) -> ^ast
 	loop := parse_for_stmt(p)
 	#partial switch s in loop.derived_stmt {
 	case ^ast.Range_Stmt:
-		s.pos         = unroll_tok.pos
 		s.unroll      = true
 		s.unroll_args = args[:]
 	case ^ast.For_Stmt:
@@ -1419,9 +1418,9 @@ parse_unrolled_for_loop :: proc(p: ^Parser, unroll_tok: tokenizer.Token) -> ^ast
 			error(p, unroll_tok.pos, "#unroll without a count can only be applied to a 'for in' statement")
 			return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 		}
-		s.pos         = unroll_tok.pos
 		s.unroll_args = args[:]
 	}
+	loop.pos = unroll_tok.pos
 	return loop
 }
 

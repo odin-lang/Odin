@@ -1074,27 +1074,26 @@ gb_internal UnrollArgs check_unroll_args(CheckerContext *ctx, Slice<Ast *> const
 }
 
 gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
-	ast_node(irs, RangeStmt, node);
+	ast_node(rs, RangeStmt, node);
 	check_open_scope(ctx, node);
 	defer (check_close_scope(ctx));
-	check_label(ctx, irs->label, node);
+	check_label(ctx, rs->label, node);
 
 	Type *val0 = nullptr;
 	Type *val1 = nullptr;
 	Entity *entities[3] = {};
 	isize entity_count = 0;
 
-	if (irs->init != nullptr) {
-		error(irs->init, "'#unroll for' does not support an init statement");
-		check_stmt(ctx, irs->init, mod_flags);
+	if (rs->init != nullptr) {
+		error(rs->init, "'#unroll for' does not support an init statement");
+		check_stmt(ctx, rs->init, mod_flags);
 	}
 
-	UnrollArgs args = check_unroll_args(ctx, irs->unroll_args);
+	UnrollArgs args = check_unroll_args(ctx, rs->unroll_args);
 	i64 unroll_count = args.count;
-	i64 unroll_depth = args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count;
 	ExactValue constant_count = {};
 
-	Ast *expr = unparen_expr(irs->expr);
+	Ast *expr = unparen_expr(rs->expr);
 
 	ExactValue inline_for_depth = exact_value_i64(0);
 	bool is_possibly_addressable = false;
@@ -1119,14 +1118,13 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 					constant_count = exact_value_increment_one(constant_count);
 				}
 			}
-			inline_for_depth = exact_value_i64(unroll_depth);
 		}
 
 		val0 = x.type;
 		val1 = t_int;
 	} else {
 		Operand operand = {Addressing_Invalid};
-		check_expr_or_type(ctx, &operand, irs->expr);
+		check_expr_or_type(ctx, &operand, rs->expr);
 
 		if (operand.mode == Addressing_Type) {
 			if (!is_type_enum(operand.type)) {
@@ -1143,8 +1141,8 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				}
 
 				Type *bt = base_type(operand.type);
-				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(bt->Enum.fields.count);
-				constant_count = exact_value_i64(bt->Enum.fields.count);
+				constant_count   = exact_value_i64(bt->Enum.fields.count);
+				inline_for_depth = constant_count;
 				goto skip_expr;
 			}
 		} else if (operand.mode != Addressing_Invalid) {
@@ -1170,50 +1168,36 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			case Type_Array:
 				val0 = t->Array.elem;
 				val1 = t_int;
-				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->Array.count);
 				constant_count = exact_value_i64(t->Array.count);
 				break;
 			case Type_EnumeratedArray:
 				val0 = t->EnumeratedArray.elem;
 				val1 = t->EnumeratedArray.index;
-				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->EnumeratedArray.count);
 				constant_count = exact_value_i64(t->EnumeratedArray.count);
 				break;
 
 			case Type_Slice:
-				if (unroll_count > 0) {
-					val0 = t->Slice.elem;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_depth);
-				}
-				break;
 			case Type_DynamicArray:
-				if (unroll_count > 0) {
-					val0 = t->DynamicArray.elem;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_depth);
-				}
-				break;
 			case Type_FixedCapacityDynamicArray:
 				if (unroll_count > 0) {
-					val0 = t->FixedCapacityDynamicArray.elem;
+					val0 = base_any_array_type(t);
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				break;
 			case Type_Struct:
 				if (t->Struct.soa_kind == StructSoa_Fixed) {
 					val0 = t->Struct.soa_elem;
 					val1 = t_int;
-					inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->Struct.soa_count);
 					constant_count = exact_value_i64(t->Struct.soa_count);
 				} else if (t->Struct.soa_kind != StructSoa_None && unroll_count > 0) {
 					val0 = t->Struct.soa_elem;
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				is_soa = val0 != nullptr;
 				break;
+			}
+			if (constant_count.kind == ExactValue_Integer) {
+				inline_for_depth = constant_count;
 			}
 			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
@@ -1242,6 +1226,9 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	skip_expr:; // NOTE(zhiayang): again, declaring a variable immediately after a label... weird.
 
+	if (unroll_count > 0) {
+		inline_for_depth = exact_value_i64(args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count);
+	}
 	if (args.tail == OdinUnrollTail_None && unroll_count > 1) {
 		if (constant_count.kind == ExactValue_Integer) {
 			ExactValue left = exact_binary_operator_value(Token_Mod, constant_count, exact_value_i64(unroll_count));
@@ -1258,16 +1245,16 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	// With N, a third value is the lane: the index modulo N
 	isize max_vals = unroll_count > 0 ? 3 : 2;
-	if (irs->vals.count == 3 && max_vals == 2) {
-		error(irs->vals[2], "A third value, the lane, needs an unroll count, e.g. '#unroll(4) for x, i, lane in s'");
-	} else if (irs->vals.count > max_vals) {
-		error(irs->vals[max_vals], "Expected a maximum of %td identifiers, got %td", max_vals, irs->vals.count);
+	if (rs->vals.count == 3 && max_vals == 2) {
+		error(rs->vals[2], "A third value, the lane, needs an unroll count, e.g. '#unroll(4) for x, i, lane in s'");
+	} else if (rs->vals.count > max_vals) {
+		error(rs->vals[max_vals], "Expected a maximum of %td identifiers, got %td", max_vals, rs->vals.count);
 	}
 
 	Type *rhs[3] = {val0, val1, t_int};
 
-	for (isize i = 0; i < gb_min(irs->vals.count, 3); i++) {
-		Ast * name = irs->vals[i];
+	for (isize i = 0; i < gb_min(rs->vals.count, 3); i++) {
+		Ast * name = rs->vals[i];
 		Type *type = rhs[i];
 
 		bool is_addressed = false;
@@ -1355,7 +1342,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		}
 	}
 
-	check_stmt(ctx, irs->body, mod_flags | Stmt_BreakAllowed | Stmt_ContinueAllowed);
+	check_stmt(ctx, rs->body, mod_flags | Stmt_BreakAllowed | Stmt_ContinueAllowed);
 }
 
 gb_internal void check_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
