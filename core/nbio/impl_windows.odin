@@ -195,9 +195,7 @@ _destroy :: proc(l: ^Event_Loop) {
 		entries_removed: win.ULONG
 		if !win.GetQueuedCompletionStatusEx(g.iocp, &events[0], len(events), &entries_removed, win.INFINITE, true) {
 			winerr := win.GetLastError()
-			if winerr != win.WAIT_TIMEOUT && winerr != win.WAIT_IO_COMPLETION {
-				break
-			}
+			ensure(winerr == win.WAIT_TIMEOUT || winerr == win.WAIT_IO_COMPLETION, "unexpected GetQueuedCompletionStatusEx error during destroy")
 			entries_removed = 0
 		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
