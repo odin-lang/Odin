@@ -157,6 +157,9 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% build "..\test_issue_8555" -build-mode:obj -target:linux_arm32 -target-features:+slow-load-d-subreg %COMMON% || exit /b
 %ODIN% run "..\test_issue_8703" -no-entry-point %COMMON% || exit /b
 %ODIN% build "..\test_issue_8703_missing" -no-entry-point %COMMON% 2>&1 | find /c "needs a procedure exported as 'main'" | findstr /x "1" || exit /b
+%ODIN% run "..\test_issue_8729" %COMMON% || exit /b
+%ODIN% run "..\test_issue_8729_in_only" %COMMON% || exit /b
+%ODIN% run "..\test_issue_8729_in_only" %COMMON% -dynamic-map-calls || exit /b
 
 @rem #########################################################################################################
 

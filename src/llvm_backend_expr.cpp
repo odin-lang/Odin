@@ -2249,7 +2249,8 @@ gb_internal lbValue lb_build_binary_expr(lbProcedure *p, Ast *expr) {
 
 	TypeAndValue tv = type_and_value_of_expr(expr);
 
-	if (is_type_matrix(be->left->tav.type) || is_type_matrix(be->right->tav.type)) {
+	bool is_in = be->op.kind == Token_in || be->op.kind == Token_not_in;
+	if (!is_in && (is_type_matrix(be->left->tav.type) || is_type_matrix(be->right->tav.type))) {
 		lbValue left = lb_build_expr(p, be->left);
 		lbValue right = lb_build_expr(p, be->right);
 		return lb_emit_arith_matrix(p, be->op.kind, left, right, default_type(tv.type), false);
