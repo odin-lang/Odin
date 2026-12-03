@@ -35,11 +35,73 @@ gb_internal void populate_using_array_index(CheckerContext *ctx, Ast *node, AstF
 	}
 }
 
+struct PendingUsing {
+	PendingUsing *next;
+	Scope *       scope;
+	Ast *         node;
+	AstField *    field;
+	Type *        type;
+	isize         level;
+};
+
+gb_global BlockingMutex pending_using_mutex;
+
+gb_internal bool defer_using_of_incomplete_struct(CheckerContext *ctx, Ast *node, AstField *field, Type *original_type, Type *t, isize level) {
+	if (t->Struct.checking_thread.load() == 0) {
+		return false;
+	}
+	mutex_lock(&pending_using_mutex);
+	defer (mutex_unlock(&pending_using_mutex));
+	if (t->Struct.pending_using_closed) {
+		return false;
+	}
+	PendingUsing *p = permanent_alloc_item<PendingUsing>();
+	*p = {t->Struct.pending_using, ctx->scope, node, field, original_type, level};
+	t->Struct.pending_using = p;
+	ctx->scope->pending_using_owner.store(t->Struct.checking_thread.load());
+	ctx->scope->pending_using.fetch_add(1);
+	return true;
+}
+
+gb_internal void wait_for_pending_usings(Scope *scope) {
+	for (Footex n = scope->pending_using.load(); n != 0; n = scope->pending_using.load()) {
+		if (!thread_wait_for_owner(&scope->pending_using, n, scope->pending_using_owner.load())) {
+			return;
+		}
+	}
+}
+
+gb_internal void populate_pending_usings(CheckerContext *ctx, Type *t) {
+	mutex_lock(&pending_using_mutex);
+	PendingUsing *list = t->Struct.pending_using;
+	t->Struct.pending_using = nullptr;
+	t->Struct.pending_using_closed = true;
+	mutex_unlock(&pending_using_mutex);
+
+	PendingUsing *ordered = nullptr;
+	while (list != nullptr) {
+		PendingUsing *next = list->next;
+		list->next = ordered;
+		ordered = list;
+		list = next;
+	}
+	for (PendingUsing *p = ordered; p != nullptr; p = p->next) {
+		CheckerContext c = *ctx;
+		c.scope = p->scope;
+		populate_using_entity_scope(&c, p->node, p->field, p->type, p->level);
+		p->scope->pending_using.fetch_sub(1);
+		futex_broadcast(&p->scope->pending_using);
+	}
+}
+
 gb_internal void populate_using_entity_scope_field(CheckerContext *ctx, Ast *node, AstField *parent_field, Type *original_type, isize level, Entity* field_entity) {
 	GB_ASSERT(field_entity->kind == Entity_Variable);
 	String name = field_entity->token.string;
 	InternedString interned = entity_interned_name(field_entity);
 	Entity *e = scope_lookup_current(ctx->scope, interned);
+	if (e == field_entity) {
+		return;
+	}
 	if (e != nullptr && name != "_") {
 		gbString ot = type_to_string(original_type);
 		// TODO(bill): Better type error
@@ -71,6 +133,9 @@ gb_internal void populate_using_entity_scope(CheckerContext *ctx, Ast *node, Ast
 	}
 
 	if (t->kind == Type_Struct) {
+		if (defer_using_of_incomplete_struct(ctx, node, field, original_type, t, level)) {
+			return;
+		}
 		for (Entity *f : t->Struct.fields) {
 			populate_using_entity_scope_field(ctx, node, field, original_type, level, f);
 		}
@@ -901,6 +966,7 @@ gb_internal void check_struct_type(CheckerContext *ctx, Type *struct_type, Ast *
 	}
 
 	struct_type->Struct.has_errors.store(error_thread_count() != errors_before);
+	populate_pending_usings(ctx, struct_type);
 	wait_signal_set(&struct_type->Struct.fields_wait_signal);
 }
 gb_internal void check_union_type(CheckerContext *ctx, Type *union_type, Ast *node, Array<Operand> *poly_operands, Type *named_type, Type *original_type_for_poly, GenTypesData *poly_gen_types_to_unlock) {

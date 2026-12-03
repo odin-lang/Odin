@@ -2248,7 +2248,11 @@ gb_internal Entity *check_ident(CheckerContext *c, Operand *o, Ast *n, Type *nam
 	if (e->parent_proc_decl != nullptr &&
 	    e->parent_proc_decl != c->curr_proc_decl) {
 		if (e->kind == Entity_Variable) {
-			if ((e->flags & EntityFlag_Static) == 0) {
+			Entity *root = e;
+			while (root->using_parent != nullptr && root->using_parent->kind == Entity_Variable) {
+				root = root->using_parent;
+			}
+			if ((root->flags & EntityFlag_Static) == 0) {
 				error(n, "Nested procedures do not capture its parent's variables: %.*s", LIT(name));
 				return nullptr;
 			}

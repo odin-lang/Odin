@@ -635,10 +635,7 @@ gb_internal u64 check_feature_flags(Entity *e) {
 	if (e == nullptr) {
 		return 0;
 	}
-	AstFile *file = nullptr;
-	if (e->file == nullptr) {
-		file = e->file;
-	}
+	AstFile *file = e->file;
 	if (file == nullptr) {
 		if (e->decl_info && e->decl_info->decl_node) {
 			file = e->decl_info->decl_node->file();

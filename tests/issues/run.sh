@@ -51,6 +51,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_issue_2602 $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 2 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_3443 $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 6 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
@@ -87,6 +94,7 @@ else
 fi
 
 $ODIN check ../test_issue_7429 $COMMON_CHECK
+$ODIN check ../test_issue_7662 $COMMON_CHECK
 $ODIN check ../test_issue_7260 -no-entry-point $COMMON_CHECK
 $ODIN check ../test_issue_soa_no_rtti -target:freestanding_amd64_sysv -no-rtti -no-entry-point $COMMON_CHECK
 
