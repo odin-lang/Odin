@@ -1104,9 +1104,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		Operand x = {};
 		Operand y = {};
 
-		// with N, the bounds may be known only at run time
-		bool ok = check_range(ctx, expr, true, &x, &y, unroll_count > 0 ? nullptr : &inline_for_depth);
-		if (!ok) {
+		if (!check_range(ctx, expr, true, &x, &y, unroll_count > 0 ? nullptr : &constant_count)) {
 			goto skip_expr;
 		}
 		if (unroll_count > 0) {
@@ -1138,8 +1136,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				}
 
 				Type *bt = base_type(operand.type);
-				constant_count   = exact_value_i64(bt->Enum.fields.count);
-				inline_for_depth = constant_count;
+				constant_count = exact_value_i64(bt->Enum.fields.count);
 				goto skip_expr;
 			}
 		} else if (operand.mode != Addressing_Invalid) {
@@ -1186,9 +1183,6 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				is_soa = val0 != nullptr;
 				break;
 			}
-			if (constant_count.kind == ExactValue_Integer) {
-				inline_for_depth = constant_count;
-			}
 			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
 
@@ -1218,6 +1212,8 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	if (unroll_count > 0) {
 		inline_for_depth = exact_value_i64(args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count);
+	} else if (constant_count.kind != ExactValue_Invalid) {
+		inline_for_depth = constant_count;
 	}
 	if (args.tail == OdinUnrollTail_None && unroll_count > 1) {
 		if (constant_count.kind == ExactValue_Integer) {

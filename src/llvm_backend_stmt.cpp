@@ -1276,21 +1276,18 @@ struct lbRangeBytes {
 	lbValue hi;
 };
 
-// A base the body writes through, and the copy of it the loop over the snapshot reads instead
 struct lbRangeBase {
 	Ast *  use;
 	lbAddr copy;
 	bool   mapped; // false when an enclosing loop's snapshot already has a copy, which holds here too
 };
 
-// The bytes the loop over the snapshot reads once before it, and the bytes the body may write, which must all be apart,
-// and the blocks of that loop and of the usual loop it chooses between, see `escape_range_snapshots`
 struct lbRangeSnapshot {
-	Array<lbRangeBytes> reads;   // the header, and the memory each base the body writes through is read from
+	Array<lbRangeBytes> reads;
 	Array<lbRangeBytes> writes;
-	LLVMValueRef        wrapped; // whether the end of some written bytes wrapped around, nullptr until one could
+	LLVMValueRef        wrapped;
 	Array<lbRangeBase>  bases;
-	lbBlock *           reload;  // the usual loop's, when something is checked
+	lbBlock *           reload;
 	lbBlock *           after;
 };
 
@@ -1302,7 +1299,6 @@ gb_internal lbRangeSnapshot lb_range_snapshot_make(void) {
 	return s;
 }
 
-// A write to an element of a `#no_alias` parameter cannot overlap its header
 gb_internal bool lb_range_over_no_alias_param(AstRangeStmt *rs) {
 	Entity *e = entity_of_node(unparen_expr(rs->expr));
 	if (e == nullptr) {
@@ -1311,15 +1307,12 @@ gb_internal bool lb_range_over_no_alias_param(AstRangeStmt *rs) {
 	return lb_no_alias_data_pointers(e) != 0;
 }
 
-// The `size` bytes at `ptr`, which the loop over the snapshot reads once before it
 gb_internal void lb_range_snapshot_read(lbProcedure *p, lbRangeSnapshot *s, lbValue ptr, i64 size) {
 	lbValue lo = lb_emit_conv(p, ptr, t_uintptr);
 	lbValue hi = lb_emit_arith(p, Token_Add, lo, lb_const_int(p->module, t_uintptr, size), t_uintptr);
 	array_add(&s->reads, lbRangeBytes{lo, hi});
 }
 
-// The `count` elements of `elem_size` bytes at `ptr`, which the body may write.
-// Their end may wrap around for a made up count (e.g. `([^]T)(p)[:n]`), and then they count as overlapping all else.
 gb_internal void lb_range_snapshot_write(lbProcedure *p, lbRangeSnapshot *s, lbValue ptr, lbValue count, i64 elem_size) {
 	LLVMTypeRef  type   = lb_type(p->module, t_uintptr);
 	LLVMValueRef lo     = lb_emit_conv(p, ptr, t_uintptr).value;
@@ -1336,7 +1329,6 @@ gb_internal void lb_range_snapshot_write(lbProcedure *p, lbRangeSnapshot *s, lbV
 	array_add(&s->writes, lbRangeBytes{{lo, t_uintptr}, {LLVMBuildExtractValue(p->builder, hi, 0, ""), t_uintptr}});
 }
 
-// The bytes `x` is read from: its variable's, and the memory each pointer on the way to it points to
 gb_internal void lb_range_snapshot_read_base(lbProcedure *p, lbRangeSnapshot *s, Ast *x) {
 	x = unparen_expr(x);
 	i64 size = type_size_of(type_of_expr(x));
@@ -1362,7 +1354,6 @@ gb_internal void lb_range_snapshot_read_base(lbProcedure *p, lbRangeSnapshot *s,
 	lb_range_snapshot_read(p, s, lb_addr_get_ptr(p, lb_build_addr(p, x)), size);
 }
 
-// The bytes of a base the body writes through, and of what it is read from, and its copy for the loop over the snapshot
 gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshotTarget const &target) {
 	lb_range_snapshot_read_base(p, s, target.base);
 
@@ -1391,8 +1382,6 @@ gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, As
 	}
 }
 
-// Takes in what the bound of an #unroll(N) range reads, the outer locals and globals the body writes, and the bases it writes through, then starts the loop over the snapshot
-// when every byte written is apart from every byte that loop reads once, branching to the usual loop otherwise
 gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot) {
 	for (Ast *read : snapshot->bound_reads) {
 		lb_range_snapshot_read_base(p, s, read);

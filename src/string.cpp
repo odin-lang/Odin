@@ -639,7 +639,6 @@ gb_internal String normalize_path(gbAllocator a, String const &path, String cons
 gb_internal isize utf16_decode(u16 const *s, isize n, Rune *r) {
 	static Rune const _surr1     = 0xd800;
 	static Rune const _surr2     = 0xdc00;
-	static Rune const _surr3     = 0xe000;
 	static Rune const _surr_self = 0x10000;
 	if (n < 1) {
 		*r = GB_RUNE_INVALID;
