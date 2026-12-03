@@ -42,6 +42,7 @@ package tests_issues
 @(require) import "test_issue_7356"
 @(require) import "test_issue_7421"
 @(require) import "test_issue_7430"
+@(require) import "test_issue_7433"
 @(require) import "test_issue_7477_7506"
 @(require) import "test_issue_7490"
 @(require) import "test_issue_7502"
