@@ -168,6 +168,8 @@ Task_Timeout :: struct #all_or_none {
 
 TIMEOUT_MESSAGE :: "Test timed out after %v total runtime (timeout setpoint: %v)."
 
+RESULT_LINE :: "ODIN_TEST_RESULT pass=%i fail=%i"
+
 Inline_Pool :: struct {
 	task:          thread.Task,
 	waiting:       bool,
@@ -277,6 +279,12 @@ report_inline_trap :: proc() {
 	fmt.wprintfln(stderr, "\nTest #%i %s.%s trapped, which ends the test run. %i of %i tests had finished, %i of them failed.",
 		pool.task.user_index, data.it.pkg, data.it.name,
 		pool.done_count, pool.test_count, pool.failure_count)
+
+	when ODIN_OS == .UEFI {
+		passed := pool.done_count - pool.failure_count
+		fmt.wprintfln(stderr, RESULT_LINE, passed, pool.test_count - passed)
+		runtime.exit(1)
+	}
 }
 
 run_test_task :: proc(task: thread.Task) {
@@ -584,6 +592,9 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 	if total_test_count == 0 {
 		// Exit early.
 		fmt.wprintln(stdout, "No tests to run.")
+		when ODIN_OS == .UEFI {
+			fmt.wprintfln(stderr, RESULT_LINE, 0, 0)
+		}
 		return true
 	}
 
@@ -1354,6 +1365,10 @@ Signals were raised during this test run. To partly mitigate this, redirect STDE
 	}
 
 	fmt.wprintln(stderr, bytes.buffer_to_string(&batch_buffer))
+
+	when ODIN_OS == .UEFI {
+		fmt.wprintfln(stderr, RESULT_LINE, total_success_count, total_test_count - total_success_count)
+	}
 
 	when JSON_REPORT != "" {
 		json_report: JSON

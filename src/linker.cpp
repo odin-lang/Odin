@@ -301,7 +301,18 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 
 	bool is_android = false;
 	bool is_windows_cross = false;
-	if (build_context.cross_compiling && build_context.different_os && build_context.metrics.os == TargetOs_windows) {
+	if (build_context.metrics.os == TargetOs_uefi) {
+		switch (build_context.linker_choice) {
+		case Linker_Default: build_context.linker_choice = Linker_lld; break;
+		case Linker_lld:
+		case Linker_msvc:    break;
+		default:
+			gb_printf_err("'%.*s' linker cannot link for UEFI; use lld or msvc\n", LIT(linker_choices[build_context.linker_choice]));
+			return 1;
+		}
+		is_windows_cross = true;
+		goto try_cross_linking;
+	} else if (build_context.cross_compiling && build_context.different_os && build_context.metrics.os == TargetOs_windows) {
 		if (build_context.linker_choice != Linker_lld) {
 			gb_printf_err("Cannot link for Windows without LLD (%.*s %.*s)\n",
 				LIT(target_os_names[build_context.metrics.os]),
@@ -332,7 +343,7 @@ try_cross_linking:;
 
 	#if defined(GB_SYSTEM_WINDOWS)
 		String section_name = str_lit("rad-link");
-		bool is_windows = build_context.metrics.os == TargetOs_windows;
+		bool is_windows = build_context.metrics.os == TargetOs_windows || is_windows_cross;
 	#else
 		String section_name = str_lit("ld-link");
 		bool is_windows = is_windows_cross;
@@ -515,6 +526,8 @@ try_cross_linking:;
 				} else if (build_context.no_crt) {
 					link_settings = gb_string_append_fmt(link_settings, " /ENTRY:DllMain");
 				}
+			} else if (build_context.metrics.os == TargetOs_uefi) {
+				link_settings = gb_string_append_fmt(link_settings, " /ENTRY:efi_main");
 			} else if (build_context.no_crt || build_context.no_entry_point) {
 				link_settings = gb_string_append_fmt(link_settings, " /ENTRY:mainCRTStartup");
 			} else {
@@ -543,6 +556,9 @@ try_cross_linking:;
 
 			if (build_context.ODIN_DEBUG) {
 				link_settings = gb_string_append_fmt(link_settings, " /DEBUG");
+				if (build_context.metrics.os == TargetOs_uefi && build_context.linker_choice == Linker_lld) {
+					link_settings = gb_string_append_fmt(link_settings, " /ignore:longsections");
+				}
 				if (build_context.build_mode != BuildMode_StaticLibrary) {
 					// NOTE(bill): `/opt:ref` would also fold identical functions, which is slow and confuses the debugger
 					link_settings = gb_string_append_fmt(link_settings, " /OPT:NOICF");

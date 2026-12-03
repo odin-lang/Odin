@@ -652,6 +652,7 @@ Raw_Quaternion256_Vector_Scalar :: struct {vector: [3]f64, scalar: f64}
 		WASI,
 		JS,
 		Orca,
+		UEFI,
 		Freestanding,
 	}
 */
@@ -718,6 +719,7 @@ ALL_ODIN_OS_TYPES :: Odin_OS_Types{
 	.WASI,
 	.JS,
 	.Orca,
+	.UEFI,
 	.Freestanding,
 }
 

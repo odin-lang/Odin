@@ -75,6 +75,7 @@ test_walker_file :: proc(t: ^testing.T) {
 	test_walker_internal(t, &w)
 }
 
+@(private="file")
 test_walker_internal :: proc(t: ^testing.T, w: ^os.Walker) {
 	Seen :: struct {
 		type: os.File_Type,

@@ -25,6 +25,8 @@ enum TargetOsKind : u16 {
 	TargetOs_js,
 	TargetOs_orca,
 
+	TargetOs_uefi,
+
 	TargetOs_freestanding,
 
 	TargetOs_COUNT,
@@ -42,6 +44,8 @@ gb_global String target_os_names[TargetOs_COUNT] = {
 	str_lit("wasi"),
 	str_lit("js"),
 	str_lit("orca"),
+
+	str_lit("uefi"),
 
 	str_lit("freestanding"),
 };
@@ -936,6 +940,14 @@ gb_global TargetMetrics target_freestanding_amd64_win64 = {
 	TargetABI_Win64,
 };
 
+gb_global TargetMetrics target_uefi_amd64 = {
+	TargetOs_uefi,
+	TargetArch_amd64,
+	8, 8, AMD64_MAX_ALIGNMENT, 512,
+	str_lit("x86_64-pc-windows-msvc"),
+	TargetABI_Win64,
+};
+
 gb_global TargetMetrics target_freestanding_amd64_mingw = {
 	TargetOs_freestanding,
 	TargetArch_amd64,
@@ -997,6 +1009,8 @@ gb_global NamedTargetMetrics named_targets[] = {
 	{ str_lit("wasi_wasm32"),         &target_wasi_wasm32 },
 	{ str_lit("js_wasm32"),           &target_js_wasm32 },
 	{ str_lit("orca_wasm32"),         &target_orca_wasm32 },
+
+	{ str_lit("uefi_amd64"),          &target_uefi_amd64 },
 
 	{ str_lit("freestanding_wasm64p32"), &target_freestanding_wasm64p32 },
 	{ str_lit("js_wasm64p32"),           &target_js_wasm64p32 },
@@ -1985,6 +1999,13 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 	if (bc->ODIN_WINDOWS_SUBSYSTEM == Windows_Subsystem_UNKNOWN && bc->metrics.os == TargetOs_windows) {
 		bc->ODIN_WINDOWS_SUBSYSTEM = Windows_Subsystem_CONSOLE;
 	}
+	if (bc->metrics.os == TargetOs_uefi) {
+		if (bc->ODIN_WINDOWS_SUBSYSTEM == Windows_Subsystem_UNKNOWN) {
+			bc->ODIN_WINDOWS_SUBSYSTEM = Windows_Subsystem_EFI_APPLICATION;
+		}
+		bc->no_crt          = true;
+		bc->no_thread_local = true;
+	}
 
 	if (subtarget == Subtarget_Android) {
 		switch (build_context.build_mode) {
@@ -2107,7 +2128,7 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 		}
 	}
 
-	if (bc->metrics.os == TargetOs_windows) {
+	if (bc->metrics.os == TargetOs_windows || bc->metrics.os == TargetOs_uefi) {
 		switch (bc->metrics.arch) {
 		case TargetArch_amd64:
 			bc->link_flags = str_lit("/machine:x64 ");
@@ -2232,7 +2253,7 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 	}
 
 	bc->ODIN_VALGRIND_SUPPORT = false;
-	if (build_context.metrics.os != TargetOs_windows) {
+	if (build_context.metrics.os != TargetOs_windows && build_context.metrics.os != TargetOs_uefi) {
 		switch (bc->metrics.arch) {
 		case TargetArch_amd64:
 			bc->ODIN_VALGRIND_SUPPORT = true;
@@ -2529,6 +2550,8 @@ gb_internal bool init_build_paths(String init_filename) {
 			output_extension = STR_LIT("so");
 		} else if (build_context.metrics.os == TargetOs_windows) {
 			output_extension = STR_LIT("exe");
+		} else if (build_context.metrics.os == TargetOs_uefi) {
+			output_extension = STR_LIT("efi");
 		}
 	} else if (build_context.build_mode == BuildMode_DynamicLibrary) {
 		// By default use a .so shared library extension.

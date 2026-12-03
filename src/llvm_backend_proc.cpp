@@ -410,7 +410,7 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		break;
 	}
 
-	lb_add_tune_cpu_to_proc(m, p->value);
+	lb_add_target_attributes_to_proc(m, p->value);
 	if (pt->Proc.enable_target_feature.len != 0) {
 		lb_add_target_features_to_proc(m, p->value, pt->Proc.enable_target_feature);
 	}
@@ -601,7 +601,7 @@ gb_internal lbProcedure *lb_create_dummy_procedure(lbModule *m, String link_name
 	LLVMTypeRef func_type = lb_get_procedure_raw_type(m, p->type);
 
 	p->value = LLVMAddFunction(m->mod, c_link_name, func_type);
-	lb_add_tune_cpu_to_proc(m, p->value);
+	lb_add_target_attributes_to_proc(m, p->value);
 
 	Type *pt = p->type;
 	LLVMSetFunctionCallConv(p->value, lb_calling_convention_kind(pt->Proc.calling_convention));
@@ -5300,7 +5300,7 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 
 			lbValue value = {};
 			value.type = promoted;
-			bool is_win64 = build_context.metrics.os == TargetOs_windows && build_context.metrics.arch == TargetArch_amd64;
+			bool is_win64 = (build_context.metrics.os == TargetOs_windows || build_context.metrics.os == TargetOs_uefi) && build_context.metrics.arch == TargetArch_amd64;
 			if (lb_is_aapcs64_va_list()) {
 				value = lb_emit_aapcs64_va_arg(p, ptr, promoted);
 			} else if (build_context.metrics.arch == TargetArch_i386) {

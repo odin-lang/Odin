@@ -7,6 +7,7 @@
 #+build !windows
 #+build !wasm32
 #+build !wasm64p32
+#+build !uefi
 package mem_virtual
 
 _reserve :: proc "contextless" (size: uint, address_hint: uintptr) -> (data: []byte, err: Allocator_Error) {

@@ -289,7 +289,7 @@ test_extract_all :: proc(t: ^testing.T) {
 
 @(test)
 test_extract_no_follow :: proc(t: ^testing.T) {
-	when ODIN_OS == .WASI {
+	when ODIN_OS == .WASI || ODIN_OS == .UEFI {
 		return
 	}
 	base, base_ok := extract_temp(t, "odin_tar_extract_follow_*")
@@ -407,7 +407,7 @@ extract_each :: proc(path, out: string, overwrite := false) -> (got: [dynamic]Ex
 }
 
 windows_only :: proc(err: archive.Error) -> archive.Error {
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		return err
 	} else {
 		return nil

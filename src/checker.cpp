@@ -1321,6 +1321,7 @@ gb_internal void init_universal(void) {
 			{"WASI",         TargetOs_wasi},
 			{"JS",           TargetOs_js},
 			{"Orca",         TargetOs_orca},
+			{"UEFI",         TargetOs_uefi},
 			{"Freestanding", TargetOs_freestanding},
 		};
 
@@ -3527,6 +3528,11 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 
 	FORCE_ADD_RUNTIME_ENTITIES(build_context.command_kind == Command_test && build_context.metrics.os == TargetOs_wasi,
 		str_lit("_wasi_setup_args"),
+	);
+
+	FORCE_ADD_RUNTIME_ENTITIES(build_context.command_kind == Command_test && build_context.metrics.os == TargetOs_uefi,
+		str_lit("_uefi_setup"),
+		str_lit("_uefi_call_on_own_stack"),
 	);
 
 	FORCE_ADD_RUNTIME_ENTITIES((build_context.no_crt && !is_arch_wasm()),

@@ -188,7 +188,7 @@ test_update_modify :: proc(t: ^testing.T) {
 		{name = "d.bin",        type = .Regular,   content = text},
 		{name = "f.txt",        type = .Regular,   content = fresh},
 	}
-	when ODIN_OS != .Windows && ODIN_OS != .JS && ODIN_OS != .WASI {
+	when ODIN_OS != .Windows && ODIN_OS != .JS && ODIN_OS != .WASI && ODIN_OS != .UEFI {
 		private := os.Permissions{.Read_User, .Write_User}
 		testing.expect_value(t, os.chmod(p.path, private), nil)
 		if testing.expect_value(t, zip.update(&zw, p.path), nil) {
