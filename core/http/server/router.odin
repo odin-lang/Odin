@@ -23,7 +23,9 @@ import "core:strings"
 //   The matched remainder, starting with `'/'`, is returned by `route_suffix(ctx)`.
 // - Query strings (`?a=1`) are ignored during matching; paths are split on `'/'` before
 //   per-segment percent-decoding (so `%2F` stays within a single segment rather than acting as a
-//   separator), and invalid escapes or `".."` segments respond with `404 Not Found`.
+//   separator). Invalid escapes, `"."` / `".."` segments, backslashes, and control characters in
+//   the decoded path respond with `404 Not Found`. This is only a basic layer of defense — do not
+//   trust route parameters or paths as safe filesystem paths (use `respond_dir` to serve files).
 //
 // **Precedence & Conflicts**:
 // - Method order: exact method -> `HEAD` falls back to `GET` (keeping method `.Head` so no body is
@@ -645,9 +647,14 @@ _validate_and_decode_path :: proc(raw_path: string, allocator: runtime.Allocator
 	if !ok {
 		return "", false
 	}
-	rem := raw_path
-	for seg in strings.split_iterator(&rem, "/") {
-		if seg == ".." || strings.equal_fold(seg, ".%2e") || strings.equal_fold(seg, "%2e.") || strings.equal_fold(seg, "%2e%2e") {
+	start := 0
+	for i := 0; i <= len(decoded); i += 1 {
+		if i == len(decoded) || decoded[i] == '/' {
+			if seg := decoded[start:i]; seg == "." || seg == ".." {
+				return "", false
+			}
+			start = i + 1
+		} else if b := decoded[i]; b < 0x20 || b == 0x7f || b == '\\' {
 			return "", false
 		}
 	}

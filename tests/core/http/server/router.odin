@@ -795,6 +795,16 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 			"/static/a/../b",
 			"/static/a/%2e%2e/b",
 			"/api/users/..",
+			"/users/.",
+			"/users/%2e",
+			"/users/a%2F.%2Fb",
+			"/users/..%2F..%2Fetc%2Fpasswd",
+			"/users/..%5C..%5CWindows%5Cwin.ini",
+			"/users/..\\secret",
+			"/users/a%5Cb",
+			"/users/foo%00bar",
+			"/users/foo%0abar",
+			"/users/foo%7fbar",
 		}) {
 			st, _, has_allow := dispatch(t, &env, &r, .Get, target, &cap)
 			testing.expectf(t, st == .Not_Found, "expected 404 for %q, got %v", target, st)
@@ -878,10 +888,9 @@ test_router_dotdot_and_encoded_slash :: proc(t: ^testing.T) {
 		testing.expect_value(t, cap.matched, "single-repo")
 		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "a/b")
 
-		st_dotdot_slash, _, _ := dispatch(t, &env, &r, .Get, "/repos/..%2Fb", &cap)
-		testing.expect_value(t, st_dotdot_slash, http.Status.OK)
-		testing.expect_value(t, cap.matched, "single-repo")
-		testing.expect_value(t, string(cap.param_buf[:cap.param_len]), "../b")
+		st_dotdot_slash, _, has_dotdot_allow := dispatch(t, &env, &r, .Get, "/repos/..%2Fb", &cap)
+		testing.expect_value(t, st_dotdot_slash, http.Status.Not_Found)
+		testing.expect(t, !has_dotdot_allow)
 
 		st_two_seg, _, _ := dispatch(t, &env, &r, .Get, "/repos/a/b", &cap)
 		testing.expect_value(t, st_two_seg, http.Status.OK)
