@@ -821,13 +821,13 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 		http.respond(ctx)
 	}))
 
-	// Tight 250ms response min timeout so any response taking >250ms would fail unless
+	// Tight 500ms response min timeout so any response taking >500ms would fail unless
 	// incremental budget/deadline refreshes work properly.
 	ts: Test_Server
 	port, ok := start_test_server(t, &ts, {
 		thread_count = 1,
 		response_limits = {
-			min      = 250 * time.Millisecond,
+			min      = 500 * time.Millisecond,
 			min_rate = 64 * mem.Kilobyte,
 			rate_add = time.Second,
 		},
@@ -860,14 +860,14 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 
 	expected_hash := expected_pattern_hash(PAYLOAD_SIZE)
 
-	// 1-3. Throttled (>200ms min timeout) transfers succeed for overlapping send_chunk burst,
+	// 1-3. Throttled (>500ms min timeout) transfers succeed for overlapping send_chunk burst,
 	// large respond_bytes, and large respond_file_path.
 	for route in ([3]string{"burst-chunked", "large-bytes", "large-file"}) {
 		curl.easy_reset(handle)
 		res := Throttled_Result{
 			base           = {hash = FNV1A_OFFSET},
 			sleep_interval = 128 * mem.Kilobyte,
-			sleep_dur      = 10 * time.Millisecond,
+			sleep_dur      = 15 * time.Millisecond,
 		}
 		url := fmt.ctprintf("http://127.0.0.1:%d/%s", port, route)
 		start := time.now()
@@ -882,10 +882,10 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 		}
 		elapsed := time.since(start)
 		expect_stream_hash(t, route, &res.base, PAYLOAD_SIZE, expected_hash)
-		testing.expectf(t, elapsed > 300 * time.Millisecond, "expected throttled %s to exceed 250ms min timeout, took %v", route, elapsed)
+		testing.expectf(t, elapsed > 550 * time.Millisecond, "expected throttled %s to exceed 500ms min timeout, took %v", route, elapsed)
 	}
 
-	// 4. Stalled client on /stall-file is disconnected shortly after the 200ms min timeout (no credit hoarding).
+	// 4. Stalled client on /stall-file is disconnected shortly after the 500ms min timeout (no credit hoarding).
 	// Skipped on Windows: loopback TransmitFile buffers >128 MiB in AFD even with small SO_SNDBUF/SO_RCVBUF.
 	when ODIN_OS != .Windows {
 		sock, derr := net.dial_tcp(net.Endpoint{net.IP4_Loopback, port})
@@ -898,13 +898,13 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			_, serr := test_send_tcp(sock, req)
 			testing.expect_value(t, serr, nil)
 
-			// Read one small buffer, then stall completely past 200ms so the server times out the sendfile.
+			// Read one small buffer, then stall completely past 500ms so the server times out the sendfile.
 			buf: [4096]byte
 			rn, rerr := test_recv_tcp(sock, buf[:])
 			testing.expect(t, rerr == nil && rn > 0, "expected initial response bytes before stall")
 			testing.expect(t, strings.has_prefix(string(buf[:rn]), "HTTP/1.1 200 OK\r\n"), "expected 200 OK from /stall-file")
 
-			time.sleep(600 * time.Millisecond)
+			time.sleep(800 * time.Millisecond)
 
 			// Drain whatever remained in kernel buffers and verify connection was cut short of full 48 MiB.
 			total := rn
