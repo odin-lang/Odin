@@ -1905,6 +1905,18 @@ gb_internal void lb_scope_call_slots(LLVMBuilderRef b, lbCallScope const &s) {
 	}
 	LLVMPositionBuilderBefore(b, LLVMGetNextInstruction(s.call));
 	lb_build_stack_intrinsic(b, mod, "llvm.stackrestore", &sp, 1);
+	if (!is_arch_wasm()) {
+		return;
+	}
+
+	// NOTE(bill): On wasm, a restore sets only the procedure's own copy of the stack pointer.
+	// A callee starts from the `__stack_pointer` global, which LLVM writes after a call or a dynamic `alloca`.
+	// This `alloca` is empty unless the top bit is set.
+	// Restoring to it when it is empty keeps passes from removing it.
+	LLVMValueRef sync  = LLVMBuildArrayAlloca(b, LLVMInt8TypeInContext(ctx), top, "");
+	LLVMValueRef empty = LLVMBuildICmp(b, LLVMIntEQ, top, LLVMConstNull(word), "");
+	LLVMValueRef back  = LLVMBuildSelect(b, empty, sync, sp, "");
+	lb_build_stack_intrinsic(b, mod, "llvm.stackrestore", &back, 1);
 }
 
 // NOTE(bill): The stack pointer is saved before the first write into a call's large temporaries and restored after the call.
