@@ -34,6 +34,17 @@ emulated.
 HAS_HARDWARE_SIMD :: runtime.HAS_HARDWARE_SIMD
 
 /*
+Size, in bits, of a native SIMD register on the compile-time target.
+
+This value is 512 on amd64 with AVX-512, 256 on amd64 with AVX or AVX2, and 128
+everywhere else, including targets where SIMD is emulated.
+
+For example, `#unroll(simd.NATIVE_SIMD_BIT_WIDTH/(8*size_of(f32)))` makes one
+copy of a loop body per `f32` lane of a native register.
+*/
+NATIVE_SIMD_BIT_WIDTH :: runtime.NATIVE_SIMD_BIT_WIDTH
+
+/*
 Vector of 2 `i32` lanes (64 bits).
 */
 i32x2 :: #simd[2]i32

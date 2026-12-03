@@ -1364,11 +1364,7 @@ parse_foreign_decl :: proc(p: ^Parser) -> ^ast.Decl {
 }
 
 
-parse_unrolled_for_loop :: proc(p: ^Parser, inline_tok: tokenizer.Token) -> ^ast.Stmt {
-	val0, val1: ^ast.Expr
-	in_tok: tokenizer.Token
-	expr: ^ast.Expr
-	body: ^ast.Stmt
+parse_unrolled_for_loop :: proc(p: ^Parser, unroll_tok: tokenizer.Token) -> ^ast.Stmt {
 	args: [dynamic]^ast.Expr
 
 	if allow_token(p, .Open_Paren) {
@@ -1407,57 +1403,46 @@ parse_unrolled_for_loop :: proc(p: ^Parser, inline_tok: tokenizer.Token) -> ^ast
 		_ = expect_token_after(p, .Close_Paren, "#unroll")
 	}
 
-	for_tok := expect_token(p, .For)
+	if p.curr_tok.kind != .For {
+		expect_token(p, .For)
+		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.curr_tok))
+	}
 
-	bad_stmt := false
-
-	if p.curr_tok.kind != .In {
-		idents := parse_ident_list(p, false)
-		switch len(idents) {
-		case 1:
-			val0 = idents[0]
-		case 2:
-			val0, val1 = idents[0], idents[1]
-		case:
-			error(p, for_tok.pos, "expected either 1 or 2 identifiers")
-			bad_stmt = true
+	loop := parse_for_stmt(p)
+	if fs, ok := loop.derived_stmt.(^ast.For_Stmt); ok {
+		if len(args) == 0 {
+			error(p, unroll_tok.pos, "#unroll without a count can only be applied to a 'for in' statement")
+			return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 		}
+		fs.pos         = unroll_tok.pos
+		fs.unroll_args = args[:]
+		return fs
 	}
 
-	in_tok = expect_token(p, .In)
-
-	prev_allow_range := p.allow_range
-	prev_level := p.expr_level
-	p.allow_range = true
-	p.expr_level = -1
-
-	expr = parse_expr(p, false)
-
-	p.expr_level = prev_level
-	p.allow_range = prev_allow_range
-
-	if allow_token(p, .Do) {
-		body = convert_stmt_to_body(p, parse_stmt(p))
-		if for_tok.pos.line != body.pos.line {
-			error(p, body.pos, "the body of a 'do' must be on the same line as the 'for' token")
-		}
-	} else {
-		body = parse_block_stmt(p, false, for_tok.pos)
+	rs := loop.derived_stmt.(^ast.Range_Stmt)
+	defer free(rs)
+	defer delete(rs.vals)
+	if rs.init != nil {
+		error(p, rs.init.pos, "'#unroll for' does not support an init statement")
+		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 	}
-
-	if bad_stmt {
-		return ast.new(ast.Bad_Stmt, inline_tok.pos, end_pos(p.prev_tok))
+	if len(rs.vals) > 3 {
+		error(p, rs.vals[3].pos, "expected a maximum of 3 identifiers, got %d", len(rs.vals))
+		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 	}
+	vals: [3]^ast.Expr
+	copy(vals[:], rs.vals)
 
-	range_stmt := ast.new(ast.Inline_Range_Stmt, inline_tok.pos, body)
-	range_stmt.unroll_pos = inline_tok.pos
-	range_stmt.args = args[:]
-	range_stmt.for_pos = for_tok.pos
-	range_stmt.val0 = val0
-	range_stmt.val1 = val1
-	range_stmt.in_pos = in_tok.pos
-	range_stmt.expr = expr
-	range_stmt.body = body
+	range_stmt := ast.new(ast.Unroll_Range_Stmt, unroll_tok.pos, rs.body)
+	range_stmt.unroll_pos = unroll_tok.pos
+	range_stmt.args       = args[:]
+	range_stmt.for_pos    = rs.for_pos
+	range_stmt.val0       = vals[0]
+	range_stmt.val1       = vals[1]
+	range_stmt.val2       = vals[2]
+	range_stmt.in_pos     = rs.in_pos
+	range_stmt.expr       = rs.expr
+	range_stmt.body       = rs.body
 	return range_stmt
 }
 
@@ -3893,6 +3878,7 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 		if .Label in flags && len(lhs) == 1 {
 			is_partial := false
 			is_reverse := false
+			is_unroll  := false
 
 			partial_token: tokenizer.Token
 			if p.curr_tok.kind == .Hash {
@@ -3907,22 +3893,26 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 					partial_token = expect_token(p, .Hash)
 					expect_token(p, .Ident)
 					is_reverse = true
+				} else if name.kind == .Ident && name.text == "unroll" {
+					is_unroll = true
 				}
 			}
 
-			#partial switch p.curr_tok.kind {
+			// `parse_stmt` takes `#unroll(...) for` whole, with its arguments
+			#partial switch is_unroll ? tokenizer.Token_Kind.For : p.curr_tok.kind {
 			case .Open_Brace, .If, .For, .Switch:
 				label := lhs[0]
 				stmt := parse_stmt(p)
 
 				if stmt != nil {
 					#partial switch n in stmt.derived_stmt {
-					case ^ast.Block_Stmt:       n.label = label
-					case ^ast.If_Stmt:          n.label = label
-					case ^ast.For_Stmt:         n.label = label
-					case ^ast.Switch_Stmt:      n.label = label
-					case ^ast.Type_Switch_Stmt: n.label = label
-					case ^ast.Range_Stmt:	    n.label = label
+					case ^ast.Block_Stmt:        n.label = label
+					case ^ast.If_Stmt:           n.label = label
+					case ^ast.For_Stmt:          n.label = label
+					case ^ast.Switch_Stmt:       n.label = label
+					case ^ast.Type_Switch_Stmt:  n.label = label
+					case ^ast.Range_Stmt:        n.label = label
+					case ^ast.Unroll_Range_Stmt: n.label = label
 					}
 
 					if is_partial {

@@ -398,13 +398,14 @@ Defer_Stmt :: struct {
 }
 
 For_Stmt :: struct {
-	using node: Stmt,
-	label:     ^Expr, // possibly nil
-	for_pos:   tokenizer.Pos,
-	init:      ^Stmt, // possibly nil
-	cond:      ^Expr, // possibly nil
-	post:      ^Stmt, // possibly nil
-	body:      ^Stmt,
+	using node:  Stmt,
+	label:       ^Expr,   // possibly nil
+	unroll_args: []^Expr, // set for `#unroll(...) for`, which then starts the node
+	for_pos:     tokenizer.Pos,
+	init:        ^Stmt,   // possibly nil
+	cond:        ^Expr,   // possibly nil
+	post:        ^Stmt,   // possibly nil
+	body:        ^Stmt,
 }
 
 Range_Stmt :: struct {
@@ -423,12 +424,13 @@ Inline_Range_Stmt :: Unroll_Range_Stmt
 
 Unroll_Range_Stmt :: struct {
 	using node: Stmt,
-	label:     ^Expr, // possibly nil
+	label:      ^Expr, // possibly nil
 	unroll_pos: tokenizer.Pos,
 	args:       []^Expr,
 	for_pos:    tokenizer.Pos,
 	val0:       ^Expr,
 	val1:       ^Expr, // possibly nil
+	val2:       ^Expr, // possibly nil; the lane, with an unroll count
 	in_pos:     tokenizer.Pos,
 	expr:       ^Expr,
 	body:       ^Stmt,
