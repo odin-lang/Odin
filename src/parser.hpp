@@ -469,6 +469,7 @@ struct AstRangeSnapshot {
 	Slice<i32>                    columns;      // of an #soa array, those the body writes
 	Slice<Entity *>               outer;        // the outer locals and globals
 	Slice<AstRangeSnapshotTarget> targets;
+	Slice<Ast *>                  bound_reads;  // of an #unroll(N) range, what its upper bound reads
 };
 
 enum AsmMemoryOperandKind : u8 {
@@ -740,6 +741,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Token in_token; \
 		Ast *expr; \
 		Ast *body; \
+		AstRangeSnapshot *snapshot; \
 	}) \
 	AST_KIND(CaseClause, "case clause", struct { \
 		Scope *scope; \

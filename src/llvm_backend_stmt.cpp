@@ -1303,8 +1303,8 @@ gb_internal lbRangeSnapshot lb_range_snapshot_make(void) {
 }
 
 // A write to an element of a `#no_alias` parameter cannot overlap its header
-gb_internal bool lb_range_over_no_alias_param(AstRangeStmt *rs) {
-	Entity *e = entity_of_node(unparen_expr(rs->expr));
+gb_internal bool lb_range_over_no_alias_param(Ast *expr) {
+	Entity *e = entity_of_node(unparen_expr(expr));
 	if (e == nullptr) {
 		return false;
 	}
@@ -1416,7 +1416,6 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 
 	lbBlock *fast = lb_create_block(p, "for.snapshot");
 	s->reload = lb_create_block(p, "for.reload");
-	s->after  = lb_create_block(p, "for.after");
 	lb_emit_if(p, {apart, t_llvm_bool}, fast, s->reload);
 	lb_start_block(p, fast);
 
@@ -1428,9 +1427,8 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 	}
 }
 
-// Ends the loop over the snapshot, and starts the usual loop with the body built again in the range statement's scope,
-// unless nothing was checked
-gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Scope *scope) {
+// Ends the loop over the snapshot, unless nothing was checked and there is no usual loop
+gb_internal bool lb_range_snapshot_end(lbProcedure *p, lbRangeSnapshot *s) {
 	if (s->reload == nullptr) {
 		return false;
 	}
@@ -1439,16 +1437,24 @@ gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Sc
 			map_remove(&p->range_snapshot_bases, b.use);
 		}
 	}
+	return true;
+}
+
+// Ends the loop over the snapshot, and starts the usual loop with the body built again in the range statement's scope,
+// unless nothing was checked
+gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Scope *scope) {
+	if (!lb_range_snapshot_end(p, s)) {
+		return false;
+	}
+	s->after = lb_create_block(p, "for.after");
 	lb_emit_jump(p, s->after);
 	lb_open_scope(p, scope);
 	lb_start_block(p, s->reload);
 	return true;
 }
 
-// A range loop over `array`, a `[dynamic]T` or `[dynamic; N]T`, over a slice of its elements made before the loop,
-// see `escape_range_snapshots`. It falls back to the usual loop when what the body writes may hold the header.
-gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, Scope *scope, lbValue array,
-                                              Ast *val0, Ast *val1, Type *val0_type, Type *val1_type) {
+// Starts the loop over the snapshot of `array`, a `[dynamic]T` or `[dynamic; N]T`, giving the slice of its elements it is over
+gb_internal lbAddr lb_range_snapshot_begin_dynamic_array(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot, Ast *expr, lbValue array) {
 	Type *et = base_type(type_deref(array.type));
 	bool inline_elems = et->kind == Type_FixedCapacityDynamicArray;
 	Type *elem_type   = inline_elems ? et->FixedCapacityDynamicArray.elem : et->DynamicArray.elem;
@@ -1461,16 +1467,24 @@ gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, 
 	lb_fill_slice(p, slice, data, len);
 
 	// NOTE(bill): the loop reads the data and the length, or only the length of inline elements, which they never hold
-	lbRangeSnapshot s = lb_range_snapshot_make();
 	if (inline_elems) {
-		lb_range_snapshot_read(p, &s, len_ptr, type_size_of(t_int));
+		lb_range_snapshot_read(p, s, len_ptr, type_size_of(t_int));
 	} else {
-		lb_range_snapshot_read(p, &s, array, type_offset_of(et, 1) + type_size_of(t_int));
+		lb_range_snapshot_read(p, s, array, type_offset_of(et, 1) + type_size_of(t_int));
 	}
-	if (rs->snapshot->writes_elems && !inline_elems && !lb_range_over_no_alias_param(rs)) {
-		lb_range_snapshot_write(p, &s, data, len, type_size_of(elem_type));
+	if (snapshot->writes_elems && !inline_elems && !lb_range_over_no_alias_param(expr)) {
+		lb_range_snapshot_write(p, s, data, len, type_size_of(elem_type));
 	}
-	lb_range_snapshot_begin(p, &s, rs->snapshot);
+	lb_range_snapshot_begin(p, s, snapshot);
+	return slice;
+}
+
+// A range loop over `array`, a `[dynamic]T` or `[dynamic; N]T`, over a slice of its elements made before the loop,
+// see `escape_range_snapshots`. It falls back to the usual loop when what the body writes may hold the header.
+gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, Scope *scope, lbValue array,
+                                              Ast *val0, Ast *val1, Type *val0_type, Type *val1_type) {
+	lbRangeSnapshot s = lb_range_snapshot_make();
+	lbAddr slice = lb_range_snapshot_begin_dynamic_array(p, &s, rs->snapshot, rs->expr, array);
 
 	lbValue val = {};
 	lbValue key = {};
@@ -1481,7 +1495,7 @@ gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, 
 	if (val1_type) lb_store_range_stmt_val(p, val1, key);
 	lb_build_range_stmt_body(p, rs, loop, done);
 	if (lb_range_snapshot_reload(p, &s, scope)) {
-		lb_build_range_indexed(p, array, val0_type, len_ptr, &val, &key, &loop, &done, rs->reverse);
+		lb_build_range_indexed(p, array, val0_type, lb_emit_struct_ep(p, array, 1), &val, &key, &loop, &done, rs->reverse);
 		if (val0_type) lb_store_range_stmt_val(p, val0, val);
 		if (val1_type) lb_store_range_stmt_val(p, val1, key);
 		lb_build_range_stmt_body(p, rs, loop, done);
@@ -1631,7 +1645,7 @@ gb_internal void lb_build_range_stmt_struct_soa(lbProcedure *p, AstRangeStmt *rs
 
 	lbRangeSnapshot s = lb_range_snapshot_make();
 	lb_range_snapshot_read(p, &s, array.addr, type_offset_of(lb_addr_type(array), columns));
-	if (!lb_range_over_no_alias_param(rs)) {
+	if (!lb_range_over_no_alias_param(rs->expr)) {
 		for (i32 i : rs->snapshot->columns) {
 			lbValue column = lb_emit_load(p, lb_emit_struct_ep(p, copy.addr, i));
 			lb_range_snapshot_write(p, &s, column, count, type_size_of(type_deref(column.type, true)));
@@ -1883,52 +1897,6 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 	lb_build_range_stmt_body(p, rs, loop, done);
 }
 
-// Whether a range's upper bound gives the same value each time the loop evaluates it: it is made of constants and
-// integer or enum parameters, which can be neither assigned nor addressed, with operators which neither write nor call
-gb_internal bool lb_unroll_bound_is_invariant(Ast *e) {
-	e = unparen_expr(e);
-	if (e->tav.mode == Addressing_Constant) {
-		return true;
-	}
-	switch (e->kind) {
-	case_ast_node(i, Ident, e);
-		Entity *v = entity_of_node(e);
-		if (v == nullptr || v->kind != Entity_Variable) {
-			return false;
-		}
-		u64 param = EntityFlag_Param|EntityFlag_Value;
-		if ((v->flags & param) != param || (v->flags & (EntityFlag_Result|EntityFlag_ByPtr|EntityFlag_Using)) != 0) {
-			return false;
-		}
-		return is_type_integer(v->type) || is_type_enum(v->type);
-	case_end;
-	case_ast_node(ue, UnaryExpr, e);
-		switch (ue->op.kind) {
-		case Token_Add:
-		case Token_Sub:
-		case Token_Xor:
-		case Token_Not:
-			return lb_unroll_bound_is_invariant(ue->expr);
-		}
-		return false;
-	case_end;
-	case_ast_node(be, BinaryExpr, e);
-		return lb_unroll_bound_is_invariant(be->left) && lb_unroll_bound_is_invariant(be->right);
-	case_end;
-	case_ast_node(tc, TypeCast, e);
-		return lb_unroll_bound_is_invariant(tc->expr);
-	case_end;
-	case_ast_node(ac, AutoCast, e);
-		return lb_unroll_bound_is_invariant(ac->expr);
-	case_end;
-	case_ast_node(ce, CallExpr, e);
-		// a conversion such as `int(n)`
-		return ce->proc->tav.mode == Addressing_Type && ce->args.count == 1 && lb_unroll_bound_is_invariant(ce->args[0]);
-	case_end;
-	}
-	return false;
-}
-
 // The variables and body of an `#unroll` loop, and with N, what it iterates over
 struct lbUnrollLoop {
 	AstUnrollRangeStmt *rs;
@@ -2078,7 +2046,7 @@ gb_internal void lb_unroll_range_source(lbProcedure *p, lbUnrollLoop *u, AstBina
 	u->counter    = integer_endian_type_to_platform_type(t);
 	u->upper_expr = ie->right;
 	u->lower      = lb_emit_conv(p, lb_build_expr(p, ie->left), u->counter);
-	if (lb_unroll_bound_is_invariant(ie->right)) {
+	if (unroll_bound_is_invariant(ie->right)) {
 		u->bound = lb_unroll_read_bound(p, *u);
 	}
 	if (ie->left->tav.mode == Addressing_Constant && ie->right->tav.mode == Addressing_Constant) {
@@ -2156,16 +2124,9 @@ gb_internal void lb_emit_unroll_tail_check(lbProcedure *p, lbUnrollLoop const &u
 // (fixed arrays, slices, and ranges with an upper bound which gives the same value each time), each group of N copies
 // is checked once and the tail takes the rest. Where the plain loop reads the bound again for each element
 // and it may change (dynamic arrays and other ranges), each copy reads and checks it.
-gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
+gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 	lbModule *m = p->module;
 	i64 N = u.N;
-
-	Ast *expr = unparen_expr(u.rs->expr);
-	if (is_ast_range(expr)) {
-		lb_unroll_range_source(p, &u, &expr->BinaryExpr);
-	} else {
-		lb_unroll_array_source(p, &u, expr);
-	}
 
 	lbAddr base = lb_add_local_generated(p, t_int, false);
 	lb_addr_store(p, base, lb_const_int(m, t_int, 0));
@@ -2308,6 +2269,42 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 		lb_emit_unroll_tail_check(p, u, lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, t), u.bound));
 		lb_emit_jump(p, u.done);
 		break;
+	}
+}
+
+// With a snapshot (see `escape_range_snapshots`), the bound is read once before the loop and each group checks it once.
+// When what the body writes may hold the bytes the bound is read from, each copy reads and checks it instead.
+gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
+	Ast *expr = unparen_expr(u.rs->expr);
+	if (is_ast_range(expr)) {
+		lb_unroll_range_source(p, &u, &expr->BinaryExpr);
+	} else {
+		lb_unroll_array_source(p, &u, expr);
+	}
+	AstRangeSnapshot *snapshot = u.rs->snapshot;
+	if (u.bound.value != nullptr || snapshot == nullptr) {
+		lb_build_unroll_form(p, u);
+		return;
+	}
+
+	lbRangeSnapshot s = lb_range_snapshot_make();
+	lbUnrollLoop fast = u;
+	if (u.counter != nullptr) {
+		for (Ast *read : snapshot->bound_reads) {
+			lb_range_snapshot_read_base(p, &s, read);
+		}
+		lb_range_snapshot_begin(p, &s, snapshot);
+		fast.bound = lb_unroll_read_bound(p, u);
+	} else {
+		lbAddr slice = lb_range_snapshot_begin_dynamic_array(p, &s, snapshot, u.rs->expr, u.array);
+		fast.type  = base_type(lb_addr_type(slice));
+		fast.array = lb_addr_load(p, slice);
+		fast.bound = lb_slice_len(p, fast.array);
+	}
+	lb_build_unroll_form(p, fast);
+	if (lb_range_snapshot_end(p, &s)) {
+		lb_start_block(p, s.reload);
+		lb_build_unroll_form(p, u);
 	}
 }
 

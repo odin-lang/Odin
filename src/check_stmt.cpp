@@ -971,6 +971,52 @@ gb_internal void check_range_value_by_ref(CheckerContext *ctx, Ast *node, Ast *e
 	}
 }
 
+// Whether a range's upper bound gives the same value each time the loop evaluates it: it is made of constants and
+// integer or enum parameters, which can be neither assigned nor addressed, with operators which neither write nor call
+gb_internal bool unroll_bound_is_invariant(Ast *e) {
+	e = unparen_expr(e);
+	if (e->tav.mode == Addressing_Constant) {
+		return true;
+	}
+	switch (e->kind) {
+	case_ast_node(i, Ident, e);
+		Entity *v = entity_of_node(e);
+		if (v == nullptr || v->kind != Entity_Variable) {
+			return false;
+		}
+		u64 param = EntityFlag_Param|EntityFlag_Value;
+		if ((v->flags & param) != param || (v->flags & (EntityFlag_Result|EntityFlag_ByPtr|EntityFlag_Using)) != 0) {
+			return false;
+		}
+		return is_type_integer(v->type) || is_type_enum(v->type);
+	case_end;
+	case_ast_node(ue, UnaryExpr, e);
+		switch (ue->op.kind) {
+		case Token_Add:
+		case Token_Sub:
+		case Token_Xor:
+		case Token_Not:
+			return unroll_bound_is_invariant(ue->expr);
+		}
+		return false;
+	case_end;
+	case_ast_node(be, BinaryExpr, e);
+		return unroll_bound_is_invariant(be->left) && unroll_bound_is_invariant(be->right);
+	case_end;
+	case_ast_node(tc, TypeCast, e);
+		return unroll_bound_is_invariant(tc->expr);
+	case_end;
+	case_ast_node(ac, AutoCast, e);
+		return unroll_bound_is_invariant(ac->expr);
+	case_end;
+	case_ast_node(ce, CallExpr, e);
+		// A conversion such as `int(n)`
+		return ce->proc->tav.mode == Addressing_Type && ce->args.count == 1 && unroll_bound_is_invariant(ce->args[0]);
+	case_end;
+	}
+	return false;
+}
+
 struct UnrollArgs {
 	i64            count    = -1;
 	OdinUnrollTail tail     = OdinUnrollTail_Loop;

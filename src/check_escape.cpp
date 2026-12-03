@@ -5705,6 +5705,7 @@ gb_internal void escape_graph_place_calls(CheckedCall *calls, isize count) {
 // The body may only call builtins which write no memory, and may only write the elements, its own locals, and outer locals and globals.
 // It may also write through a base read from outside the body (see `escape_range_snapshot_target`), whose bytes are checked too.
 // Any other write, or any other call, may change the array (e.g. through `append`).
+// An `#unroll(N)` loop over a range reads its upper bound once in the same way. The body may not store to the variables it reads.
 struct EscapeRangeTarget {
 	Ast *       base;
 	Entity *    root;
@@ -5720,6 +5721,7 @@ struct EscapeRangeSnapshot {
 	Array<i32>               columns;      // of the #soa array, those the body writes
 	Array<Entity *>          outer;
 	Array<EscapeRangeTarget> targets;
+	Array<Ast *>             bound_reads;  // of an #unroll(N) range, the variables its upper bound reads
 };
 
 gb_internal bool escape_range_snapshot_builtin(BuiltinProcId id) {
@@ -6138,6 +6140,84 @@ gb_internal bool escape_range_snapshot_write(EscapeRangeSnapshot *s, Ast *lhs) {
 	return true;
 }
 
+gb_internal bool escape_range_snapshot_bound(EscapeRangeSnapshot *s, Ast *x) {
+	x = unparen_expr(x);
+	if (unroll_bound_is_invariant(x)) {
+		return true;
+	}
+	switch (x->kind) {
+	case Ast_Ident:
+	case Ast_SelectorExpr:
+	case Ast_DerefExpr:
+		if (escape_range_snapshot_fixed(s, x) == nullptr) {
+			return false;
+		}
+		array_add(&s->bound_reads, x);
+		return true;
+	case_ast_node(ue, UnaryExpr, x);
+		switch (ue->op.kind) {
+		case Token_Add:
+		case Token_Sub:
+		case Token_Xor:
+		case Token_Not:
+			return escape_range_snapshot_bound(s, ue->expr);
+		}
+		return false;
+	case_end;
+	case_ast_node(be, BinaryExpr, x);
+		// Comparing strings or arrays, and `in`, read more than the bytes of their operands
+		Type *t = core_type(type_of_expr(be->left));
+		if (be->op.kind == Token_in || be->op.kind == Token_not_in || !(is_type_integer(t) || is_type_enum(t) || is_type_boolean(t))) {
+			return false;
+		}
+		return escape_range_snapshot_bound(s, be->left) && escape_range_snapshot_bound(s, be->right);
+	case_end;
+	case_ast_node(tc, TypeCast, x);
+		return escape_range_snapshot_bound(s, tc->expr);
+	case_end;
+	case_ast_node(ac, AutoCast, x);
+		return escape_range_snapshot_bound(s, ac->expr);
+	case_end;
+	case_ast_node(ce, CallExpr, x);
+		TypeAndValue tv = type_and_value_of_expr(ce->proc);
+		if (tv.mode == Addressing_Type) {
+			return ce->args.count == 1 && escape_range_snapshot_bound(s, ce->args[0]);
+		}
+		Entity *e = tv.mode == Addressing_Builtin ? entity_of_node(ce->proc) : nullptr;
+		if (e == nullptr) {
+			return false;
+		}
+		switch (e->Builtin.id) {
+		case BuiltinProc_len:
+		case BuiltinProc_cap: {
+			// The length is within the bytes of these, unlike a cstring's
+			Ast *arg = ce->args[0];
+			Type *at = base_type(type_of_expr(arg));
+			bool header = at->kind == Type_Slice || at->kind == Type_DynamicArray || at->kind == Type_FixedCapacityDynamicArray ||
+			              (is_type_string(at) && !is_type_cstring(at));
+			if (!header || escape_range_snapshot_fixed(s, arg) == nullptr) {
+				return false;
+			}
+			array_add(&s->bound_reads, arg);
+			return true;
+		}
+		case BuiltinProc_min:
+		case BuiltinProc_max:
+		case BuiltinProc_abs:
+		case BuiltinProc_clamp:
+			for (Ast *arg : ce->args) {
+				if (!escape_range_snapshot_bound(s, arg)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		return false;
+	case_end;
+	}
+	return false;
+}
+
 gb_internal bool escape_range_snapshot_stmt(EscapeRangeSnapshot *s, Ast *stmt);
 
 gb_internal bool escape_range_snapshot_stmts(EscapeRangeSnapshot *s, Slice<Ast *> const &stmts) {
@@ -6237,41 +6317,55 @@ gb_internal void escape_range_targets_free(Array<EscapeRangeTarget> *targets) {
 	array_free(targets);
 }
 
-gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
-	Ast *expr = unparen_expr(rs->expr);
-	if (is_ast_range(expr) || expr->tav.mode == Addressing_Type || rs->body->kind != Ast_BlockStmt) {
-		return;
+gb_internal AstRangeSnapshot *escape_range_snapshot(Ast *expr, Slice<Ast *> const &vals, Ast *body, bool bounds_off) {
+	expr = unparen_expr(expr);
+	if (expr->tav.mode == Addressing_Type || body->kind != Ast_BlockStmt) {
+		return nullptr;
 	}
-	// NOTE(bill): the columns of `#soa[N]T` and `#soa[dynamic; N]T` are within the header, and need not be read from it
-	Type *t = base_type(type_deref(expr->tav.type));
-	bool is_soa = is_type_soa_struct(t) && !soa_has_inline_fields(t);
-	if (t == nullptr || (t->kind != Type_DynamicArray && t->kind != Type_FixedCapacityDynamicArray && !is_soa)) {
-		return;
+	bool is_range = is_ast_range(expr);
+	bool is_soa   = false;
+	if (!is_range) {
+		// NOTE(bill): the columns of `#soa[N]T` and `#soa[dynamic; N]T` are within the header, and need not be read from it
+		Type *t = base_type(type_deref(expr->tav.type));
+		is_soa = is_type_soa_struct(t) && !soa_has_inline_fields(t);
+		if (t == nullptr || (t->kind != Type_DynamicArray && t->kind != Type_FixedCapacityDynamicArray && !is_soa)) {
+			return nullptr;
+		}
 	}
 
-	Ast *val0 = rs->vals.count > 0 ? unparen_expr(rs->vals[0]) : nullptr;
+	Ast *val0 = vals.count > 0 ? unparen_expr(vals[0]) : nullptr;
 	if (val0 != nullptr && val0->kind == Ast_UnaryExpr && val0->UnaryExpr.op.kind == Token_And) {
 		val0 = val0->UnaryExpr.expr;
 	}
 
 	EscapeRangeSnapshot s = {};
-	s.body_scope = rs->body->BlockStmt.scope;
-	s.elem       = val0 != nullptr ? entity_of_node(val0) : nullptr;
-	s.soa_elem   = is_soa ? s.elem : nullptr;
-	s.bounds_off = bounds_off;
-	s.columns    = array_make<i32>(heap_allocator());
-	s.outer      = array_make<Entity *>(heap_allocator());
-	s.targets    = array_make<EscapeRangeTarget>(heap_allocator());
+	s.body_scope  = body->BlockStmt.scope;
+	s.elem        = val0 != nullptr ? entity_of_node(val0) : nullptr;
+	s.soa_elem    = is_soa ? s.elem : nullptr;
+	s.bounds_off  = bounds_off;
+	s.columns     = array_make<i32>(heap_allocator());
+	s.outer       = array_make<Entity *>(heap_allocator());
+	s.targets     = array_make<EscapeRangeTarget>(heap_allocator());
+	s.bound_reads = array_make<Ast *>(heap_allocator());
 	defer (array_free(&s.columns));
 	defer (array_free(&s.outer));
 	defer (escape_range_targets_free(&s.targets));
-	if (!escape_range_snapshot_stmt(&s, rs->body)) {
-		return;
+	defer (array_free(&s.bound_reads));
+	if (is_range && !escape_range_snapshot_bound(&s, expr->BinaryExpr.right)) {
+		return nullptr;
 	}
-	// NOTE(bill): a base read from a variable the body stores to would not be the one read before the loop
+	if (!escape_range_snapshot_stmt(&s, body)) {
+		return nullptr;
+	}
+	// NOTE(bill): a base or bound read from a variable the body stores to would not be the one read before the loop
 	for (EscapeRangeTarget const &t : s.targets) {
 		if (escape_contains(s.outer, t.root)) {
-			return;
+			return nullptr;
+		}
+	}
+	for (Ast *read : s.bound_reads) {
+		if (escape_contains(s.outer, escape_range_snapshot_fixed(&s, read))) {
+			return nullptr;
 		}
 	}
 
@@ -6280,11 +6374,12 @@ gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
 	snapshot->columns      = slice_clone_from_array(permanent_allocator(), s.columns);
 	snapshot->outer        = slice_clone_from_array(permanent_allocator(), s.outer);
 	snapshot->targets      = permanent_slice_make<AstRangeSnapshotTarget>(s.targets.count);
+	snapshot->bound_reads  = slice_clone_from_array(permanent_allocator(), s.bound_reads);
 	for_array(i, s.targets) {
 		snapshot->targets[i].base = s.targets[i].base;
 		snapshot->targets[i].uses = slice_clone_from_array(permanent_allocator(), s.targets[i].uses);
 	}
-	rs->snapshot = snapshot;
+	return snapshot;
 }
 
 // The range loops of a body, wherever they are in it
@@ -6312,10 +6407,16 @@ gb_internal void escape_range_snapshots_in(Ast *stmt, bool bounds_off) {
 		escape_range_snapshots_in(fs->body, bounds_off);
 	case_end;
 	case_ast_node(rs, RangeStmt, stmt);
-		escape_range_snapshot(rs, bounds_off);
+		if (!is_ast_range(unparen_expr(rs->expr))) {
+			rs->snapshot = escape_range_snapshot(rs->expr, rs->vals, rs->body, bounds_off);
+		}
 		escape_range_snapshots_in(rs->body, bounds_off);
 	case_end;
 	case_ast_node(rs, UnrollRangeStmt, stmt);
+		Ast *expr = unparen_expr(rs->expr);
+		if (rs->args.count != 0 && !(is_ast_range(expr) && unroll_bound_is_invariant(expr->BinaryExpr.right))) {
+			rs->snapshot = escape_range_snapshot(rs->expr, rs->vals, rs->body, bounds_off);
+		}
 		escape_range_snapshots_in(rs->body, bounds_off);
 	case_end;
 	case_ast_node(ss, SwitchStmt, stmt);
