@@ -4735,6 +4735,10 @@ int main(int arg_count, char const **arg_ptr) {
 		return 0;
 	}
 
+	if (!link_tools_check(&build_context)) {
+		return 1;
+	}
+
 	String march = get_final_microarchitecture();
 	String default_features = get_default_features();
 	{
