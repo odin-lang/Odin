@@ -1541,6 +1541,7 @@ gb_internal void init_universal(void) {
 		}
 		add_global_bool_constant("__ODIN_LLVM_F16_SUPPORTED", f16_supported);
 	}
+	add_global_bool_constant("__ODIN_INTERNAL_BY_REFERENCE", bc->internal_by_reference);
 
 	{
 		GlobalEnumValue values[3] = {

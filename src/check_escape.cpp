@@ -220,6 +220,7 @@ struct EscapeReport {
 	String           held;     // where the pointer is within what is returned, e.g. `'x.a.b'`, or empty for all of it
 	String           target;   // where the pointer points within a local, e.g. `x.c`, or empty for all of it
 	bool             self_ref; // what is returned is the local it points into
+	bool             boxed;    // of a variadic '..any' parameter whose values are boxed for the call only
 };
 
 struct EscapeAlias {
@@ -1220,17 +1221,18 @@ gb_internal EscapeValue escape_load(EscapeAnalysis *ea, EscapeValue const &ptr, 
 			}
 			break;
 
-		case EscapeOrigin_Variadic: {
-			// NOTE(bill): its 'any' elements are boxed in the caller's stack frame too
-			Type *elem = base_type(o.obj.entity->type);
-			if (elem->kind == Type_Slice && is_type_any(elem->Slice.elem)) {
-				escape_value_add(&v, {}, o);
+		case EscapeOrigin_Variadic:
+			if (escape_path_deref_index(o.path) < o.path.count) {
+				escape_value_add(&v, {}, EscapeOrigin{EscapeOrigin_ParamDeep, false, o.obj, {}});
+			} else if (is_proc_variadic_any_call_only(ea->pt)) {
+				// NOTE(bill): its 'any' elements point to values boxed in the caller's stack frame for the call only
+				escape_value_add(&v, {}, EscapeOrigin{EscapeOrigin_Variadic, false, o.obj, escape_path_of(EscapeStep_Deref)});
 			} else {
-				// its elements are the caller's arguments
+				// NOTE(bill): its elements are the caller's arguments, which a polymorphic procedure may keep, e.g. `append`.
+				// Keeping them is a flow to the caller, the same as for a parameter of type 'any'.
 				escape_value_add(&v, {}, EscapeOrigin{EscapeOrigin_ParamLoad, false, o.obj, o.path});
 			}
 			break;
-		}
 		case EscapeOrigin_Local:
 			if (escape_is_param(o.obj.entity)) {
 				// what a parameter holds is the caller's
@@ -4044,7 +4046,10 @@ gb_internal void escape_report_emit(EscapeReport const &r) {
 		break;
 	}
 	case EscapeOrigin_Variadic:
-		origin = gb_string_append_fmt(origin, "the variadic parameter '%.*s', which only lives for the duration of the call", LIT(o.obj.entity->token.string));
+		origin = gb_string_append_fmt(origin, "the variadic parameter '%.*s'", LIT(o.obj.entity->token.string));
+		if (kind == EscapeReport_Return || kind == EscapeReport_MayReturn) {
+			origin = gb_string_appendc(origin, ", which only lives for the duration of the call");
+		}
 		break;
 	}
 
@@ -4087,6 +4092,12 @@ gb_internal void escape_report_emit(EscapeReport const &r) {
 		gb_string_free(site);
 	} else if (o.kind == EscapeOrigin_Temp && !escape_site_shown(node, o.obj.temp)) {
 		error_line("\tThe %s is made at %s\n", temp_description, token_pos_to_string(ast_token(o.obj.temp).pos));
+	} else if (o.kind == EscapeOrigin_Variadic && (kind == EscapeReport_Store || kind == EscapeReport_CallStore)) {
+		if (r.boxed) {
+			error_line("\tNote: A variadic '..any' parameter's slice, and the values it refers to, only live for the duration of the call\n");
+		} else {
+			error_line("\tNote: A variadic parameter's slice only lives for the duration of the call\n");
+		}
 	}
 
 	if (o.via != nullptr) {
@@ -4132,6 +4143,7 @@ gb_internal void escape_report(EscapeAnalysis *ea, Ast *node, String expr_str, E
 	r.expr_str = copy_string(permanent_allocator(), expr_str);
 	r.held     = copy_string(permanent_allocator(), held);
 	r.self_ref = self_ref;
+	r.boxed    = o.kind == EscapeOrigin_Variadic && is_proc_variadic_any_call_only(ea->pt);
 
 	// the paths are gone with the analysis' temporary memory by the time it is emitted
 	if (o.kind == EscapeOrigin_Local) {
@@ -4335,7 +4347,7 @@ gb_internal void escape_exit(EscapeAnalysis *ea, Ast *node, Slice<Ast *> const &
 
 	for (EscapeOuterStore const &s : ea->state.outers) {
 		EscapeOrigin o = {};
-		if (escape_find_stack_origin(ea, escape_value_one({}, s.origin), &o) && o.kind != EscapeOrigin_Variadic) {
+		if (escape_find_stack_origin(ea, escape_value_one({}, s.origin), &o)) {
 			EscapeReportKind kind = EscapeReport_Store;
 			if (s.node->kind == Ast_CallExpr) {
 				kind = EscapeReport_CallStore;
@@ -5703,8 +5715,9 @@ gb_internal void escape_graph_place_calls(CheckedCall *calls, isize count) {
 // for each element that which the body writes may hold the header, and one over an `#soa[]T` or `#soa[dynamic]T` reads
 // the columns from its header for each field of an element. When the body can write nothing else which could,
 // the backend reads the header once before the loop instead, once it checks that the memory the body writes is apart from it.
-// The body may only call builtins which write no memory, and may only write the elements, its own locals, and outer locals and globals.
+// The body may only write the elements, its own locals, and outer locals and globals.
 // It may also write through a base read from outside the body (see `escape_range_snapshot_target`), whose bytes are checked too.
+// It may call builtins which write no memory, and procedures by name, which the backend runs the snapshot for only when they write nothing.
 // Any other write, or any other call, may change the array (e.g. through `append`).
 struct EscapeRangeTarget {
 	Ast *       base;
@@ -5721,6 +5734,7 @@ struct EscapeRangeSnapshot {
 	Array<i32>               columns;      // of the #soa array, those the body writes
 	Array<Entity *>          outer;
 	Array<EscapeRangeTarget> targets;
+	Array<Entity *>          calls;
 };
 
 gb_internal bool escape_range_snapshot_builtin(BuiltinProcId id) {
@@ -5802,6 +5816,29 @@ gb_internal bool escape_range_snapshot_builtin(BuiltinProcId id) {
 
 gb_internal bool escape_range_snapshot_expr(EscapeRangeSnapshot *s, Ast *expr);
 
+// Whether the body may call `proc`: a procedure named directly, recorded for the backend to know what it writes.
+// One that never returns ends the loop, and what it writes does not matter.
+gb_internal bool escape_range_snapshot_call(EscapeRangeSnapshot *s, Ast *proc) {
+	proc = unparen_expr(proc);
+	if (proc->kind != Ast_Ident && proc->kind != Ast_SelectorExpr) {
+		return false;
+	}
+	Entity *e = entity_of_node(proc);
+	if (e == nullptr) {
+		return false;
+	}
+	if (e->kind != Entity_Procedure) {
+		return false;
+	}
+	if (entity_has_deferred_procedure(e)) {
+		return false;
+	}
+	if (!base_type(e->type)->Proc.diverging) {
+		escape_add_unique(&s->calls, e);
+	}
+	return true;
+}
+
 gb_internal bool escape_range_snapshot_exprs(EscapeRangeSnapshot *s, Slice<Ast *> const &exprs) {
 	for (Ast *expr : exprs) {
 		if (!escape_range_snapshot_expr(s, expr)) {
@@ -5868,7 +5905,7 @@ gb_internal bool escape_range_snapshot_expr(EscapeRangeSnapshot *s, Ast *expr) {
 			if (!escape_range_snapshot_builtin(e != nullptr ? cast(BuiltinProcId)e->Builtin.id : BuiltinProc_DIRECTIVE)) {
 				return false;
 			}
-		} else if (tv.mode != Addressing_Type) {
+		} else if (tv.mode != Addressing_Type && !escape_range_snapshot_call(s, ce->proc)) {
 			return false;
 		}
 		return escape_range_snapshot_exprs(s, ce->args);
@@ -6263,9 +6300,11 @@ gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
 	s.columns    = array_make<i32>(heap_allocator());
 	s.outer      = array_make<Entity *>(heap_allocator());
 	s.targets    = array_make<EscapeRangeTarget>(heap_allocator());
+	s.calls      = array_make<Entity *>(heap_allocator());
 	defer (array_free(&s.columns));
 	defer (array_free(&s.outer));
 	defer (escape_range_targets_free(&s.targets));
+	defer (array_free(&s.calls));
 	if (!escape_range_snapshot_stmt(&s, rs->body)) {
 		return;
 	}
@@ -6285,6 +6324,7 @@ gb_internal void escape_range_snapshot(AstRangeStmt *rs, bool bounds_off) {
 		snapshot->targets[i].base = s.targets[i].base;
 		snapshot->targets[i].uses = slice_clone_from_array(permanent_allocator(), s.targets[i].uses);
 	}
+	snapshot->calls = slice_clone_from_array(permanent_allocator(), s.calls);
 	rs->snapshot = snapshot;
 }
 

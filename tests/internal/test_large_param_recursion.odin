@@ -2,8 +2,8 @@ package test_internal
 
 import "core:testing"
 
-// A large parameter is passed by reference. On i386 it was pushed by value with a copy in
-// every frame, and this recursion needed more than 3 MiB of stack.
+// A large parameter is passed as a pointer, and forwarding it makes no copy. On i386 it was pushed
+// by value with a copy in every frame, and this recursion needed more than 3 MiB of stack.
 
 @(private="file")
 Large_Param :: struct {
