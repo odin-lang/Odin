@@ -13,6 +13,7 @@ import "core:nbio"
 import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -758,8 +759,11 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 	defer _ = os.remove(file_path)
 
 	Route_State :: struct {
-		payload:   []byte,
-		file_path: string,
+		payload:      []byte,
+		file_path:    string,
+		stall_done:   sync.Sema,
+		stall_err:    http.Send_Error,
+		stall_budget: time.Duration,
 	}
 	rs := Route_State{
 		payload   = payload,
@@ -800,6 +804,10 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 	http.route_get(&r, "/stall-file", http.handler(&rs, proc(ud: rawptr, ctx: ^http.Ctx) {
 		_ = net.set_option(http._connection_of_context(ctx).socket, .Send_Buffer_Size, 64 * 1024)
 		s := (^Route_State)(ud)
+		http.response_defer(ctx, s, proc(ctx: ^http.Ctx, s: ^Route_State) {
+			s.stall_budget = http._connection_of_context(ctx).res.budget.timeout
+			sync.sema_post(&s.stall_done)
+		})
 		f, err := os.open(s.file_path, {.Read, .Non_Blocking})
 		if err != nil {
 			ctx.res.status = .Internal_Server_Error
@@ -814,9 +822,20 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			return
 		}
 		http.response_defer(ctx, f, proc(_: ^http.Ctx, f: ^os.File) { os.close(f) })
+		if _, cerr := http.context_add(ctx, s); cerr != nil {
+			ctx.res.status = .Internal_Server_Error
+			http.respond(ctx)
+			return
+		}
 		http.set_content_length_header(ctx, PAYLOAD_SIZE * STALL_REPEATS)
-		for _ in 0..<STALL_REPEATS {
-			http.send_file(ctx, handle, 0, PAYLOAD_SIZE)
+		for i in 0..<STALL_REPEATS {
+			on_sent: http.Send_Callback
+			if i == STALL_REPEATS - 1 {
+				on_sent = proc(ctx: ^http.Ctx, err: http.Send_Error) {
+					http.context_get(ctx, ^Route_State)^.stall_err = err
+				}
+			}
+			http.send_file(ctx, handle, 0, PAYLOAD_SIZE, on_sent)
 		}
 		http.respond(ctx)
 	}))
@@ -898,22 +917,27 @@ test_send_queue_and_large_slow_responses :: proc(t: ^testing.T) {
 			_, serr := test_send_tcp(sock, req)
 			testing.expect_value(t, serr, nil)
 
-			// Read one small buffer, then stall completely past 500ms so the server times out the sendfile.
+			// Read one small buffer, then stall completely until the server times out and tears down the response.
 			buf: [4096]byte
 			rn, rerr := test_recv_tcp(sock, buf[:])
 			testing.expect(t, rerr == nil && rn > 0, "expected initial response bytes before stall")
 			testing.expect(t, strings.has_prefix(string(buf[:rn]), "HTTP/1.1 200 OK\r\n"), "expected 200 OK from /stall-file")
 
-			time.sleep(800 * time.Millisecond)
+			timed_out := sync.sema_wait_with_timeout(&rs.stall_done, 5 * time.Second)
+			testing.expect(t, timed_out, "expected stalled /stall-file client to be disconnected by server timeout")
+			if timed_out {
+				testing.expect_value(t, rs.stall_err, http.Send_Error(nbio.TCP_Send_Error.Timeout))
+				testing.expectf(t, rs.stall_budget <= 500 * time.Millisecond, "expected response budget timeout to stay capped at 500ms (no credit hoarding), got %v", rs.stall_budget)
 
-			// Drain whatever remained in kernel buffers and verify connection was cut short of full 48 MiB.
-			total := rn
-			for {
-				n, err := test_recv_tcp(sock, buf[:])
-				if n > 0 { total += n }
-				if n == 0 || err != nil { break }
+				// Drain whatever remained in kernel buffers and verify connection was cut short of full 48 MiB.
+				total := rn
+				for {
+					n, err := test_recv_tcp(sock, buf[:])
+					if n > 0 { total += n }
+					if n == 0 || err != nil { break }
+				}
+				testing.expectf(t, total < PAYLOAD_SIZE * STALL_REPEATS, "expected stalled client to be cut off before full %d bytes, got %d", PAYLOAD_SIZE * STALL_REPEATS, total)
 			}
-			testing.expectf(t, total < PAYLOAD_SIZE * STALL_REPEATS, "expected stalled client to be cut off before full %d bytes, got %d", PAYLOAD_SIZE * STALL_REPEATS, total)
 		}
 	}
 }
