@@ -10794,12 +10794,7 @@ gb_internal bool check_range(CheckerContext *c, Ast *node, bool is_for_loop, Ope
 			return false;
 		}
 
-		ExactValue inline_for_depth = exact_value_sub(b, a);
-		if (ie->op.kind != Token_RangeHalf) {
-			inline_for_depth = exact_value_increment_one(inline_for_depth);
-		}
-
-		if (inline_for_depth_) *inline_for_depth_ = inline_for_depth;
+		if (inline_for_depth_) *inline_for_depth_ = exact_value_interval_count(ie->op.kind, a, b);
 	} else if (inline_for_depth_ != nullptr) {
 		error(ie->op, "Interval expressions must be constant");
 		return false;

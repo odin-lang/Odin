@@ -1391,9 +1391,12 @@ gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, As
 	}
 }
 
-// Takes in the outer locals and globals the body writes, and the bases it writes through, then starts the loop over the snapshot
+// Takes in what the bound of an #unroll(N) range reads, the outer locals and globals the body writes, and the bases it writes through, then starts the loop over the snapshot
 // when every byte written is apart from every byte that loop reads once, branching to the usual loop otherwise
 gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot) {
+	for (Ast *read : snapshot->bound_reads) {
+		lb_range_snapshot_read_base(p, s, read);
+	}
 	lbValue one = lb_const_int(p->module, t_uintptr, 1);
 	for (Entity *e : snapshot->outer) {
 		lb_range_snapshot_write(p, s, lb_addr_get_ptr(p, lb_build_addr_from_entity(p, e, nullptr)), one, type_size_of(e->type));
@@ -2061,8 +2064,7 @@ gb_internal void lb_unroll_range_source(lbProcedure *p, lbUnrollLoop *u, AstBina
 		u->bound = lb_unroll_read_bound(p, *u);
 	}
 	if (ie->left->tav.mode == Addressing_Constant && ie->right->tav.mode == Addressing_Constant) {
-		ExactValue n = exact_binary_operator_value(Token_Sub, ie->right->tav.value(), ie->left->tav.value());
-		u->constant_count = u->op == Token_LtEq ? exact_value_increment_one(n) : n;
+		u->constant_count = exact_value_interval_count(ie->op.kind, ie->left->tav.value(), ie->right->tav.value());
 	}
 }
 
@@ -2310,9 +2312,6 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	lbRangeSnapshot s = lb_range_snapshot_make();
 	lbUnrollLoop fast = u;
 	if (u.counter != nullptr) {
-		for (Ast *read : snapshot->bound_reads) {
-			lb_range_snapshot_read_base(p, &s, read);
-		}
 		lb_range_snapshot_begin(p, &s, snapshot);
 		fast.bound = lb_unroll_read_bound(p, u);
 	} else if (is_type_soa_struct(u.type)) {

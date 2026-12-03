@@ -1113,10 +1113,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			if (is_type_float(x.type)) {
 				error(expr, "#unroll(%lld) does not support float ranges", cast(long long)unroll_count);
 			} else if (x.mode == Addressing_Constant && y.mode == Addressing_Constant) {
-				constant_count = exact_value_sub(y.value, x.value);
-				if (ie->op.kind != Token_RangeHalf) {
-					constant_count = exact_value_increment_one(constant_count);
-				}
+				constant_count = exact_value_interval_count(ie->op.kind, x.value, y.value);
 			}
 		}
 

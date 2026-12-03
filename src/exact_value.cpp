@@ -1164,6 +1164,14 @@ gb_internal gb_inline ExactValue exact_value_increment_one(ExactValue const &x) 
 	return exact_binary_operator_value(Token_Add, x, exact_value_i64(1));
 }
 
+gb_internal ExactValue exact_value_interval_count(TokenKind op, ExactValue const &lo, ExactValue const &hi) {
+	ExactValue count = exact_value_sub(hi, lo);
+	if (op != Token_RangeHalf) {
+		count = exact_value_increment_one(count);
+	}
+	return count;
+}
+
 
 gb_internal gb_inline i32 cmp_f64(f64 a, f64 b) {
 	return (a > b) - (a < b);
