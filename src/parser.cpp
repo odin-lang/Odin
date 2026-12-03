@@ -424,6 +424,7 @@ gb_internal Ast *clone_ast(Ast *node, AstFile *f) {
 		n->ForStmt.cond  = clone_ast(n->ForStmt.cond, f);
 		n->ForStmt.post  = clone_ast(n->ForStmt.post, f);
 		n->ForStmt.body  = clone_ast(n->ForStmt.body, f);
+		n->ForStmt.unroll_args = clone_ast_array(n->ForStmt.unroll_args, f);
 		break;
 	case Ast_RangeStmt:
 		n->RangeStmt.label = clone_ast(n->RangeStmt.label, f);
@@ -6145,8 +6146,12 @@ gb_internal Ast *parse_unrolled_for_loop(AstFile *f, Token unroll_token) {
 		return ast_unroll_range_stmt(f, unroll_token, rs->init, slice_from_array(args), rs->token, rs->vals, rs->in_token, rs->expr, rs->body);
 	}
 	case Ast_ForStmt:
-		syntax_error(unroll_token, "#unroll can only be applied to a 'for in' statement");
-		return ast_bad_stmt(f, unroll_token, f->prev_token);
+		if (args.count == 0) {
+			syntax_error(unroll_token, "#unroll without a count can only be applied to a 'for in' statement");
+			return ast_bad_stmt(f, unroll_token, f->prev_token);
+		}
+		loop->ForStmt.unroll_args = slice_from_array(args);
+		break;
 	}
 	return loop;
 }
