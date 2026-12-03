@@ -1091,7 +1091,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	Type *val0 = nullptr;
 	Type *val1 = nullptr;
-	Entity *entities[2] = {};
+	Entity *entities[3] = {};
 	isize entity_count = 0;
 
 	if (irs->init != nullptr) {
@@ -1247,13 +1247,17 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		}
 	}
 
-	if (irs->vals.count > 2) {
-		error(irs->vals[2], "Expected a maximum of 2 identifiers, got %td", irs->vals.count);
+	// With N, a third value is the lane: the index modulo N
+	isize max_vals = unroll_count > 0 ? 3 : 2;
+	if (irs->vals.count == 3 && max_vals == 2) {
+		error(irs->vals[2], "A third value, the lane, needs an unroll count, e.g. '#unroll(4) for x, i, lane in s'");
+	} else if (irs->vals.count > max_vals) {
+		error(irs->vals[max_vals], "Expected a maximum of %td identifiers, got %td", max_vals, irs->vals.count);
 	}
 
-	Type *rhs[2] = {val0, val1};
+	Type *rhs[3] = {val0, val1, t_int};
 
-	for (isize i = 0; i < gb_min(irs->vals.count, 2); i++) {
+	for (isize i = 0; i < gb_min(irs->vals.count, 3); i++) {
 		Ast * name = irs->vals[i];
 		Type *type = rhs[i];
 
@@ -1279,7 +1283,11 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 					if (is_possibly_addressable && i == 0) {
 						check_range_value_by_ref(ctx, node, expr, entity);
 					} else {
-						error(token, "The %s variable '%.*s' cannot be made addressable", i == 0 ? "element" : "index", LIT(str));
+						error(token, "The %s variable '%.*s' cannot be made addressable",
+						      i == 0 ? "element" :
+						      i == 1 ? "index" :
+						               "lane",
+						      LIT(str));
 					}
 				}
 				add_entity_definition(&ctx->checker->info, name, entity);

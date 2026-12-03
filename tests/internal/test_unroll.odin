@@ -665,6 +665,68 @@ unroll_labelled_branches :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: i
 	}
 }
 
+// The lane is the index modulo N, in the groups and in the tail
+@(private="file")
+unroll_lanes :: proc(t: ^testing.T, seen: ^Visits, count: int, $N: int, $TAIL: intrinsics.Unroll_Tail) {
+	s := make([]int, count)
+	defer delete(s)
+	d: [dynamic]int
+	defer delete(d)
+	append(&d, ..s)
+	f: [dynamic; 32]int
+	append(&f, ..s)
+
+	for _, i in s { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in s { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	for _, i in d { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in d { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	for _, i in f { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in f { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	for _, i in -1..<count-1 { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in -1..<count-1 { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	n := count
+	for _, i in 0..<n { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in 0..<n { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	for _, i in s {
+		if i % 3 == 1 { continue }
+		append(&seen.plain, Visit{i % N, i})
+	}
+	#unroll(N, tail=TAIL) for _, i, lane in s {
+		if i % 3 == 1 { continue }
+		append(&seen.unrolled, Visit{lane, i})
+	}
+	expect_visits(t, seen)
+}
+
+@(private="file")
+unroll_constant_lanes :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.Unroll_Tail, $L: int) {
+	a: [L]int
+	for _, i in a { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in a { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	for _, i in 0..<L { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in 0..<L { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
+	when TAIL != .None {
+		Letter :: enum {A, B, C, D, E}
+		for _, i in Letter { append(&seen.plain, Visit{i % N, i}) }
+		#unroll(N, tail=TAIL) for _, i, lane in Letter { append(&seen.unrolled, Visit{lane, i}) }
+		expect_visits(t, seen)
+	}
+}
+
 @(private="file")
 unroll_all :: proc(t: ^testing.T, $N: int, $TAIL: intrinsics.Unroll_Tail) {
 	seen := Visits{N = N, tail = TAIL}
@@ -683,6 +745,10 @@ unroll_all :: proc(t: ^testing.T, $N: int, $TAIL: intrinsics.Unroll_Tail) {
 	unroll_by_ref(t, &seen, N, TAIL)
 	unroll_branches(t, &seen, N, TAIL)
 	unroll_labelled_branches(t, &seen, N, TAIL)
+	for count in 0..=3*N {
+		unroll_lanes(t, &seen, count, N, TAIL)
+	}
+	unroll_constant_lanes(t, &seen, N, TAIL, 3*N + 1)
 }
 
 // a full unroll reads its elements, or refers to them, where they are
@@ -928,7 +994,9 @@ unroll_without_tail :: proc(t: ^testing.T, $N: int) {
 
 			range_without_tail(t, &seen, -2, count-2, b, N)
 		}
+		unroll_lanes(t, &seen, count, N, .None)
 	}
+	unroll_constant_lanes(t, &seen, N, .None, 3*N)
 
 	a: [3*N]int
 	for &x, i in a { x = 10*i + 1 }

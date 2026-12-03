@@ -59,6 +59,12 @@ test_unroll_dynamic :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, sum, 22)
 
+	lanes: [4]int
+	#unroll(4) for x, _, lane in h.items {
+		lanes[lane] += x
+	}
+	testing.expect_value(t, lanes, [4]int{10, 14, 18, 7})
+
 	fixed: [dynamic; 8]f32
 	append(&fixed, 1, 2, 3, 4, 5)
 	#unroll(2) for &x in fixed {
@@ -158,14 +164,14 @@ test_unroll_bound_written :: proc(t: ^testing.T) {
 
 	n := 10
 	pn := &n
-	count = 0
-	#unroll(4) for i in 0..<n {
-		count += 1
+	lanes: [4]int
+	#unroll(4) for i, _, lane in 0..<n {
+		lanes[lane] += 1
 		if i == 2 {
 			pn^ = 5
 		}
 	}
-	testing.expect_value(t, count, 5)
+	testing.expect_value(t, lanes, [4]int{2, 1, 1, 1})
 
 	l := Limit{n = 10}
 	pl := &l
