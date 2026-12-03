@@ -222,14 +222,26 @@ body_parser :: proc(ctx: ^Ctx, next: []Handler) {
 }
 
 /*
-Copies all request body chunks buffered by `body_parser` into a single contiguous slice allocated
-with `allocator` (returning `false` if `body_parser` was not run, on size overflow, or on OOM).
+Returns the full request body buffered by `body_parser` (returning `false` if `body_parser` was
+not run, on size overflow, or on OOM).
+
+Returns `nil` without allocating when the body is empty, and aliases the buffered chunk directly
+without allocating when the body arrived in a single chunk; otherwise concatenates chunks into
+a slice allocated with `allocator`. The returned slice is request-scoped. Clone it to retain
+beyond the response or before mutating.
 */
 @(require_results)
 body_parser_collect :: proc(ctx: ^Ctx, allocator := context.temp_allocator, loc := #caller_location) -> ([]byte, bool) {
 	state := context_get(ctx, _Body_Parser_State)
 	if state == nil {
 		return nil, false
+	}
+
+	switch len(state.parts) {
+	case 0:
+		return nil, true
+	case 1:
+		return state.parts[0], true
 	}
 
 	overflown: bool

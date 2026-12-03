@@ -378,21 +378,83 @@ test_body_parser_stream_and_iterator :: proc(t: ^testing.T) {
 
 		_, neg_end_err := io.seek(stream, -100, .End)
 		testing.expect_value(t, neg_end_err, io.Error.Invalid_Offset)
+
+		// Multi-part body_parser_collect concatenates chunks using the provided allocator.
+		track: mem.Tracking_Allocator
+		test_tracking_init(&track)
+		defer mem.tracking_allocator_destroy(&track)
+		alloc := mem.tracking_allocator(&track)
+
+		collected, collect_ok := http.body_parser_collect(ctx, alloc)
+		testing.expect(t, collect_ok)
+		testing.expect_value(t, string(collected), "hello, world!")
+		testing.expect_value(t, len(track.allocation_map), 1)
+		delete(collected, alloc)
 	}
 
-	// body_parser_iter with nil state safely yields nothing.
+	// body_parser_iter with nil state safely yields nothing; body_parser_collect returns (nil, false) without body_parser.
 	nil_it := http.Body_Parser_Iterator{}
 	_, _, nil_ok := http.body_parser_iter(&nil_it)
 	testing.expect(t, !nil_ok, "expected body_parser_iter on nil state to return false")
 
+	{
+		empty_c: http.Connection
+		test_conn_init(t, &empty_c, &env, init_budgets = false)
+		defer test_conn_destroy(&empty_c)
+		_, no_bp_ok := http.body_parser_collect(&empty_c.ctx)
+		testing.expect(t, !no_bp_ok)
+	}
+
 	http.handle({http.body_parser, next}, &c.ctx)
 	testing.expect(t, exp.called, "expected body_parser to invoke next handler")
 
-	// Verify empty body stream behavior (off=0 -> .EOF, off>0 -> .Invalid_Offset).
+	// Single-part body_parser_collect aliases the buffered chunk without allocating.
+	{
+		track: mem.Tracking_Allocator
+		test_tracking_init(&track)
+		defer mem.tracking_allocator_destroy(&track)
+		alloc := mem.tracking_allocator(&track)
+
+		single_c: http.Connection
+		test_conn_init(t, &single_c, &env, payload = "hello world", init_budgets = false)
+		defer test_conn_destroy(&single_c)
+		http.budget_init(&single_c.req.budget, nil)
+		test_req_set_headers(t, &single_c, {{"Host", "localhost"}, {"Content-Length", "11"}})
+
+		Single_Expectation :: struct {
+			t:      ^testing.T,
+			alloc:  mem.Allocator,
+			called: bool,
+		}
+		se := http.context_add(&single_c.ctx, Single_Expectation{t = t, alloc = alloc})
+		single_next := proc(ctx: ^http.Ctx) {
+			se := http.context_get(ctx, Single_Expectation)
+			se.called = true
+			body, ok := http.body_parser_collect(ctx, se.alloc)
+			testing.expect(se.t, ok)
+			testing.expect_value(se.t, string(body), "hello world")
+		}
+		http.handle({http.body_parser, single_next}, &single_c.ctx)
+		testing.expect(t, se.called)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+	}
+
+	// Verify empty body stream and body_parser_collect behavior (off=0 -> .EOF, off>0 -> .Invalid_Offset; collect -> nil, true, 0 allocs).
 	empty_c: http.Connection
 	test_conn_init(t, &empty_c, &env, init_budgets = false)
 	defer test_conn_destroy(&empty_c)
 	http.context_add(&empty_c.ctx, http._Body_Parser_State{})
+
+	{
+		track: mem.Tracking_Allocator
+		test_tracking_init(&track)
+		defer mem.tracking_allocator_destroy(&track)
+		empty_body, empty_collect_ok := http.body_parser_collect(&empty_c.ctx, mem.tracking_allocator(&track))
+		testing.expect(t, empty_collect_ok)
+		testing.expect_value(t, len(empty_body), 0)
+		testing.expect_value(t, len(track.allocation_map), 0)
+	}
 
 	empty_bps: http.Body_Parser_Stream
 	http.body_parser_stream_init(&empty_bps, &empty_c.ctx)
