@@ -446,12 +446,8 @@ gb_internal bool lb_try_direct_vector_arith(lbProcedure *p, TokenKind op, lbValu
 		return false;
 	}
 
-	lbValue lhs_ptr = {};
-	lbValue rhs_ptr = {};
-	lhs_ptr.value = LLVMGetOperand(lhs.value, 0);
-	lhs_ptr.type = alloc_type_pointer(lhs.type);
-	rhs_ptr.value = LLVMGetOperand(rhs.value, 0);
-	rhs_ptr.type = alloc_type_pointer(rhs.type);
+	lbValue lhs_ptr = lb_address_of_load_to_read(p, lhs);
+	lbValue rhs_ptr = lb_address_of_load_to_read(p, rhs);
 
 	LLVMTypeRef vector_type0 = nullptr;
 	LLVMTypeRef vector_type1 = nullptr;
@@ -735,8 +731,8 @@ gb_internal lbValue lb_emit_arith_array(lbProcedure *p, TokenKind op, lbValue lh
 
 		return lb_addr_load(p, res);
 	} else {
-		lbValue x = lb_address_from_load_or_generate_local(p, lhs);
-		lbValue y = lb_address_from_load_or_generate_local(p, rhs);
+		lbValue x = lb_address_to_read(p, lhs);
+		lbValue y = lb_address_to_read(p, rhs);
 
 		lbAddr res = lb_add_local_generated(p, type, false);
 
@@ -824,7 +820,7 @@ gb_internal LLVMValueRef lb_matrix_to_vector(lbProcedure *p, lbValue matrix) {
 	LLVMTypeRef total_matrix_type = LLVMVectorType(elem_type, total_count);
 
 #if 1
-	LLVMValueRef ptr = lb_address_from_load_or_generate_local(p, matrix).value;
+	LLVMValueRef ptr = lb_address_to_read(p, matrix).value;
 	LLVMValueRef matrix_vector_ptr = LLVMBuildPointerCast(p->builder, ptr, LLVMPointerType(total_matrix_type, 0), "");
 	LLVMValueRef matrix_vector = OdinLLVMBuildLoadAligned(p, total_matrix_type, matrix_vector_ptr, type_align_of(mt));
 	return matrix_vector;
@@ -1307,7 +1303,7 @@ gb_internal lbValue lb_emit_matrix_mul_vector(lbProcedure *p, lbValue lhs, lbVal
 		}
 
 		if (lb_is_plain_load(p->module, rhs.value)) {
-			LLVMValueRef rhs_ptr = LLVMGetOperand(rhs.value, 0);
+			LLVMValueRef rhs_ptr = lb_address_of_load_to_read(p, rhs).value;
 			LLVMTypeRef vector_type = LLVMVectorType(lb_type(p->module, elem), cast(unsigned)vector_count);
 			// The alignment of what is being loaded, which is the right-hand vector. `type` is the
 			// result, and asking it cannot be right except by coincidence.
@@ -2249,7 +2245,8 @@ gb_internal lbValue lb_build_binary_expr(lbProcedure *p, Ast *expr) {
 
 	TypeAndValue tv = type_and_value_of_expr(expr);
 
-	if (is_type_matrix(be->left->tav.type) || is_type_matrix(be->right->tav.type)) {
+	bool is_in = be->op.kind == Token_in || be->op.kind == Token_not_in;
+	if (!is_in && (is_type_matrix(be->left->tav.type) || is_type_matrix(be->right->tav.type))) {
 		lbValue left = lb_build_expr(p, be->left);
 		lbValue right = lb_build_expr(p, be->right);
 		return lb_emit_arith_matrix(p, be->op.kind, left, right, default_type(tv.type), false);
@@ -3525,8 +3522,8 @@ gb_internal lbValue lb_emit_c_vararg(lbProcedure *p, lbValue arg, Type *type) {
 gb_internal lbValue lb_compare_records(lbProcedure *p, TokenKind op_kind, lbValue left, lbValue right, Type *type) {
 	GB_ASSERT((is_type_struct(type) || is_type_soa_pointer(type) || is_type_union(type)) && is_type_comparable(type));
 
-	lbValue left_ptr  = lb_address_from_load_or_generate_local(p, left);
-	lbValue right_ptr = lb_address_from_load_or_generate_local(p, right);
+	lbValue left_ptr  = lb_address_to_read(p, left);
+	lbValue right_ptr = lb_address_to_read(p, right);
 	i64 size = type_size_of(type);
 
 	lbValue res = {};
@@ -3681,8 +3678,8 @@ gb_internal lbValue lb_emit_comp(lbProcedure *p, TokenKind op_kind, lbValue left
 
 	if (is_type_matrix(a) && (op_kind == Token_CmpEq || op_kind == Token_NotEq)) {
 		Type *tl = base_type(a);
-		lbValue lhs = lb_address_from_load_or_generate_local(p, left);
-		lbValue rhs = lb_address_from_load_or_generate_local(p, right);
+		lbValue lhs = lb_address_to_read(p, left);
+		lbValue rhs = lb_address_to_read(p, right);
 
 
 		// TODO(bill): Test to see if this is actually faster!!!!
@@ -3701,8 +3698,8 @@ gb_internal lbValue lb_emit_comp(lbProcedure *p, TokenKind op_kind, lbValue left
 			left = lb_emit_transmute(p, left, tl);
 			right = lb_emit_transmute(p, right, tl);
 		}
-		lbValue lhs = lb_address_from_load_or_generate_local(p, left);
-		lbValue rhs = lb_address_from_load_or_generate_local(p, right);
+		lbValue lhs = lb_address_to_read(p, left);
+		lbValue rhs = lb_address_to_read(p, right);
 
 
 		TokenKind cmp_op = Token_And;
@@ -6325,38 +6322,11 @@ gb_internal void lb_build_addr_struct_compound_lit_populate(lbProcedure *p, Ast 
 			Entity *field = nullptr;
 
 			ast_node(fv, FieldValue, elem);
-			InternedString interned = fv->field->Ident.interned;
-			Selection sel = lookup_field(bt, interned, false);
+			Selection sel = lookup_field_value(bt, fv->field, false);
 			GB_ASSERT(!sel.indirect);
+			GB_ASSERT(sel.index.count == 1);
 
 			elem = fv->value;
-			if (sel.index.count > 1) {
-				if (consts.kind != lbStructLitConsts_PerElement && lb_is_nested_possibly_constant(type, sel, elem)) {
-					continue;
-				}
-				field_expr = lb_build_expr(p, elem);
-				field_expr = lb_emit_conv(p, field_expr, sel.entity->type);
-				if (sel.is_bit_field) {
-					Selection sub_sel = trim_selection(sel);
-					lbValue trimmed_dst = lb_emit_deep_field_gep(p, comp_lit_ptr, sub_sel);
-					Type *bf = base_type(type_deref(trimmed_dst.type));
-					if (is_type_pointer(bf)) {
-						trimmed_dst = lb_emit_load(p, trimmed_dst);
-						bf = base_type(type_deref(trimmed_dst.type));
-					}
-					GB_ASSERT(bf->kind == Type_BitField);
-
-					isize idx = sel.index[sel.index.count-1];
-					lbAddr dst = lb_addr_bit_field(trimmed_dst, bf->BitField.fields[idx]->type, bf->BitField.bit_offsets[idx], bf->BitField.bit_sizes[idx]);
-					lb_addr_store(p, dst, field_expr);
-
-				} else {
-					lbValue dst = lb_emit_deep_field_gep(p, comp_lit_ptr, sel);
-					lb_emit_store(p, dst, field_expr);
-				}
-				continue;
-			}
-
 			isize index = sel.index[0];
 
 			field = st->fields[index];

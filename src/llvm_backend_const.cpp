@@ -211,14 +211,10 @@ gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValue
 	return llvm_const_named_struct_internal(m, struct_type, values_with_padding, values_with_padding_count);
 }
 
-gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_, bool force_non_named) {
+gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_) {
 	unsigned value_count = cast(unsigned)value_count_;
 	unsigned elem_count = LLVMCountStructElementTypes(t);
 	GB_ASSERT_MSG(value_count == elem_count, "%s %u %u", LLVMPrintTypeToString(t), value_count, elem_count);
-
-	if (force_non_named) {
-		return LLVMConstStructInContext(m->ctx, values, value_count, LLVMIsPackedStruct(t));
-	}
 
 	bool failure = false;
 	for (unsigned i = 0; i < elem_count; i++) {
@@ -248,60 +244,6 @@ gb_internal LLVMValueRef llvm_const_array(lbModule *m, LLVMTypeRef elem_type, LL
 	}
 
 	return LLVMConstArray(elem_type, values, value_count);
-}
-
-// Each constant `insertvalue` rebuilds and uniques the whole aggregate,
-// so the nested fields of a compound literal are collected and built once.
-struct lbConstAggregate {
-	LLVMValueRef      value;
-	lbConstAggregate *elems;
-	unsigned          elem_count;
-};
-
-gb_internal void lb_const_aggregate_insert(lbModule *m, lbConstAggregate *agg, LLVMValueRef base, LLVMValueRef val, unsigned *indices, isize count) {
-	if (agg->elems == nullptr) {
-		agg->value = base;
-	}
-	for (isize i = 0; i < count; i++) {
-		if (agg->elems == nullptr) {
-			LLVMTypeRef type = LLVMTypeOf(agg->value);
-			if (LLVMGetTypeKind(type) == LLVMArrayTypeKind) {
-				agg->elem_count = cast(unsigned)LLVMGetArrayLength(type);
-			} else {
-				agg->elem_count = LLVMCountStructElementTypes(type);
-			}
-			agg->elems = gb_alloc_array(temporary_allocator(), lbConstAggregate, agg->elem_count);
-			for (unsigned j = 0; j < agg->elem_count; j++) {
-				agg->elems[j].value = llvm_const_extract_value(m, agg->value, j);
-			}
-		}
-		agg = &agg->elems[indices[i]];
-	}
-	agg->value = val;
-	agg->elems = nullptr;
-}
-
-gb_internal LLVMValueRef lb_const_aggregate_build(lbModule *m, lbConstAggregate *agg) {
-	if (agg->elems == nullptr) {
-		return agg->value;
-	}
-	LLVMTypeRef type = LLVMTypeOf(agg->value);
-	LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, agg->elem_count);
-	for (unsigned i = 0; i < agg->elem_count; i++) {
-		values[i] = lb_const_aggregate_build(m, &agg->elems[i]);
-	}
-	if (LLVMGetTypeKind(type) == LLVMArrayTypeKind) {
-		return llvm_const_array(m, OdinLLVMGetArrayElementType(type), values, agg->elem_count);
-	}
-	return llvm_const_named_struct_internal(m, type, values, agg->elem_count);
-}
-
-gb_internal LLVMValueRef lb_const_aggregate_take(lbModule *m, lbConstAggregate *agg, LLVMValueRef value) {
-	if (agg->elems != nullptr) {
-		value = lb_const_aggregate_build(m, agg);
-	}
-	*agg = {};
-	return value;
 }
 
 gb_internal LLVMValueRef llvm_const_slice_internal(lbModule *m, LLVMValueRef data, LLVMValueRef len) {
@@ -701,32 +643,6 @@ gb_internal LLVMValueRef lb_big_int_to_llvm(lbModule *m, Type *original_type, Bi
 	LLVMValueRef value = LLVMConstIntOfArbitraryPrecision(lb_type(m, original_type), cast(unsigned)((sz+7)/8), cast(u64 *)rop);
 
 	return value;
-}
-
-gb_internal bool lb_is_nested_possibly_constant(Type *ft, Selection const &sel, Ast *elem) {
-	GB_ASSERT(!sel.indirect);
-	for (i32 index : sel.index) {
-		Type *bt = base_type(ft);
-		switch (bt->kind) {
-		case Type_Struct:
-			if (bt->Struct.is_raw_union) {
-				return false;
-			}
-			ft = bt->Struct.fields[index]->type;
-			break;
-		case Type_Array:
-			ft = bt->Array.elem;
-			break;
-		default:
-			return false;
-		}
-	}
-
-
-	if (is_type_raw_union(ft)) {
-		return false;
-	}
-	return lb_is_elem_const(elem, ft);
 }
 
 gb_internal void lb_const_array_spread(lbModule *m, lbConstContext cc, Type *array, ExactValue value, lbValue *res) {
@@ -2248,8 +2164,6 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 
 			LLVMTypeRef struct_type = lb_type(m, original_type);
 
-			bool force_non_named = false;
-
 			auto field_remapping = lb_get_struct_remapping(m, type);
 			unsigned value_count = LLVMCountStructElementTypes(struct_type);
 
@@ -2257,126 +2171,24 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 			bool *visited = gb_alloc_array(temporary_allocator(), bool, value_count);
 
 			if (cl->elems[0]->kind == Ast_FieldValue) {
-				lbConstAggregate *nested = gb_alloc_array(temporary_allocator(), lbConstAggregate, value_count);
-
-				isize elem_count = cl->elems.count;
-				for (isize i = 0; i < elem_count; i++) {
-					ast_node(fv, FieldValue, cl->elems[i]);
-					String name = fv->field->Ident.token.string;
-					InternedString interned = fv->field->Ident.interned;
-
+				for (Ast *elem : cl->elems) {
+					ast_node(fv, FieldValue, elem);
 					TypeAndValue tav = type_and_value_of_expr(fv->value);
 					GB_ASSERT(tav.mode != Addressing_Invalid);
 
-					Selection sel = lookup_field(type, interned, false);
+					Selection sel = lookup_field_value(type, fv->field, false);
 					GB_ASSERT(!sel.indirect);
+					GB_ASSERT(sel.index.count == 1);
 
 					Entity *f = type->Struct.fields[sel.index[0]];
 					i32 index = field_remapping[f->Variable.field_index];
 					if (elem_type_can_be_constant(f->type)) {
-						if (sel.index.count == 1) {
-							lbValue value = lb_const_value(m, f->type, tav.value, cc);
-							LLVMTypeRef value_type = LLVMTypeOf(value.value);
-							GB_ASSERT_MSG(lb_sizeof(value_type) == type_size_of(f->type), "%s vs %s", LLVMPrintTypeToString(value_type), type_to_string(f->type));
-							values[index]  = value.value;
-							visited[index] = true;
-							nested[index]  = {};
-						} else {
-							if (!visited[index]) {
-								auto new_cc = cc;
-								new_cc.allow_local = false;
-								values[index]  = lb_const_value(m, f->type, {}, new_cc).value;
-								visited[index] = true;
-							}
-
-							unsigned idx_list_len = cast(unsigned)sel.index.count-1;
-							unsigned *idx_list = gb_alloc_array(temporary_allocator(), unsigned, idx_list_len);
-
-							if (lb_is_nested_possibly_constant(type, sel, fv->value)) {
-								bool is_constant = true;
-								Type *cv_type = f->type;
-								for (isize j = 1; j < sel.index.count; j++) {
-									i32 index = sel.index[j];
-									Type *cvt = base_type(cv_type);
-
-
-									if (cvt->kind == Type_Struct) {
-										if (cvt->Struct.is_raw_union) {
-											// sanity check which should have been caught by `lb_is_nested_possibly_constant`
-											is_constant = false;
-											break;
-										}
-										cv_type = cvt->Struct.fields[index]->type;
-
-										if (is_type_struct(cvt)) {
-											auto cv_field_remapping = lb_get_struct_remapping(m, cvt);
-											unsigned remapped_index = cast(unsigned)cv_field_remapping[index];
-											idx_list[j-1] = remapped_index;
-										} else {
-											idx_list[j-1] = cast(unsigned)index;
-										}
-									} else if (cvt->kind == Type_Array) {
-										cv_type = cvt->Array.elem;
-
-										idx_list[j-1] = cast(unsigned)index;
-									} else {
-										GB_PANIC("UNKNOWN TYPE: %s", type_to_string(cv_type));
-									}
-								}
-								if (is_constant) {
-									LLVMValueRef elem_value = lb_const_value(m, cv_type, tav.value, cc).value;
-									if (LLVMIsConstant(elem_value) && LLVMIsConstant(values[index])) {
-										if (is_type_union(cv_type) || is_type_raw_union(cv_type)) {
-											force_non_named = true;
-											values[index] = lb_const_aggregate_take(m, &nested[index], values[index]);
-											values[index] = llvm_const_insert_value_with_rebuild(m, values[index], elem_value, idx_list, idx_list_len);
-										} else {
-											lb_const_aggregate_insert(m, &nested[index], values[index], elem_value, idx_list, idx_list_len);
-										}
-									} else if (is_local) {
-										lbProcedure *p = m->curr_procedure;
-										GB_ASSERT(p != nullptr);
-										values[index] = lb_const_aggregate_take(m, &nested[index], values[index]);
-
-										LLVMTypeRef field_llvm_type = lb_type(m, f->type);
-
-										LLVMValueRef ptr = nullptr;
-										if (LLVMIsConstant(values[index])) {
-											lbAddr addr = lb_add_local_generated(p, f->type, false);
-											lb_addr_store(p, addr, lbValue{values[index], f->type});
-											ptr = addr.addr.value;
-										} else {
-											// a previous field already spilled this member to the stack
-											GB_ASSERT(LLVMIsALoadInst(values[index]));
-											ptr = LLVMGetOperand(values[index], 0);
-										}
-
-										LLVMValueRef *indices = gb_alloc_array(temporary_allocator(), LLVMValueRef, idx_list_len+1);
-										LLVMTypeRef lt_u32 = lb_type(m, t_u32);
-										indices[0] = LLVMConstInt(lt_u32, 0, false);
-										for (unsigned i = 0; i < idx_list_len; i++) {
-											indices[i+1] = LLVMConstInt(lt_u32, idx_list[i], false);
-										}
-
-										LLVMValueRef dst = LLVMBuildGEP2(p->builder, field_llvm_type, ptr, indices, idx_list_len+1, "");
-										dst = LLVMBuildPointerCast(p->builder, dst, lb_type(m, alloc_type_pointer(tav.type)), "");
-
-										lb_store_local_constant(p, dst, elem_value);
-
-										values[index] = LLVMBuildLoad2(p->builder, field_llvm_type, ptr, "");
-
-										is_constant = false;
-									} else {
-										is_constant = false;
-									}
-								}
-							}
-						}
+						lbValue value = lb_const_value(m, f->type, tav.value, cc);
+						LLVMTypeRef value_type = LLVMTypeOf(value.value);
+						GB_ASSERT_MSG(lb_sizeof(value_type) == type_size_of(f->type), "%s vs %s", LLVMPrintTypeToString(value_type), type_to_string(f->type));
+						values[index]  = value.value;
+						visited[index] = true;
 					}
-				}
-
-				for (unsigned i = 0; i < value_count; i++) {
-					values[i] = lb_const_aggregate_take(m, &nested[i], values[i]);
 				}
 			} else {
 				isize multiple_return_offset = 0;
@@ -2423,7 +2235,7 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 			}
 
 			if (is_constant) {
-				res.value = llvm_const_named_struct_internal(m, struct_type, values, cast(unsigned)value_count, force_non_named);
+				res.value = llvm_const_named_struct_internal(m, struct_type, values, cast(unsigned)value_count);
 				LLVMTypeRef res_type = LLVMTypeOf(res.value);
 				GB_ASSERT(lb_sizeof(res_type) == lb_sizeof(struct_type));
 				return res;

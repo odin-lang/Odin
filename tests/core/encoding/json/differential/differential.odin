@@ -22,6 +22,7 @@ import "core:strings"
 import "core:testing"
 import ref "../reference"
 
+SLIM_TESTS   :: #config(ODIN_TEST_SLIM, false)
 ITERATIONS   :: #config(JSON_DIFF_ITERATIONS, 1000)
 MAX_FAILURES :: #config(JSON_DIFF_MAX_FAILURES, 5)
 
@@ -171,6 +172,12 @@ differential_tokenizer :: proc(t: ^testing.T) {
 
 // `digits_end` reads eight bytes at a time, so digit runs of every length are checked with each byte
 // that may end one, at every distance from the end of the input, alone and inside an array.
+//
+// With `ODIN_TEST_SLIM`, only the run lengths that end in each byte of the first word or next to
+// the second or third word boundary are kept (0 to 9, 15 to 17), and only the shortest and longest
+// tails (0 and 1, 7 to 9): with the short ones the word holding the run's end mostly runs past the
+// input and the byte loop finds it, with the long ones that word is loaded for every ending that
+// stops the run. The other lengths repeat those cases. `STRIDE` must follow `digits_end`'s word.
 @(test)
 differential_digit_runs :: proc(t: ^testing.T) {
 	f: Fuzz
@@ -181,12 +188,19 @@ differential_digit_runs :: proc(t: ^testing.T) {
 	ENDINGS  := []string{"", "/", ":", "\x00", "\x80", "\xb0", "\xb9", "\xff", "\xc3\xa9", ".", "e", "E", "+", "a", "_", ",", "]", " "}
 	DIGITS   := "12345678901234567890"
 	TAIL     := "987654321"
+	STRIDE   :: 8
 
 	valid: [len(SPECS)]int
 	for prefix in PREFIXES {
 		for n in 0..=len(DIGITS) {
+			if SLIM_TESTS && n > STRIDE+1 && abs(n - 2*STRIDE) > 1 {
+				continue
+			}
 			for ending in ENDINGS {
 				for m in 0..=len(TAIL) {
+					if SLIM_TESTS && m > 1 && m < STRIDE-1 {
+						continue
+					}
 					defer fuzz_reset(&f)
 					text  := strings.concatenate({prefix, DIGITS[:n], ending, TAIL[:m]}, context.temp_allocator)
 					array := strings.concatenate({"[", text, "]"}, context.temp_allocator)
@@ -281,7 +295,7 @@ string_token_verdict :: proc(t: ^testing.T) {
 	}
 
 	enumerate(&f, "\"'\\u0F/n\n\r\x00\x1f\xc3\xa9\xffg ", 4, &seen)
-	enumerate(&f, "\\u0Fg\"'", 6, &seen)
+	enumerate(&f, "\\u0Fg\"'", 5 if SLIM_TESTS else 6, &seen)
 	free_all(context.temp_allocator)
 
 	for _ in 0..<ITERATIONS*10 {

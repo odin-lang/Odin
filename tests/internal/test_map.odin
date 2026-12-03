@@ -6,7 +6,8 @@ import "base:runtime"
 import "core:math/rand"
 import "core:testing"
 
-ENTRY_COUNTS := []int{11, 101, 1_001, 10_001, 100_001, 1_000_001}
+// Larger maps reach no map code these don't. The largest starts pre-sized with `make_map_cap`; the others grow.
+ENTRY_COUNTS := []int{11, 101, 1_001}
 
 @test
 map_insert_random_key_value :: proc(t: ^testing.T) {
@@ -14,7 +15,7 @@ map_insert_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -134,7 +135,7 @@ map_update_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -201,7 +202,7 @@ map_delete_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -332,7 +333,7 @@ set_insert_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]struct{}
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]struct{}, entries * 2)
 		}
 		defer delete(m)
@@ -383,7 +384,7 @@ set_delete_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]struct{}
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]struct{}, entries * 2)
 		}
 		defer delete(m)

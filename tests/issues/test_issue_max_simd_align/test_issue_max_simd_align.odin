@@ -1,4 +1,4 @@
-package test_issues
+package test_issue_max_simd_align
 
 import "core:testing"
 

@@ -334,6 +334,7 @@ gb_internal void add_map_get_dependencies(CheckerContext *c) {
 	if (build_context.bedrock) {
 		return;
 	}
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_get");
 	} else {
@@ -353,6 +354,7 @@ gb_internal void add_map_set_dependencies(CheckerContext *c) {
 		t_map_set_proc = alloc_type_proc_from_types(map_set_args, gb_count_of(map_set_args), t_rawptr, false, ProcCC_Odin);
 	}
 
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_set");
 	} else {
@@ -6138,8 +6140,7 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 						continue;
 					}
 					ast_node(fv, FieldValue, elem);
-					auto name = fv->field->Ident.interned;
-					Selection sub_sel = lookup_field(node->tav.type, name, false);
+					Selection sub_sel = lookup_field_value(node->tav.type, fv->field, false);
 					if (sub_sel.index.count > 0 &&
 					    sub_sel.index[0] == index) {
 						value = fv->value->tav.value();
@@ -6227,6 +6228,11 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 				if (success_) *success_ = false;
 				if (finish_) *finish_ = false;
 				return value;
+			}
+			if (cl->elems[index]->kind == Ast_FieldValue) {
+				if (success_) *success_ = false;
+				if (finish_) *finish_ = true;
+				return empty_exact_value;
 			}
 
 			TypeAndValue tav = type_and_value_of_expr(cl->elems[index]);
@@ -6340,7 +6346,7 @@ gb_internal ExactValue get_constant_soa_field(Type *soa, ExactValue value, Selec
 		if (elem->kind == Type_Struct && ecl->elems.count > 0 && ecl->elems[0]->kind == Ast_FieldValue) {
 			for (Ast *e : ecl->elems) {
 				ast_node(fv, FieldValue, e);
-				if (fv->field->kind == Ast_Ident && fv->field->Ident.token.string == field->token.string) {
+				if (fv->field->kind == Ast_Ident && lookup_field_value(elem, fv->field, false).entity == elem->Struct.fields[field_index]) {
 					fn = fv->value;
 					break;
 				}
@@ -6424,6 +6430,15 @@ gb_internal ExactValue get_constant_field(CheckerContext *c, Operand const *oper
 		return get_constant_soa_field(base_type(operand->type), value, sel, success_);
 	}
 	if (value.kind == ExactValue_Compound) {
+		Type *src = value.value_compound->tav.type;
+		if (src != nullptr && is_type_struct(src) && is_type_struct(operand->type) && !are_types_identical(src, operand->type)) {
+			Selection path = {};
+			path.index.allocator = permanent_allocator();
+			if (lookup_subtype_polymorphic_selection(operand->type, src, &path) && !path.indirect) {
+				array_add_elems(&path.index, sel.index.data, sel.index.count);
+				sel.index = path.index;
+			}
+		}
 		while (sel.index.count > 0) {
 			i32 index = sel.index[0];
 			sel = sub_selection(sel, 1);
@@ -11837,14 +11852,101 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 }
 
 
+gb_internal void group_promoted_field_values(Ast *node, Type *type) {
+	ast_node(cl, CompoundLit, node);
+	Type *bt = base_type(type);
+	isize elem_count = cl->elems.count;
+	isize field_count = bt->Struct.fields.count;
+
+	auto sels = slice_make<Selection>(temporary_allocator(), elem_count);
+	auto direct = slice_make<bool>(temporary_allocator(), field_count);
+	auto groups = slice_make<Ast *>(temporary_allocator(), field_count);
+	auto group_elems = slice_make<Array<Ast *>>(temporary_allocator(), field_count);
+	gb_zero_size(sels.data, gb_size_of(Selection)*elem_count);
+	gb_zero_size(direct.data, gb_size_of(bool)*field_count);
+	gb_zero_size(groups.data, gb_size_of(Ast *)*field_count);
+	gb_zero_size(group_elems.data, gb_size_of(Array<Ast *>)*field_count);
+
+	bool any_promoted = false;
+	for_array(i, cl->elems) {
+		Ast *elem = cl->elems[i];
+		if (elem->kind != Ast_FieldValue || elem->FieldValue.field->kind != Ast_Ident) {
+			continue;
+		}
+		Ast *ident = elem->FieldValue.field;
+		Selection sel = lookup_field_value(type, ident, false);
+		if (sel.entity == nullptr || sel.indirect || sel.index.count == 0) {
+			continue;
+		}
+		sels[i] = sel;
+		if (sel.index.count == 1) {
+			direct[sel.index[0]] = true;
+		} else {
+			any_promoted = true;
+		}
+	}
+	if (!any_promoted) {
+		return;
+	}
+
+	AstFile *f = node->file();
+	auto elems = array_make<Ast *>(permanent_allocator(), 0, elem_count);
+	for_array(i, cl->elems) {
+		Ast *elem = cl->elems[i];
+		Selection const &sel = sels[i];
+		if (sel.index.count < 2) {
+			array_add(&elems, elem);
+			continue;
+		}
+
+		Ast *ident = elem->FieldValue.field;
+		i32 index = sel.index[0];
+		Entity *field = bt->Struct.fields[index];
+		if (direct[index]) {
+			error(ident, "'%.*s' is part of '%.*s', which this literal already sets", LIT(ident->Ident.token.string), LIT(field->token.string));
+			continue;
+		}
+
+		Type *ft = base_type(field->type);
+		if (ft->kind == Type_Array) {
+			gb_local_persist String const digits[4] = {str_lit("0"), str_lit("1"), str_lit("2"), str_lit("3")};
+			GB_ASSERT(sel.index.count == 2 && 0 <= sel.index[1] && sel.index[1] < 4);
+			Token key = ident->Ident.token;
+			key.kind = Token_Integer;
+			key.string = digits[sel.index[1]];
+			key.flags |= TokenFlag_Synthesized;
+			elem = ast_field_value(f, ast_basic_lit(f, key), elem->FieldValue.value, elem->FieldValue.eq);
+		}
+
+		if (groups[index] == nullptr) {
+			Token token = ident->Ident.token;
+			token.string = field->token.string;
+			token.flags |= TokenFlag_Synthesized;
+			Ast *group_ident = ast_ident(f, token);
+			group_ident->Ident.entity = field;
+
+			Token open = cl->open;
+			open.pos = token.pos;
+			open.flags |= TokenFlag_Synthesized;
+			group_elems[index] = array_make<Ast *>(permanent_allocator(), 0, elem_count);
+			groups[index] = ast_compound_lit(f, nullptr, group_elems[index], open, cl->close);
+			array_add(&elems, ast_field_value(f, group_ident, groups[index], elem->FieldValue.eq));
+		}
+		array_add(&group_elems[index], elem);
+	}
+	for_array(index, groups) {
+		if (groups[index] != nullptr) {
+			groups[index]->CompoundLit.elems = slice_from_array(group_elems[index]);
+		}
+	}
+	cl->elems = slice_from_array(elems);
+}
+
 gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<Ast *> const &elems, Operand *o, Type *type, bool &is_constant) {
 	Type *bt = base_type(type);
 
-	StringSet fields_visited = {};
-	defer (string_set_destroy(&fields_visited));
-
-	StringMap<String> fields_visited_through_raw_union = {};
-	defer (string_map_destroy(&fields_visited_through_raw_union));
+	PtrSet<Entity *> fields_visited = {};
+	defer (ptr_set_destroy(&fields_visited));
 
 	String assignment_str = str_lit("structure literal");
 	if (bt->kind == Type_BitField) {
@@ -11872,106 +11974,26 @@ gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<As
 			continue;
 		}
 		String name = ident->Ident.token.string;
-		auto interned = ident->Ident.interned;
 
-		Selection sel = lookup_field(type, interned, o->mode == Addressing_Type);
-		bool is_unknown = sel.entity == nullptr;
-		if (is_unknown) {
-			gbString s = type_to_string(type);
-			error(ident, "Unknown field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
-			gb_string_free(s);
-			continue;
-		}
-
-		Entity *field = nullptr;
-		if (bt->kind == Type_Struct) {
-			field = bt->Struct.fields[sel.index[0]];
-		} else if (bt->kind == Type_BitField) {
-			field = bt->BitField.fields[sel.index[0]];
-		} else {
-			GB_PANIC("Unknown type");
-		}
-
-
-		add_entity_use(c, ident, field);
-		if (string_set_update(&fields_visited, name)) {
-			if (sel.index.count > 1) {
-				if (String *found = string_map_get(&fields_visited_through_raw_union, sel.entity->token.string)) {
-					error(ident, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(sel.entity->token.string), LIT(*found));
-				} else {
-					error(ident, "Duplicate or reused field '%.*s' in %.*s", LIT(sel.entity->token.string), LIT(assignment_str));
-				}
-			} else {
-				error(ident, "Duplicate field '%.*s' in %.*s", LIT(field->token.string), LIT(assignment_str));
-			}
-			continue;
-		} else if (String *found = string_map_get(&fields_visited_through_raw_union, sel.entity->token.string)) {
-			error(ident, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(sel.entity->token.string), LIT(*found));
-			continue;
-		}
-		if (sel.indirect) {
+		Selection sel = lookup_field_value(type, ident, o->mode == Addressing_Type);
+		if (sel.entity != nullptr && sel.indirect) {
 			error(ident, "Cannot assign to the %d-nested anonymous indirect field '%.*s' in a %.*s", cast(int)sel.index.count-1, LIT(name), LIT(assignment_str));
 			continue;
 		}
-
+		if (sel.entity == nullptr || sel.index.count == 0) {
+			error(ident, "Unknown field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
+			continue;
+		}
 		if (sel.index.count > 1) {
-			GB_ASSERT(bt->kind == Type_Struct);
-
-			if (is_constant) {
-				Type *ft = type;
-				for (i32 index : sel.index) {
-					Type *bt = base_type(ft);
-					switch (bt->kind) {
-					case Type_Struct:
-						if (bt->Struct.is_raw_union) {
-							is_constant = false;
-							break;
-						}
-						ft = bt->Struct.fields[index]->type;
-						break;
-					case Type_Array:
-						ft = bt->Array.elem;
-						break;
-					case Type_BitField:
-						// is_constant = false;
-						ft = bt->BitField.fields[index]->type;
-						break;
-					default:
-						GB_PANIC("invalid type: %s", type_to_string(ft));
-						break;
-					}
-				}
-				if (is_constant && elem_cannot_be_constant(ft)) {
-					is_constant = false;
-				}
-			}
-
-			Type *nested_ft = bt;
-			for (i32 index : sel.index) {
-				Type *bt = base_type(nested_ft);
-				switch (bt->kind) {
-				case Type_Struct:
-					if (bt->Struct.is_raw_union) {
-						for (Entity *re : bt->Struct.fields) {
-							string_map_set(&fields_visited_through_raw_union, re->token.string, sel.entity->token.string);
-						}
-					}
-					nested_ft = bt->Struct.fields[index]->type;
-					break;
-				case Type_Array:
-					nested_ft = bt->Array.elem;
-					break;
-				case Type_BitField:
-					nested_ft = bt->BitField.fields[index]->type;
-					break;
-				default:
-					GB_PANIC("invalid type %s", type_to_string(nested_ft));
-					break;
-				}
-			}
-			field = sel.entity;
+			continue;
 		}
 
+		Entity *field = sel.entity;
+		add_entity_use(c, ident, field);
+		if (ptr_set_update(&fields_visited, field)) {
+			error(ident, "Duplicate field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
+			continue;
+		}
 
 		Operand o = {};
 		check_expr_or_type(c, &o, fv->value, field->type);
@@ -12011,9 +12033,7 @@ gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<As
 			if (is_blank_ident(name) || name == "") {
 				continue;
 			}
-			bool found = string_set_exists(&fields_visited, name);
-			String *raw_union = string_map_get(&fields_visited_through_raw_union, name);
-			if (!found && raw_union == nullptr) {
+			if (!ptr_set_exists(&fields_visited, field)) {
 				ptr_set_add(&missing_fields, field);
 			}
 		}
@@ -12255,6 +12275,9 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 		}
 
 		if (t->Struct.soa_kind == StructSoa_None) {
+			wait_for_record_signal(&t->Struct.fields_wait_signal, &t->Struct.checking_thread);
+			group_promoted_field_values(node, type);
+
 			if (t->Struct.is_raw_union) {
 				if (cl->elems.count > 0) {
 					// NOTE: unions cannot be constant
@@ -12265,7 +12288,11 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 						error(node, "%s ('struct #raw_union') compound literals are only allowed to contain 'field = value' elements", type_str);
 						gb_string_free(type_str);
 					} else {
-						if (cl->elems.count != 1) {
+						if (cl->elems.count != 1 && (cl->open.flags & TokenFlag_Synthesized) != 0) {
+							Ast *first = cl->elems[0]->FieldValue.field;
+							Ast *second = cl->elems[1]->FieldValue.field;
+							error(second, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(ast_token(second).string), LIT(ast_token(first).string));
+						} else if (cl->elems.count != 1) {
 							gbString type_str = type_to_string(type);
 							error(node, "%s ('struct #raw_union') compound literals are only allowed to contain up to 1 'field = value' element, got %td", type_str, cl->elems.count);
 							gb_string_free(type_str);
@@ -12277,7 +12304,6 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				break;
 			}
 
-			wait_for_record_signal(&t->Struct.fields_wait_signal, &t->Struct.checking_thread);
 			isize field_count = t->Struct.fields.count;
 			isize min_field_count = t->Struct.fields.count;
 			for (isize i = min_field_count-1; i >= 0; i--) {
@@ -14578,7 +14604,7 @@ gb_internal bool compound_lit_elem_index(Type *type, Ast *elem, isize positional
 		if (fv->field->kind != Ast_Ident) {
 			return false;
 		}
-		Selection sel = lookup_field(type, fv->field->Ident.interned, false);
+		Selection sel = lookup_field_value(type, fv->field, false);
 		if (sel.index.count != 1) {
 			return false;
 		}

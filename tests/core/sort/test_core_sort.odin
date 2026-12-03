@@ -5,6 +5,8 @@ import "core:slice"
 import "core:sort"
 import "core:testing"
 
+SLIM_TESTS :: #config(ODIN_TEST_SLIM, false)
+
 @test
 test_compare_ints :: proc(t: ^testing.T) {
 	values := [?]int{min(int), min(int) + 1, -1, 0, 1, max(int) - 1, max(int)}
@@ -352,6 +354,10 @@ test_interface_sort :: proc(t: ^testing.T) {
 	sizes := []int{0, 1, 2, 3, 8, 9, 31, 32, 33, 64, 100, 257, 1000, 4099, 20011, 100003}
 	for pattern in Stable_Pattern {
 		for n in sizes {
+			// Slim leaves out 20011 and 100003: they reach no line the smaller sizes don't.
+			if SLIM_TESTS && n > 4099 {
+				continue
+			}
 			records := buffer[:n]
 
 			fill_stable_pattern(records, pattern)

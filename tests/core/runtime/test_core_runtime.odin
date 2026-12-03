@@ -77,6 +77,28 @@ test_arena_temp_end_without_block :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_arena_temp_end_frees_later_blocks :: proc(t: ^testing.T) {
+	a: runtime.Arena
+	a.minimum_block_size = 64*mem.Kilobyte
+	defer runtime.arena_destroy(&a)
+
+	_, err := runtime.arena_alloc(&a, mem.Kilobyte, 16)
+	testing.expect_value(t, err, nil)
+	block := a.curr_block
+	used  := a.total_used
+
+	temp := runtime.arena_temp_begin(&a)
+	for _ in 0..<3 {
+		_, err = runtime.arena_alloc(&a, 40*mem.Kilobyte, 16)
+		testing.expect_value(t, err, nil)
+	}
+	testing.expect(t, a.curr_block != block, "the allocations chained no block")
+	runtime.arena_temp_end(temp)
+	testing.expect(t, a.curr_block == block, "the temp kept the blocks it chained")
+	testing.expect_value(t, a.total_used, used)
+}
+
+@(test)
 test_arena_zero_alignment :: proc(t: ^testing.T) {
 	a: runtime.Arena
 	testing.expect_value(t, runtime.arena_init(&a, 64*mem.Kilobyte, runtime.default_allocator()), nil)

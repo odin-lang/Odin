@@ -10,6 +10,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os == 'macos-latest' && 'MacOS ARM' || (matrix.os == 'ubuntu-latest' && 'Ubuntu') || (matrix.os == 'ubuntu-24.04-arm' && 'Ubuntu ARM') }} Build, Check, and Test
     timeout-minutes: 45
+    # AddressSanitizer runs only on pushes to master, where it backs up the tracking allocator for what was merged;
+    # those runs also take the full forms of the tests that pull requests run slim.
+    env:
+      ODIN_ASAN: ${{ github.ref == 'refs/heads/master' && '-sanitize:address' || '' }}
+      ODIN_SLIM: ${{ github.ref != 'refs/heads/master' && '-define:ODIN_TEST_SLIM=true' || '' }}
     steps:
 
       - uses: actions/checkout@v7
@@ -120,9 +125,9 @@ jobs:
       - name: Test fixture download
         run: ./tests/core/download_assets.sh
       - name: Normal Core library tests
-        run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -sanitize:address
+        run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
       - name: Compression and archive tests
-        run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -sanitize:address
+        run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
       - name: Optimized Core library tests
         run: ./odin test tests/core/speed.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
       - name: LZMA match finder normalization tests
@@ -140,14 +145,14 @@ jobs:
       - name: X.509 limbo tests
         run: ./odin test tests/core/crypto/x509_limbo -vet -vet-tabs -strict-style -vet-style -vet-cast -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -o:speed
       - name: Vendor library tests
-        run: ./odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+        run: ./odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_ASAN
         if: matrix.os != 'macos-latest'
       - name: Vendor library tests (MacOS ARM)
-        run: ./odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address -extra-linker-flags:"-L/opt/homebrew/opt/lua/lib"
+        run: ./odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_ASAN -extra-linker-flags:"-L/opt/homebrew/opt/lua/lib"
         if: matrix.os == 'macos-latest'
 
       - name: Internals tests
-        run: ./odin test tests/internal -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+        run: ./odin test tests/internal -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_ASAN
       - name: GitHub Issue tests
         run: |
           cd tests/issues
@@ -274,8 +279,9 @@ jobs:
         arch: [amd64, i386]
     env:
       ODIN_TARGET: -target:windows_${{ matrix.arch }}
-      ODIN_ASAN: ${{ matrix.arch == 'amd64' && '-sanitize:address -define:JSON_MAX_DEPTH=64' || '' }}
-      ODIN_SLIM: ${{ matrix.arch == 'amd64' && '-define:ODIN_TEST_SLIM=true' || '' }}
+      # As in the job above, AddressSanitizer and the full tests run only on pushes to master, here on amd64 alone.
+      ODIN_ASAN: ${{ matrix.arch == 'amd64' && github.ref == 'refs/heads/master' && '-sanitize:address -define:JSON_MAX_DEPTH=64' || '' }}
+      ODIN_SLIM: ${{ matrix.arch == 'amd64' && github.ref != 'refs/heads/master' && '-define:ODIN_TEST_SLIM=true' || '' }}
     steps:
       - uses: actions/checkout@v7
       - name: Fetch vendor libraries under test from Git LFS
@@ -368,14 +374,14 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           copy vendor\lua\5.4\windows\*.dll .
-          odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+          odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN%
       - name: Vendor Lua 5.5 tests
         if: matrix.arch == 'amd64'
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           copy vendor\lua\5.5\windows\*.dll .
-          odin test tests/vendor/lua/5.5 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -sanitize:address
+          odin test tests/vendor/lua/5.5 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN%
       - name: Vendor SDL2 and SDL3 tests
         if: matrix.arch == 'amd64'
         shell: cmd

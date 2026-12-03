@@ -30,11 +30,14 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 
 @rem "odin test" - All simple tests that can be tested without special arguments or error handling:
 %ODIN% test "..\test_simple.odin" -file -all-packages %COMMON% || exit /b
+%ODIN% test "..\test_speed.odin" -file -all-packages %COMMON% -o:speed || exit /b
+%ODIN% test "..\test_speed_lifetime_markers.odin" -file -all-packages %COMMON% -o:speed -lifetime-markers || exit /b
 
 @rem #########################################################################################################
 
 @rem "odin check" tests:
 %ODIN% check "..\test_issue_1909" %COMMON% 2>&1 | find /c "of a built-in procedure cannot be determined" | findstr /x "3" || exit /b
+%ODIN% check "..\test_issue_3443" %COMMON% 2>&1 | find /c "Error:" | findstr /x "6" || exit /b
 %ODIN% check "..\test_issue_3973" %COMMON% 2>&1 | find /c "Error:" | findstr /x "28" || exit /b
 %ODIN% check "..\test_issue_5105_5569" %COMMON% 2>&1 | find /c "Error:" | findstr /x "4" || exit /b
 %ODIN% check "..\test_issue_5335" %COMMON% 2>&1 | find /c "Error:" | findstr /x "2" || exit /b
@@ -62,7 +65,6 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_soa_conversion_errors" %COMMON% 2>&1 | find /c "an #soa array and an array convert only" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_soa_conversion_errors" %COMMON% 2>&1 | find /c "'copy' copies the elements" | findstr /x "2" || exit /b
 %ODIN% test "..\..\core\runtime" %COMMON% -microarch:native -define:ODIN_TEST_NAMES=test_core_runtime.test_copy_soa_blocks || exit /b
-%ODIN% test "..\test_range_snapshot" %COMMON% -o:speed || exit /b
 %ODIN% check "..\test_issue_soa_split_errors" %COMMON% 2>&1 | find /c "'#soa_split' cannot be applied" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_soa_split_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "8" || exit /b
 %ODIN% check "..\test_issue_soa_split_address" %COMMON% 2>&1 | find /c "which is a '#soa_split' field of an #soa element" | findstr /x "8" || exit /b
@@ -109,10 +111,18 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_escape_nested_calls" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "6" || exit /b
 %ODIN% check "..\test_issue_escape_cleared_stores" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "28" || exit /b
 %ODIN% check "..\test_issue_escape_cleared_stores" -no-entry-point %COMMON% 2>&1 | find /c "local variable 'y'" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_escape_variadic" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "10" || exit /b
+%ODIN% check "..\test_issue_escape_variadic" -no-entry-point %COMMON% 2>&1 | find /c "slice, and the values it refers to, only live" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_escape_deferred_procs" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "8" || exit /b
 %ODIN% check "..\test_issue_escape_deferred_procs" -no-entry-point %COMMON% 2>&1 | find /c "deferred by" | findstr /x "7" || exit /b
 %ODIN% test "..\test_issue_type_info_variant_shim" %COMMON% -ignore-warnings || exit /b
 %ODIN% check "..\test_issue_type_info_variant_shim" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "11" || exit /b
+if not exist "dwarf_nocall_linux\" mkdir dwarf_nocall_linux
+if not exist "dwarf_nocall_windows\" mkdir dwarf_nocall_windows
+%ODIN% build "..\test_issue_dwarf_nocall" -debug -build-mode:llvm-ir -use-single-module -target:linux_amd64 -out:dwarf_nocall_linux %COMMON% || exit /b
+findstr /c:"cc: DW_CC_nocall" dwarf_nocall_linux\*.ll >nul || exit /b
+%ODIN% build "..\test_issue_dwarf_nocall" -debug -build-mode:llvm-ir -use-single-module -target:windows_amd64 -out:dwarf_nocall_windows %COMMON% || exit /b
+findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_type_info_variant_shim_duplicate" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_bit_field_tag_identity" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_8074" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "34" || exit /b
@@ -127,6 +137,9 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_7502_cycle" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_8097" -no-entry-point %COMMON% 2>&1 | find /c "Error: Invalid use of a polymorphic type" | findstr /x "4" || exit /b
 %ODIN% check "..\test_issue_poly_record_unspecialized_field" %COMMON% 2>&1 | find /c "Error:" | findstr /x "4" || exit /b
+%ODIN% check "..\test_issue_8719" %COMMON% 2>&1 | find /c "Error:" | findstr /x "20" || exit /b
+%ODIN% check "..\test_issue_8719" %COMMON% 2>&1 | find /c "Error: An @(export) procedure must not use a blank identifier" | findstr /x "3" || exit /b
+%ODIN% check "..\test_issue_8719" %COMMON% 2>&1 | find /c "Suggestion: Use the foreign symbol's name" | findstr /x "1" || exit /b
 @rem Objective-C tests target darwin, which can be checked and built for from any host
 %ODIN% check "..\test_issue_objc_import_missing_selector" -no-entry-point -target:darwin_arm64 %COMMON% 2>&1 | find /c "is required for imported Objective-C methods" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_objc_deferred_import" -no-entry-point -target:darwin_arm64 %COMMON% 2>&1 | find /c "cannot be used as a deferred_out procedure" | findstr /x "1" || exit /b
@@ -158,6 +171,11 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% build "..\test_issue_8554" -build-mode:obj -microarch:native %COMMON% || exit /b
 %ODIN% build "..\test_issue_8555" -build-mode:obj -target:linux_arm64 -target-features:contextidrel2,NeoverseV3ae,-CRC %COMMON% || exit /b
 %ODIN% build "..\test_issue_8555" -build-mode:obj -target:linux_arm32 -target-features:+slow-load-d-subreg %COMMON% || exit /b
+%ODIN% run "..\test_issue_8703" -no-entry-point %COMMON% || exit /b
+%ODIN% build "..\test_issue_8703_missing" -no-entry-point %COMMON% 2>&1 | find /c "needs a procedure exported as 'main'" | findstr /x "1" || exit /b
+%ODIN% run "..\test_issue_8729" %COMMON% || exit /b
+%ODIN% run "..\test_issue_8729_in_only" %COMMON% || exit /b
+%ODIN% run "..\test_issue_8729_in_only" %COMMON% -dynamic-map-calls || exit /b
 
 @rem #########################################################################################################
 
@@ -214,11 +232,6 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 
 %ODIN% test "..\test_issue_6809_6816" %COMMON% || exit /b
 
-%ODIN% test "..\test_issue_6344" %COMMON% -o:speed || exit /b
-
-%ODIN% test "..\test_issue_max_simd_align" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_8072" %COMMON% -o:speed -lifetime-markers || exit /b
-
 %ODIN% test "..\test_pr_6470" %COMMON% -define:TEST_EXPECT_FAILURE=true 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 
 %ODIN% test "..\test_issue_define_config" %COMMON% -define:DEFINE_VERSION=1.0 -define:DEFINE_MODE=true -define:DEFINE_HEX=-0x7f -define:DEFINE_MAX_U8=255 -define:DEFINE_MIN_I32=-2_147_483_648 -define:DEFINE_INTEGRAL_FLOAT=2.0 -define:DEFINE_INT_FOR_FLOAT=3 -define:DEFINE_EXPONENT=1_000e-3 -define:DEFINE_SEPARATORS=1_000_000 -define:DEFINE_RUNE=65 -define:DEFINE_ENUM=C -define:DEFINE_QUOTED='x' -define:DEFINE_EMPTY= "-define:DEFINE_SPACED=a b" -define:DEFINE_CSTRING=c -define:DEFINE_DISTINCT_STRING=d || exit /b
@@ -255,10 +268,6 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 %ODIN% check "..\test_issue_asm_deferred_errors" %COMMON% 2>&1 | find /c "Unknown mnemonic" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_asm_target_features" %COMMON% 2>&1 | find /c "Error:" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_asm_target_features" %COMMON% 2>&1 | find /c "enables target feature 'avx'" | findstr /x "3" || exit /b
-%ODIN% test "..\test_issue_asm_pinned_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_named_register_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_call_clobbers" %COMMON% -o:speed || exit /b
-%ODIN% test "..\test_issue_asm_written_inputs" %COMMON% -o:speed || exit /b
 %ODIN% check "..\test_issue_asm_clobber_pinned_output" %COMMON% 2>&1 | find /c "which '#clobber' also names" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_asm_call_flow" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_asm_call_flow" %COMMON% 2>&1 | find /c "can fall through the end" | findstr /x "1" || exit /b
@@ -293,7 +302,6 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 %ODIN% build "..\test_issue_wasm_union_i128" -target:wasi_wasm32 -build-mode:obj %COMMON% || exit /b
 
 %ODIN% test "..\test_lifetime_markers" %COMMON% -o:size -lifetime-markers || exit /b
-%ODIN% test "..\test_lifetime_markers" %COMMON% -o:speed -lifetime-markers || exit /b
 
 %ODIN% test "..\test_issue_udivmod128_zero_divisor" %COMMON% -integer-division-by-zero:zero     || exit /b
 %ODIN% test "..\test_issue_udivmod128_zero_divisor" %COMMON% -integer-division-by-zero:self     || exit /b
@@ -503,6 +511,14 @@ echo B :: #exists("up/root/missing.txt")>> sb_link\root\main.odin
 echo #assert(len(A) ^> 0)>> sb_link\root\main.odin
 echo #assert(B == false)>> sb_link\root\main.odin
 %ODIN% check sb_link\root -no-entry-point -sandbox-root:sb_link\root || exit /b
+
+@if "%ODIN_TESTS_NO_CLANG%" == "" (
+	clang -c "..\test_issue_weak_read_only\test_issue_weak_read_only.c" -o test_issue_weak_read_only_c.o || exit /b
+) else (
+	cl -c "..\test_issue_weak_read_only\test_issue_weak_read_only.c" /Fo:test_issue_weak_read_only_c.o || exit /b
+)
+
+%ODIN% test "..\test_issue_weak_read_only" %COMMON% || exit /b
 
 @rem #########################################################################################################
 
