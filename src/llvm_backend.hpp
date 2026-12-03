@@ -175,7 +175,7 @@ struct lbModule {
 	AstFile *    file; // possibly associated
 	char const * module_name;
 
-	NamedMetaDataKind metadata_kinds[4];
+	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
 
 	i64 estimated_cost;
@@ -251,6 +251,7 @@ struct lbModule {
 	Array<lbKeptCopy>      kept_copies;
 	Array<LLVMValueRef>    call_temps;        // by-value arguments' temporaries, each only live until its call returns
 	Array<lbSnapshotCalls> snapshot_calls;
+	bool                   large_call_temps;  // some are marked for lb_place_large_call_temps
 };
 
 struct lbEntityCorrection {
@@ -935,3 +936,4 @@ gb_global char const *llvm_linkage_strings[] = {
 #define ODIN_METADATA_IS_PACKED str_lit("odin-is-packed")
 #define ODIN_METADATA_MIN_ALIGN str_lit("odin-min-align")
 #define ODIN_METADATA_MAX_ALIGN str_lit("odin-max-align")
+#define ODIN_METADATA_CALL_TEMP str_lit("odin-call-temp")

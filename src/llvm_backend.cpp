@@ -2925,52 +2925,9 @@ struct lbLLVMModulePassWorkerData {
 	bool do_threading;
 };
 
-gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
-	auto wd = cast(lbLLVMModulePassWorkerData *)data;
-
-	LLVMPassManagerRef module_pass_manager = LLVMCreatePassManager();
-	LLVMRunPassManager(module_pass_manager, wd->m->mod);
-
-	auto passes = array_make<char const *>(heap_allocator(), 0, 64);
-	defer (array_free(&passes));
-
+gb_internal bool lb_run_module_passes(lbLLVMModulePassWorkerData *wd, Array<char const *> const &passes) {
 	LLVMPassBuilderOptionsRef pb_options = LLVMCreatePassBuilderOptions();
 	defer (LLVMDisposePassBuilderOptions(pb_options));
-
-	if (build_context.ODIN_DEBUG && build_context.optimization_level >= OptimizationLevel_Minimal) {
-		// NOTE(bill): assignment tracking follows each variable's stores through the optimizations, so more of them keep
-		// a location; it must run first, and it sets the `debug-info-assignment-tracking` module flag itself.
-		// It is a function pass, wrapped so the pipeline is still parsed as one of module passes.
-		array_add(&passes, "function(declare-to-assign)");
-	}
-
-	#include "llvm_backend_passes.cpp"
-
-	// asan - Linux, Darwin, Windows
-	// msan - linux
-	// tsan - Linux, Darwin
-	// ubsan - Linux, Darwin, Windows (NOT SUPPORTED WITH LLVM C-API)
-
-	// With LTO, sanitizer passes run at link time (via -fsanitize= linker flags)
-	// where the linker has whole-program visibility. Running them here too would
-	// double-instrument every module, producing "Redundant instrumentation" warnings.
-	// Per-function sanitize attributes in the bitcode are preserved and respected
-	// by the linker's sanitizer pass.
-	if (build_context.lto_kind == LTO_None) {
-		if (build_context.sanitizer_flags & SanitizerFlag_Address) {
-			array_add(&passes, "asan");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Memory) {
-			array_add(&passes, "msan");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Thread) {
-			array_add(&passes, "tsan");
-		}
-	}
-
-	if (passes.count == 0) {
-		array_add(&passes, "verify");
-	}
 
 	gbString passes_str = gb_string_make_reserve(heap_allocator(), 1024);
 	defer (gb_string_free(passes_str));
@@ -2997,20 +2954,79 @@ gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
 	LLVMErrorRef llvm_err = LLVMRunPasses(wd->m->mod, passes_str, wd->target_machine, pb_options);
 
 	defer (LLVMConsumeError(llvm_err));
-	if (llvm_err != nullptr) {
-		char *llvm_error = LLVMGetErrorMessage(llvm_err);
-		gb_printf_err("LLVM Error:\n%s\n", llvm_error);
-		LLVMDisposeErrorMessage(llvm_error);
-		llvm_error = nullptr;
+	if (llvm_err == nullptr) {
+		return true;
+	}
 
-		if (build_context.keep_temp_files) {
-			TIME_SECTION("LLVM Print Module to File");
-			String filepath_ll = lb_filepath_ll_for_module(wd->m);
-			if (LLVMPrintModuleToFile(wd->m->mod, cast(char const *)filepath_ll.text, &llvm_error)) {
-				gb_printf_err("LLVM Error: %s\n", llvm_error);
-			}
+	char *llvm_error = LLVMGetErrorMessage(llvm_err);
+	gb_printf_err("LLVM Error:\n%s\n", llvm_error);
+	LLVMDisposeErrorMessage(llvm_error);
+	llvm_error = nullptr;
+
+	if (build_context.keep_temp_files) {
+		TIME_SECTION("LLVM Print Module to File");
+		String filepath_ll = lb_filepath_ll_for_module(wd->m);
+		if (LLVMPrintModuleToFile(wd->m->mod, cast(char const *)filepath_ll.text, &llvm_error)) {
+			gb_printf_err("LLVM Error: %s\n", llvm_error);
 		}
-		lb_record_worker_failure();
+	}
+	lb_record_worker_failure();
+	return false;
+}
+
+gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
+	auto wd = cast(lbLLVMModulePassWorkerData *)data;
+
+	LLVMPassManagerRef module_pass_manager = LLVMCreatePassManager();
+	LLVMRunPassManager(module_pass_manager, wd->m->mod);
+
+	auto passes = array_make<char const *>(heap_allocator(), 0, 64);
+	defer (array_free(&passes));
+
+	auto sanitizers = array_make<char const *>(heap_allocator(), 0, 4);
+	defer (array_free(&sanitizers));
+
+	if (build_context.ODIN_DEBUG && build_context.optimization_level >= OptimizationLevel_Minimal) {
+		// NOTE(bill): assignment tracking follows each variable's stores through the optimizations, so more of them keep
+		// a location; it must run first, and it sets the `debug-info-assignment-tracking` module flag itself.
+		// It is a function pass, wrapped so the pipeline is still parsed as one of module passes.
+		array_add(&passes, "function(declare-to-assign)");
+	}
+
+	#include "llvm_backend_passes.cpp"
+
+	// asan - Linux, Darwin, Windows
+	// msan - linux
+	// tsan - Linux, Darwin
+	// ubsan - Linux, Darwin, Windows (NOT SUPPORTED WITH LLVM C-API)
+
+	// With LTO, sanitizer passes run at link time (via -fsanitize= linker flags)
+	// where the linker has whole-program visibility. Running them here too would
+	// double-instrument every module, producing "Redundant instrumentation" warnings.
+	// Per-function sanitize attributes in the bitcode are preserved and respected
+	// by the linker's sanitizer pass.
+	if (build_context.lto_kind == LTO_None) {
+		if (build_context.sanitizer_flags & SanitizerFlag_Address) {
+			array_add(&sanitizers, "asan");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Memory) {
+			array_add(&sanitizers, "msan");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Thread) {
+			array_add(&sanitizers, "tsan");
+		}
+	}
+
+	if (passes.count == 0) {
+		array_add(&passes, "verify");
+	}
+	if (!lb_run_module_passes(wd, passes)) {
+		return 1;
+	}
+
+	// NOTE(bill): Large call temporaries are placed after the optimizations and before a sanitizer instruments the frame.
+	lb_place_large_call_temps(wd->m);
+	if (sanitizers.count != 0 && !lb_run_module_passes(wd, sanitizers)) {
 		return 1;
 	}
 

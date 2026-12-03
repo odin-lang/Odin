@@ -92,6 +92,7 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	lb_metadata_kind(m, ODIN_METADATA_IS_PACKED);
 	lb_metadata_kind(m, ODIN_METADATA_MIN_ALIGN);
 	lb_metadata_kind(m, ODIN_METADATA_MAX_ALIGN);
+	lb_metadata_kind(m, ODIN_METADATA_CALL_TEMP);
 	lb_metadata_kind(m, str_lit("nontemporal"));
 	LLVMContextSetDiagnosticHandler(m->ctx, lb_llvm_diagnostic_handler, nullptr);
 	m->mod = LLVMModuleCreateWithNameInContext(m->module_name, m->ctx);

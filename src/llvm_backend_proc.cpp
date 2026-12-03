@@ -1765,14 +1765,22 @@ gb_internal bool lb_only_writes_into(LLVMValueRef user, LLVMValueRef temp) {
 	return false;
 }
 
+gb_internal bool lb_is_lifetime_marker(LLVMValueRef user) {
+	return LLVMIsACallInst(user) && string_starts_with(lb_called_function_name(user), str_lit("llvm.lifetime."));
+}
+
 // NOTE(bill): A temporary can share a slot when nothing but its call reads it.
 // Everything else must only write into it, in the same block as the call.
 // The writes come before the call: the temporary is made for that call.
+// Lifetime markers are not uses: the inliner adds them, and placing the temporary erases them.
 gb_internal bool lb_copy_slot_range_of(LLVMValueRef temp, lbCopySlotRange *r) {
 	LLVMValueRef      call  = nullptr;
 	LLVMBasicBlockRef block = nullptr;
 	for (LLVMUseRef use = LLVMGetFirstUse(temp); use != nullptr; use = LLVMGetNextUse(use)) {
 		LLVMValueRef user = LLVMGetUser(use);
+		if (lb_is_lifetime_marker(user)) {
+			continue;
+		}
 		if (block != nullptr && LLVMGetInstructionParent(user) != block) {
 			return false;
 		}
@@ -1793,6 +1801,17 @@ gb_internal bool lb_copy_slot_range_of(LLVMValueRef temp, lbCopySlotRange *r) {
 	r->fn   = LLVMGetBasicBlockParent(block);
 	r->type = LLVMGetAllocatedType(temp);
 	return true;
+}
+
+gb_internal void lb_erase_lifetime_markers(LLVMValueRef temp) {
+	LLVMUseRef use = LLVMGetFirstUse(temp);
+	while (use != nullptr) {
+		LLVMValueRef user = LLVMGetUser(use);
+		use = LLVMGetNextUse(use);
+		if (lb_is_lifetime_marker(user)) {
+			LLVMInstructionEraseFromParent(user);
+		}
+	}
 }
 
 // NOTE(bill): A range starts at its temporary's first use, which is a write or its call.
@@ -1839,6 +1858,8 @@ gb_internal void lb_copy_slot_positions(lbCopySlotRange *ranges, isize count) {
 
 // NOTE(bill): A temporary over this size gets a slot only from its first write until its call returns.
 // A slot in the frame stays through the procedure's other calls, and recursion stacks one in each frame.
+// It is placed after the optimization passes.
+// They drop a copy into a slot in the frame once they inline its call, but not one into a call-scoped slot.
 enum { LB_FRAME_SLOT_MAX_SIZE = 4096 };
 
 // The large temporaries of one call
@@ -1889,7 +1910,7 @@ gb_internal void lb_scope_call_slots(LLVMBuilderRef b, lbCallScope const &s) {
 	LLVMValueRef sp = lb_build_stack_intrinsic(b, mod, "llvm.stacksave", nullptr, 0);
 
 	// NOTE(bill): A constant-size `alloca` in the entry block is part of the frame, wherever it is in the block.
-	// Passes may merge a call's block into the entry block.
+	// Code generation may merge a call's block into the entry block.
 	// The top bit of the saved stack pointer keeps the size from being a constant, and adds at most one byte.
 	LLVMValueRef shift = LLVMConstInt(word, LLVMGetIntTypeWidth(word)-1, false);
 	LLVMValueRef top   = LLVMBuildLShr(b, LLVMBuildPtrToInt(b, sp, word, ""), shift, "");
@@ -1912,7 +1933,7 @@ gb_internal void lb_scope_call_slots(LLVMBuilderRef b, lbCallScope const &s) {
 	// NOTE(bill): On wasm, a restore sets only the procedure's own copy of the stack pointer.
 	// A callee starts from the `__stack_pointer` global, which LLVM writes after a call or a dynamic `alloca`.
 	// This `alloca` is empty unless the top bit is set.
-	// Restoring to it when it is empty keeps passes from removing it.
+	// Restoring to it when it is empty keeps it from being removed.
 	LLVMValueRef sync  = LLVMBuildArrayAlloca(b, LLVMInt8TypeInContext(ctx), top, "");
 	LLVMValueRef empty = LLVMBuildICmp(b, LLVMIntEQ, top, LLVMConstNull(word), "");
 	LLVMValueRef back  = LLVMBuildSelect(b, empty, sync, sp, "");
@@ -1977,24 +1998,11 @@ gb_internal void lb_scope_large_copy_slots(lbCopySlotRange *ranges, isize count)
 // Passing a large value at several calls would take a slot for each call and could overflow the stack.
 // Temporaries of the same type share a slot when their ranges do not overlap.
 // A range lies within one block, and ranges in different blocks never overlap.
-gb_internal void lb_share_copy_slots(lbGenerator *gen) {
+gb_internal void lb_place_copy_slots(Array<lbCopySlotRange> ranges) {
 	struct lbCopySlot {
 		LLVMValueRef temp;
 		isize        end; // where its latest range ends
 	};
-
-	Array<lbCopySlotRange> ranges = {};
-	array_init(&ranges, heap_allocator());
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (LLVMValueRef temp : m->call_temps) {
-			lbCopySlotRange r = {};
-			if (lb_copy_slot_range_of(temp, &r)) {
-				array_add(&ranges, r);
-			}
-		}
-		array_free(&m->call_temps);
-	}
 
 	Array<lbCopySlot> slots = {};
 	array_init(&slots, heap_allocator());
@@ -2041,6 +2049,63 @@ gb_internal void lb_share_copy_slots(lbGenerator *gen) {
 	}
 
 	array_free(&slots);
+}
+
+// NOTE(bill): A temporary over LB_FRAME_SLOT_MAX_SIZE is marked and left for lb_place_large_call_temps.
+gb_internal void lb_share_copy_slots(lbGenerator *gen) {
+	Array<lbCopySlotRange> ranges = {};
+	array_init(&ranges, heap_allocator());
+	for (auto const &entry : gen->modules) {
+		lbModule         *m      = entry.value;
+		LLVMTargetDataRef layout = LLVMGetModuleDataLayout(m->mod);
+		LLVMValueRef      mark   = LLVMMetadataAsValue(m->ctx, LLVMMDNodeInContext2(m->ctx, nullptr, 0));
+		unsigned          kind   = lb_metadata_kind(m, ODIN_METADATA_CALL_TEMP);
+
+		for (LLVMValueRef temp : m->call_temps) {
+			lbCopySlotRange r = {};
+			if (!lb_copy_slot_range_of(temp, &r)) {
+				continue;
+			}
+			if (LLVMABISizeOfType(layout, r.type) <= LB_FRAME_SLOT_MAX_SIZE) {
+				array_add(&ranges, r);
+				continue;
+			}
+			LLVMSetMetadata(temp, kind, mark);
+			m->large_call_temps = true;
+		}
+		array_free(&m->call_temps);
+	}
+	lb_place_copy_slots(ranges);
+	array_free(&ranges);
+}
+
+// NOTE(bill): Runs once the optimization passes are done.
+// A temporary is found by its mark.
+// Inlining copies the mark with the temporary into the procedure it inlines into.
+gb_internal void lb_place_large_call_temps(lbModule *m) {
+	if (!m->large_call_temps) {
+		return;
+	}
+
+	unsigned               kind   = lb_metadata_kind(m, ODIN_METADATA_CALL_TEMP);
+	Array<lbCopySlotRange> ranges = {};
+
+	array_init(&ranges, heap_allocator());
+	for (LLVMValueRef fn = LLVMGetFirstFunction(m->mod); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
+		LLVMBasicBlockRef entry = LLVMGetFirstBasicBlock(fn);
+		if (entry == nullptr) {
+			continue;
+		}
+		for (LLVMValueRef i = LLVMGetFirstInstruction(entry); i != nullptr; i = LLVMGetNextInstruction(i)) {
+			lbCopySlotRange r = {};
+			if (!LLVMIsAAllocaInst(i) || LLVMGetMetadata(i, kind) == nullptr || !lb_copy_slot_range_of(i, &r)) {
+				continue;
+			}
+			lb_erase_lifetime_markers(i);
+			array_add(&ranges, r);
+		}
+	}
+	lb_place_copy_slots(ranges);
 	array_free(&ranges);
 }
 
