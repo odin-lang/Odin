@@ -334,6 +334,7 @@ gb_internal void add_map_get_dependencies(CheckerContext *c) {
 	if (build_context.bedrock) {
 		return;
 	}
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_get");
 	} else {
@@ -353,6 +354,7 @@ gb_internal void add_map_set_dependencies(CheckerContext *c) {
 		t_map_set_proc = alloc_type_proc_from_types(map_set_args, gb_count_of(map_set_args), t_rawptr, false, ProcCC_Odin);
 	}
 
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_set");
 	} else {
