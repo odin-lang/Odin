@@ -1001,3 +1001,101 @@ when !testing.INLINE {
 		_ = sum_without_tail(1, 6)
 	}
 }
+
+@(private="file")
+unroll_c_style :: proc(t: ^testing.T, $N: int, $TAIL: intrinsics.Unroll_Tail) {
+	seen := Visits{N = N, tail = TAIL}
+	defer delete(seen.plain)
+	defer delete(seen.unrolled)
+
+	for count in 0..=5 {
+		cases := branch_cases(count)
+		defer delete(cases)
+		for b in cases {
+			for i := 0; i < count; i += 1 {
+				defer append(&seen.plain, Visit{-i, i})
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.plain, Visit{i, i})
+			}
+			#unroll(N, tail=TAIL) for i := 0; i < count; i += 1 {
+				defer append(&seen.unrolled, Visit{-i, i})
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.unrolled, Visit{i, i})
+			}
+			expect_visits(t, &seen)
+
+			i := 0
+			for i < count {
+				defer i += 1
+				if i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.plain, Visit{i, i})
+			}
+			i = 0
+			#unroll(N, tail=TAIL) for i < count {
+				defer i += 1
+				_ = leave_if(i == b.stop) or_break
+				_ = leave_if(skips(b, i)) or_continue
+				append(&seen.unrolled, Visit{i, i})
+			}
+			expect_visits(t, &seen)
+
+			i = 0
+			for {
+				defer i += 1
+				if i == count || i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.plain, Visit{i, i})
+			}
+			i = 0
+			#unroll(N, tail=TAIL) for {
+				defer i += 1
+				if i == count || i == b.stop { break }
+				if skips(b, i) { continue }
+				append(&seen.unrolled, Visit{i, i})
+			}
+			expect_visits(t, &seen)
+		}
+	}
+
+	cases := branch_cases(4)
+	defer delete(cases)
+	for b in cases {
+		plain: for i := 0; i < 4; i += 1 {
+			for y in 0..<3 {
+				defer append(&seen.plain, Visit{-i, y})
+				if y == 1 && i == b.stop { break plain }
+				if y == 1 && skips(b, i) { continue plain }
+				append(&seen.plain, Visit{i, y})
+			}
+		}
+		unrolled: #unroll(N, tail=TAIL) for i := 0; i < 4; i += 1 {
+			#unroll(2) for y in 0..<3 {
+				defer append(&seen.unrolled, Visit{-i, y})
+				if y == 1 && i == b.stop { break unrolled }
+				if y == 1 && skips(b, i) { continue unrolled }
+				append(&seen.unrolled, Visit{i, y})
+			}
+		}
+		expect_visits(t, &seen)
+	}
+}
+
+@(private="file")
+unroll_one_forever :: proc(n: int) -> int {
+	i := 0
+	#unroll(1) for {
+		if i*i >= n { return i }
+		i += 1
+	}
+}
+
+@test
+unroll_one_c_style_matches_plain_loop :: proc(t: ^testing.T) {
+	unroll_c_style(t, 1, .Loop)
+	unroll_c_style(t, 1, .Unrolled)
+	unroll_c_style(t, 1, .None)
+	testing.expect_value(t, unroll_one_forever(10), 4)
+}

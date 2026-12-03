@@ -715,6 +715,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *cond; \
 		Ast *post; \
 		Ast *body; \
+		Slice<Ast *> unroll_args; \
 	}) \
 	AST_KIND(RangeStmt, "range statement", struct { \
 		Scope *scope; \

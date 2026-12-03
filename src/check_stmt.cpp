@@ -793,7 +793,7 @@ gb_internal bool check_using_stmt_entity(CheckerContext *ctx, AstUsingStmt *us, 
 	}
 
 	add_entity_use(ctx, expr, e);
-	
+
 	ERROR_BLOCK();
 
 	switch (e->kind) {
@@ -971,28 +971,16 @@ gb_internal void check_range_value_by_ref(CheckerContext *ctx, Ast *node, Ast *e
 	}
 }
 
-gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
-	ast_node(irs, UnrollRangeStmt, node);
-	check_open_scope(ctx, node);
-	defer (check_close_scope(ctx));
-	check_label(ctx, irs->label, node);
+struct UnrollArgs {
+	i64            count    = -1;
+	OdinUnrollTail tail     = OdinUnrollTail_Loop;
+	Ast *          tail_arg = nullptr;
+};
 
-	Type *val0 = nullptr;
-	Type *val1 = nullptr;
-	Entity *entities[2] = {};
-	isize entity_count = 0;
-
-	if (irs->init != nullptr) {
-		error(irs->init, "'#unroll for' does not support an init statement");
-		check_stmt(ctx, irs->init, mod_flags);
-	}
-
-	i64 unroll_count = -1;
-	OdinUnrollTail tail = OdinUnrollTail_Loop;
-	Ast *tail_arg = nullptr;
-
-	for_array(i, irs->args) {
-		Ast *arg = irs->args[i];
+gb_internal UnrollArgs check_unroll_args(CheckerContext *ctx, Slice<Ast *> const &args) {
+	UnrollArgs u = {};
+	for_array(i, args) {
+		Ast *arg = args[i];
 		if (arg->kind == Ast_FieldValue) {
 			ast_node(fv, FieldValue, arg);
 			String name = fv->field->kind == Ast_Ident ? fv->field->Ident.token.string : str_lit("");
@@ -1000,11 +988,11 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				error(fv->field, "Unknown #unroll argument '%.*s', expected 'tail'", LIT(name));
 				continue;
 			}
-			if (tail_arg != nullptr) {
+			if (u.tail_arg != nullptr) {
 				error(fv->field, "Duplicate #unroll argument 'tail'");
 				continue;
 			}
-			tail_arg = arg;
+			u.tail_arg = arg;
 			if (i == 0) {
 				error(arg, "'tail' needs an unroll count before it, e.g. '#unroll(4, tail=.Unrolled)'");
 			}
@@ -1012,7 +1000,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			Operand o = {};
 			check_expr_with_type_hint(ctx, &o, fv->value, t_unroll_tail);
 			if (o.mode == Addressing_Constant && are_types_identical(o.type, t_unroll_tail)) {
-				tail = cast(OdinUnrollTail)exact_value_to_i64(o.value);
+				u.tail = cast(OdinUnrollTail)exact_value_to_i64(o.value);
 			} else if (o.mode != Addressing_Invalid) {
 				error(fv->value, "Expected a constant of type 'intrinsics.Unroll_Tail' for 'tail', i.e. '.Loop', '.Unrolled', or '.None'");
 			}
@@ -1037,7 +1025,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				if (v < 1) {
 					error(x.expr, "Expected a constant integer >= 1 for #unroll, got %lld", cast(long long)v);
 				} else {
-					unroll_count = v;
+					u.count = v;
 					if (v > 1024) {
 						error(x.expr, "Too large of a value for #unroll, got %lld, expected <= 1024", cast(long long)v);
 					}
@@ -1046,8 +1034,28 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 		}
 	}
+	return u;
+}
 
-	i64 unroll_depth = tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count;
+gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
+	ast_node(irs, UnrollRangeStmt, node);
+	check_open_scope(ctx, node);
+	defer (check_close_scope(ctx));
+	check_label(ctx, irs->label, node);
+
+	Type *val0 = nullptr;
+	Type *val1 = nullptr;
+	Entity *entities[2] = {};
+	isize entity_count = 0;
+
+	if (irs->init != nullptr) {
+		error(irs->init, "'#unroll for' does not support an init statement");
+		check_stmt(ctx, irs->init, mod_flags);
+	}
+
+	UnrollArgs args = check_unroll_args(ctx, irs->args);
+	i64 unroll_count = args.count;
+	i64 unroll_depth = args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count;
 	ExactValue constant_count = {};
 
 	Ast *expr = unparen_expr(irs->expr);
@@ -1179,12 +1187,12 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	skip_expr:; // NOTE(zhiayang): again, declaring a variable immediately after a label... weird.
 
-	if (tail == OdinUnrollTail_None && unroll_count > 1) {
+	if (args.tail == OdinUnrollTail_None && unroll_count > 1) {
 		if (constant_count.kind == ExactValue_Integer) {
 			ExactValue left = exact_binary_operator_value(Token_Mod, constant_count, exact_value_i64(unroll_count));
 			if (compare_exact_values(Token_NotEq, left, exact_value_i64(0))) {
 				gbString count = exact_value_to_string(constant_count);
-				error(tail_arg, "#unroll(%lld, tail=.None) needs a count that is a multiple of %lld, got %s", cast(long long)unroll_count, cast(long long)unroll_count, count);
+				error(args.tail_arg, "#unroll(%lld, tail=.None) needs a count that is a multiple of %lld, got %s", cast(long long)unroll_count, cast(long long)unroll_count, count);
 				gb_string_free(count);
 			}
 		} else if (!build_context.no_bounds_check) {
@@ -2947,6 +2955,12 @@ gb_internal void check_for_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 	check_open_scope(ctx, node);
 	check_label(ctx, fs->label, node);
 
+	if (fs->unroll_args.count != 0) {
+		i64 n = check_unroll_args(ctx, fs->unroll_args).count;
+		if (n > 1) {
+			error(fs->unroll_args[0], "#unroll(%lld) can only be applied to a 'for in' statement, other 'for' statements take '#unroll(1)'", cast(long long)n);
+		}
+	}
 	if (fs->init != nullptr) {
 		check_stmt(ctx, fs->init, 0);
 	}

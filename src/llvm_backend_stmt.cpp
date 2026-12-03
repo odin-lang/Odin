@@ -2220,7 +2220,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), true, true);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
-		lb_emit_jump(p, loop);
+		lb_emit_loop_back_edge(p, loop, lbLoopHint_NoUnroll);
 		return;
 	}
 
@@ -2272,7 +2272,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), false, k == N-1);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
-		lb_emit_jump(p, start);
+		lb_emit_loop_back_edge(p, start, lbLoopHint_NoUnroll);
 	}
 
 	if (!has_tail) {
@@ -2282,9 +2282,10 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	lbValue t = lb_addr_load(p, base);
 	switch (u.tail) {
 	case OdinUnrollTail_Loop:
+		// When it runs fewer than N times
 		lb_build_unroll_copy_at(p, u, t, true, true);
 		lb_addr_store(p, base, lb_unroll_add(p, t, 1));
-		lb_emit_jump(p, tail);
+		lb_emit_loop_back_edge(p, tail, lbLoopHint_NoUnrollOrVectorize);
 		break;
 	case OdinUnrollTail_Unrolled:
 		if (left.kind == ExactValue_Integer) {
@@ -3678,8 +3679,10 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	if (fs->cond != nullptr) {
 		loop = lb_create_block(p, "for.loop");
 	}
+	bool no_unroll = fs->unroll_args.count != 0; // #unroll(1)
 	lbBlock *post = loop;
-	if (fs->post != nullptr) {
+	if (fs->post != nullptr || no_unroll) {
+		// With #unroll(1), the body's end and each `continue` share one jump back, which carries the loop's metadata
 		post = lb_create_block(p, "for.post");
 	}
 
@@ -3705,7 +3708,7 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	lb_start_block(p, loop);
 
 	if (loop != body) {
-		// right now the condition (all expressions) will not set it's debug location, so we will do it here
+		// Right now the condition (all expressions) will not set it's debug location, so we will do it here
 		if (p->debug_info != nullptr) {
 			LLVMSetCurrentDebugLocation2(p->builder, lb_debug_location_from_ast(p, fs->cond));
 		}
@@ -3722,10 +3725,16 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	}
 	lb_emit_jump(p, post);
 
-	if (fs->post != nullptr) {
+	if (post != loop) {
 		lb_start_block(p, post);
-		lb_build_stmt(p, fs->post);
-		lb_emit_jump(p, loop);
+		if (fs->post != nullptr) {
+			lb_build_stmt(p, fs->post);
+		}
+		if (no_unroll) {
+			lb_emit_loop_back_edge(p, loop, lbLoopHint_NoUnroll);
+		} else {
+			lb_emit_jump(p, loop);
+		}
 	}
 
 	lb_start_block(p, done);
