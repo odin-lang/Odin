@@ -622,6 +622,9 @@ struct Scope {
 
 	DeclInfo *decl_info;
 
+	Futex            pending_using;
+	std::atomic<i32> pending_using_owner;
+
 	std::atomic<u32> flags;
 	union {
 		AstPackage *pkg;

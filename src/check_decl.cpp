@@ -2547,12 +2547,13 @@ gb_internal bool check_proc_body(CheckerContext *ctx_, Token token, DeclInfo *de
 				if (t->kind == Type_Struct) {
 					Scope *scope = t->Struct.scope;
 					GB_ASSERT(scope != nullptr);
+					wait_for_pending_usings(scope);
 					rw_mutex_lock(&scope->mutex);
 					for (auto const &entry : scope->elements) {
 						Entity *f = entry.value;
 						if (f->kind == Entity_Variable) {
 							Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, nullptr);
-							if (is_value) uvar->flags |= EntityFlag_Value;
+							if (is_value && !is_field_behind_pointer(t, f)) uvar->flags |= EntityFlag_Value;
 
 							ProcUsingVar puv = {e, uvar};
 							array_add(&using_entities, puv);

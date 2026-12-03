@@ -200,11 +200,12 @@ gb_internal void check_atomic_scan_arm    (AtomicScan *s, Ast *branch, i32 arm, 
 gb_internal void check_atomic_scan_clauses(AtomicScan *s, Ast *node, Ast *body);
 gb_internal void check_atomic_infer       (PtrSet<DeclInfo *> *inferring, DeclInfo *decl);
 
-gb_internal Entity *check_atomic_field(Type *t, String const &name) {
+gb_internal Entity *check_atomic_field(Type *t, String const &name, UsingPath const *path=nullptr) {
 	t = base_type(type_deref(t));
-	if (t == nullptr || t->kind != Type_Struct) {
+	if (t == nullptr || t->kind != Type_Struct || using_path_contains(path, t)) {
 		return nullptr;
 	}
+	UsingPath here = {t, path};
 	for (Entity *f : t->Struct.fields) {
 		if (f->token.string == name) {
 			return f;
@@ -214,7 +215,7 @@ gb_internal Entity *check_atomic_field(Type *t, String const &name) {
 		if ((f->flags & EntityFlag_Using) == 0) {
 			continue;
 		}
-		if (Entity *found = check_atomic_field(f->type, name)) {
+		if (Entity *found = check_atomic_field(f->type, name, &here)) {
 			return found;
 		}
 	}

@@ -858,11 +858,12 @@ gb_internal bool check_using_stmt_entity(CheckerContext *ctx, AstUsingStmt *us, 
 
 			Scope *found = t->Struct.scope;
 			GB_ASSERT(found != nullptr);
+			wait_for_pending_usings(found);
 			for (auto const &entry : found->elements) {
 				Entity *f = entry.value;
 				if (f->kind == Entity_Variable) {
 					Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, expr);
-					if (!is_ptr && e->flags & EntityFlag_Value) uvar->flags |= EntityFlag_Value;
+					if (!is_ptr && e->flags & EntityFlag_Value && !is_field_behind_pointer(t, f)) uvar->flags |= EntityFlag_Value;
 					if (e->flags & EntityFlag_Param)            uvar->flags |= EntityFlag_Param;
 					if (e->flags & EntityFlag_SoaPtrField)      uvar->flags |= EntityFlag_SoaPtrField;
 					Entity *prev = scope_insert(ctx->scope, uvar);
@@ -2458,11 +2459,12 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 
 				Scope *scope = t->Struct.scope;
 				GB_ASSERT(scope != nullptr);
+				wait_for_pending_usings(scope);
 				for (auto const &entry : scope->elements) {
 					Entity *f = entry.value;
 					if (f->kind == Entity_Variable) {
 						Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, e->identifier);
-						uvar->flags |= (e->flags & EntityFlag_Value);
+						if (!is_field_behind_pointer(t, f)) uvar->flags |= (e->flags & EntityFlag_Value);
 						Entity *prev = scope_insert(ctx->scope, uvar);
 						if (prev != nullptr) {
 							error(token, "Namespace collision while 'using' '%.*s' of: %.*s", LIT(name), LIT(prev->token.string));

@@ -137,6 +137,8 @@ enum StructSoaKind : u8 {
 	StructSoa_FixedCapacityDynamic = 4, // `#soa[dynamic; N]T`
 };
 
+struct PendingUsing;
+
 struct TypeStruct {
 	Slice<Entity *> fields;
 	String *        tags;    // count == fields.count
@@ -160,6 +162,8 @@ struct TypeStruct {
 	Futex           checking_thread; // 1 + the index of the thread in `check_struct_type` for it, else 0
 	BlockingMutex   soa_mutex;
 	BlockingMutex   offset_mutex; // for settings offsets
+	PendingUsing *  pending_using;
+	bool            pending_using_closed;
 
 	bool            is_polymorphic;
 	bool            are_offsets_set             : 1;
@@ -3565,15 +3569,30 @@ gb_internal bool is_type_load_safe(Type *type) {
 	return false;
 }
 
-gb_internal bool lookup_subtype_polymorphic_selection(Type *dst, Type *src, Selection *sel, bool src_is_ptr=false) {
+struct UsingPath {
+	Type *           type;
+	UsingPath const *prev;
+};
+
+gb_internal bool using_path_contains(UsingPath const *path, Type *type) {
+	for (; path != nullptr; path = path->prev) {
+		if (path->type == type) {
+			return true;
+		}
+	}
+	return false;
+}
+
+gb_internal bool lookup_subtype_polymorphic_selection(Type *dst, Type *src, Selection *sel, bool src_is_ptr=false, UsingPath const *path=nullptr) {
 	Type *prev_src = src;
 	src = type_deref(src);
 	src_is_ptr = src_is_ptr || src != prev_src;
 	src = base_type(src);
-	if (!is_type_struct(src)) {
+	if (!is_type_struct(src) || using_path_contains(path, src)) {
 		return false;
 	}
 	wait_for_struct_fields(src);
+	UsingPath here = {src, path};
 
 	for_array(i, src->Struct.fields) {
 		Entity *f = src->Struct.fields[i];
@@ -3591,7 +3610,7 @@ gb_internal bool lookup_subtype_polymorphic_selection(Type *dst, Type *src, Sele
 			sel->entity = f;
 			return true;
 		}
-		if (lookup_subtype_polymorphic_selection(dst, f->type, sel, src_is_ptr)) {
+		if (lookup_subtype_polymorphic_selection(dst, f->type, sel, src_is_ptr, &here)) {
 			return true;
 		}
 		sel->index.count = prev_count;
@@ -4199,10 +4218,14 @@ gb_internal ProcTypeOverloadKind are_proc_types_overload_safe(Type *x, Type *y) 
 
 
 
-gb_internal Selection lookup_field_with_selection(Type *type_, InternedString field_name, bool is_type, Selection sel, bool allow_blank_ident=false);
+gb_internal Selection lookup_field_with_selection(Type *type_, InternedString field_name, bool is_type, Selection sel, bool allow_blank_ident=false, UsingPath const *path=nullptr);
 
 gb_internal Selection lookup_field(Type *type_, InternedString field_name, bool is_type, bool allow_blank_ident=false) {
 	return lookup_field_with_selection(type_, field_name, is_type, empty_selection, allow_blank_ident);
+}
+
+gb_internal bool is_field_behind_pointer(Type *type, Entity *field) {
+	return lookup_field(type, entity_interned_name(field), false).indirect;
 }
 
 gb_internal Selection lookup_field_value(Type *type, Ast *ident, bool is_type) {
@@ -4277,7 +4300,7 @@ gb_internal Selection lookup_field_from_index(Type *type, i64 index) {
 gb_internal Entity *scope_lookup_current(Scope *s, InternedString name, u32 hash=0);
 gb_internal bool has_type_got_objc_class_attribute(Type *t);
 
-gb_internal Selection lookup_field_with_selection(Type *type_, InternedString field_name, bool is_type, Selection sel, bool allow_blank_ident) {
+gb_internal Selection lookup_field_with_selection(Type *type_, InternedString field_name, bool is_type, Selection sel, bool allow_blank_ident, UsingPath const *path) {
 	GB_ASSERT(type_ != nullptr);
 
 	if (!allow_blank_ident && field_name.is_blank()) {
@@ -4414,6 +4437,10 @@ gb_internal Selection lookup_field_with_selection(Type *type_, InternedString fi
 			// NOTE(bill): A polymorphic struct has no fields, this only hits in the case of an error
 			return sel;
 		}
+		if (using_path_contains(path, type)) {
+			return sel;
+		}
+		UsingPath here = {type, path};
 		wait_for_record_signal(&type->Struct.fields_wait_signal, &type->Struct.checking_thread);
 		isize field_count = type->Struct.fields.count;
 		if (field_count != 0) for_array(i, type->Struct.fields) {
@@ -4433,7 +4460,7 @@ gb_internal Selection lookup_field_with_selection(Type *type_, InternedString fi
 				bool prev_indirect = sel.indirect;
 				selection_add_index(&sel, i); // HACK(bill): Leaky memory
 
-				sel = lookup_field_with_selection(f->type, field_name, is_type, sel, allow_blank_ident);
+				sel = lookup_field_with_selection(f->type, field_name, is_type, sel, allow_blank_ident, &here);
 
 				if (sel.entity != nullptr) {
 					if (is_type_pointer(f->type)) {
@@ -5673,7 +5700,7 @@ gb_internal i64 type_offset_of_from_selection(Type *type, Selection sel) {
 	return offset;
 }
 
-gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isize level = 0, bool src_is_ptr = false, bool allow_polymorphic=false) {
+gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isize level = 0, bool src_is_ptr = false, bool allow_polymorphic=false, UsingPath const *path=nullptr) {
 	Type *prev_src = src;
 	src = type_deref(src);
 	if (!src_is_ptr) {
@@ -5681,11 +5708,12 @@ gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isi
 	}
 	src = base_type(src);
 
-	if (!is_type_struct(src)) {
+	if (!is_type_struct(src) || using_path_contains(path, src)) {
 		return 0;
 	}
 	// a polymorphic record is published for reuse before its fields are checked
 	wait_for_struct_fields(src);
+	UsingPath here = {src, path};
 
 	bool dst_is_polymorphic = is_type_polymorphic(dst);
 
@@ -5712,7 +5740,7 @@ gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isi
 			}
 		}
 		if (f->flags & EntityFlags_IsSubtype) {
-			isize nested_level = check_is_assignable_to_using_subtype(f->type, dst, level+1, src_is_ptr, allow_polymorphic);
+			isize nested_level = check_is_assignable_to_using_subtype(f->type, dst, level+1, src_is_ptr, allow_polymorphic, &here);
 			if (nested_level > 0) {
 				return nested_level;
 			}
