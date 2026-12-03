@@ -27,6 +27,15 @@ Pair :: struct {
 	b: int,
 }
 
+@(private="file")
+Scattered :: enum i8 {A = 20, B = -3, C = 7, D = 8, E = 100, F = -128, G = 0, H = 9, I = 1, J = 2, K = 3}
+
+@(private="file")
+Offset :: enum {A = 3, B, C, D, E, F, G, H, I, J, K}
+
+@(private="file")
+Gappy :: enum {A = 2, B = 5, C = 6, D = 9, E = 10, F = 14}
+
 // Expects the same visits from both loops, then clears them for the next pair
 @(private="file")
 expect_visits :: proc(t: ^testing.T, seen: ^Visits, loc := #caller_location) {
@@ -229,6 +238,60 @@ unroll_soa_arrays :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsi
 		}
 		expect_visits(t, seen)
 	}
+}
+
+// An enum type's values come in the order they are declared; an enumerated array's index starts from its lowest value
+@(private="file")
+unroll_enums :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.Unroll_Tail) {
+	cases := branch_cases(11)
+	defer delete(cases)
+	for c in cases {
+		for v, i in Scattered {
+			defer append(&seen.plain, Visit{-int(v), i})
+			if i == c.stop { break }
+			if skips(c, i) { continue }
+			append(&seen.plain, Visit{int(v), i})
+		}
+		#unroll(N, tail=TAIL) for v, i in Scattered {
+			defer append(&seen.unrolled, Visit{-int(v), i})
+			if i == c.stop { break }
+			if skips(c, i) { continue }
+			append(&seen.unrolled, Visit{int(v), i})
+		}
+		expect_visits(t, seen)
+	}
+
+	a: [Offset]int
+	for &x, k in a { x = 10*int(k) + 1 }
+	b := a
+	for x, k in a {
+		append(&seen.plain, Visit{x, int(k)})
+		if k < .K { a[Offset(int(k) + 1)] += 100 }
+	}
+	#unroll(N, tail=TAIL) for x, k in b {
+		append(&seen.unrolled, Visit{x, int(k)})
+		if k < .K { b[Offset(int(k) + 1)] += 100 }
+	}
+	expect_visits(t, seen)
+
+	for &x, k in a { x = 3*x + int(k) }
+	#unroll(N, tail=TAIL) for &x, k in b { x = 3*x + int(k) }
+	for x, k in a { append(&seen.plain, Visit{x, int(k)}) }
+	for x, k in b { append(&seen.unrolled, Visit{x, int(k)}) }
+	expect_visits(t, seen)
+
+	g: #sparse[Gappy]int
+	for &x, k in g { x = int(k) }
+	h := g
+	for &x, k in g {
+		x = 5*x - int(k)
+		append(&seen.plain, Visit{x, int(k)})
+	}
+	#unroll(N, tail=TAIL) for &x, k in h {
+		x = 5*x - int(k)
+		append(&seen.unrolled, Visit{x, int(k)})
+	}
+	expect_visits(t, seen)
 }
 
 @(private="file")
@@ -863,10 +926,15 @@ unroll_constant_lanes :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intr
 	#unroll(N, tail=TAIL) for _, i, lane in 0..<L { append(&seen.unrolled, Visit{lane, i}) }
 	expect_visits(t, seen)
 
-	when TAIL != .None {
+	when TAIL != .None || 5 % N == 0 {
 		Letter :: enum {A, B, C, D, E}
 		for _, i in Letter { append(&seen.plain, Visit{i % N, i}) }
 		#unroll(N, tail=TAIL) for _, i, lane in Letter { append(&seen.unrolled, Visit{lane, i}) }
+		expect_visits(t, seen)
+
+		e: [Letter]int
+		for _, k in e { append(&seen.plain, Visit{int(k) % N, int(k)}) }
+		#unroll(N, tail=TAIL) for _, k, lane in e { append(&seen.unrolled, Visit{lane, int(k)}) }
 		expect_visits(t, seen)
 	}
 }
@@ -882,6 +950,7 @@ unroll_all :: proc(t: ^testing.T, $N: int, $TAIL: intrinsics.Unroll_Tail) {
 	unroll_dynamic_arrays(t, &seen, N, TAIL)
 	unroll_fixed_capacity_arrays(t, &seen, N, TAIL)
 	unroll_soa_arrays(t, &seen, N, TAIL)
+	unroll_enums(t, &seen, N, TAIL)
 	unroll_ranges(t, &seen, N, TAIL)
 	unroll_param_bounds(t, &seen, N, TAIL)
 	unroll_range_ends(t, &seen, N, TAIL)

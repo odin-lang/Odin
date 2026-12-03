@@ -1148,9 +1148,13 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				val0 = operand.type;
 				val1 = t_int;
 				add_type_info_type(ctx, operand.type);
+				if (unroll_count > 0 && build_context.no_rtti) {
+					error(node, "#unroll(%lld) over an enum type is not allowed when runtime type information (RTTI) has been disallowed", cast(long long)unroll_count);
+				}
 
 				Type *bt = base_type(operand.type);
-				inline_for_depth = exact_value_i64(bt->Enum.fields.count);
+				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(bt->Enum.fields.count);
+				constant_count = exact_value_i64(bt->Enum.fields.count);
 				goto skip_expr;
 			}
 		} else if (operand.mode != Addressing_Invalid) {
@@ -1182,10 +1186,8 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			case Type_EnumeratedArray:
 				val0 = t->EnumeratedArray.elem;
 				val1 = t->EnumeratedArray.index;
-				if (unroll_count > 0) {
-					error(node, "#unroll(%lld) does not support enumerated arrays", cast(long long)unroll_count);
-				}
-				inline_for_depth = exact_value_i64(t->EnumeratedArray.count);
+				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->EnumeratedArray.count);
+				constant_count = exact_value_i64(t->EnumeratedArray.count);
 				break;
 
 			case Type_Slice:

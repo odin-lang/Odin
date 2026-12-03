@@ -2022,6 +2022,15 @@ gb_internal void lb_unroll_array_source(lbProcedure *p, lbUnrollLoop *u, Ast *ex
 	}
 }
 
+gb_internal void lb_unroll_enum_source(lbProcedure *p, lbUnrollLoop *u, Type *enum_type) {
+	i64 count = 0;
+	u->op             = Token_Lt;
+	u->array          = lb_enum_values_slice(p, enum_type, &count);
+	u->type           = base_type(u->array.type);
+	u->constant_count = exact_value_i64(count);
+	u->bound          = lb_const_int(p->module, t_int, count);
+}
+
 gb_internal lbValue lb_unroll_array_elem_ptr(lbProcedure *p, lbUnrollLoop const &u, lbValue idx) {
 	switch (u.type->kind) {
 	case Type_Array:
@@ -2292,6 +2301,8 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	Ast *expr = unparen_expr(u.rs->expr);
 	if (is_ast_range(expr)) {
 		lb_unroll_range_source(p, &u, &expr->BinaryExpr);
+	} else if (expr->tav.mode == Addressing_Type) {
+		lb_unroll_enum_source(p, &u, type_deref(expr->tav.type));
 	} else {
 		lb_unroll_array_source(p, &u, expr);
 	}
@@ -2371,7 +2382,7 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	if (rs->args.count != 0) {
 		unroll_count = rs->args[0]->tav.value();
 	}
-	if (unroll_count.kind == ExactValue_Integer && tav.mode != Addressing_Type) {
+	if (unroll_count.kind == ExactValue_Integer) {
 		u.N = exact_value_to_i64(unroll_count);
 		for (Ast *arg : rs->args) {
 			if (arg->kind == Ast_FieldValue && arg->FieldValue.field->Ident.token.string == "tail") {
@@ -2399,11 +2410,7 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 		for_array(i, bet->Enum.fields) {
 			Entity *field = bet->Enum.fields[i];
 			GB_ASSERT(field->kind == Entity_Constant);
-			lbValue lane = {};
-			if (u.lane.addr.value != nullptr) {
-				lane = lb_const_int(m, t_int, i % exact_value_to_i64(unroll_count));
-			}
-			lb_build_unroll_copy(p, u, lb_const_value(m, et, field->Constant.value), lb_const_int(m, t_int, i), lane);
+			lb_build_unroll_copy(p, u, lb_const_value(m, et, field->Constant.value), lb_const_int(m, t_int, i));
 		}
 	} else {
 		Type *t = base_type(expr->tav.type);
