@@ -21,6 +21,12 @@ Visits :: struct {
 	unrolled: [dynamic]Visit,
 }
 
+@(private="file")
+Pair :: struct {
+	a: int,
+	b: int,
+}
+
 // Expects the same visits from both loops, then clears them for the next pair
 @(private="file")
 expect_visits :: proc(t: ^testing.T, seen: ^Visits, loc := #caller_location) {
@@ -54,6 +60,19 @@ unroll_array :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.Un
 	#unroll(N, tail=TAIL) for x, i in b {
 		append(&seen.unrolled, Visit{x, i})
 		if i+1 < C { b[i+1] += 100 }
+	}
+	expect_visits(t, seen)
+
+	c, d: #soa[C]Pair
+	for &p, i in c { p = Pair{i, 10*i} }
+	d = c
+	for p, i in c {
+		append(&seen.plain, Visit{p.a + p.b, i})
+		if i+1 < C { c[i+1].b += 100 }
+	}
+	#unroll(N, tail=TAIL) for p, i in d {
+		append(&seen.unrolled, Visit{p.a + p.b, i})
+		if i+1 < C { d[i+1].b += 100 }
 	}
 	expect_visits(t, seen)
 }
@@ -136,6 +155,77 @@ unroll_fixed_capacity_arrays :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAI
 		#unroll(N, tail=TAIL) for x, i in b {
 			append(&seen.unrolled, Visit{x, i})
 			if x % 4 == 1 { pop(&b) }
+		}
+		expect_visits(t, seen)
+	}
+}
+
+// An #soa element is read through its columns as the loop reaches it; the length is read once
+@(private="file")
+unroll_soa_arrays :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.Unroll_Tail) {
+	for count in 0..=3*N {
+		a, _ := make(#soa[dynamic]Pair, count)
+		b, _ := make(#soa[dynamic]Pair, count)
+		defer delete(a)
+		defer delete(b)
+		for i in 0..<count {
+			a[i] = Pair{i, 10*i}
+			b[i] = a[i]
+		}
+
+		s, r := a[:], b[:]
+		for p, i in s {
+			append(&seen.plain, Visit{p.a + p.b, i})
+			if i+1 < count { s[i+1].b += 100 }
+		}
+		#unroll(N, tail=TAIL) for p, i in r {
+			append(&seen.unrolled, Visit{p.a + p.b, i})
+			if i+1 < count { r[i+1].b += 100 }
+		}
+		expect_visits(t, seen)
+
+		cases := branch_cases(count)
+		defer delete(cases)
+		for c in cases {
+			for p, i in s {
+				defer append(&seen.plain, Visit{-p.a, i})
+				if i == c.stop { break }
+				if skips(c, i) { continue }
+				append(&seen.plain, Visit{p.b, i})
+			}
+			#unroll(N, tail=TAIL) for p, i in r {
+				defer append(&seen.unrolled, Visit{-p.a, i})
+				if i == c.stop { break }
+				if skips(c, i) { continue }
+				append(&seen.unrolled, Visit{p.b, i})
+			}
+			expect_visits(t, seen)
+		}
+
+		for p, i in a {
+			append(&seen.plain, Visit{p.a + p.b, i})
+			if i == 1 { for _ in 0..<64 { append(&a, Pair{7, 7}) } } // reallocates
+			if i+1 < count { a[i+1].a += 1000 }
+		}
+		#unroll(N, tail=TAIL) for p, i in b {
+			append(&seen.unrolled, Visit{p.a + p.b, i})
+			if i == 1 { for _ in 0..<64 { append(&b, Pair{7, 7}) } } // reallocates
+			if i+1 < count { b[i+1].a += 1000 }
+		}
+		expect_visits(t, seen)
+
+		f, g: #soa[dynamic; 32]Pair
+		for i in 0..<count {
+			append(&f, Pair{i, 10*i})
+			append(&g, Pair{i, 10*i})
+		}
+		for p, i in f {
+			append(&seen.plain, Visit{p.a + p.b, i})
+			if i+1 < count { f[i+1].b += 100 }
+		}
+		#unroll(N, tail=TAIL) for p, i in g {
+			append(&seen.unrolled, Visit{p.a + p.b, i})
+			if i+1 < count { g[i+1].b += 100 }
 		}
 		expect_visits(t, seen)
 	}
@@ -373,6 +463,11 @@ log_elems :: proc(visits: ^[dynamic]Visit, s: []int) {
 	for x, i in s { append(visits, Visit{x, i}) }
 }
 
+@(private="file")
+log_pairs :: proc(visits: ^[dynamic]Visit, s: #soa[]Pair) {
+	for p, i in s { append(visits, Visit{p.a, i}, Visit{p.b, i}) }
+}
+
 // &x refers to the element itself: a write through it lands in what the loop iterates over
 @(private="file")
 unroll_by_ref :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.Unroll_Tail) {
@@ -410,6 +505,27 @@ unroll_by_ref :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.U
 		log_elems(&seen.plain, e[:])
 		log_elems(&seen.unrolled, f[:])
 		expect_visits(t, seen)
+
+		// an #soa element refers to its place in each column
+		sa, _ := make(#soa[dynamic]Pair, count)
+		sb, _ := make(#soa[dynamic]Pair, count)
+		defer delete(sa)
+		defer delete(sb)
+		for i in 0..<count {
+			sa[i] = Pair{a[i], -a[i]}
+			sb[i] = sa[i]
+		}
+		for &p, i in sa { p.a = 3*p.a + i; p.b -= p.a }
+		#unroll(N, tail=TAIL) for &p, i in sb { p.a = 3*p.a + i; p.b -= p.a }
+		log_pairs(&seen.plain, sa[:])
+		log_pairs(&seen.unrolled, sb[:])
+		expect_visits(t, seen)
+
+		for &p, i in sa[:] { p = Pair{p.b, p.a + i} }
+		#unroll(N, tail=TAIL) for &p, i in sb[:] { p = Pair{p.b, p.a + i} }
+		log_pairs(&seen.plain, sa[:])
+		log_pairs(&seen.unrolled, sb[:])
+		expect_visits(t, seen)
 	}
 
 	g := [9]int{1, 2, 3, 4, 5, 6, 7, 8, 9}
@@ -436,6 +552,23 @@ unroll_by_ref :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intrinsics.U
 	s := []int{5, 6, 7, 8, 9, 10, 11}
 	ptr := unroll_find_ptr(s, 9, N, TAIL)
 	testing.expect(t, ptr == &s[4])
+
+	ps, _ := make(#soa[]Pair, 7)
+	defer delete(ps)
+	for i in 0..<7 { ps[i] = Pair{i + 5, i} }
+	soa_ptr := unroll_find_soa_ptr(ps, 9, N, TAIL)
+	testing.expect(t, soa_ptr == &ps[4])
+}
+
+// &p of an #soa element is an #soa pointer to it
+@(private="file")
+unroll_find_soa_ptr :: proc(s: #soa[]Pair, key: int, $N: int, $TAIL: intrinsics.Unroll_Tail) -> #soa^#soa[]Pair {
+	#unroll(N, tail=TAIL) for &p in s {
+		if p.a == key {
+			return &p
+		}
+	}
+	return nil
 }
 
 // what &x refers to is the slice's element, not a copy on the stack, so it may be returned
@@ -688,6 +821,12 @@ unroll_lanes :: proc(t: ^testing.T, seen: ^Visits, count: int, $N: int, $TAIL: i
 	#unroll(N, tail=TAIL) for _, i, lane in f { append(&seen.unrolled, Visit{lane, i}) }
 	expect_visits(t, seen)
 
+	ps, _ := make(#soa[]Pair, count)
+	defer delete(ps)
+	for p, i in ps { append(&seen.plain, Visit{i % N + p.a, i}) }
+	#unroll(N, tail=TAIL) for p, i, lane in ps { append(&seen.unrolled, Visit{lane + p.a, i}) }
+	expect_visits(t, seen)
+
 	for _, i in -1..<count-1 { append(&seen.plain, Visit{i % N, i}) }
 	#unroll(N, tail=TAIL) for _, i, lane in -1..<count-1 { append(&seen.unrolled, Visit{lane, i}) }
 	expect_visits(t, seen)
@@ -715,6 +854,11 @@ unroll_constant_lanes :: proc(t: ^testing.T, seen: ^Visits, $N: int, $TAIL: intr
 	#unroll(N, tail=TAIL) for _, i, lane in a { append(&seen.unrolled, Visit{lane, i}) }
 	expect_visits(t, seen)
 
+	c: #soa[L]Pair
+	for _, i in c { append(&seen.plain, Visit{i % N, i}) }
+	#unroll(N, tail=TAIL) for _, i, lane in c { append(&seen.unrolled, Visit{lane, i}) }
+	expect_visits(t, seen)
+
 	for _, i in 0..<L { append(&seen.plain, Visit{i % N, i}) }
 	#unroll(N, tail=TAIL) for _, i, lane in 0..<L { append(&seen.unrolled, Visit{lane, i}) }
 	expect_visits(t, seen)
@@ -737,6 +881,7 @@ unroll_all :: proc(t: ^testing.T, $N: int, $TAIL: intrinsics.Unroll_Tail) {
 	unroll_slices(t, &seen, N, TAIL)
 	unroll_dynamic_arrays(t, &seen, N, TAIL)
 	unroll_fixed_capacity_arrays(t, &seen, N, TAIL)
+	unroll_soa_arrays(t, &seen, N, TAIL)
 	unroll_ranges(t, &seen, N, TAIL)
 	unroll_param_bounds(t, &seen, N, TAIL)
 	unroll_range_ends(t, &seen, N, TAIL)
@@ -792,6 +937,28 @@ unroll_full_arrays :: proc(t: ^testing.T) {
 	for &x, i in soa_a[1] { x = 3*x + i }
 	#unroll for &x, i in soa_b[1] { x = 3*x + i }
 	testing.expect_value(t, soa_b[1], soa_a[1])
+
+	c: #soa[5]Pair
+	for i in 0..<5 { c[i] = Pair{i + 1, 10*i} }
+	d := c
+	for &p, i in c { p.a = 3*p.a + i; p.b -= p.a }
+	#unroll for &p, i in d { p.a = 3*p.a + i; p.b -= p.a }
+	for i in 0..<5 { testing.expect_value(t, d[i], c[i]) }
+
+	plain, unrolled = 0, 0
+	for p, i in c {
+		plain = 7*plain + p.a*i - p.b
+		if i+1 < 5 { c[i+1].b += 100 }
+	}
+	#unroll for p, i in d {
+		unrolled = 7*unrolled + p.a*i - p.b
+		if i+1 < 5 { d[i+1].b += 100 }
+	}
+	testing.expect_value(t, unrolled, plain)
+
+	soa_ptrs: [5]#soa^#soa[5]Pair
+	#unroll for &p, i in d { soa_ptrs[i] = &p }
+	for q, i in soa_ptrs { testing.expect(t, q == &d[i]) }
 }
 
 // `break` and `continue` in a full unroll, which has no loop of its own

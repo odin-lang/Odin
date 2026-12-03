@@ -123,6 +123,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_unroll_soa_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 5 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_soa_of_soa $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 8 ]]; then
 	echo "SUCCESSFUL 1/1"
 else

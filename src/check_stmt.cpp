@@ -1108,6 +1108,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 	ExactValue inline_for_depth = exact_value_i64(0);
 	bool is_possibly_addressable = false;
+	bool is_soa = false;
 
 	if (is_ast_range(expr)) {
 		ast_node(ie, BinaryExpr, expr);
@@ -1208,6 +1209,19 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				break;
+			case Type_Struct:
+				if (t->Struct.soa_kind == StructSoa_Fixed) {
+					val0 = t->Struct.soa_elem;
+					val1 = t_int;
+					inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->Struct.soa_count);
+					constant_count = exact_value_i64(t->Struct.soa_count);
+				} else if (t->Struct.soa_kind != StructSoa_None && unroll_count > 0) {
+					val0 = t->Struct.soa_elem;
+					val1 = t_int;
+					inline_for_depth = exact_value_i64(unroll_depth);
+				}
+				is_soa = val0 != nullptr;
+				break;
 			}
 			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
@@ -1220,7 +1234,10 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			defer (gb_string_free(t));
 			error(operand.expr, "Cannot iterate over '%s' of type '%s' in an '#unroll for' statement", s, t);
 
-			if (is_type_slice(operand.type) || is_type_dynamic_array(operand.type) || is_type_fixed_capacity_dynamic_array(operand.type)) {
+			if (is_type_slice(operand.type)                        ||
+			    is_type_dynamic_array(operand.type)                ||
+			    is_type_fixed_capacity_dynamic_array(operand.type) ||
+			    is_type_soa_struct(operand.type)) {
 				error_line("\tSuggestion: An unroll count `#unroll(N)` must be specified with an array of a runtime-known length\n");
 			}
 
@@ -1279,6 +1296,10 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			if (found == nullptr) {
 				entity = alloc_entity_variable(ctx->scope, token, type, EntityState_Resolved);
 				entity->flags |= EntityFlag_Value;
+				if (is_soa && i == 0) {
+					entity->flags |= EntityFlag_ForValue|EntityFlag_SoaPtrField;
+					entity->Variable.for_loop_parent_type = type_of_expr(expr);
+				}
 				if (is_addressed) {
 					if (is_possibly_addressable && i == 0) {
 						check_range_value_by_ref(ctx, node, expr, entity);

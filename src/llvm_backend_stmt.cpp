@@ -1427,7 +1427,6 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 	}
 }
 
-// Ends the loop over the snapshot, unless nothing was checked and there is no usual loop
 gb_internal bool lb_range_snapshot_end(lbProcedure *p, lbRangeSnapshot *s) {
 	if (s->reload == nullptr) {
 		return false;
@@ -1440,8 +1439,6 @@ gb_internal bool lb_range_snapshot_end(lbProcedure *p, lbRangeSnapshot *s) {
 	return true;
 }
 
-// Ends the loop over the snapshot, and starts the usual loop with the body built again in the range statement's scope,
-// unless nothing was checked
 gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Scope *scope) {
 	if (!lb_range_snapshot_end(p, s)) {
 		return false;
@@ -1453,7 +1450,6 @@ gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Sc
 	return true;
 }
 
-// Starts the loop over the snapshot of `array`, a `[dynamic]T` or `[dynamic; N]T`, giving the slice of its elements it is over
 gb_internal lbAddr lb_range_snapshot_begin_dynamic_array(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot, Ast *expr, lbValue array) {
 	Type *et = base_type(type_deref(array.type));
 	bool inline_elems = et->kind == Type_FixedCapacityDynamicArray;
@@ -1479,8 +1475,23 @@ gb_internal lbAddr lb_range_snapshot_begin_dynamic_array(lbProcedure *p, lbRange
 	return slice;
 }
 
-// A range loop over `array`, a `[dynamic]T` or `[dynamic; N]T`, over a slice of its elements made before the loop,
-// see `escape_range_snapshots`. It falls back to the usual loop when what the body writes may hold the header.
+gb_internal lbAddr lb_range_snapshot_begin_soa(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot, Ast *expr, lbValue array, lbValue count) {
+	Type *t = type_deref(array.type);
+	i32 columns = cast(i32)soa_field_count(t);
+	lbAddr copy = lb_add_local_generated(p, t, false);
+	lb_addr_store(p, copy, lb_emit_load(p, array));
+
+	lb_range_snapshot_read(p, s, array, type_offset_of(t, columns));
+	if (!lb_range_over_no_alias_param(expr)) {
+		for (i32 i : snapshot->columns) {
+			lbValue column = lb_emit_load(p, lb_emit_struct_ep(p, copy.addr, i));
+			lb_range_snapshot_write(p, s, column, count, type_size_of(type_deref(column.type, true)));
+		}
+	}
+	lb_range_snapshot_begin(p, s, snapshot);
+	return copy;
+}
+
 gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, Scope *scope, lbValue array,
                                               Ast *val0, Ast *val1, Type *val0_type, Type *val1_type) {
 	lbRangeSnapshot s = lb_range_snapshot_make();
@@ -1638,21 +1649,8 @@ gb_internal void lb_build_range_stmt_struct_soa(lbProcedure *p, AstRangeStmt *rs
 		return;
 	}
 
-	// NOTE(bill): the loop reads the columns of the header for each field of an element, and the length once before it
-	i32 columns = cast(i32)soa_field_count(lb_addr_type(array));
-	lbAddr copy = lb_add_local_generated(p, lb_addr_type(array), false);
-	lb_addr_store(p, copy, lb_addr_load(p, array));
-
 	lbRangeSnapshot s = lb_range_snapshot_make();
-	lb_range_snapshot_read(p, &s, array.addr, type_offset_of(lb_addr_type(array), columns));
-	if (!lb_range_over_no_alias_param(rs->expr)) {
-		for (i32 i : rs->snapshot->columns) {
-			lbValue column = lb_emit_load(p, lb_emit_struct_ep(p, copy.addr, i));
-			lb_range_snapshot_write(p, &s, column, count, type_size_of(type_deref(column.type, true)));
-		}
-	}
-	lb_range_snapshot_begin(p, &s, rs->snapshot);
-
+	lbAddr copy = lb_range_snapshot_begin_soa(p, &s, rs->snapshot, rs->expr, array.addr, count);
 	lb_build_range_soa_loop(p, rs, copy.addr, count, val0, val1, val0_type, val1_type);
 	if (lb_range_snapshot_reload(p, &s, scope)) {
 		lb_build_range_soa_loop(p, rs, array.addr, count, val0, val1, val0_type, val1_type);
@@ -1905,6 +1903,7 @@ struct lbUnrollLoop {
 	Type *              val0_type;
 	Type *              val1_type;
 	Entity *            val0_ref;
+	Entity *            val0_soa;
 
 	lbBlock *           done; // where `break` goes
 
@@ -1930,7 +1929,7 @@ gb_internal void lb_build_unroll_copy(lbProcedure *p, lbUnrollLoop const &u, lbV
 	if (u.val0_ref != nullptr) {
 		lb_add_entity(p->module, u.val0_ref, val);
 		lb_add_debug_local_variable(p, val.value, u.val0_ref->type, u.val0_ref->token);
-	} else if (u.val0_type) {
+	} else if (u.val0.addr.value != nullptr) {
 		lb_addr_store(p, u.val0, lb_emit_conv(p, val, u.val0_type));
 	}
 	if (u.val1_type) lb_addr_store(p, u.val1, idx);
@@ -2010,6 +2009,13 @@ gb_internal void lb_unroll_array_source(lbProcedure *p, lbUnrollLoop *u, Ast *ex
 	case Type_FixedCapacityDynamicArray:
 		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
 		break;
+	case Type_Struct:
+		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
+		u->bound = lb_soa_struct_len(p, u->array);
+		if (u->type->Struct.soa_kind == StructSoa_Fixed) {
+			u->constant_count = exact_value_i64(u->type->Struct.soa_count);
+		}
+		break;
 	default:
 		GB_PANIC("Invalid '#unroll for' type");
 		break;
@@ -2076,7 +2082,13 @@ gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, 
 	lbValue val   = key; // a range's value
 	lbValue index = idx;
 	if (u.counter == nullptr) {
-		if (u.val0_type) {
+		if (u.val0_soa != nullptr) {
+			lbAddr elem = lb_addr_soa_variable(u.array, idx, nullptr);
+			map_set(&p->module->soa_values, u.val0_soa, elem);
+			if (u.val0.addr.value != nullptr) {
+				val = lb_addr_load(p, elem);
+			}
+		} else if (u.val0_type) {
 			val = lb_unroll_array_elem_ptr(p, u, idx);
 			if (u.val0_ref == nullptr) {
 				val = lb_emit_load(p, val);
@@ -2121,10 +2133,6 @@ gb_internal void lb_emit_unroll_tail_check(lbProcedure *p, lbUnrollLoop const &u
 	lb_emit_runtime_call(p, p->context_stack.count > 0 ? "unroll_tail_error_with_context" : "unroll_tail_error_contextless", args);
 }
 
-// An `#unroll(N)` loop reads what it iterates over as the plain 'for' loop does. Where the bound cannot change
-// (fixed arrays, slices, and ranges with an upper bound which gives the same value each time), each group of N copies
-// is checked once and the tail takes the rest. Where the plain loop reads the bound again for each element
-// and it may change (dynamic arrays and other ranges), each copy reads and checks it.
 gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 	lbModule *m = p->module;
 	i64 N = u.N;
@@ -2280,8 +2288,6 @@ gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 	}
 }
 
-// With a snapshot (see `escape_range_snapshots`), the bound is read once before the loop and each group checks it once.
-// When what the body writes may hold the bytes the bound is read from, each copy reads and checks it instead.
 gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	Ast *expr = unparen_expr(u.rs->expr);
 	if (is_ast_range(expr)) {
@@ -2290,7 +2296,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 		lb_unroll_array_source(p, &u, expr);
 	}
 	AstRangeSnapshot *snapshot = u.rs->snapshot;
-	if (u.bound.value != nullptr || snapshot == nullptr) {
+	if (snapshot == nullptr) {
 		lb_build_unroll_form(p, u);
 		return;
 	}
@@ -2303,6 +2309,8 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 		}
 		lb_range_snapshot_begin(p, &s, snapshot);
 		fast.bound = lb_unroll_read_bound(p, u);
+	} else if (is_type_soa_struct(u.type)) {
+		fast.array = lb_range_snapshot_begin_soa(p, &s, snapshot, u.rs->expr, u.array, u.bound).addr;
 	} else {
 		lbAddr slice = lb_range_snapshot_begin_dynamic_array(p, &s, snapshot, u.rs->expr, u.array);
 		fast.type  = base_type(lb_addr_type(slice));
@@ -2334,7 +2342,13 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	if (val0 != nullptr && !is_blank_ident(val0)) {
 		Entity *e = entity_of_node(val0);
 		u.val0_type = type_of_expr(val0);
-		if ((e->flags & EntityFlag_Value) != 0) {
+		if ((e->flags & EntityFlag_SoaPtrField) != 0) {
+			u.val0_soa = e;
+			if (p->debug_info != nullptr && rs->vals[0]->kind == Ast_Ident) {
+				u.val0 = lb_add_local_generated(p, u.val0_type, false);
+				lb_add_debug_local_variable(p, u.val0.addr.value, u.val0_type, e->token);
+			}
+		} else if ((e->flags & EntityFlag_Value) != 0) {
 			u.val0 = lb_add_local(p, e->type, e, true);
 		} else {
 			u.val0_ref = e;
@@ -2413,9 +2427,11 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 			}
 			break;
 		case Type_Array:
-		case Type_EnumeratedArray: {
-			// the elements are read, or referred to, where they are, as the plain 'for' loop does
-			i64 count = t->kind == Type_Array ? t->Array.count : t->EnumeratedArray.count;
+		case Type_EnumeratedArray:
+		case Type_Struct: {
+			i64 count = t->kind == Type_Array           ? t->Array.count           :
+			            t->kind == Type_EnumeratedArray ? t->EnumeratedArray.count :
+			                                              t->Struct.soa_count;
 			if (count > 0) {
 				lb_unroll_array_source(p, &u, expr);
 				for (i64 i = 0; i < count; i++) {
