@@ -756,6 +756,22 @@ pause :: proc(s: ^State) {
 }
 
 @(test)
+test_edit_without_init :: proc(t: ^testing.T) {
+	buf: [16]byte
+	builder := strings.builder_from_bytes(buf[:])
+	s: State
+	s.state.builder = &builder
+
+	type_text(&s, "ab")
+	edit.perform_command(&s.state, .Backspace)
+	type_text(&s, "c")
+	edit.perform_command(&s.state, .Undo)
+	testing.expect_value(t, strings.to_string(builder), "ac")
+	testing.expect_value(t, len(s.state.undo), 0)
+	testing.expect_value(t, len(s.state.redo), 0)
+}
+
+@(test)
 test_undo_breaks :: proc(t: ^testing.T) {
 	{
 		s: State
