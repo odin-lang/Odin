@@ -414,10 +414,24 @@ _route_trie_add :: proc(t: ^_Route_Trie, pattern: string, handlers: []Handler, a
 
 	{
 		check := pattern
+		first := true
 		for segment in _next_pattern_segment(&check) {
-			if segment == "*" {
+			switch {
+			case segment == "*":
 				fmt.panicf("wildcard '*' is only allowed at the end of a pattern: %q", orig_pattern, loc=loc)
+			case segment == "" && !first:
+				fmt.panicf("empty path segment in route pattern: %q", orig_pattern, loc=loc)
+			case segment == ":":
+				fmt.panicf("empty parameter name in route pattern: %q", orig_pattern, loc=loc)
+			case _is_param(segment):
+				rest := check
+				for other in _next_pattern_segment(&rest) {
+					if other == segment {
+						fmt.panicf("duplicate parameter name %q in route pattern: %q", segment[1:], orig_pattern, loc=loc)
+					}
+				}
 			}
+			first = false
 		}
 	}
 

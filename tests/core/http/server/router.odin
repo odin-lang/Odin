@@ -25,7 +25,7 @@ test_route_conflicts :: proc(t: ^testing.T) {
 		{"/a/:param",     "/b/:param",         false},
 		{"/a/b",          "/a/b/c",            false},
 		{"/:param",       "/:param/:param2",   false},
-		{"/a/:param/c",   "/:param/b/:param",  false},
+		{"/a/:param/c",   "/:param/b/:param2", false},
 		{"/a/b/c",        "/a/:param/:param2", false},
 		{"/:param",       "/users/:id",        false},
 		{"/:param/b",     "/a/:param",         true},
