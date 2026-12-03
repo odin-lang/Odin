@@ -574,7 +574,7 @@ is_semicolon_optional_for_node :: proc(p: ^Parser, node: ^ast.Node) -> bool {
 		return true
 
 	case ^ast.If_Stmt, ^ast.When_Stmt,
-	     ^ast.For_Stmt, ^ast.Range_Stmt, ^ast.Inline_Range_Stmt,
+	     ^ast.For_Stmt, ^ast.Range_Stmt,
 	     ^ast.Switch_Stmt, ^ast.Type_Switch_Stmt:
 		return true
 
@@ -1409,41 +1409,20 @@ parse_unrolled_for_loop :: proc(p: ^Parser, unroll_tok: tokenizer.Token) -> ^ast
 	}
 
 	loop := parse_for_stmt(p)
-	if fs, ok := loop.derived_stmt.(^ast.For_Stmt); ok {
+	#partial switch s in loop.derived_stmt {
+	case ^ast.Range_Stmt:
+		s.pos         = unroll_tok.pos
+		s.unroll      = true
+		s.unroll_args = args[:]
+	case ^ast.For_Stmt:
 		if len(args) == 0 {
 			error(p, unroll_tok.pos, "#unroll without a count can only be applied to a 'for in' statement")
 			return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 		}
-		fs.pos         = unroll_tok.pos
-		fs.unroll_args = args[:]
-		return fs
+		s.pos         = unroll_tok.pos
+		s.unroll_args = args[:]
 	}
-
-	rs := loop.derived_stmt.(^ast.Range_Stmt)
-	defer free(rs)
-	defer delete(rs.vals)
-	if rs.init != nil {
-		error(p, rs.init.pos, "'#unroll for' does not support an init statement")
-		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
-	}
-	if len(rs.vals) > 3 {
-		error(p, rs.vals[3].pos, "expected a maximum of 3 identifiers, got %d", len(rs.vals))
-		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
-	}
-	vals: [3]^ast.Expr
-	copy(vals[:], rs.vals)
-
-	range_stmt := ast.new(ast.Unroll_Range_Stmt, unroll_tok.pos, rs.body)
-	range_stmt.unroll_pos = unroll_tok.pos
-	range_stmt.args       = args[:]
-	range_stmt.for_pos    = rs.for_pos
-	range_stmt.val0       = vals[0]
-	range_stmt.val1       = vals[1]
-	range_stmt.val2       = vals[2]
-	range_stmt.in_pos     = rs.in_pos
-	range_stmt.expr       = rs.expr
-	range_stmt.body       = rs.body
-	return range_stmt
+	return loop
 }
 
 parse_stmt :: proc(p: ^Parser) -> ^ast.Stmt {
@@ -1619,7 +1598,7 @@ parse_stmt :: proc(p: ^Parser) -> ^ast.Stmt {
 		case "reverse":
 			stmt := parse_stmt(p)
 
-			if range, is_range := stmt.derived.(^ast.Range_Stmt); is_range {
+			if range, is_range := stmt.derived.(^ast.Range_Stmt); is_range && !range.unroll {
 				if range.reverse {
 					error(p, range.pos, "#reverse already applied to a 'for in' statement")
 				}
@@ -3906,13 +3885,12 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 
 				if stmt != nil {
 					#partial switch n in stmt.derived_stmt {
-					case ^ast.Block_Stmt:        n.label = label
-					case ^ast.If_Stmt:           n.label = label
-					case ^ast.For_Stmt:          n.label = label
-					case ^ast.Switch_Stmt:       n.label = label
-					case ^ast.Type_Switch_Stmt:  n.label = label
-					case ^ast.Range_Stmt:        n.label = label
-					case ^ast.Unroll_Range_Stmt: n.label = label
+					case ^ast.Block_Stmt:       n.label = label
+					case ^ast.If_Stmt:          n.label = label
+					case ^ast.For_Stmt:         n.label = label
+					case ^ast.Switch_Stmt:      n.label = label
+					case ^ast.Type_Switch_Stmt: n.label = label
+					case ^ast.Range_Stmt:       n.label = label
 					}
 
 					if is_partial {

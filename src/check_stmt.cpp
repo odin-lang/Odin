@@ -259,12 +259,6 @@ gb_internal bool check_has_break(Ast *stmt, String const &label, bool implicit) 
 		}
 		break;
 
-	case Ast_UnrollRangeStmt:
-		if (label != "" && check_has_break(stmt->UnrollRangeStmt.body, label, false)) {
-			return true;
-		}
-		break;
-
 	case Ast_ExprStmt:
 		if (stmt->ExprStmt.expr->viral_state_flags & ViralStateFlag_ContainsOrBreak) {
 			return true;
@@ -376,10 +370,6 @@ gb_internal bool check_is_terminating(Ast *node, String const &label) {
 			}
 			return true;
 		}
-	case_end;
-
-	case_ast_node(rs, UnrollRangeStmt, node);
-		return false;
 	case_end;
 
 	case_ast_node(rs, RangeStmt, node);
@@ -1084,7 +1074,7 @@ gb_internal UnrollArgs check_unroll_args(CheckerContext *ctx, Slice<Ast *> const
 }
 
 gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
-	ast_node(irs, UnrollRangeStmt, node);
+	ast_node(irs, RangeStmt, node);
 	check_open_scope(ctx, node);
 	defer (check_close_scope(ctx));
 	check_label(ctx, irs->label, node);
@@ -1099,7 +1089,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		check_stmt(ctx, irs->init, mod_flags);
 	}
 
-	UnrollArgs args = check_unroll_args(ctx, irs->args);
+	UnrollArgs args = check_unroll_args(ctx, irs->unroll_args);
 	i64 unroll_count = args.count;
 	i64 unroll_depth = args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count;
 	ExactValue constant_count = {};
@@ -1961,7 +1951,6 @@ gb_internal void check_block_stmt_for_errors(CheckerContext *ctx, Ast *body)  {
 			case Ast_IfStmt:
 			case Ast_ForStmt:
 			case Ast_RangeStmt:
-			case Ast_UnrollRangeStmt:
 			case Ast_SwitchStmt:
 			case Ast_TypeSwitchStmt:
 				// TODO(bill): Is this a correct checking system?
@@ -3121,11 +3110,11 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 	case_end;
 
 	case_ast_node(rs, RangeStmt, node);
-		check_range_stmt(ctx, node, mod_flags);
-	case_end;
-
-	case_ast_node(irs, UnrollRangeStmt, node);
-		check_unroll_range_stmt(ctx, node, mod_flags);
+		if (rs->unroll_token.kind != Token_Invalid) {
+			check_unroll_range_stmt(ctx, node, mod_flags);
+		} else {
+			check_range_stmt(ctx, node, mod_flags);
+		}
 	case_end;
 
 	case_ast_node(ss, SwitchStmt, node);
@@ -3256,7 +3245,6 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 				}
 				break;
 			case Ast_RangeStmt:
-			case Ast_UnrollRangeStmt:
 			case Ast_ForStmt:
 				if ((token.kind != Token_break) && (token.kind != Token_continue)) {
 					error(bs->label, "Label '%.*s' can only be used with 'break' and 'continue'", LIT(e->token.string));

@@ -1,6 +1,7 @@
 package test_internal
 
 import "base:intrinsics"
+import "core:c/libc"
 import "core:testing"
 
 // An `#unroll(N, tail=TAIL)` loop must visit what the plain 'for' loop visits, in the same order,
@@ -1303,6 +1304,18 @@ when !testing.INLINE {
 	unroll_without_tail_left_over_inclusive :: proc(t: ^testing.T) {
 		testing.expect_assert(t, "#unroll(4, tail=.None): 2 left over after the last group")
 		_ = sum_without_tail(1, 6)
+	}
+
+	// The bound is read again before each copy; the check proven for the first read must not cover the later ones.
+	// `backing` keeps the unchecked read in memory, so a missing check ends the loop instead of trapping.
+	@test
+	unroll_reread_bound_keeps_bounds_check :: proc(t: ^testing.T) {
+		testing.expect_signal(t, libc.SIGILL)
+		backing := [8]int{0 = 3}
+		a := backing[:2]
+		j := 0
+		if len(a) <= j { return }
+		#unroll(2) for _ in 0..<a[j] { j = 7 }
 	}
 }
 

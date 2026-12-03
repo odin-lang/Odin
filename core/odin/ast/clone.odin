@@ -261,16 +261,9 @@ clone_one :: proc(node: ^Node) -> (res: ^Node, next: ^^Node) {
 			r.body = clone(r.body)
 		case ^Range_Stmt:
 			r.label = clone(r.label)
+			r.unroll_args = clone(r.unroll_args)
 			r.init = clone(r.init)
 			r.vals = clone(r.vals)
-			r.expr = clone(r.expr)
-			r.body = clone(r.body)
-		case ^Unroll_Range_Stmt:
-			r.label = clone(r.label)
-			r.args = clone(r.args)
-			r.val0 = clone(r.val0)
-			r.val1 = clone(r.val1)
-			r.val2 = clone(r.val2)
 			r.expr = clone(r.expr)
 			r.body = clone(r.body)
 		case ^Case_Clause:

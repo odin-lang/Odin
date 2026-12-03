@@ -728,19 +728,8 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *expr; \
 		Ast *body; \
 		bool reverse; \
-		AstRangeSnapshot *snapshot; \
-	}) \
-	AST_KIND(UnrollRangeStmt, "#unroll range statement", struct { \
-		Scope *scope; \
 		Token unroll_token; \
-		Ast *label; \
-		Ast *init; \
-		Slice<Ast *> args; \
-		Token for_token; \
-		Slice<Ast *> vals; \
-		Token in_token; \
-		Ast *expr; \
-		Ast *body; \
+		Slice<Ast *> unroll_args; \
 		AstRangeSnapshot *snapshot; \
 	}) \
 	AST_KIND(CaseClause, "case clause", struct { \

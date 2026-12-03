@@ -1896,7 +1896,7 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 }
 
 struct lbUnrollLoop {
-	AstUnrollRangeStmt *rs;
+	AstRangeStmt *      rs;
 	lbAddr              val0;
 	lbAddr              val1;
 	lbAddr              lane;
@@ -2335,7 +2335,7 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	}
 }
 
-gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *rs, Scope *scope) {
+gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *scope) {
 	lbModule *m = p->module;
 
 	lb_open_scope(p, scope); // Open scope here
@@ -2379,12 +2379,12 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	TypeAndValue tav = type_and_value_of_expr(expr);
 
 	ExactValue unroll_count = {};
-	if (rs->args.count != 0) {
-		unroll_count = rs->args[0]->tav.value();
+	if (rs->unroll_args.count != 0) {
+		unroll_count = rs->unroll_args[0]->tav.value();
 	}
 	if (unroll_count.kind == ExactValue_Integer) {
 		u.N = exact_value_to_i64(unroll_count);
-		for (Ast *arg : rs->args) {
+		for (Ast *arg : rs->unroll_args) {
 			if (arg->kind == Ast_FieldValue && arg->FieldValue.field->Ident.token.string == "tail") {
 				u.tail = cast(OdinUnrollTail)exact_value_to_i64(arg->FieldValue.value->tav.value());
 			}
@@ -4191,11 +4191,11 @@ gb_internal void lb_build_stmt(lbProcedure *p, Ast *node) {
 	case_end;
 
 	case_ast_node(rs, RangeStmt, node);
-		lb_build_range_stmt(p, rs, rs->scope);
-	case_end;
-
-	case_ast_node(rs, UnrollRangeStmt, node);
-		lb_build_unroll_range_stmt(p, rs, rs->scope);
+		if (rs->unroll_token.kind != Token_Invalid) {
+			lb_build_unroll_range_stmt(p, rs, rs->scope);
+		} else {
+			lb_build_range_stmt(p, rs, rs->scope);
+		}
 	case_end;
 
 	case_ast_node(ss, SwitchStmt, node);

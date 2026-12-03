@@ -337,7 +337,6 @@ gb_internal void add_scope(CheckerContext *c, Ast *node, Scope *scope) {
 	case Ast_IfStmt:          node->IfStmt.scope          = scope; break;
 	case Ast_ForStmt:         node->ForStmt.scope         = scope; break;
 	case Ast_RangeStmt:       node->RangeStmt.scope       = scope; break;
-	case Ast_UnrollRangeStmt: node->UnrollRangeStmt.scope = scope; break;
 	case Ast_CaseClause:      node->CaseClause.scope      = scope; break;
 	case Ast_SwitchStmt:      node->SwitchStmt.scope      = scope; break;
 	case Ast_TypeSwitchStmt:  node->TypeSwitchStmt.scope  = scope; break;
@@ -359,7 +358,6 @@ gb_internal Scope *scope_of_node(Ast *node) {
 	case Ast_IfStmt:          return node->IfStmt.scope;
 	case Ast_ForStmt:         return node->ForStmt.scope;
 	case Ast_RangeStmt:       return node->RangeStmt.scope;
-	case Ast_UnrollRangeStmt: return node->UnrollRangeStmt.scope;
 	case Ast_CaseClause:      return node->CaseClause.scope;
 	case Ast_SwitchStmt:      return node->SwitchStmt.scope;
 	case Ast_TypeSwitchStmt:  return node->TypeSwitchStmt.scope;
