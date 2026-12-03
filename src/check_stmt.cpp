@@ -988,15 +988,39 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 	}
 
 	i64 unroll_count = -1;
+	OdinUnrollTail tail = OdinUnrollTail_Loop;
+	Ast *tail_arg = nullptr;
 
-	if (irs->args.count > 0) {
-		if (irs->args.count > 1) {
-			error(irs->args[1], "#unroll only supports a single argument for the unroll per loop amount");
-		}
-		Ast *arg = irs->args[0];
+	for_array(i, irs->args) {
+		Ast *arg = irs->args[i];
 		if (arg->kind == Ast_FieldValue) {
-			error(arg, "#unroll does not yet support named arguments");
-			arg = arg->FieldValue.value;
+			ast_node(fv, FieldValue, arg);
+			String name = fv->field->kind == Ast_Ident ? fv->field->Ident.token.string : str_lit("");
+			if (name != "tail") {
+				error(fv->field, "Unknown #unroll argument '%.*s', expected 'tail'", LIT(name));
+				continue;
+			}
+			if (tail_arg != nullptr) {
+				error(fv->field, "Duplicate #unroll argument 'tail'");
+				continue;
+			}
+			tail_arg = arg;
+			if (i == 0) {
+				error(arg, "'tail' needs an unroll count before it, e.g. '#unroll(4, tail=.Unrolled)'");
+			}
+
+			Operand o = {};
+			check_expr_with_type_hint(ctx, &o, fv->value, t_unroll_tail);
+			if (o.mode == Addressing_Constant && are_types_identical(o.type, t_unroll_tail)) {
+				tail = cast(OdinUnrollTail)exact_value_to_i64(o.value);
+			} else if (o.mode != Addressing_Invalid) {
+				error(fv->value, "Expected a constant of type 'intrinsics.Unroll_Tail' for 'tail', i.e. '.Loop', '.Unrolled', or '.None'");
+			}
+			continue;
+		}
+		if (i > 0) {
+			error(arg, "Expected a named argument after the unroll count, e.g. 'tail=.Unrolled'");
+			continue;
 		}
 
 		Operand x = {};
@@ -1023,6 +1047,9 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		}
 	}
 
+	i64 unroll_depth = tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count;
+	ExactValue constant_count = {};
+
 	Ast *expr = unparen_expr(irs->expr);
 
 	ExactValue inline_for_depth = exact_value_i64(0);
@@ -1041,8 +1068,13 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		if (unroll_count > 0) {
 			if (is_type_float(x.type)) {
 				error(expr, "#unroll(%lld) does not support float ranges", cast(long long)unroll_count);
+			} else if (x.mode == Addressing_Constant && y.mode == Addressing_Constant) {
+				constant_count = exact_value_sub(y.value, x.value);
+				if (ie->op.kind != Token_RangeHalf) {
+					constant_count = exact_value_increment_one(constant_count);
+				}
 			}
-			inline_for_depth = exact_value_i64(unroll_count);
+			inline_for_depth = exact_value_i64(unroll_depth);
 		}
 
 		val0 = x.type;
@@ -1089,7 +1121,8 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			case Type_Array:
 				val0 = t->Array.elem;
 				val1 = t_int;
-				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_count) : exact_value_i64(t->Array.count);
+				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_depth) : exact_value_i64(t->Array.count);
+				constant_count = exact_value_i64(t->Array.count);
 				break;
 			case Type_EnumeratedArray:
 				val0 = t->EnumeratedArray.elem;
@@ -1104,21 +1137,21 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				if (unroll_count > 0) {
 					val0 = t->Slice.elem;
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
+					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				break;
 			case Type_DynamicArray:
 				if (unroll_count > 0) {
 					val0 = t->DynamicArray.elem;
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
+					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				break;
 			case Type_FixedCapacityDynamicArray:
 				if (unroll_count > 0) {
 					val0 = t->FixedCapacityDynamicArray.elem;
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
+					inline_for_depth = exact_value_i64(unroll_depth);
 				}
 				break;
 			}
@@ -1145,6 +1178,20 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 	}
 
 	skip_expr:; // NOTE(zhiayang): again, declaring a variable immediately after a label... weird.
+
+	if (tail == OdinUnrollTail_None && unroll_count > 1) {
+		if (constant_count.kind == ExactValue_Integer) {
+			ExactValue left = exact_binary_operator_value(Token_Mod, constant_count, exact_value_i64(unroll_count));
+			if (compare_exact_values(Token_NotEq, left, exact_value_i64(0))) {
+				gbString count = exact_value_to_string(constant_count);
+				error(tail_arg, "#unroll(%lld, tail=.None) needs a count that is a multiple of %lld, got %s", cast(long long)unroll_count, cast(long long)unroll_count, count);
+				gb_string_free(count);
+			}
+		} else if (!build_context.no_bounds_check) {
+			add_package_dependency(ctx, "runtime", "unroll_tail_error_contextless");
+			add_package_dependency(ctx, "runtime", "unroll_tail_error_with_context");
+		}
+	}
 
 	if (irs->vals.count > 2) {
 		error(irs->vals[2], "Expected a maximum of 2 identifiers, got %td", irs->vals.count);

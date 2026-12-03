@@ -1458,6 +1458,18 @@ gb_internal void init_universal(void) {
 	}
 
 	{
+		GlobalEnumValue values[OdinUnrollTail_COUNT] = {
+			{OdinUnrollTail_strings[OdinUnrollTail_Loop],     OdinUnrollTail_Loop},
+			{OdinUnrollTail_strings[OdinUnrollTail_Unrolled], OdinUnrollTail_Unrolled},
+			{OdinUnrollTail_strings[OdinUnrollTail_None],     OdinUnrollTail_None},
+		};
+
+		add_global_enum_type(str_lit("Unroll_Tail"), values, gb_count_of(values), &t_unroll_tail);
+		GB_ASSERT(t_unroll_tail->kind == Type_Named);
+		scope_insert(intrinsics_pkg->scope, t_unroll_tail->Named.type_name);
+	}
+
+	{
 		GlobalEnumValue values[ProcCC_MAX] = {
 			{"Invalid",       ProcCC_Invalid},
 			{"Odin",          ProcCC_Odin},

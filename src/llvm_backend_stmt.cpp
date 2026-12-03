@@ -1942,6 +1942,7 @@ struct lbUnrollLoop {
 
 	// with N, see `lb_build_unroll_loop`
 	i64                 N;
+	OdinUnrollTail      tail;
 	TokenKind           op;             // how a copy's key is compared with the bound
 	lbValue             bound;          // the count, or a range's upper bound, when it is read once
 	ExactValue          constant_count; // when it is known
@@ -2088,9 +2089,12 @@ gb_internal void lb_unroll_range_source(lbProcedure *p, lbUnrollLoop *u, AstBina
 
 // A copy of the body at `idx` of what the loop iterates over. With `check`, it first leaves the loop unless the key is
 // within the bound. With `check_last`, a copy of a ..= range leaves the loop after the upper bound, so the value never wraps.
-gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, lbValue idx, bool check, bool check_last) {
-	lbValue key   = lb_unroll_key(p, u, idx);
-	lbValue bound = u.bound;
+// `bound` is one already read for this copy.
+gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, lbValue idx, bool check, bool check_last, lbValue bound={}) {
+	lbValue key = lb_unroll_key(p, u, idx);
+	if (bound.value == nullptr) {
+		bound = u.bound;
+	}
 	if (check) {
 		if (bound.value == nullptr) {
 			bound = lb_unroll_read_bound(p, u);
@@ -2124,9 +2128,33 @@ gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, 
 	}
 }
 
+// What remains from `key`, less one for ..=
+gb_internal lbValue lb_unroll_remaining(lbProcedure *p, Type *rem_type, lbValue key, lbValue bound) {
+	lbValue b = lb_emit_conv(p, bound, rem_type);
+	lbValue k = lb_emit_conv(p, key, rem_type);
+	return lb_emit_arith(p, Token_Sub, b, k, rem_type);
+}
+
+gb_internal void lb_emit_unroll_tail_check(lbProcedure *p, lbUnrollLoop const &u, lbValue rem) {
+	if (lb_bounds_check_disabled(p)) {
+		return;
+	}
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	lbValue left = lb_emit_conv(p, rem, t_int);
+	if (u.op == Token_LtEq) {
+		left = lb_unroll_add(p, left, 1);
+	}
+	auto args = array_make<lbValue>(temporary_allocator(), 5);
+	lb_set_file_line_col(p, args, u.rs->unroll_token.pos);
+	args[3] = left;
+	args[4] = lb_const_int(p->module, t_int, u.N);
+	lb_emit_runtime_call(p, p->context_stack.count > 0 ? "unroll_tail_error_with_context" : "unroll_tail_error_contextless", args);
+}
+
 // An `#unroll(N)` loop reads what it iterates over as the plain 'for' loop does. Where the bound cannot change
 // (fixed arrays, slices, and ranges with an upper bound which gives the same value each time), each group of N copies
-// is checked once and a loop of one copy takes the rest. Where the plain loop reads the bound again for each element
+// is checked once and the tail takes the rest. Where the plain loop reads the bound again for each element
 // and it may change (dynamic arrays and other ranges), each copy reads and checks it.
 gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 	lbModule *m = p->module;
@@ -2141,6 +2169,11 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 
 	lbAddr base = lb_add_local_generated(p, t_int, false);
 	lb_addr_store(p, base, lb_const_int(m, t_int, 0));
+
+	Type *rem_type = u.counter != nullptr ? type_unsigned_equivalent(u.counter) : t_int;
+	i64 rem_bits = 8*type_size_of(rem_type);
+	i64 need = u.op == Token_LtEq ? N-1 : N; // what remains after a group's first copy
+	bool has_groups = rem_bits >= 64 || cast(u64)need < (1ull << rem_bits);
 
 	if (u.bound.value == nullptr) {
 		/*
@@ -2158,7 +2191,32 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 		lb_emit_jump(p, loop);
 		lb_start_block(p, loop);
 		lbValue b = lb_addr_load(p, base);
-		for (i64 k = 0; k < N; k++) {
+		i64 k = 0;
+		if (u.tail == OdinUnrollTail_None && N > 1) {
+			// the first copy's check also checks that the group is whole
+			lbValue key   = lb_unroll_key(p, u, b);
+			lbValue bound = lb_unroll_read_bound(p, u);
+			lbBlock *some = lb_create_block(p, "for.unroll.some");
+			lb_emit_if(p, lb_emit_comp(p, u.op, key, bound), some, u.done);
+			lb_start_block(p, some);
+
+			lbValue rem = lb_unroll_remaining(p, rem_type, key, bound);
+			lbBlock *group     = lb_create_block(p, "for.unroll.group");
+			lbBlock *left_over = lb_create_block(p, "for.unroll.left_over");
+			if (has_groups) {
+				lb_emit_if(p, lb_emit_comp(p, Token_LtEq, lb_const_int(m, rem_type, need), rem), group, left_over);
+			} else {
+				lb_emit_jump(p, left_over);
+			}
+			lb_start_block(p, left_over);
+			lb_emit_unroll_tail_check(p, u, rem);
+			lb_emit_jump(p, u.done);
+
+			lb_start_block(p, group);
+			lb_build_unroll_copy_at(p, u, b, false, true, bound);
+			k = 1;
+		}
+		for (; k < N; k++) {
 			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), true, true);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
@@ -2168,40 +2226,44 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 
 	/*
 		base := 0
-		for N <= len(array)-base {  // lower <= upper first, then N <= upper-(lower+base), or N-1 for ..=
+		for N <= len(array)-base {          // lower <= upper first, then N <= upper-(lower+base), or N-1 for ..=
 			body // for each copy k, at base+k
 			...
-			base += N               // for ..=, break first when the last copy is at upper
+			base += N                   // for ..=, break first when the last copy is at upper
 		}
-		for base < len(array) {     // lower+base < upper, or <= for ..=
+		// tail=.Loop
+		for base < len(array) {             // lower+base < upper, or <= for ..=
 			body
-			base += 1               // for ..=, break first when at upper
+			base += 1                   // for ..=, break first when at upper
 		}
+		// tail=.Unrolled, for each k < N-1
+		if !(k < len(array)-base) { break } // or <= for ..=
+		body
+		// tail=.None
+		unroll_tail_error(len(array)-base)
 	*/
-	Type *rem_type = u.counter != nullptr ? type_unsigned_equivalent(u.counter) : t_int;
-	i64 rem_bits = 8*type_size_of(rem_type);
-	i64 need = u.op == Token_LtEq ? N-1 : N; // what remains after a group's first copy
-
-	bool has_groups = rem_bits >= 64 || cast(u64)need < (1ull << rem_bits);
-	bool has_tail   = N > 1;
+	bool has_tail = N > 1;
+	ExactValue left = {}; // what the groups leave, when the count is known
 	if (u.constant_count.kind == ExactValue_Integer) {
 		ExactValue n = u.constant_count;
+		left = exact_binary_operator_value(Token_Mod, n, exact_value_i64(N));
 		has_groups = has_groups && compare_exact_values(Token_GtEq, n, exact_value_i64(N));
-		has_tail   = has_tail && compare_exact_values(Token_NotEq, exact_binary_operator_value(Token_Mod, n, exact_value_i64(N)), exact_value_i64(0));
+		has_tail   = has_tail && compare_exact_values(Token_NotEq, left, exact_value_i64(0));
 	}
 
-	lbBlock *tail = has_tail ? lb_create_block(p, "for.unroll.tail") : u.done;
-	if (has_groups) {
+	lbBlock *tail  = has_tail ? lb_create_block(p, "for.unroll.tail") : u.done;
+	lbBlock *start = has_groups ? lb_create_block(p, "for.unroll.loop") : tail;
+	if (u.counter != nullptr && (has_groups || (has_tail && u.tail != OdinUnrollTail_Loop))) {
 		// what remains is the bound less the key, meaningful from a key at most the bound; after a group it still is
-		lbBlock *loop = lb_create_block(p, "for.unroll.loop");
-		if (u.counter != nullptr) {
-			lb_emit_if(p, lb_emit_comp(p, Token_LtEq, u.lower, u.bound), loop, u.done);
-		} else {
-			lb_emit_jump(p, loop);
-		}
-		lb_start_block(p, loop);
+		lb_emit_if(p, lb_emit_comp(p, Token_LtEq, u.lower, u.bound), start, u.done);
+	} else {
+		lb_emit_jump(p, start);
+	}
+
+	if (has_groups) {
+		lb_start_block(p, start);
 		lbValue b = lb_addr_load(p, base);
-		lbValue rem = lb_emit_arith(p, Token_Sub, lb_emit_conv(p, u.bound, rem_type), lb_emit_conv(p, lb_unroll_key(p, u, b), rem_type), rem_type);
+		lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, b), u.bound);
 		lbBlock *group = lb_create_block(p, "for.unroll.group");
 		lb_emit_if(p, lb_emit_comp(p, Token_LtEq, lb_const_int(m, rem_type, need), rem), group, tail);
 
@@ -2210,17 +2272,41 @@ gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
 			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), false, k == N-1);
 		}
 		lb_addr_store(p, base, lb_unroll_add(p, b, N));
-		lb_emit_jump(p, loop);
-	} else {
-		lb_emit_jump(p, tail);
+		lb_emit_jump(p, start);
 	}
 
-	if (has_tail) {
-		lb_start_block(p, tail);
-		lbValue t = lb_addr_load(p, base);
+	if (!has_tail) {
+		return;
+	}
+	lb_start_block(p, tail);
+	lbValue t = lb_addr_load(p, base);
+	switch (u.tail) {
+	case OdinUnrollTail_Loop:
 		lb_build_unroll_copy_at(p, u, t, true, true);
 		lb_addr_store(p, base, lb_unroll_add(p, t, 1));
 		lb_emit_jump(p, tail);
+		break;
+	case OdinUnrollTail_Unrolled:
+		if (left.kind == ExactValue_Integer) {
+			for (i64 k = 0; k < exact_value_to_i64(left); k++) {
+				lb_build_unroll_copy_at(p, u, lb_unroll_add(p, t, k), false, false);
+			}
+		} else {
+			lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, t), u.bound);
+			// past what the remaining count's type holds, no copy can run
+			for (i64 k = 0; k < N-1 && (rem_bits >= 64 || cast(u64)k < (1ull << rem_bits)); k++) {
+				lbBlock *copy = lb_create_block(p, "for.unroll.tail");
+				lb_emit_if(p, lb_emit_comp(p, u.op, lb_const_int(m, rem_type, k), rem), copy, u.done);
+				lb_start_block(p, copy);
+				lb_build_unroll_copy_at(p, u, lb_unroll_add(p, t, k), false, false);
+			}
+		}
+		lb_emit_jump(p, u.done);
+		break;
+	case OdinUnrollTail_None:
+		lb_emit_unroll_tail_check(p, u, lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, t), u.bound));
+		lb_emit_jump(p, u.done);
+		break;
 	}
 }
 
@@ -2263,6 +2349,11 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 	}
 	if (unroll_count.kind == ExactValue_Integer && tav.mode != Addressing_Type) {
 		u.N = exact_value_to_i64(unroll_count);
+		for (Ast *arg : rs->args) {
+			if (arg->kind == Ast_FieldValue && arg->FieldValue.field->Ident.token.string == "tail") {
+				u.tail = cast(OdinUnrollTail)exact_value_to_i64(arg->FieldValue.value->tav.value());
+			}
+		}
 		lb_build_unroll_loop(p, u);
 	} else if (is_ast_range(expr)) {
 		ast_node(ie, BinaryExpr, expr);
