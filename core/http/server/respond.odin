@@ -780,7 +780,12 @@ _abort_send :: proc(c: ^Connection, on_sent: Send_Callback, err: Send_Error, ski
 			return
 		}
 	}
-	_check_send_done(c, skip_graceful = skip_graceful)
+	if c.res._sends > 0 { return }
+	if skip_graceful {
+		_connection_destroy_deferred(c)
+	} else {
+		connection_close(c)
+	}
 }
 
 @(private="file")

@@ -547,6 +547,48 @@ test_dead_socket_send_error_skips_graceful_close :: proc(t: ^testing.T) {
 			c.res._sends = 0
 		}
 	}
+
+	// 6. Synchronous send budget timeout defers destruction to next tick so user code after
+	// send/send_chunk/send_file does not use-after-free, while still cleaning up without respond().
+	{
+		for with_respond in ([?]bool{true, false}) {
+			accepted, peer, ok := nbio_make_tcp_pair(t, listen_sock, endpoint)
+			if !ok { return }
+			defer nbio_close_socket(peer)
+
+			c := test_conn_push(t, &env, socket = accepted)
+			c.req.line           = {method = .Get, target = "/", version = {1, 1}}
+			c.res._state         = .Handling
+			c.res._sends         = 0
+			c.res.budget.max     = -1
+			c.res.budget.timeout = 0
+
+			Defer_Flag :: distinct ^bool
+			defer_ran := false
+			http.context_add(&c.ctx, Defer_Flag(&defer_ran))
+			http.response_defer(&c.ctx, proc(ctx: ^http.Ctx) {
+				flag := http.context_get(ctx, Defer_Flag)^
+				(^bool)(flag)^ = true
+			})
+
+			http.send_chunk(&c.ctx, {transmute([]byte)string("part1")})
+			testing.expect_value(t, active_connection_count(&env.thread), 1)
+			testing.expect(t, !defer_ran, "expected connection destruction to be deferred past send_chunk")
+			testing.expect(t, c.res._state == .Error, "expected state to be .Error after budget timeout")
+
+			if with_respond {
+				http.send_chunk(&c.ctx, {transmute([]byte)string("part2")})
+				http.respond(&c.ctx)
+				testing.expect_value(t, active_connection_count(&env.thread), 1)
+			}
+
+			completed := nbio_tick_until(2 * time.Second, &env.thread, proc(th: ^http.Thread) -> bool {
+				return active_connection_count(th) == 0
+			})
+			testing.expect(t, completed, "timed out waiting for deferred connection destroy")
+			testing.expect(t, defer_ran, "expected response_defer to run on deferred destroy")
+		}
+	}
 }
 
 @(test)

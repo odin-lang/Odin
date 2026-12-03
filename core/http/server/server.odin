@@ -825,6 +825,21 @@ _connection_abort :: proc(c: ^Connection, skip_graceful := true) {
 	_check_send_done(c, skip_graceful = skip_graceful)
 }
 
+@(private)
+_connection_destroy_deferred :: proc(c: ^Connection) {
+	nbio.remove(c.curr_recv)
+	c.curr_recv = nil
+	if c.socket == {} {
+		_connection_destroy(c)
+		return
+	}
+	c.curr_recv = nbio.next_tick_poly(c, proc(_: ^nbio.Operation, c: ^Connection) {
+		c.curr_recv = nil
+		if c.res._sends > 0 { return }
+		_connection_destroy(c)
+	})
+}
+
 _connection_destroy :: proc(c: ^Connection) {
 	assert(c.res._sends == 0, "cannot destroy connection while sends are in flight")
 	sock := c.socket
@@ -1393,7 +1408,10 @@ Send_Error :: nbio.Send_File_Error
 
 /*
 Callback invoked on the owning server thread when a `send`, `send_chunk`, `send_file`, or
-`send_heading` operation completes (or synchronously on `HEAD` / empty post-heading `send`).
+`send_heading` operation completes.
+
+May be invoked synchronously (e.g. on `HEAD`, empty post-heading sends, or immediate send
+errors / already-errored connections); stop sending when `err != nil`.
 */
 Send_Callback :: proc(ctx: ^Ctx, err: Send_Error)
 
