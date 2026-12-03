@@ -2411,11 +2411,11 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstRangeStmt *rs, Sc
 				String str = value.value_string;
 				Rune codepoint = 0;
 				isize offset = 0;
-				do {
+				while (offset < str.len) {
 					isize width = utf8_decode(str.text+offset, str.len-offset, &codepoint);
 					lb_build_unroll_copy(p, u, lb_const_value(m, t_rune, exact_value_i64(codepoint)), lb_const_int(m, t_int, offset));
 					offset += width;
-				} while (offset < str.len);
+				}
 			}
 			break;
 		case Type_Array:

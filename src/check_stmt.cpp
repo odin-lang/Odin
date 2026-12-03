@@ -1214,9 +1214,9 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				error_line("\tSuggestion: An unroll count `#unroll(N)` must be specified with an array of a runtime-known length\n");
 			}
 
-		} else if (operand.mode != Addressing_Constant && (
-				unroll_count <= 0 &&
-				compare_exact_values(Token_CmpEq, inline_for_depth, exact_value_i64(0)))) {
+		} else if (operand.mode != Addressing_Constant &&
+		           unroll_count <= 0                   &&
+		           constant_count.kind != ExactValue_Integer) {
 			error(operand.expr, "An '#unroll for' expression must be known at compile time");
 		}
 	}

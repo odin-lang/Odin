@@ -1031,6 +1031,27 @@ unroll_full_arrays :: proc(t: ^testing.T) {
 	for q, i in soa_ptrs { testing.expect(t, q == &d[i]) }
 }
 
+@(private="file")
+unroll_full_sum :: proc(a: [$N]int) -> (sum: int) {
+	#unroll for x, i in a { sum += x*(i+1) }
+	return
+}
+
+@test
+unroll_full_zero_length :: proc(t: ^testing.T) {
+	testing.expect_value(t, unroll_full_sum([0]int{}), 0)
+	testing.expect_value(t, unroll_full_sum([3]int{1, 2, 3}), 14)
+
+	Empty :: enum {}
+	e: [Empty]int
+	p: #soa[0]Pair
+	copies := 0
+	#unroll for &x in e { x += 1; copies += 1 }
+	#unroll for q in p { copies += 1 + q.a }
+	#unroll for c in "" { copies += 1 + int(c) }
+	testing.expect_value(t, copies, 0)
+}
+
 // `break` and `continue` in a full unroll, which has no loop of its own
 @test
 unroll_full_branches :: proc(t: ^testing.T) {
