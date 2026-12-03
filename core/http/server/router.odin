@@ -573,14 +573,7 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 			return nil
 		}
 
-		segment := raw_segment
-		if t.segments[0].segment != "*" {
-			dec_ok: bool
-			segment, dec_ok = _percent_decode(raw_segment, plus_as_space = false, allocator = allocator)
-			if !dec_ok {
-				return nil
-			}
-		}
+		has_pct := strings.index_byte(raw_segment, '%') >= 0
 
 		// NOTE: could binary search but I don't think it's worth it for the amount of paths you usually have.
 
@@ -599,15 +592,20 @@ _route_trie_match :: proc(t: ^_Route_Trie, path: string, vars: ^[dynamic]Route_P
 					// Inject at `vars_start` as recursion unwinds so params stay in outer-to-inner
 					// path order without mutating `vars` on failed branches or shifting parent sub-router params.
 					if vars != nil {
+						val, dec_ok := _percent_decode(raw_segment, plus_as_space = false, allocator = allocator)
+						if !dec_ok {
+							resize(vars, vars_start)
+							return nil
+						}
 						inject_at(vars, vars_start, Route_Param{
 							name  = ts.segment[1:],
-							value = segment,
+							value = val,
 						})
 					}
 					return match
 				}
 
-			case ts.segment == segment:
+			case has_pct ? _percent_equal(raw_segment, ts.segment, plus_as_space = false) : ts.segment == raw_segment:
 				if match := _trie_match(&ts, path, vars, vars_start, suffix, allocator); match != nil {
 					return match
 				}

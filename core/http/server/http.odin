@@ -576,16 +576,20 @@ query :: proc(ctx: ^Ctx) -> string {
 _query_find :: proc(ctx: ^Ctx, key: string) -> (entry: Query_Entry, ok: bool) {
 	q := query(ctx)
 	for e in #force_inline query_iter(&q) {
-		if _url_encoded_equal(e.key, key) {
+		if _percent_equal(e.key, key, plus_as_space = true) {
 			return e, true
 		}
 	}
 	return
 }
 
-@(require_results)
-_url_encoded_equal :: proc(encoded, plain: string) -> bool {
-	if strings.index_any(encoded, "%+") < 0 {
+@(private, require_results)
+_percent_equal :: proc(encoded, plain: string, plus_as_space: bool) -> bool {
+	if len(encoded) < len(plain) {
+		return false
+	}
+	has_encoded := (strings.index_any(encoded, "%+") >= 0) if plus_as_space else (strings.index_byte(encoded, '%') >= 0)
+	if !has_encoded {
 		return encoded == plain
 	}
 
@@ -595,7 +599,7 @@ _url_encoded_equal :: proc(encoded, plain: string) -> bool {
 		b: byte
 		switch encoded[i] {
 		case '+':
-			b = ' '
+			b = ' ' if plus_as_space else '+'
 			i += 1
 		case '%':
 			if i+2 >= len(encoded) { return false }
