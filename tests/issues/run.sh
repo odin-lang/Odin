@@ -573,6 +573,18 @@ fi
 $ODIN run ../test_issue_8729 $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON -dynamic-map-calls
+if [[ $(PATH=/nonexistent $ODIN build ../test_issue_8156 -target:js_wasm32 $COMMON_CHECK 2>&1 >/dev/null | grep -c "\`wasm-ld\` is needed to link") -eq 1 ]]; then
+	echo "SUCCESSFUL 1/2"
+else
+	echo "SUCCESSFUL 0/2"
+	exit 1
+fi
+if [[ $(ODIN_CLANG_PATH=/nonexistent/clang $ODIN build ../test_issue_8156 $COMMON 2>&1 >/dev/null | grep -c "ODIN_CLANG_PATH is set to /nonexistent/clang") -eq 1 ]]; then
+	echo "SUCCESSFUL 2/2"
+else
+	echo "SUCCESSFUL 1/2"
+	exit 1
+fi
 $ODIN build ../test_issue_5097 $COMMON
 $ODIN build ../test_issue_5097-2 $COMMON
 $ODIN build ../test_issue_5265 $COMMON

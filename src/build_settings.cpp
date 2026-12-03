@@ -2457,9 +2457,15 @@ gb_internal bool init_build_paths(String init_filename) {
 			}
 		}
 
+		char const *radlink_lacks = nullptr;
 		if (bc->metrics.arch == TargetArch_i386) {
+			radlink_lacks = "Windows i386";
+		} else if (bc->build_mode == BuildMode_StaticLibrary) {
+			radlink_lacks = "static libraries";
+		}
+		if (radlink_lacks != nullptr) {
 			if (build_context.linker_choice == Linker_radlink) {
-				gb_printf_err("radlink does not support Windows i386, use -linker:msvc or -linker:lld instead.\n");
+				gb_printf_err("radlink does not support %s, use -linker:msvc or -linker:lld instead.\n", radlink_lacks);
 				return false;
 			}
 			if (build_context.linker_choice == Linker_Default) {
@@ -2471,44 +2477,18 @@ gb_internal bool init_build_paths(String init_filename) {
 			// NOTE(ic): It would be nice to extend this so that we could specify the Visual Studio version that we want instead of defaulting to the latest.
 			Find_Result find_result = find_visual_studio_and_windows_sdk();
 
-			if (find_result.windows_sdk_version == 0) {
-				gb_printf_err("Windows SDK not found.\n");
-				return false;
+			auto set_path = [&](BuildPath kind, String path) {
+				if (path.len > 0) {
+					bc->build_paths[kind] = path_from_string(ha, path);
+				}
+			};
+			if (find_result.windows_sdk_version != 0 && find_result.windows_sdk_ucrt_library_path.len > 0) {
+				set_path(BuildPath_Win_SDK_Bin_Path, find_result.windows_sdk_bin_path);
+				set_path(BuildPath_Win_SDK_UM_Lib,   find_result.windows_sdk_um_library_path);
+				set_path(BuildPath_Win_SDK_UCRT_Lib, find_result.windows_sdk_ucrt_library_path);
 			}
-
-			if (build_context.linker_choice == Linker_msvc && find_result.vs_exe_path.len == 0) {
-				gb_printf_err("link.exe not found.\n");
-				return false;
-			}
-
-			if (find_result.vs_library_path.len == 0) {
-				gb_printf_err("VS library path not found.\n");
-				return false;
-			}
-
-			if (find_result.windows_sdk_um_library_path.len > 0) {
-				GB_ASSERT(find_result.windows_sdk_ucrt_library_path.len > 0);
-
-				if (find_result.windows_sdk_bin_path.len > 0) {
-					bc->build_paths[BuildPath_Win_SDK_Bin_Path]  = path_from_string(ha, find_result.windows_sdk_bin_path);
-				}
-
-				if (find_result.windows_sdk_um_library_path.len > 0) {
-					bc->build_paths[BuildPath_Win_SDK_UM_Lib]   = path_from_string(ha, find_result.windows_sdk_um_library_path);
-				}
-
-				if (find_result.windows_sdk_ucrt_library_path.len > 0) {
-					bc->build_paths[BuildPath_Win_SDK_UCRT_Lib] = path_from_string(ha, find_result.windows_sdk_ucrt_library_path);
-				}
-
-				if (find_result.vs_exe_path.len > 0) {
-					bc->build_paths[BuildPath_VS_EXE]           = path_from_string(ha, find_result.vs_exe_path);
-				}
-
-				if (find_result.vs_library_path.len > 0) {
-					bc->build_paths[BuildPath_VS_LIB]           = path_from_string(ha, find_result.vs_library_path);
-				}
-			}
+			set_path(BuildPath_VS_EXE, find_result.vs_exe_path);
+			set_path(BuildPath_VS_LIB, find_result.vs_library_path);
 		}
 	}
 	#endif
