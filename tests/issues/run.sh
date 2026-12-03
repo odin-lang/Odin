@@ -130,6 +130,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_unroll_string_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 4 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_unroll_enum_no_rtti -target:freestanding_amd64_sysv -no-rtti -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/1"
 else

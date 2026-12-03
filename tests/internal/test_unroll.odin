@@ -1049,7 +1049,24 @@ unroll_full_zero_length :: proc(t: ^testing.T) {
 	#unroll for &x in e { x += 1; copies += 1 }
 	#unroll for q in p { copies += 1 + q.a }
 	#unroll for c in "" { copies += 1 + int(c) }
+	#unroll for c in string16("") { copies += 1 + int(c) }
 	testing.expect_value(t, copies, 0)
+}
+
+@test
+unroll_full_strings :: proc(t: ^testing.T) {
+	seen: Visits
+	defer delete(seen.plain)
+	defer delete(seen.unrolled)
+
+	for c, i in "a😀é" { append(&seen.plain, Visit{int(c), i}) }
+	#unroll for c, i in "a😀é" { append(&seen.unrolled, Visit{int(c), i}) }
+	expect_visits(t, &seen)
+
+	S :: string16("a😀é")
+	for c, i in S { append(&seen.plain, Visit{int(c), i}) }
+	#unroll for c, i in S { append(&seen.unrolled, Visit{int(c), i}) }
+	expect_visits(t, &seen)
 }
 
 // `break` and `continue` in a full unroll, which has no loop of its own

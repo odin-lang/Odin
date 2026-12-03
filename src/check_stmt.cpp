@@ -1146,14 +1146,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			Type *t = base_type(operand.type);
 			switch (t->kind) {
 			case Type_Basic:
-				if (is_type_string16(t) && t->Basic.kind != Basic_cstring) {
-					val0 = t_rune;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(operand.value.value_string.len);
-					if (unroll_count > 0) {
-						error(node, "#unroll(%lld) does not support strings", cast(long long)unroll_count);
-					}
-				} else if (is_type_string(t) && t->Basic.kind != Basic_cstring) {
+				if (is_type_string(t) && !is_type_cstring(t) && !is_type_cstring16(t)) {
 					val0 = t_rune;
 					val1 = t_int;
 					inline_for_depth = exact_value_i64(operand.value.value_string.len);

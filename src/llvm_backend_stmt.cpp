@@ -2401,23 +2401,29 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstRangeStmt *rs, Sc
 		Type *t = base_type(expr->tav.type);
 
 		switch (t->kind) {
-		case Type_Basic:
+		case Type_Basic: {
 			GB_ASSERT(expr->tav.mode == Addressing_Constant);
-
 			GB_ASSERT(is_type_string(t));
-			{
-				ExactValue value = expr->tav.value();
-				GB_ASSERT(value.kind == ExactValue_String);
-				String str = value.value_string;
-				Rune codepoint = 0;
-				isize offset = 0;
-				while (offset < str.len) {
-					isize width = utf8_decode(str.text+offset, str.len-offset, &codepoint);
-					lb_build_unroll_copy(p, u, lb_const_value(m, t_rune, exact_value_i64(codepoint)), lb_const_int(m, t_int, offset));
-					offset += width;
+
+			ExactValue value = expr->tav.value();
+			GB_ASSERT(value.kind == ExactValue_String || value.kind == ExactValue_String16);
+			bool  is_utf16 = value.kind == ExactValue_String16;
+			isize len      = is_utf16 ? value.value_string16.len : value.value_string.len;
+
+			isize offset = 0;
+			while (offset < len) {
+				Rune  codepoint = 0;
+				isize width     = 0;
+				if (is_utf16) {
+					width = utf16_decode(value.value_string16.text+offset, len-offset, &codepoint);
+				} else {
+					width = utf8_decode(value.value_string.text+offset, len-offset, &codepoint);
 				}
+				lb_build_unroll_copy(p, u, lb_const_value(m, t_rune, exact_value_i64(codepoint)), lb_const_int(m, t_int, offset));
+				offset += width;
 			}
 			break;
+		}
 		case Type_Array:
 		case Type_EnumeratedArray:
 		case Type_Struct: {

@@ -636,6 +636,37 @@ gb_internal String normalize_path(gbAllocator a, String const &path, String cons
 	return s;
 }
 
+gb_internal isize utf16_decode(u16 const *s, isize n, Rune *r) {
+	static Rune const _surr1     = 0xd800;
+	static Rune const _surr2     = 0xdc00;
+	static Rune const _surr3     = 0xe000;
+	static Rune const _surr_self = 0x10000;
+	if (n < 1) {
+		*r = GB_RUNE_INVALID;
+		return 0;
+	}
+	u16 c = s[0];
+	if (c < 0xd800 || c > 0xdfff) {
+		*r = cast(Rune)c;
+		return 1;
+	}
+	if (c >= 0xdc00) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	if (n < 2) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	u16 c2 = s[1];
+	if (c2 < 0xdc00 || c2 > 0xdfff) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	*r = (((c-_surr1)<<10) | (c2 - _surr2)) + _surr_self;
+	return 2;
+}
+
 
 #if defined(GB_SYSTEM_WINDOWS)
 	gb_internal int convert_multibyte_to_widechar(char const *multibyte_input, int input_length, wchar_t *output, int output_size) {
@@ -654,37 +685,6 @@ gb_internal String normalize_path(gbAllocator a, String const &path, String cons
 		Rune r_ = r - _surr_self;
 		*r1 = _surr1 + ((r_ >> 10) & 0x3ff);
 		*r2 = _surr2 + (r_ & 0x3ff);
-	}
-
-	gb_internal isize utf16_decode(u16 const *s, isize n, Rune *r) {
-		static Rune const _surr1     = 0xd800;
-		static Rune const _surr2     = 0xdc00;
-		static Rune const _surr3     = 0xe000;
-		static Rune const _surr_self = 0x10000;
-		if (n < 1) {
-			*r = GB_RUNE_INVALID;
-			return 0;
-		}
-		u16 c = s[0];
-		if (c < 0xd800 || c > 0xdfff) {
-			*r = cast(Rune)c;
-			return 1;
-		}
-		if (c >= 0xdc00) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		if (n < 2) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		u16 c2 = s[1];
-		if (c2 < 0xdc00 || c2 > 0xdfff) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		*r = (((c-_surr1)<<10) | (c2 - _surr2)) + _surr_self;
-		return 2;
 	}
 
 	gb_internal int convert_multibyte_to_widechar(char const *multibyte_input, usize input_length, wchar_t *output, usize output_size) {
