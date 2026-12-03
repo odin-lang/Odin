@@ -1260,6 +1260,11 @@ class WebGLInterface {
 				this.queries[id] = query;
 				return id;
 			},
+			GetQueryParameter: (query, pname) => {
+				this.assertWebGL2();
+				let res = this.ctx.getQueryParameter(this.queries[query], pname);
+				return res ? Number(res) : 0;
+			},
 
 			/* Sampler Objects */
 			CreateSampler: () => {
@@ -1323,6 +1328,10 @@ class WebGLInterface {
 			WaitSync: (sync, flags, timeout) => {
 				this.assertWebGL2();
 				this.ctx.waitSync(this.syncs[sync], flags, Number(timeout));
+			},
+			GetSyncParameter: (sync, pname) => {
+				this.assertWebGL2();
+				return this.ctx.getSyncParameter(this.syncs[sync], pname);
 			},
 
 

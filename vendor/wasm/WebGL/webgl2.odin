@@ -74,8 +74,9 @@ foreign webgl2 {
 	DeleteQuery :: proc(query: Query) ---
 	IsQuery     :: proc(query: Query) -> bool ---
 	BeginQuery  :: proc(target: Enum, query: Query) ---
-	EndQuery    :: proc(target: Enum) ---
-	GetQuery    :: proc(target, pname: Enum) -> Query ---
+	EndQuery          :: proc(target: Enum) ---
+	GetQuery          :: proc(target, pname: Enum) -> Query ---
+	GetQueryParameter :: proc(query: Query, pname: Enum) -> u32 ---
 	
 	CreateSampler     :: proc() -> Sampler ---
 	DeleteSampler     :: proc(sampler: Sampler) ---
@@ -87,8 +88,9 @@ foreign webgl2 {
 	FenceSync      :: proc(condition: Enum, flags: u32) -> Sync ---
 	IsSync         :: proc(sync: Sync) -> bool ---
 	DeleteSync     :: proc(sync: Sync) ---
-	ClientWaitSync :: proc(sync: Sync, flags: u32, timeout: u64) -> Enum ---
-	WaitSync       :: proc(sync: Sync, flags: u32, timeout: i64) ---
+	ClientWaitSync   :: proc(sync: Sync, flags: u32, timeout: u64) -> Enum ---
+	WaitSync         :: proc(sync: Sync, flags: u32, timeout: i64) ---
+	GetSyncParameter :: proc(sync: Sync, pname: Enum) -> Enum ---
 	
 	CreateTransformFeedback   :: proc() -> TransformFeedback ---
 	DeleteTransformFeedback   :: proc(tf: TransformFeedback) ---
