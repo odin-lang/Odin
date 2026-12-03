@@ -10,6 +10,15 @@ Transfer size, timeout, and flow-rate limits for a request or response phase.
 In `Options`, `max_size == 0` and `(min == 0 && max == 0)` independently inherit the corresponding
 `DEFAULT_*_LIMITS` values so setting only `{max_size = X}` keeps timeouts active.
 Pass `NO_LIMITS` to opt out completely.
+
+For responses with a rate-extended timeout (`min`, `min_rate`, and `rate_add` all `> 0`), outgoing
+sends are chunked to roughly `(timeout / 2) * (min_rate / rate_add)` bytes per I/O operation
+so slow clients can finish a piece and refill their deadline:
+- `DEFAULT_SEND_LIMITS` (`min = 20s`, `min_rate = 4 KiB`, `rate_add = 1s`): `(20 / 2) * 4 KiB = 40 KiB` pieces.
+- `min = 20s`, `min_rate = 128 KiB`, `rate_add = 1s`: `(20 / 2) * 128 KiB = 1.25 MiB` pieces.
+- `min = 10s`, `min_rate = 10`, `rate_add = 1s`: `(10 / 2) * 10 = 50 B` pieces (very small syscalls; hurts throughput for all clients).
+
+Use `NO_LIMITS` or a fixed `max` deadline (leaving `min_rate = 0`) to avoid chunked sends.
 */
 Limits :: struct {
 	// The maximum amount of bytes to potentially transfer.

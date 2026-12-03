@@ -1483,7 +1483,7 @@ _on_send :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback) {
 				}
 			}
 		} else if op.type == .Send && sent < total {
-			derr, ok := _dispatch_bufs(c, slice.advance_slices(op.send.bufs, sent), on_sent)
+			derr, ok := _dispatch_bufs(c, slice.advance_slices(op.send.bufs, sent), on_sent, allow_chunk = false)
 			if ok {
 				return
 			}

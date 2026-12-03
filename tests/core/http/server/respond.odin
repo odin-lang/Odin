@@ -421,7 +421,7 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		testing.expect(t, !strings.contains(wire, "application/json"), "unexpected stale Content-Type")
 	}
 
-	// 4. _send_chunk_limit derives piece size from response timeout & min_rate, clamped to [64 KiB, 1 MiB],
+	// 4. _send_chunk_limit derives piece size from response timeout & min_rate (floored at 1 byte),
 	// and disables chunking when no rate-extended timeout is active.
 	{
 		c := test_conn_push(t, &env, mock_handling = true)
@@ -435,25 +435,29 @@ test_response_body_rules_limits_and_header_helpers :: proc(t: ^testing.T) {
 		c.res.budget.limits = &l_fixed
 		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), max(int))
 
-		// Low min_rate (500 B/s over 20s -> 5 KB target) clamps up to 16 KiB floor.
+		// Low min_rate (500 B/s over 20s -> half = 5000 B) is not overstated by an artificial floor.
 		l_low := http.Limits{min = 20 * time.Second, min_rate = 500, rate_add = time.Second}
 		c.res.budget.limits = &l_low
-		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 16 * mem.Kilobyte)
+		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 5000)
 
-		// DEFAULT_SEND_LIMITS (4 KiB/s over 20s -> half = 40 KiB) exceeds the 16 KiB floor naturally.
+		// Sub-byte target floors to 1 byte (never 0).
+		testing.expect_value(t, http._send_chunk_limit(c, time.Millisecond), 1)
+
+		// DEFAULT_SEND_LIMITS (4 KiB/s over 20s -> half = 40 KiB; over 2s -> half = 4 KiB).
 		l_def := http.DEFAULT_SEND_LIMITS
 		c.res.budget.limits = &l_def
 		testing.expect_value(t, http._send_chunk_limit(c, 20 * time.Second), 40 * mem.Kilobyte)
+		testing.expect_value(t, http._send_chunk_limit(c, 2 * time.Second), 4 * mem.Kilobyte)
 
-		// Mid min_rate (50 KiB/s over 10s -> half = 250 KiB) scales proportionally.
-		l_mid := http.Limits{min = 10 * time.Second, min_rate = 50 * mem.Kilobyte, rate_add = time.Second}
-		c.res.budget.limits = &l_mid
-		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), 250 * mem.Kilobyte)
-
-		// High min_rate (10 MiB/s over 10s -> half = 50 MiB) caps at 1 MiB.
+		// High min_rate (10 MiB/s over 10s -> half = 50 MiB) scales proportionally without artificial cap.
 		l_high := http.Limits{min = 10 * time.Second, min_rate = 10 * mem.Megabyte, rate_add = time.Second}
 		c.res.budget.limits = &l_high
-		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), mem.Megabyte)
+		testing.expect_value(t, http._send_chunk_limit(c, 10 * time.Second), 50 * mem.Megabyte)
+
+		// Overflow guard returns max(int).
+		l_huge := http.Limits{min = time.Hour, min_rate = max(int), rate_add = time.Nanosecond}
+		c.res.budget.limits = &l_huge
+		testing.expect_value(t, http._send_chunk_limit(c, time.Hour), max(int))
 	}
 }
 

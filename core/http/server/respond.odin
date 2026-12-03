@@ -568,12 +568,6 @@ _respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, 
 
 SEND_ENTIRE_FILE :: nbio.SEND_ENTIRE_FILE
 
-// Bounds for per-op send/sendfile chunking when a rate-extended response timeout is active.
-@(private="file")
-_MIN_SEND_CHUNK :: 16 * mem.Kilobyte
-@(private="file")
-_MAX_SEND_CHUNK :: mem.Megabyte
-
 _send_chunk_limit :: proc(c: ^Connection, timeout: time.Duration) -> int {
 	if timeout == nbio.NO_TIMEOUT {
 		return max(int)
@@ -584,12 +578,12 @@ _send_chunk_limit :: proc(c: ^Connection, timeout: time.Duration) -> int {
 		return max(int)
 	}
 	// Target half the current timeout at the minimum allowed rate so slow clients near min_rate
-	// finish a piece before timing out, clamped to [16 KiB, 1 MiB] to bound overhead and bursts.
+	// finish a piece before timing out.
 	bytes := (f64(timeout) * 0.5 / f64(l.rate_add)) * f64(l.min_rate)
-	if bytes >= f64(_MAX_SEND_CHUNK) {
-		return _MAX_SEND_CHUNK
+	if bytes >= f64(max(int)) {
+		return max(int)
 	}
-	return max(_MIN_SEND_CHUNK, int(bytes))
+	return max(1, int(bytes))
 }
 
 @(private)
@@ -653,8 +647,8 @@ _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, 
 }
 
 @(private)
-_dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) -> (err: Send_Error, ok: bool) {
-	max, timeout, derr, prepared := _prepare_dispatch(c)
+_dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback, allow_chunk := true) -> (err: Send_Error, ok: bool) {
+	max_bytes, timeout, derr, prepared := _prepare_dispatch(c)
 	if !prepared {
 		return derr, false
 	}
@@ -664,11 +658,11 @@ _dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) -
 		total += len(buf)
 	}
 
-	chunk_limit := _send_chunk_limit(c, timeout)
+	chunk_limit := _send_chunk_limit(c, timeout) if allow_chunk else max(int)
 	limit := chunk_limit
 	truncated := false
-	if max > 0 && max < total && max <= chunk_limit {
-		limit = max
+	if max_bytes > 0 && max_bytes < total && max_bytes <= chunk_limit {
+		limit = max_bytes
 		truncated = true
 	}
 
@@ -977,16 +971,16 @@ _do_send :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 		return
 	}
 
-	// Fast path: idle connection and payload can never need chunking (no queue allocation).
+	// Fast path: idle connection and payload fits in a single send piece (no queue allocation).
 	if c.res._sends == 0 {
 		total := 0
 		for buf in bufs {
 			total += len(buf)
 		}
 		timeout := c.res.budget.timeout if c.res.budget.timeout >= 0 else nbio.NO_TIMEOUT
-		if _send_chunk_limit(c, timeout) == max(int) || total <= _MIN_SEND_CHUNK {
+		if total <= _send_chunk_limit(c, timeout) {
 			c.res._sends = 1
-			if derr, ok := _dispatch_bufs(c, bufs, on_sent); !ok {
+			if derr, ok := _dispatch_bufs(c, bufs, on_sent, allow_chunk = false); !ok {
 				_finish_send(c, on_sent, derr)
 			}
 			return
