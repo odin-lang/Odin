@@ -96,6 +96,49 @@ gb_internal u64 lb_get_metadata_custom_u64(lbModule *m, LLVMValueRef v_ref, Stri
 	return LLVMConstIntGetZExtValue(value);
 }
 
+enum lbLoopHint {
+	lbLoopHint_NoUnroll,            // no unrolling or interleaving
+	lbLoopHint_NoUnrollOrVectorize,
+};
+
+gb_internal LLVMMetadataRef lb_loop_property(LLVMContextRef ctx, String name, LLVMValueRef value) {
+	LLVMMetadataRef ops[2] = {LLVMMDStringInContext2(ctx, cast(char const *)name.text, cast(size_t)name.len)};
+	if (value == nullptr) {
+		return LLVMMDNodeInContext2(ctx, ops, 1);
+	}
+	ops[1] = LLVMValueAsMetadata(value);
+	return LLVMMDNodeInContext2(ctx, ops, 2);
+}
+
+// With `cond`, the latch branches back to `header` while it holds, and to `exit` once it doesn't
+gb_internal void lb_emit_loop_back_edge(lbProcedure *p, lbBlock *header, lbLoopHint hint, lbValue cond={}, lbBlock *exit=nullptr) {
+	if (!lb_can_emit_at_curr_block(p)) {
+		return;
+	}
+	lbBlock *latch = p->curr_block;
+	if (cond.value != nullptr) {
+		lb_emit_if(p, cond, header, exit);
+	} else {
+		lb_emit_jump(p, header);
+	}
+
+	LLVMContextRef ctx = p->module->ctx;
+	LLVMMetadataRef self = LLVMTemporaryMDNode(ctx, nullptr, 0);
+	LLVMMetadataRef ops[4] = {self};
+	isize n = 1;
+	ops[n++] = lb_loop_property(ctx, str_lit("llvm.loop.unroll.disable"), nullptr);
+	ops[n++] = lb_loop_property(ctx, str_lit("llvm.loop.interleave.count"), LLVMConstInt(LLVMInt32TypeInContext(ctx), 1, false));
+	if (hint == lbLoopHint_NoUnrollOrVectorize) {
+		ops[n++] = lb_loop_property(ctx, str_lit("llvm.loop.vectorize.enable"), LLVMConstInt(LLVMInt1TypeInContext(ctx), 0, false));
+	}
+	// Referring to itself makes the loop ID distinct making no two loops share one
+	LLVMMetadataRef id = LLVMMDNodeInContext2(ctx, ops, n);
+	LLVMMetadataReplaceAllUsesWith(self, id);
+
+	LLVMValueRef br = LLVMGetBasicBlockTerminator(latch->block);
+	LLVMSetMetadata(br, lb_metadata_kind(p->module, str_lit("llvm.loop")), LLVMMetadataAsValue(ctx, id));
+}
+
 gb_internal LLVMValueRef lb_mem_zero_ptr_internal(lbProcedure *p, LLVMValueRef ptr, usize len, unsigned alignment, bool is_volatile) {
 	return lb_mem_zero_ptr_internal(p, ptr, LLVMConstInt(lb_type(p->module, t_uint), len, false), alignment, is_volatile);
 }

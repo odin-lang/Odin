@@ -826,7 +826,6 @@ gb_internal void check_atomic_scan(AtomicScan *s, Ast *node, bool addr) {
 		break;
 	case Ast_ForStmt:
 	case Ast_RangeStmt:
-	case Ast_UnrollRangeStmt:
 		if (s->place.loop == nullptr) {
 			s->place.loop = node;
 		}
@@ -1069,19 +1068,6 @@ gb_internal void check_atomic_scan(AtomicScan *s, Ast *node, bool addr) {
 		bool by_ref = false;
 		for (Ast *val : rs->vals) {
 			by_ref |= val->kind == Ast_UnaryExpr && val->UnaryExpr.op.kind == Token_And;
-		}
-		if (by_ref && is_type_array_like(rs->expr->tav.type)) {
-			check_atomic_address_taken(s, rs->expr);
-		}
-		check_atomic_scan(s, rs->expr, by_ref && is_type_array_like(rs->expr->tav.type));
-		check_atomic_scan(s, rs->body, false);
-	case_end;
-
-	case_ast_node(rs, UnrollRangeStmt, node);
-		bool by_ref = false;
-		Ast *vals[2] = {rs->val0, rs->val1};
-		for (Ast *val : vals) {
-			by_ref |= val != nullptr && val->kind == Ast_UnaryExpr && val->UnaryExpr.op.kind == Token_And;
 		}
 		if (by_ref && is_type_array_like(rs->expr->tav.type)) {
 			check_atomic_address_taken(s, rs->expr);

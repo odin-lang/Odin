@@ -1390,21 +1390,18 @@ struct lbRangeBytes {
 	lbValue hi;
 };
 
-// A base the body writes through, and the copy of it the loop over the snapshot reads instead
 struct lbRangeBase {
 	Ast *  use;
 	lbAddr copy;
 	bool   mapped; // false when an enclosing loop's snapshot already has a copy, which holds here too
 };
 
-// The bytes the loop over the snapshot reads once before it, and the bytes the body may write, which must all be apart,
-// and the blocks of that loop and of the usual loop it chooses between, see `escape_range_snapshots`
 struct lbRangeSnapshot {
-	Array<lbRangeBytes> reads;   // the header, and the memory each base the body writes through is read from
+	Array<lbRangeBytes> reads;
 	Array<lbRangeBytes> writes;
-	LLVMValueRef        wrapped; // whether the end of some written bytes wrapped around, nullptr until one could
+	LLVMValueRef        wrapped;
 	Array<lbRangeBase>  bases;
-	lbBlock *           reload;  // the usual loop's, when something is checked
+	lbBlock *           reload;
 	lbBlock *           after;
 };
 
@@ -1416,7 +1413,6 @@ gb_internal lbRangeSnapshot lb_range_snapshot_make(void) {
 	return s;
 }
 
-// A write to an element of a `#no_alias` parameter cannot overlap its header
 gb_internal bool lb_range_over_no_alias_param(AstRangeStmt *rs) {
 	Entity *e = entity_of_node(unparen_expr(rs->expr));
 	if (e == nullptr) {
@@ -1425,15 +1421,12 @@ gb_internal bool lb_range_over_no_alias_param(AstRangeStmt *rs) {
 	return lb_no_alias_data_pointers(e) != 0;
 }
 
-// The `size` bytes at `ptr`, which the loop over the snapshot reads once before it
 gb_internal void lb_range_snapshot_read(lbProcedure *p, lbRangeSnapshot *s, lbValue ptr, i64 size) {
 	lbValue lo = lb_emit_conv(p, ptr, t_uintptr);
 	lbValue hi = lb_emit_arith(p, Token_Add, lo, lb_const_int(p->module, t_uintptr, size), t_uintptr);
 	array_add(&s->reads, lbRangeBytes{lo, hi});
 }
 
-// The `count` elements of `elem_size` bytes at `ptr`, which the body may write.
-// Their end may wrap around for a made up count (e.g. `([^]T)(p)[:n]`), and then they count as overlapping all else.
 gb_internal void lb_range_snapshot_write(lbProcedure *p, lbRangeSnapshot *s, lbValue ptr, lbValue count, i64 elem_size) {
 	LLVMTypeRef  type   = lb_type(p->module, t_uintptr);
 	LLVMValueRef lo     = lb_emit_conv(p, ptr, t_uintptr).value;
@@ -1450,7 +1443,6 @@ gb_internal void lb_range_snapshot_write(lbProcedure *p, lbRangeSnapshot *s, lbV
 	array_add(&s->writes, lbRangeBytes{{lo, t_uintptr}, {LLVMBuildExtractValue(p->builder, hi, 0, ""), t_uintptr}});
 }
 
-// The bytes `x` is read from: its variable's, and the memory each pointer on the way to it points to
 gb_internal void lb_range_snapshot_read_base(lbProcedure *p, lbRangeSnapshot *s, Ast *x) {
 	x = unparen_expr(x);
 	i64 size = type_size_of(type_of_expr(x));
@@ -1476,7 +1468,6 @@ gb_internal void lb_range_snapshot_read_base(lbProcedure *p, lbRangeSnapshot *s,
 	lb_range_snapshot_read(p, s, lb_addr_get_ptr(p, lb_build_addr(p, x)), size);
 }
 
-// The bytes of a base the body writes through, and of what it is read from, and its copy for the loop over the snapshot
 gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshotTarget const &target) {
 	lb_range_snapshot_read_base(p, s, target.base);
 
@@ -1505,7 +1496,6 @@ gb_internal void lb_range_snapshot_target(lbProcedure *p, lbRangeSnapshot *s, As
 	}
 }
 
-// Whether the procedures the body calls write nothing: true without calls, and otherwise a placeholder the read-only scan replaces
 gb_internal LLVMValueRef lb_range_snapshot_calls(lbProcedure *p, Slice<Entity *> const &calls) {
 	LLVMTypeRef type = LLVMInt1TypeInContext(p->module->ctx);
 	if (calls.count == 0) {
@@ -1523,10 +1513,10 @@ gb_internal LLVMValueRef lb_range_snapshot_calls(lbProcedure *p, Slice<Entity *>
 	return sc.placeholder;
 }
 
-// Takes in the outer locals and globals the body writes, the bases it writes through, and the procedures it calls,
-// then starts the loop over the snapshot when every byte written is apart from every byte that loop reads once
-// and the procedures write nothing, branching to the usual loop otherwise
 gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, AstRangeSnapshot *snapshot) {
+	for (Ast *read : snapshot->bound_reads) {
+		lb_range_snapshot_read_base(p, s, read);
+	}
 	lbValue one = lb_const_int(p->module, t_uintptr, 1);
 	for (Entity *e : snapshot->outer) {
 		lb_range_snapshot_write(p, s, lb_addr_get_ptr(p, lb_build_addr_from_entity(p, e, nullptr)), one, type_size_of(e->type));
@@ -1552,7 +1542,6 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 
 	lbBlock *fast = lb_create_block(p, "for.snapshot");
 	s->reload = lb_create_block(p, "for.reload");
-	s->after  = lb_create_block(p, "for.after");
 	lb_emit_if(p, {apart, t_llvm_bool}, fast, s->reload);
 	lb_start_block(p, fast);
 
@@ -1564,9 +1553,7 @@ gb_internal void lb_range_snapshot_begin(lbProcedure *p, lbRangeSnapshot *s, Ast
 	}
 }
 
-// Ends the loop over the snapshot, and starts the usual loop with the body built again in the range statement's scope,
-// unless nothing was checked
-gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Scope *scope) {
+gb_internal bool lb_range_snapshot_end(lbProcedure *p, lbRangeSnapshot *s) {
 	if (s->reload == nullptr) {
 		return false;
 	}
@@ -1575,16 +1562,21 @@ gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Sc
 			map_remove(&p->range_snapshot_bases, b.use);
 		}
 	}
+	return true;
+}
+
+gb_internal bool lb_range_snapshot_reload(lbProcedure *p, lbRangeSnapshot *s, Scope *scope) {
+	if (!lb_range_snapshot_end(p, s)) {
+		return false;
+	}
+	s->after = lb_create_block(p, "for.after");
 	lb_emit_jump(p, s->after);
 	lb_open_scope(p, scope);
 	lb_start_block(p, s->reload);
 	return true;
 }
 
-// A range loop over `array`, a `[dynamic]T` or `[dynamic; N]T`, over a slice of its elements made before the loop,
-// see `escape_range_snapshots`. It falls back to the usual loop when what the body writes may hold the header.
-gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, Scope *scope, lbValue array,
-                                              Ast *val0, Ast *val1, Type *val0_type, Type *val1_type) {
+gb_internal lbAddr lb_range_snapshot_begin_dynamic_array(lbProcedure *p, lbRangeSnapshot *s, AstRangeStmt *rs, lbValue array) {
 	Type *et = base_type(type_deref(array.type));
 	bool inline_elems = et->kind == Type_FixedCapacityDynamicArray;
 	Type *elem_type   = inline_elems ? et->FixedCapacityDynamicArray.elem : et->DynamicArray.elem;
@@ -1597,16 +1589,39 @@ gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, 
 	lb_fill_slice(p, slice, data, len);
 
 	// NOTE(bill): the loop reads the data and the length, or only the length of inline elements, which they never hold
-	lbRangeSnapshot s = lb_range_snapshot_make();
 	if (inline_elems) {
-		lb_range_snapshot_read(p, &s, len_ptr, type_size_of(t_int));
+		lb_range_snapshot_read(p, s, len_ptr, type_size_of(t_int));
 	} else {
-		lb_range_snapshot_read(p, &s, array, type_offset_of(et, 1) + type_size_of(t_int));
+		lb_range_snapshot_read(p, s, array, type_offset_of(et, 1) + type_size_of(t_int));
 	}
 	if (rs->snapshot->writes_elems && !inline_elems && !lb_range_over_no_alias_param(rs)) {
-		lb_range_snapshot_write(p, &s, data, len, type_size_of(elem_type));
+		lb_range_snapshot_write(p, s, data, len, type_size_of(elem_type));
 	}
-	lb_range_snapshot_begin(p, &s, rs->snapshot);
+	lb_range_snapshot_begin(p, s, rs->snapshot);
+	return slice;
+}
+
+gb_internal lbAddr lb_range_snapshot_begin_soa(lbProcedure *p, lbRangeSnapshot *s, AstRangeStmt *rs, lbValue array, lbValue count) {
+	Type *t = type_deref(array.type);
+	i32 columns = cast(i32)soa_field_count(t);
+	lbAddr copy = lb_add_local_generated(p, t, false);
+	lb_addr_store(p, copy, lb_emit_load(p, array));
+
+	lb_range_snapshot_read(p, s, array, type_offset_of(t, columns));
+	if (!lb_range_over_no_alias_param(rs)) {
+		for (i32 i : rs->snapshot->columns) {
+			lbValue column = lb_emit_load(p, lb_emit_struct_ep(p, copy.addr, i));
+			lb_range_snapshot_write(p, s, column, count, type_size_of(type_deref(column.type, true)));
+		}
+	}
+	lb_range_snapshot_begin(p, s, rs->snapshot);
+	return copy;
+}
+
+gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, Scope *scope, lbValue array,
+                                              Ast *val0, Ast *val1, Type *val0_type, Type *val1_type) {
+	lbRangeSnapshot s = lb_range_snapshot_make();
+	lbAddr slice = lb_range_snapshot_begin_dynamic_array(p, &s, rs, array);
 
 	lbValue val = {};
 	lbValue key = {};
@@ -1617,7 +1632,7 @@ gb_internal void lb_build_range_stmt_snapshot(lbProcedure *p, AstRangeStmt *rs, 
 	if (val1_type) lb_store_range_stmt_val(p, val1, key);
 	lb_build_range_stmt_body(p, rs, loop, done);
 	if (lb_range_snapshot_reload(p, &s, scope)) {
-		lb_build_range_indexed(p, array, val0_type, len_ptr, &val, &key, &loop, &done, rs->reverse);
+		lb_build_range_indexed(p, array, val0_type, lb_emit_struct_ep(p, array, 1), &val, &key, &loop, &done, rs->reverse);
 		if (val0_type) lb_store_range_stmt_val(p, val0, val);
 		if (val1_type) lb_store_range_stmt_val(p, val1, key);
 		lb_build_range_stmt_body(p, rs, loop, done);
@@ -1760,21 +1775,8 @@ gb_internal void lb_build_range_stmt_struct_soa(lbProcedure *p, AstRangeStmt *rs
 		return;
 	}
 
-	// NOTE(bill): the loop reads the columns of the header for each field of an element, and the length once before it
-	i32 columns = cast(i32)soa_field_count(lb_addr_type(array));
-	lbAddr copy = lb_add_local_generated(p, lb_addr_type(array), false);
-	lb_addr_store(p, copy, lb_addr_load(p, array));
-
 	lbRangeSnapshot s = lb_range_snapshot_make();
-	lb_range_snapshot_read(p, &s, array.addr, type_offset_of(lb_addr_type(array), columns));
-	if (!lb_range_over_no_alias_param(rs)) {
-		for (i32 i : rs->snapshot->columns) {
-			lbValue column = lb_emit_load(p, lb_emit_struct_ep(p, copy.addr, i));
-			lb_range_snapshot_write(p, &s, column, count, type_size_of(type_deref(column.type, true)));
-		}
-	}
-	lb_range_snapshot_begin(p, &s, rs->snapshot);
-
+	lbAddr copy = lb_range_snapshot_begin_soa(p, &s, rs, array.addr, count);
 	lb_build_range_soa_loop(p, rs, copy.addr, count, val0, val1, val0_type, val1_type);
 	if (lb_range_snapshot_reload(p, &s, scope)) {
 		lb_build_range_soa_loop(p, rs, array.addr, count, val0, val1, val0_type, val1_type);
@@ -2019,7 +2021,449 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 	lb_build_range_stmt_body(p, rs, loop, done);
 }
 
-gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *rs, Scope *scope) {
+struct lbUnrollLoop {
+	AstRangeStmt *      rs;
+	lbAddr              val0;
+	lbAddr              val1;
+	lbAddr              lane;
+	Entity *            val0_ref;
+	Entity *            val0_soa;
+
+	lbBlock *           done; // where `break` goes
+
+	i64                 N;
+	OdinUnrollTail      tail;
+	TokenKind           op;
+	lbValue             bound;
+	ExactValue          constant_count;
+
+	// an array
+	Type *              type;
+	lbValue             array;
+	lbAddr              soa_elem;
+
+	// a range, whose value at index i is `lower+i`
+	Ast *               upper_expr;
+	Type *              counter; // the integer type its values are counted in
+	lbValue             lower;
+};
+
+gb_internal void lb_build_unroll_copy(lbProcedure *p, lbUnrollLoop const &u, lbValue val, lbValue idx, lbValue lane={}) {
+	if (u.val0_ref != nullptr) {
+		lb_add_entity(p->module, u.val0_ref, val);
+		lb_add_debug_local_variable(p, val.value, u.val0_ref->type, u.val0_ref->token);
+	} else {
+		lb_addr_store(p, u.val0, val);
+	}
+	lb_addr_store(p, u.val1, idx);
+	lb_addr_store(p, u.lane, lane);
+
+	lbBlock *next = lb_create_block(p, "for.unroll.continue");
+	lb_push_target_list(p, u.rs->label, u.done, next, nullptr);
+	lb_build_stmt(p, u.rs->body);
+	lb_pop_target_list(p);
+
+	if (next->preds.count != 0) {
+		lb_emit_jump(p, next);
+		lb_start_block(p, next);
+	} else if (!lb_can_emit_at_curr_block(p)) {
+		// a body which always returns leaves the rest of the loop unreachable, which still needs a block
+		lb_start_block(p, lb_create_block(p, "for.unroll.unreachable"));
+	}
+}
+
+gb_internal lbValue lb_unroll_add(lbProcedure *p, lbValue x, i64 k) {
+	if (k == 0) {
+		return x;
+	}
+	return lb_emit_arith(p, Token_Add, x, lb_const_int(p->module, x.type, k), x.type);
+}
+
+// What a copy at `idx` compares with the bound: the index into an array, or the range's value
+gb_internal lbValue lb_unroll_key(lbProcedure *p, lbUnrollLoop const &u, lbValue idx) {
+	if (u.counter == nullptr) {
+		return idx;
+	}
+	return lb_emit_arith(p, Token_Add, u.lower, lb_emit_conv(p, idx, u.counter), u.counter);
+}
+
+// The bound, read as the plain 'for' loop reads it for each element: the length in an array's header, or a range's upper bound
+gb_internal lbValue lb_unroll_read_bound(lbProcedure *p, lbUnrollLoop const &u) {
+	if (u.counter != nullptr) {
+		return lb_emit_conv(p, lb_build_expr(p, u.upper_expr), u.counter);
+	}
+	return lb_emit_load(p, lb_emit_struct_ep(p, u.array, 1));
+}
+
+gb_internal void lb_unroll_array_source(lbProcedure *p, lbUnrollLoop *u, Ast *expr) {
+	u->type = base_type(type_of_expr(expr));
+	switch (u->type->kind) {
+	case Type_EnumeratedArray:
+		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
+		u->constant_count = exact_value_i64(u->type->EnumeratedArray.count);
+		u->bound = lb_const_int(p->module, t_int, u->type->EnumeratedArray.count);
+		break;
+	case Type_Array: {
+		lbAddr addr = lb_build_addr(p, expr);
+		switch (addr.kind) {
+		case lbAddr_Swizzle:
+		case lbAddr_SwizzleLarge:
+		case lbAddr_SwizzleSoa:
+			u->array = lb_address_from_load(p, lb_addr_load(p, addr));
+			break;
+		case lbAddr_SoaVariable:
+			lb_emit_soa_index_bounds_check(p, addr.addr, addr.soa.index, addr.soa.index_expr);
+			u->soa_elem = addr;
+			break;
+		default:
+			u->array = lb_range_addr_get_ptr(p, addr);
+			break;
+		}
+		u->constant_count = exact_value_i64(u->type->Array.count);
+		u->bound = lb_const_int(p->module, t_int, u->type->Array.count);
+		break;
+	}
+	case Type_Slice:
+		u->array = lb_build_expr(p, expr);
+		u->bound = lb_slice_len(p, u->array);
+		break;
+	case Type_DynamicArray:
+	case Type_FixedCapacityDynamicArray:
+		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
+		break;
+	case Type_Struct:
+		u->array = lb_range_addr_get_ptr(p, lb_build_addr(p, expr));
+		u->bound = lb_soa_struct_len(p, u->array);
+		if (u->type->Struct.soa_kind == StructSoa_Fixed) {
+			u->constant_count = exact_value_i64(u->type->Struct.soa_count);
+		}
+		break;
+	default:
+		GB_PANIC("Invalid '#unroll for' type");
+		break;
+	}
+}
+
+gb_internal void lb_unroll_enum_source(lbProcedure *p, lbUnrollLoop *u, Type *enum_type) {
+	i64 count = 0;
+	u->array          = lb_enum_values_slice(p, enum_type, &count);
+	u->type           = base_type(u->array.type);
+	u->constant_count = exact_value_i64(count);
+	u->bound          = lb_const_int(p->module, t_int, count);
+}
+
+gb_internal lbValue lb_unroll_array_elem_ptr(lbProcedure *p, lbUnrollLoop const &u, lbValue idx) {
+	switch (u.type->kind) {
+	case Type_Array:
+		if (u.soa_elem.kind == lbAddr_SoaVariable) {
+			lbValue ptr = lb_soa_array_component_elem_ptr(p, u.soa_elem, idx, u.type->Array.count);
+			return lb_addr_soa_field_elem(ptr).addr;
+		}
+		return lb_emit_array_ep(p, u.array, idx);
+	case Type_EnumeratedArray:
+		return lb_emit_array_ep(p, u.array, idx);
+	case Type_Slice:
+		return lb_emit_ptr_offset(p, lb_slice_elem(p, u.array), idx);
+	case Type_DynamicArray:
+		return lb_emit_ptr_offset(p, lb_emit_load(p, lb_emit_struct_ep(p, u.array, 0)), idx);
+	case Type_FixedCapacityDynamicArray:
+		return lb_emit_array_ep(p, lb_emit_struct_ep(p, u.array, 0), idx);
+	}
+	GB_PANIC("Invalid '#unroll for' type");
+	return {};
+}
+
+gb_internal void lb_unroll_range_source(lbProcedure *p, lbUnrollLoop *u, AstBinaryExpr *ie) {
+	// an enum's values are counted in its backing type
+	Type *t = core_type(type_of_expr(ie->left));
+	if (t->kind == Type_Enum) {
+		t = core_type(t->Enum.base_type);
+	}
+	u->op         = ie->op.kind == Token_RangeHalf ? Token_Lt : Token_LtEq;
+	u->counter    = integer_endian_type_to_platform_type(t);
+	u->upper_expr = ie->right;
+	u->lower      = lb_emit_conv(p, lb_build_expr(p, ie->left), u->counter);
+	if (unroll_bound_is_invariant(ie->right)) {
+		u->bound = lb_unroll_read_bound(p, *u);
+	}
+	if (ie->left->tav.mode == Addressing_Constant && ie->right->tav.mode == Addressing_Constant) {
+		u->constant_count = exact_value_interval_count(ie->op.kind, ie->left->tav.value(), ie->right->tav.value());
+	}
+}
+
+// A copy of the body at `idx` of what the loop iterates over. With `check`, it first leaves the loop unless the key is
+// within the bound. With `check_last`, a copy of a ..= range leaves the loop after the upper bound, so the value never wraps.
+// `bound` is one already read for this copy.
+gb_internal void lb_build_unroll_copy_at(lbProcedure *p, lbUnrollLoop const &u, lbValue idx, lbValue lane, bool check, bool check_last, lbValue bound={}) {
+	lbValue key = lb_unroll_key(p, u, idx);
+	if (bound.value == nullptr) {
+		bound = u.bound;
+	}
+	if (check) {
+		if (bound.value == nullptr) {
+			bound = lb_unroll_read_bound(p, u);
+		}
+		lbBlock *body = lb_create_block(p, "for.unroll.body");
+		lb_emit_if(p, lb_emit_comp(p, u.op, key, bound), body, u.done);
+		lb_start_block(p, body);
+	}
+
+	lbValue val   = key; // a range's value
+	lbValue index = idx;
+	if (u.counter == nullptr) {
+		if (u.val0_soa != nullptr) {
+			lbAddr elem = lb_addr_soa_variable(u.array, idx, nullptr);
+			map_set(&p->module->soa_values, u.val0_soa, elem);
+			if (u.val0.addr.value != nullptr) {
+				val = lb_addr_load(p, elem);
+			}
+		} else if (u.val0_ref != nullptr) {
+			val = lb_unroll_array_elem_ptr(p, u, idx);
+		} else if (u.val0.addr.value != nullptr) {
+			val = lb_emit_load(p, lb_unroll_array_elem_ptr(p, u, idx));
+		}
+		if (u.type->kind == Type_EnumeratedArray) {
+			// an enumerated array's index starts from its lowest value
+			Type *it = u.type->EnumeratedArray.index;
+			index = lb_emit_arith(p, Token_Add, idx, lb_const_value(p->module, it, *u.type->EnumeratedArray.min_value), it);
+		}
+	}
+	lb_build_unroll_copy(p, u, val, index, lane);
+
+	if (check_last && u.op == Token_LtEq) {
+		lbBlock *next = lb_create_block(p, "for.unroll.next");
+		lb_emit_if(p, lb_emit_comp(p, Token_CmpEq, key, bound), u.done, next);
+		lb_start_block(p, next);
+	}
+}
+
+// What remains from `key`, less one for ..=
+gb_internal lbValue lb_unroll_remaining(lbProcedure *p, Type *rem_type, lbValue key, lbValue bound) {
+	lbValue b = lb_emit_conv(p, bound, rem_type);
+	lbValue k = lb_emit_conv(p, key, rem_type);
+	return lb_emit_arith(p, Token_Sub, b, k, rem_type);
+}
+
+// Whether a whole group remains from `idx`
+gb_internal lbValue lb_unroll_group_fits(lbProcedure *p, lbUnrollLoop const &u, Type *rem_type, i64 need, lbValue idx) {
+	lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, idx), u.bound);
+	return lb_emit_comp(p, Token_LtEq, lb_const_int(p->module, rem_type, need), rem);
+}
+
+gb_internal void lb_emit_unroll_tail_check(lbProcedure *p, lbUnrollLoop const &u, lbValue rem) {
+	if (lb_bounds_check_disabled(p)) {
+		return;
+	}
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	lbValue left = lb_emit_conv(p, rem, t_int);
+	if (u.op == Token_LtEq) {
+		left = lb_unroll_add(p, left, 1);
+	}
+	auto args = array_make<lbValue>(temporary_allocator(), 5);
+	lb_set_file_line_col(p, args, u.rs->unroll_token.pos);
+	args[3] = left;
+	args[4] = lb_const_int(p->module, t_int, u.N);
+	lb_emit_runtime_call(p, p->context_stack.count > 0 ? "unroll_tail_error_with_context" : "unroll_tail_error_contextless", args);
+}
+
+gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
+	lbModule *m = p->module;
+	i64 N = u.N;
+
+	lbAddr base = lb_add_local_generated(p, t_int, false);
+	lb_addr_store(p, base, lb_const_int(m, t_int, 0));
+
+	Type *rem_type = u.counter != nullptr ? type_unsigned_equivalent(u.counter) : t_int;
+	i64 rem_bits = 8*type_size_of(rem_type);
+	u64 rem_max  = rem_bits >= 64 ? U64_MAX : (1ull << rem_bits) - 1;
+	i64 need = u.op == Token_LtEq ? N-1 : N; // what remains after a group's first copy
+	bool has_groups = cast(u64)need <= rem_max;
+
+	if (u.bound.value == nullptr) {
+		/*
+			base := 0
+			for {
+				// for each copy k
+				if !(base+k < len(array)) { break }  // !(lower+base+k < upper), or <= for ..=
+				body
+				if lower+base+k == upper { break }   // for ..=
+				...
+				base += N
+			}
+		*/
+		lbBlock *loop = lb_create_block(p, "for.unroll.loop");
+		lb_emit_jump(p, loop);
+		lb_start_block(p, loop);
+		lbValue b = lb_addr_load(p, base);
+		i64 k = 0;
+		if (u.tail == OdinUnrollTail_None && N > 1) {
+			// the first copy's check also checks that the group is whole
+			lbValue key   = lb_unroll_key(p, u, b);
+			lbValue bound = lb_unroll_read_bound(p, u);
+			lbBlock *some = lb_create_block(p, "for.unroll.some");
+			lb_emit_if(p, lb_emit_comp(p, u.op, key, bound), some, u.done);
+			lb_start_block(p, some);
+
+			lbValue rem = lb_unroll_remaining(p, rem_type, key, bound);
+			lbBlock *group     = lb_create_block(p, "for.unroll.group");
+			lbBlock *left_over = lb_create_block(p, "for.unroll.left_over");
+			if (has_groups) {
+				lb_emit_if(p, lb_emit_comp(p, Token_LtEq, lb_const_int(m, rem_type, need), rem), group, left_over);
+			} else {
+				lb_emit_jump(p, left_over);
+			}
+			lb_start_block(p, left_over);
+			lb_emit_unroll_tail_check(p, u, rem);
+			lb_emit_jump(p, u.done);
+
+			lb_start_block(p, group);
+			lb_build_unroll_copy_at(p, u, b, lb_const_int(m, t_int, 0), false, true, bound);
+			k = 1;
+		}
+		for (; k < N; k++) {
+			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), lb_const_int(m, t_int, k), true, true);
+		}
+		lb_addr_store(p, base, lb_unroll_add(p, b, N));
+		lb_emit_loop_back_edge(p, loop, lbLoopHint_NoUnroll);
+		return;
+	}
+
+	/*
+		base := 0
+		if N <= len(array)-base {           // lower <= upper first, then N <= upper-(lower+base), or N-1 for ..=
+			for {
+				body // for each copy k, at base+k
+				...
+				base += N           // for ..=, break first when the last copy is at upper
+				if !(N <= len(array)-base) { break }
+			}
+		}
+		// tail=.Loop
+		for base < len(array) {             // lower+base < upper, or <= for ..=
+			body
+			base += 1                   // for ..=, break first when at upper
+		}
+		// tail=.Unrolled, for each k < N-1
+		if !(k < len(array)-base) { break } // or <= for ..=
+		body
+		// tail=.None
+		unroll_tail_error(len(array)-base)
+	*/
+	bool has_tail = N > 1;
+	ExactValue left = {}; // what the groups leave, when the count is known
+	if (u.constant_count.kind == ExactValue_Integer) {
+		ExactValue n = u.constant_count;
+		left = exact_binary_operator_value(Token_Mod, n, exact_value_i64(N));
+		has_groups = has_groups && compare_exact_values(Token_GtEq, n, exact_value_i64(N));
+		has_tail   = has_tail && compare_exact_values(Token_NotEq, left, exact_value_i64(0));
+	}
+
+	lbBlock *tail  = has_tail ? lb_create_block(p, "for.unroll.tail") : u.done;
+	lbBlock *start = has_groups ? lb_create_block(p, "for.unroll.start") : tail;
+	if (u.counter != nullptr && (has_groups || (has_tail && u.tail != OdinUnrollTail_Loop))) {
+		// what remains is the bound less the key, meaningful from a key at most the bound; after a group it still is
+		lb_emit_if(p, lb_emit_comp(p, Token_LtEq, u.lower, u.bound), start, u.done);
+	} else {
+		lb_emit_jump(p, start);
+	}
+
+	if (has_groups) {
+		// The test also ends each group. Tested only at the top, the copies look conditional to LLVM's first loop passes,
+		// and an accumulator array's lanes come out in split vectors.
+		lbBlock *group = lb_create_block(p, "for.unroll.group");
+		lb_start_block(p, start);
+		lb_emit_if(p, lb_unroll_group_fits(p, u, rem_type, need, lb_const_int(m, t_int, 0)), group, tail);
+
+		lb_start_block(p, group);
+		lbValue b = lb_addr_load(p, base);
+		for (i64 k = 0; k < N; k++) {
+			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), lb_const_int(m, t_int, k), false, k == N-1);
+		}
+		lbValue next = lb_unroll_add(p, b, N);
+		lb_addr_store(p, base, next);
+		lb_emit_loop_back_edge(p, group, lbLoopHint_NoUnroll, lb_unroll_group_fits(p, u, rem_type, need, next), tail);
+	}
+
+	if (!has_tail) {
+		return;
+	}
+	lb_start_block(p, tail);
+	lbValue t = lb_addr_load(p, base);
+	switch (u.tail) {
+	case OdinUnrollTail_Loop: {
+		lbValue lane = {};
+		if (u.lane.addr.value != nullptr) {
+			// The tail starts at a multiple of N
+			lane = lb_emit_arith(p, Token_Mod, lb_emit_conv(p, t, t_uint), lb_const_int(m, t_uint, N), t_uint);
+			lane = lb_emit_conv(p, lane, t_int);
+		}
+		// When it runs fewer than N times
+		lb_build_unroll_copy_at(p, u, t, lane, true, true);
+		lb_addr_store(p, base, lb_unroll_add(p, t, 1));
+		lb_emit_loop_back_edge(p, tail, lbLoopHint_NoUnrollOrVectorize);
+		break;
+	}
+	case OdinUnrollTail_Unrolled:
+		if (left.kind == ExactValue_Integer) {
+			for (i64 k = 0; k < exact_value_to_i64(left); k++) {
+				lb_build_unroll_copy_at(p, u, lb_unroll_add(p, t, k), lb_const_int(m, t_int, k), false, false);
+			}
+		} else {
+			lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, t), u.bound);
+			// past what the remaining count's type holds, no copy can run
+			for (i64 k = 0; k < N-1 && cast(u64)k <= rem_max; k++) {
+				lbBlock *copy = lb_create_block(p, "for.unroll.tail");
+				lb_emit_if(p, lb_emit_comp(p, u.op, lb_const_int(m, rem_type, k), rem), copy, u.done);
+				lb_start_block(p, copy);
+				lb_build_unroll_copy_at(p, u, lb_unroll_add(p, t, k), lb_const_int(m, t_int, k), false, false);
+			}
+		}
+		lb_emit_jump(p, u.done);
+		break;
+	case OdinUnrollTail_None:
+		lb_emit_unroll_tail_check(p, u, lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, t), u.bound));
+		lb_emit_jump(p, u.done);
+		break;
+	}
+}
+
+gb_internal void lb_build_unroll_loop(lbProcedure *p, lbUnrollLoop &u) {
+	Ast *expr = unparen_expr(u.rs->expr);
+	if (is_ast_range(expr)) {
+		lb_unroll_range_source(p, &u, &expr->BinaryExpr);
+	} else if (expr->tav.mode == Addressing_Type) {
+		lb_unroll_enum_source(p, &u, type_deref(expr->tav.type));
+	} else {
+		lb_unroll_array_source(p, &u, expr);
+	}
+	AstRangeSnapshot *snapshot = u.rs->snapshot;
+	if (snapshot == nullptr) {
+		lb_build_unroll_form(p, u);
+		return;
+	}
+
+	lbRangeSnapshot s = lb_range_snapshot_make();
+	lbUnrollLoop fast = u;
+	if (u.counter != nullptr) {
+		lb_range_snapshot_begin(p, &s, snapshot);
+		fast.bound = lb_unroll_read_bound(p, u);
+	} else if (is_type_soa_struct(u.type)) {
+		fast.array = lb_range_snapshot_begin_soa(p, &s, u.rs, u.array, u.bound).addr;
+	} else {
+		lbAddr slice = lb_range_snapshot_begin_dynamic_array(p, &s, u.rs, u.array);
+		fast.type  = base_type(lb_addr_type(slice));
+		fast.array = lb_addr_load(p, slice);
+		fast.bound = lb_slice_len(p, fast.array);
+	}
+	lb_build_unroll_form(p, fast);
+	if (lb_range_snapshot_end(p, &s)) {
+		lb_start_block(p, s.reload);
+		lb_build_unroll_form(p, u);
+	}
+}
+
+gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *scope) {
 	lbModule *m = p->module;
 
 	lb_open_scope(p, scope); // Open scope here
@@ -2028,315 +2472,116 @@ gb_internal void lb_build_unroll_range_stmt(lbProcedure *p, AstUnrollRangeStmt *
 		lb_build_stmt(p, rs->init);
 	}
 
-	Ast *val0 = lb_strip_and_prefix(rs->val0);
-	Ast *val1 = lb_strip_and_prefix(rs->val1);
-	Type *val0_type = nullptr;
-	Type *val1_type = nullptr;
+	lbUnrollLoop u = {};
+	u.rs   = rs;
+	u.done = lb_create_block(p, "for.unroll.done");
+	u.op   = Token_Lt;
+
+	Ast *val0 = rs->vals.count > 0 ? lb_strip_and_prefix(rs->vals[0]) : nullptr;
+	Ast *val1 = rs->vals.count > 1 ? lb_strip_and_prefix(rs->vals[1]) : nullptr;
 	if (val0 != nullptr && !is_blank_ident(val0)) {
-		val0_type = type_of_expr(val0);
+		Entity *e = entity_of_node(val0);
+		if ((e->flags & EntityFlag_SoaPtrField) != 0) {
+			u.val0_soa = e;
+			if (p->debug_info != nullptr && rs->vals[0]->kind == Ast_Ident) {
+				u.val0 = lb_add_local_generated(p, e->type, false);
+				lb_add_debug_local_variable(p, u.val0.addr.value, e->type, e->token);
+			}
+		} else if ((e->flags & EntityFlag_Value) != 0) {
+			u.val0 = lb_add_local(p, e->type, e, true);
+		} else {
+			u.val0_ref = e;
+		}
 	}
 	if (val1 != nullptr && !is_blank_ident(val1)) {
-		val1_type = type_of_expr(val1);
-	}
-
-	if (val0_type != nullptr) {
-		Entity *e = entity_of_node(val0);
-		lb_add_local(p, e->type, e, true);
-	}
-	if (val1_type != nullptr) {
 		Entity *e = entity_of_node(val1);
-		lb_add_local(p, e->type, e, true);
+		u.val1 = lb_add_local(p, e->type, e, true);
+	}
+	if (rs->vals.count > 2 && !is_blank_ident(rs->vals[2])) {
+		Entity *e = entity_of_node(rs->vals[2]);
+		u.lane = lb_add_local(p, e->type, e, true);
 	}
 
-	lbValue val = {};
-	lbValue key = {};
 	Ast *expr = unparen_expr(rs->expr);
-
-	TypeAndValue tav = type_and_value_of_expr(expr);
-
-	if (is_ast_range(expr)) {
-		lbAddr val0_addr = {};
-		lbAddr val1_addr = {};
-		if (val0_type) val0_addr = lb_build_addr(p, val0);
-		if (val1_type) val1_addr = lb_build_addr(p, val1);
-
-		TokenKind op = expr->BinaryExpr.op.kind;
-		Ast *start_expr = expr->BinaryExpr.left;
-		Ast *end_expr   = expr->BinaryExpr.right;
-		GB_ASSERT(start_expr->tav.mode == Addressing_Constant);
-		GB_ASSERT(end_expr->tav.mode == Addressing_Constant);
-
-		ExactValue start = start_expr->tav.value();
-		ExactValue end   = end_expr->tav.value();
-		if (op != Token_RangeHalf) { // .. [start, end] (or ..=)
-			ExactValue index = exact_value_i64(0);
-			for (ExactValue val = start;
-			     compare_exact_values(Token_LtEq, val, end);
-			     val = exact_value_increment_one(val), index = exact_value_increment_one(index)) {
-
-				if (val0_type) lb_addr_store(p, val0_addr, lb_const_value(m, val0_type, val));
-				if (val1_type) lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, index));
-
-				lb_build_stmt(p, rs->body);
-			}
-		} else { // ..< [start, end)
-			ExactValue index = exact_value_i64(0);
-			for (ExactValue val = start;
-			     compare_exact_values(Token_Lt, val, end);
-			     val = exact_value_increment_one(val), index = exact_value_increment_one(index)) {
-
-				if (val0_type) lb_addr_store(p, val0_addr, lb_const_value(m, val0_type, val));
-				if (val1_type) lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, index));
-
-				lb_build_stmt(p, rs->body);
-			}
+	if (rs->unroll_args.count != 0) {
+		u.N = exact_value_to_i64(rs->unroll_args[0]->tav.value());
+		if (rs->unroll_args.count > 1) {
+			u.tail = cast(OdinUnrollTail)exact_value_to_i64(rs->unroll_args[1]->FieldValue.value->tav.value());
 		}
+		lb_build_unroll_loop(p, u);
+	} else if (is_ast_range(expr)) {
+		ast_node(ie, BinaryExpr, expr);
+		GB_ASSERT(ie->left->tav.mode == Addressing_Constant);
+		GB_ASSERT(ie->right->tav.mode == Addressing_Constant);
 
-	} else if (tav.mode == Addressing_Type) {
-		GB_ASSERT(is_type_enum(type_deref(tav.type)));
-		Type *et = type_deref(tav.type);
+		Type *t = type_of_expr(ie->left);
+		TokenKind op = ie->op.kind == Token_RangeHalf ? Token_Lt : Token_LtEq;
+		ExactValue end = ie->right->tav.value();
+		i64 index = 0;
+		for (ExactValue val = ie->left->tav.value(); compare_exact_values(op, val, end); val = exact_value_increment_one(val)) {
+			lb_build_unroll_copy(p, u, lb_const_value(m, t, val), lb_const_int(m, t_int, index++));
+		}
+	} else if (expr->tav.mode == Addressing_Type) {
+		Type *et = type_deref(expr->tav.type);
+		GB_ASSERT(is_type_enum(et));
 		Type *bet = base_type(et);
-
-		lbAddr val0_addr = {};
-		lbAddr val1_addr = {};
-		if (val0_type) val0_addr = lb_build_addr(p, val0);
-		if (val1_type) val1_addr = lb_build_addr(p, val1);
 
 		for_array(i, bet->Enum.fields) {
 			Entity *field = bet->Enum.fields[i];
 			GB_ASSERT(field->kind == Entity_Constant);
-			if (val0_type) lb_addr_store(p, val0_addr, lb_const_value(m, val0_type, field->Constant.value));
-			if (val1_type) lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, exact_value_i64(i)));
-
-			lb_build_stmt(p, rs->body);
+			lb_build_unroll_copy(p, u, lb_const_value(m, et, field->Constant.value), lb_const_int(m, t_int, i));
 		}
 	} else {
-		lbAddr val0_addr = {};
-		lbAddr val1_addr = {};
-		if (val0_type) val0_addr = lb_build_addr(p, val0);
-		if (val1_type) val1_addr = lb_build_addr(p, val1);
+		Type *t = base_type(expr->tav.type);
 
-		ExactValue unroll_count_ev = {};
-		if (rs->args.count != 0) {
-			unroll_count_ev = rs->args[0]->tav.value();
-		}
+		switch (t->kind) {
+		case Type_Basic: {
+			GB_ASSERT(expr->tav.mode == Addressing_Constant);
+			GB_ASSERT(is_type_string(t));
 
+			ExactValue value = expr->tav.value();
+			GB_ASSERT(value.kind == ExactValue_String || value.kind == ExactValue_String16);
+			bool  is_utf16 = value.kind == ExactValue_String16;
+			isize len      = is_utf16 ? value.value_string16.len : value.value_string.len;
 
-		if (unroll_count_ev.kind == ExactValue_Invalid) {
-
-			Type *t = base_type(expr->tav.type);
-
-			switch (t->kind) {
-			case Type_Basic:
-				GB_ASSERT(expr->tav.mode == Addressing_Constant);
-
-				GB_ASSERT(is_type_string(t));
-				{
-					ExactValue value = expr->tav.value();
-					GB_ASSERT(value.kind == ExactValue_String);
-					String str = value.value_string;
-					Rune codepoint = 0;
-					isize offset = 0;
-					do {
-						isize width = utf8_decode(str.text+offset, str.len-offset, &codepoint);
-						if (val0_type) lb_addr_store(p, val0_addr, lb_const_value(m, val0_type, exact_value_i64(codepoint)));
-						if (val1_type) lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, exact_value_i64(offset)));
-						lb_build_stmt(p, rs->body);
-
-						offset += width;
-					} while (offset < str.len);
-				}
-				break;
-			case Type_Array:
-				if (t->Array.count > 0) {
-					lbValue val = lb_build_expr(p, expr);
-					lbValue val_addr = lb_address_from_load_or_generate_local(p, val);
-
-					for (i64 i = 0; i < t->Array.count; i++) {
-						if (val0_type) {
-							// NOTE(bill): Due to weird legacy issues in LLVM, this needs to be an i32
-							lbValue elem = lb_emit_array_epi(p, val_addr, cast(i32)i);
-							lb_addr_store(p, val0_addr, lb_emit_load(p, elem));
-						}
-						if (val1_type) lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, exact_value_i64(i)));
-
-						lb_build_stmt(p, rs->body);
-					}
-
-				}
-				break;
-			case Type_EnumeratedArray:
-				if (t->EnumeratedArray.count > 0) {
-					lbValue val = lb_build_expr(p, expr);
-					lbValue val_addr = lb_address_from_load_or_generate_local(p, val);
-
-					for (i64 i = 0; i < t->EnumeratedArray.count; i++) {
-						if (val0_type) {
-							// NOTE(bill): Due to weird legacy issues in LLVM, this needs to be an i32
-							lbValue elem = lb_emit_array_epi(p, val_addr, cast(i32)i);
-							lb_addr_store(p, val0_addr, lb_emit_load(p, elem));
-						}
-						if (val1_type) {
-							ExactValue idx = exact_value_add(exact_value_i64(i), *t->EnumeratedArray.min_value);
-							lb_addr_store(p, val1_addr, lb_const_value(m, val1_type, idx));
-						}
-
-						lb_build_stmt(p, rs->body);
-					}
-
-				}
-				break;
-			default:
-				GB_PANIC("Invalid '#unroll for' type");
-				break;
-			}
-		} else {
-
-			////////////////////////////////
-			//                            //
-			//      #unroll(N) logic      //
-			//                            //
-			////////////////////////////////
-
-
-			i64 unroll_count = exact_value_to_i64(unroll_count_ev);
-			gb_unused(unroll_count);
-
-			Type *t = base_type(expr->tav.type);
-
-			lbValue data_ptr = {};
-			lbValue count_ptr = {};
-
-			switch (t->kind) {
-			case Type_Slice:
-			case Type_DynamicArray: {
-				lbValue slice = lb_build_expr(p, expr);
-				if (is_type_pointer(slice.type)) {
-					count_ptr = lb_emit_struct_ep(p, slice, 1);
-					slice = lb_emit_load(p, slice);
+			isize offset = 0;
+			while (offset < len) {
+				Rune  codepoint = 0;
+				isize width     = 0;
+				if (is_utf16) {
+					width = utf16_decode(value.value_string16.text+offset, len-offset, &codepoint);
 				} else {
-					count_ptr = lb_add_local_generated(p, t_int, false).addr;
-					if (t->kind == Type_Slice) {
-						lb_emit_store(p, count_ptr, lb_slice_len(p, slice));
-					} else if (t->kind == Type_DynamicArray) {
-						lb_emit_store(p, count_ptr, lb_dynamic_array_len(p, slice));
-					} else {
-						GB_ASSERT_MSG(false, "Need to add support for this type.");
-					}
+					width = utf8_decode(value.value_string.text+offset, len-offset, &codepoint);
 				}
-				data_ptr = lb_emit_struct_ev(p, slice, 0);
-				break;
+				lb_build_unroll_copy(p, u, lb_const_value(m, t_rune, exact_value_i64(codepoint)), lb_const_int(m, t_int, offset));
+				offset += width;
 			}
-
-			case Type_FixedCapacityDynamicArray: {
-				lbValue array = lb_build_expr(p, expr);
-				if (!is_type_pointer(array.type)) {
-					array = lb_address_from_load_or_generate_local(p, array);
+			break;
+		}
+		case Type_Array:
+		case Type_EnumeratedArray:
+		case Type_Struct: {
+			i64 count = t->kind == Type_Array           ? t->Array.count           :
+			            t->kind == Type_EnumeratedArray ? t->EnumeratedArray.count :
+			                                              t->Struct.soa_count;
+			if (count > 0) {
+				lb_unroll_array_source(p, &u, expr);
+				for (i64 i = 0; i < count; i++) {
+					lb_build_unroll_copy_at(p, u, lb_const_int(m, t_int, i), {}, false, false);
 				}
-				GB_ASSERT(is_type_pointer(array.type));
-
-				count_ptr = lb_emit_struct_ep(p, array, 1);
-
-				data_ptr = lb_emit_conv(p, array, alloc_type_pointer(t->FixedCapacityDynamicArray.elem));
-				break;
 			}
-
-			case Type_Array: {
-				lbValue array = lb_build_expr(p, expr);
-				count_ptr = lb_add_local_generated(p, t_int, false).addr;
-				lb_emit_store(p, count_ptr, lb_const_int(p->module, t_int, t->Array.count));
-
-				if (!is_type_pointer(array.type)) {
-					array = lb_address_from_load_or_generate_local(p, array);
-				}
-
-				GB_ASSERT(is_type_pointer(array.type));
-				data_ptr = lb_emit_conv(p, array, alloc_type_pointer(t->Array.elem));
-				break;
-			}
-
-			default:
-				GB_PANIC("Invalid '#unroll for' type");
-				break;
-			}
-
-			data_ptr.type = alloc_type_multi_pointer_to_pointer(data_ptr.type);
-
-			lbBlock *loop_top = lb_create_block(p, "for.unroll.loop.top");
-
-			lbBlock *body_top = lb_create_block(p, "for.unroll.body.top");
-			lbBlock *body_bot = lb_create_block(p, "for.unroll.body.bot");
-
-			lbBlock *done = lb_create_block(p, "for.unroll.done");
-
-			lbBlock *loop_bot = unroll_count > 1 ? lb_create_block(p, "for.unroll.loop.bot") : done;
-
-			/*
-				i := 0
-				for ; i+N <= len(array); i += N {
-					body
-				}
-				for ; i < len(array); i += 1 {
-					body
-				}
-			*/
-
-			Entity *val_entity = val0 ? entity_of_node(val0) : nullptr;
-			Entity *idx_entity = val1 ? entity_of_node(val1) : nullptr;
-
-			lbAddr val_addr = lb_add_local(p, type_deref(data_ptr.type, true), val_entity);
-			lbAddr idx_addr = lb_add_local(p, t_int, idx_entity);
-			lb_addr_store(p, idx_addr, lb_const_nil(p->module, t_int));
-
-			lb_emit_jump(p, loop_top);
-			lb_start_block(p, loop_top);
-
-			lbValue idx_add_n = lb_addr_load(p, idx_addr);
-			idx_add_n = lb_emit_arith(p, Token_Add, idx_add_n, lb_const_int(p->module, t_int, unroll_count), t_int);
-
-			lbValue cond_top = lb_emit_comp(p, Token_LtEq, idx_add_n, lb_emit_load(p, count_ptr));
-			lb_emit_if(p, cond_top, body_top, loop_bot);
-
-			lb_start_block(p, body_top);
-			for (i64 top = 0; top < unroll_count; top++) {
-				lbValue idx = lb_addr_load(p, idx_addr);
-				lbValue val = lb_emit_load(p, lb_emit_ptr_offset(p, data_ptr, idx));
-				lb_addr_store(p, val_addr, val);
-
-				lb_build_stmt(p, rs->body);
-
-				lb_emit_increment(p, lb_addr_get_ptr(p, idx_addr));
-			}
-			lb_emit_jump(p, loop_top);
-
-			if (unroll_count > 1) {
-				lb_start_block(p, loop_bot);
-
-				lbValue cond_bot = lb_emit_comp(p, Token_Lt, lb_addr_load(p, idx_addr), lb_emit_load(p, count_ptr));
-				lb_emit_if(p, cond_bot, body_bot, done);
-
-				lb_start_block(p, body_bot);
-				{
-					lbValue idx = lb_addr_load(p, idx_addr);
-					lbValue val = lb_emit_load(p, lb_emit_ptr_offset(p, data_ptr, idx));
-					lb_addr_store(p, val_addr, val);
-
-					lb_build_stmt(p, rs->body);
-
-					lb_emit_increment(p, lb_addr_get_ptr(p, idx_addr));
-				}
-				lb_emit_jump(p, loop_bot);
-			}
-
-			lb_close_scope(p, lbDeferExit_Default, nullptr, rs->body);
-			lb_emit_jump(p, done);
-			lb_start_block(p, done);
-
-			return;
+			break;
+		}
+		default:
+			GB_PANIC("Invalid '#unroll for' type");
+			break;
 		}
 	}
 
-
+	if (u.done->preds.count != 0) {
+		lb_emit_jump(p, u.done);
+		lb_start_block(p, u.done);
+	}
 	lb_close_scope(p, lbDeferExit_Default, nullptr, rs->body);
 }
 
@@ -3660,8 +3905,10 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	if (fs->cond != nullptr) {
 		loop = lb_create_block(p, "for.loop");
 	}
+	bool no_unroll = fs->unroll_args.count != 0; // #unroll(1)
 	lbBlock *post = loop;
-	if (fs->post != nullptr) {
+	if (fs->post != nullptr || no_unroll) {
+		// With #unroll(1), the body's end and each `continue` share one jump back, which carries the loop's metadata
 		post = lb_create_block(p, "for.post");
 	}
 
@@ -3687,7 +3934,7 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	lb_start_block(p, loop);
 
 	if (loop != body) {
-		// right now the condition (all expressions) will not set it's debug location, so we will do it here
+		// Right now the condition (all expressions) will not set it's debug location, so we will do it here
 		if (p->debug_info != nullptr) {
 			LLVMSetCurrentDebugLocation2(p->builder, lb_debug_location_from_ast(p, fs->cond));
 		}
@@ -3704,10 +3951,16 @@ gb_internal void lb_build_for_stmt(lbProcedure *p, Ast *node) {
 	}
 	lb_emit_jump(p, post);
 
-	if (fs->post != nullptr) {
+	if (post != loop) {
 		lb_start_block(p, post);
-		lb_build_stmt(p, fs->post);
-		lb_emit_jump(p, loop);
+		if (fs->post != nullptr) {
+			lb_build_stmt(p, fs->post);
+		}
+		if (no_unroll) {
+			lb_emit_loop_back_edge(p, loop, lbLoopHint_NoUnroll);
+		} else {
+			lb_emit_jump(p, loop);
+		}
 	}
 
 	lb_start_block(p, done);
@@ -4111,11 +4364,11 @@ gb_internal void lb_build_stmt(lbProcedure *p, Ast *node) {
 	case_end;
 
 	case_ast_node(rs, RangeStmt, node);
-		lb_build_range_stmt(p, rs, rs->scope);
-	case_end;
-
-	case_ast_node(rs, UnrollRangeStmt, node);
-		lb_build_unroll_range_stmt(p, rs, rs->scope);
+		if (rs->unroll_token.kind != Token_Invalid) {
+			lb_build_unroll_range_stmt(p, rs, rs->scope);
+		} else {
+			lb_build_range_stmt(p, rs, rs->scope);
+		}
 	case_end;
 
 	case_ast_node(ss, SwitchStmt, node);

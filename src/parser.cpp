@@ -424,6 +424,7 @@ gb_internal Ast *clone_ast(Ast *node, AstFile *f) {
 		n->ForStmt.cond  = clone_ast(n->ForStmt.cond, f);
 		n->ForStmt.post  = clone_ast(n->ForStmt.post, f);
 		n->ForStmt.body  = clone_ast(n->ForStmt.body, f);
+		n->ForStmt.unroll_args = clone_ast_array(n->ForStmt.unroll_args, f);
 		break;
 	case Ast_RangeStmt:
 		n->RangeStmt.label = clone_ast(n->RangeStmt.label, f);
@@ -431,14 +432,7 @@ gb_internal Ast *clone_ast(Ast *node, AstFile *f) {
 		n->RangeStmt.vals  = clone_ast_array(n->RangeStmt.vals, f);
 		n->RangeStmt.expr  = clone_ast(n->RangeStmt.expr, f);
 		n->RangeStmt.body  = clone_ast(n->RangeStmt.body, f);
-		break;
-	case Ast_UnrollRangeStmt:
-		n->UnrollRangeStmt.args = clone_ast_array(n->UnrollRangeStmt.args, f);
-		n->UnrollRangeStmt.init = clone_ast(n->UnrollRangeStmt.init, f);
-		n->UnrollRangeStmt.val0 = clone_ast(n->UnrollRangeStmt.val0, f);
-		n->UnrollRangeStmt.val1 = clone_ast(n->UnrollRangeStmt.val1, f);
-		n->UnrollRangeStmt.expr = clone_ast(n->UnrollRangeStmt.expr, f);
-		n->UnrollRangeStmt.body = clone_ast(n->UnrollRangeStmt.body, f);
+		n->RangeStmt.unroll_args = clone_ast_array(n->RangeStmt.unroll_args, f);
 		break;
 	case Ast_CaseClause:
 		n->CaseClause.list  = clone_ast_array(n->CaseClause.list, f);
@@ -1214,20 +1208,6 @@ gb_internal Ast *ast_range_stmt(AstFile *f, Token token, Ast *init, Slice<Ast *>
 	result->RangeStmt.in_token = in_token;
 	result->RangeStmt.expr  = expr;
 	result->RangeStmt.body  = body;
-	return result;
-}
-
-gb_internal Ast *ast_unroll_range_stmt(AstFile *f, Token unroll_token, Ast *init, Slice<Ast *> args, Token for_token, Ast *val0, Ast *val1, Token in_token, Ast *expr, Ast *body) {
-	Ast *result = alloc_ast_node(f, Ast_UnrollRangeStmt);
-	result->UnrollRangeStmt.unroll_token = unroll_token;
-	result->UnrollRangeStmt.init      = init;
-	result->UnrollRangeStmt.args      = args;
-	result->UnrollRangeStmt.for_token = for_token;
-	result->UnrollRangeStmt.val0      = val0;
-	result->UnrollRangeStmt.val1      = val1;
-	result->UnrollRangeStmt.in_token  = in_token;
-	result->UnrollRangeStmt.expr      = expr;
-	result->UnrollRangeStmt.body      = body;
 	return result;
 }
 
@@ -2473,7 +2453,6 @@ gb_internal Ast *parse_check_directive_for_statement(Ast *s, Token const &tag_to
 		case Ast_WhenStmt:
 		case Ast_ForStmt:
 		case Ast_RangeStmt:
-		case Ast_UnrollRangeStmt:
 		case Ast_SwitchStmt:
 		case Ast_TypeSwitchStmt:
 		case Ast_ReturnStmt:
@@ -4628,6 +4607,7 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 		if ((flags&StmtAllowFlag_Label) && lhs.count == 1) {
 			bool is_partial = false;
 			bool is_reverse = false;
+			bool is_unroll  = false;
 			Token partial_token = {};
 			if (f->curr_token.kind == Token_Hash) {
 				// NOTE(bill): This is purely for error messages
@@ -4642,9 +4622,12 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 					partial_token = expect_token(f, Token_Hash);
 					expect_token(f, Token_Ident);
 					is_reverse = true;
+				} else if (name.kind == Token_Ident && name.string == "unroll") {
+					is_unroll = true;
 				}
 			}
-			switch (f->curr_token.kind) {
+			// `parse_stmt` takes `#unroll(...) for` whole, with its arguments
+			switch (is_unroll ? Token_for : f->curr_token.kind) {
 			case Token_OpenBrace: // block statement
 			case Token_if:
 			case Token_for:
@@ -4660,6 +4643,9 @@ gb_internal Ast *parse_simple_stmt(AstFile *f, u32 flags) {
 				_SET_LABEL(RangeStmt, label);
 				_SET_LABEL(SwitchStmt, label);
 				_SET_LABEL(TypeSwitchStmt, label);
+				case Ast_BadStmt:
+					// its error has been reported
+					break;
 				default:
 					syntax_error(token, "Labels can only be applied to a loop or switch statement");
 					break;
@@ -6125,51 +6111,26 @@ gb_internal Ast *parse_unrolled_for_loop(AstFile *f, Token unroll_token) {
 		gb_unused(close);
 	}
 
-	Token for_token = expect_token(f, Token_for);
-	Ast *init = nullptr;
-	Ast *val0 = nullptr;
-	Ast *val1 = nullptr;
-	Token in_token = {};
-	Ast *expr = nullptr;
-	Ast *body = nullptr;
-
-	bool bad_stmt = false;
-
-	if (f->curr_token.kind != Token_in) {
-		Array<Ast *> idents = parse_ident_list(f, false);
-		switch (idents.count) {
-		case 1:
-			val0 = idents[0];
-			break;
-		case 2:
-			val0 = idents[0];
-			val1 = idents[1];
-			break;
-		default:
-			syntax_error(for_token, "Expected either 1 or 2 identifiers");
-			bad_stmt = true;
-			break;
-		}
-	}
-	in_token = expect_token(f, Token_in);
-
-	bool prev_allow_range = f->allow_range;
-	isize prev_level = f->expr_level;
-	f->allow_range = true;
-	f->expr_level = -1;
-	expr = parse_expr(f, false);
-	f->expr_level = prev_level;
-	f->allow_range = prev_allow_range;
-
-	if (allow_token(f, Token_do)) {
-		body = parse_do_body(f, for_token, "the for statement");
-	} else {
-		body = parse_block_stmt(f, false);
-	}
-	if (bad_stmt) {
+	if (f->curr_token.kind != Token_for) {
+		expect_token(f, Token_for);
 		return ast_bad_stmt(f, unroll_token, f->curr_token);
 	}
-	return ast_unroll_range_stmt(f, unroll_token, init, slice_from_array(args), for_token, val0, val1, in_token, expr, body);
+
+	Ast *loop = parse_for_stmt(f);
+	switch (loop->kind) {
+	case Ast_RangeStmt:
+		loop->RangeStmt.unroll_token = unroll_token;
+		loop->RangeStmt.unroll_args  = slice_from_array(args);
+		break;
+	case Ast_ForStmt:
+		if (args.count == 0) {
+			syntax_error(unroll_token, "#unroll without a count can only be applied to a 'for in' statement");
+			return ast_bad_stmt(f, unroll_token, f->prev_token);
+		}
+		loop->ForStmt.unroll_args = slice_from_array(args);
+		break;
+	}
+	return loop;
 }
 
 gb_internal Ast *parse_stmt(AstFile *f) {
@@ -6327,7 +6288,7 @@ gb_internal Ast *parse_stmt(AstFile *f) {
 			return parse_unrolled_for_loop(f, name);
 		} else if (tag == "reverse") {
 			Ast *for_stmt = parse_stmt(f);
-			if (for_stmt->kind == Ast_RangeStmt) {
+			if (for_stmt->kind == Ast_RangeStmt && for_stmt->RangeStmt.unroll_token.kind == Token_Invalid) {
 				if (for_stmt->RangeStmt.reverse) {
 					syntax_error(token, "#reverse already applied to a 'for in' statement");
 				}

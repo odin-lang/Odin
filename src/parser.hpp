@@ -470,6 +470,7 @@ struct AstRangeSnapshot {
 	Slice<Entity *>               outer;        // the outer locals and globals
 	Slice<AstRangeSnapshotTarget> targets;
 	Slice<Entity *>               calls;        // the procedures the body calls, which must write nothing outside their own memory
+	Slice<Ast *>                  bound_reads;  // of an #unroll(N) range, what its upper bound reads
 };
 
 enum AsmMemoryOperandKind : u8 {
@@ -716,6 +717,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *cond; \
 		Ast *post; \
 		Ast *body; \
+		Slice<Ast *> unroll_args; \
 	}) \
 	AST_KIND(RangeStmt, "range statement", struct { \
 		Scope *scope; \
@@ -727,19 +729,9 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *expr; \
 		Ast *body; \
 		bool reverse; \
-		AstRangeSnapshot *snapshot; \
-	}) \
-	AST_KIND(UnrollRangeStmt, "#unroll range statement", struct { \
-		Scope *scope; \
 		Token unroll_token; \
-		Ast *init; \
-		Slice<Ast *> args; \
-		Token for_token; \
-		Ast *val0; \
-		Ast *val1; \
-		Token in_token; \
-		Ast *expr; \
-		Ast *body; \
+		Slice<Ast *> unroll_args; \
+		AstRangeSnapshot *snapshot; \
 	}) \
 	AST_KIND(CaseClause, "case clause", struct { \
 		Scope *scope; \

@@ -10813,12 +10813,7 @@ gb_internal bool check_range(CheckerContext *c, Ast *node, bool is_for_loop, Ope
 			return false;
 		}
 
-		ExactValue inline_for_depth = exact_value_sub(b, a);
-		if (ie->op.kind != Token_RangeHalf) {
-			inline_for_depth = exact_value_increment_one(inline_for_depth);
-		}
-
-		if (inline_for_depth_) *inline_for_depth_ = inline_for_depth;
+		if (inline_for_depth_) *inline_for_depth_ = exact_value_interval_count(ie->op.kind, a, b);
 	} else if (inline_for_depth_ != nullptr) {
 		error(ie->op, "Interval expressions must be constant");
 		return false;
@@ -11801,12 +11796,12 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 	case Token_or_break:
 		node->viral_state_flags |= ViralStateFlag_ContainsOrBreak;
 		if ((c->stmt_flags & Stmt_BreakAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops or 'switch' statements", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops or 'switch' statements", LIT(name));
 		}
 		break;
 	case Token_or_continue:
 		if ((c->stmt_flags & Stmt_ContinueAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops", LIT(name));
 		}
 		break;
 	}

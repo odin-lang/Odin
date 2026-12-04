@@ -844,6 +844,21 @@ char const *OdinFutexOperation_strings[OdinFutexOperation_COUNT] = {
 
 gb_global Type *t_futex_operation = nullptr;
 
+enum OdinUnrollTail : i32 {
+	OdinUnrollTail_Loop     = 0,
+	OdinUnrollTail_Unrolled = 1,
+	OdinUnrollTail_None     = 2,
+	OdinUnrollTail_COUNT,
+};
+
+char const *OdinUnrollTail_strings[OdinUnrollTail_COUNT] = {
+	"Loop",
+	"Unrolled",
+	"None",
+};
+
+gb_global Type *t_unroll_tail = nullptr;
+
 
 
 

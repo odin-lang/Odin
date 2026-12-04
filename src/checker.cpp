@@ -337,7 +337,6 @@ gb_internal void add_scope(CheckerContext *c, Ast *node, Scope *scope) {
 	case Ast_IfStmt:          node->IfStmt.scope          = scope; break;
 	case Ast_ForStmt:         node->ForStmt.scope         = scope; break;
 	case Ast_RangeStmt:       node->RangeStmt.scope       = scope; break;
-	case Ast_UnrollRangeStmt: node->UnrollRangeStmt.scope = scope; break;
 	case Ast_CaseClause:      node->CaseClause.scope      = scope; break;
 	case Ast_SwitchStmt:      node->SwitchStmt.scope      = scope; break;
 	case Ast_TypeSwitchStmt:  node->TypeSwitchStmt.scope  = scope; break;
@@ -359,7 +358,6 @@ gb_internal Scope *scope_of_node(Ast *node) {
 	case Ast_IfStmt:          return node->IfStmt.scope;
 	case Ast_ForStmt:         return node->ForStmt.scope;
 	case Ast_RangeStmt:       return node->RangeStmt.scope;
-	case Ast_UnrollRangeStmt: return node->UnrollRangeStmt.scope;
 	case Ast_CaseClause:      return node->CaseClause.scope;
 	case Ast_SwitchStmt:      return node->SwitchStmt.scope;
 	case Ast_TypeSwitchStmt:  return node->TypeSwitchStmt.scope;
@@ -1452,6 +1450,18 @@ gb_internal void init_universal(void) {
 		add_global_enum_type(str_lit("Futex_Operation"), values, gb_count_of(values), &t_futex_operation);
 		GB_ASSERT(t_futex_operation->kind == Type_Named);
 		scope_insert(intrinsics_pkg->scope, t_futex_operation->Named.type_name);
+	}
+
+	{
+		GlobalEnumValue values[OdinUnrollTail_COUNT] = {
+			{OdinUnrollTail_strings[OdinUnrollTail_Loop],     OdinUnrollTail_Loop},
+			{OdinUnrollTail_strings[OdinUnrollTail_Unrolled], OdinUnrollTail_Unrolled},
+			{OdinUnrollTail_strings[OdinUnrollTail_None],     OdinUnrollTail_None},
+		};
+
+		add_global_enum_type(str_lit("Unroll_Tail"), values, gb_count_of(values), &t_unroll_tail);
+		GB_ASSERT(t_unroll_tail->kind == Type_Named);
+		scope_insert(intrinsics_pkg->scope, t_unroll_tail->Named.type_name);
 	}
 
 	{

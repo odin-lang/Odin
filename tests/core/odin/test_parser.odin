@@ -740,3 +740,75 @@ read :: asm(port: u16) -> (r: u8, s: u8) [port = %dx, r = %al, #volatile] {
 	}
 	testing.expect_value(t, fmt.tprint(operand_counts[:]), "[0, 2, 0, 2, 2]")
 }
+
+@test
+test_parse_unroll :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+main :: proc() {
+	for x in arr {}
+	#unroll for x, i in arr {}
+	outer: #unroll(4, tail=.Unrolled) for &x, i, lane in s {
+		break outer
+	}
+	#unroll(1) for i := 0; i < n; i += 1 {}
+	inner: #unroll(N) for {}
+}`,
+	}
+	p := parser.default_parser()
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, fmt.tprintf(format, ..args))
+	}
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+	if file.syntax_error_count != 0 {
+		return
+	}
+
+	stmts := file.decls[0].derived_stmt.(^ast.Value_Decl).values[0].derived_expr.(^ast.Proc_Lit).body.derived_stmt.(^ast.Block_Stmt).stmts
+
+	plain := stmts[0].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, !plain.unroll && plain.pos.column == plain.for_pos.column)
+
+	full := stmts[1].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, full.unroll && full.pos.column < full.for_pos.column)
+	testing.expect_value(t, len(full.unroll_args), 0)
+	testing.expect_value(t, len(full.vals), 2)
+
+	n := stmts[2].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, n.unroll)
+	testing.expect_value(t, n.label.derived_expr.(^ast.Ident).name, "outer")
+	testing.expect_value(t, len(n.unroll_args), 2)
+	testing.expect_value(t, n.unroll_args[1].derived_expr.(^ast.Field_Value).field.derived_expr.(^ast.Ident).name, "tail")
+	testing.expect_value(t, len(n.vals), 3)
+	testing.expect_value(t, n.vals[0].derived_expr.(^ast.Unary_Expr).op.kind, tokenizer.Token_Kind.And)
+
+	c := stmts[3].derived_stmt.(^ast.For_Stmt)
+	testing.expect_value(t, len(c.unroll_args), 1)
+	testing.expect(t, c.init != nil && c.pos.column < c.for_pos.column)
+
+	inner := stmts[4].derived_stmt.(^ast.For_Stmt)
+	testing.expect_value(t, inner.label.derived_expr.(^ast.Ident).name, "inner")
+	testing.expect_value(t, len(inner.unroll_args), 1)
+
+	bad := ast.File{
+		fullpath = "bad.odin",
+		src = `
+package main
+
+main :: proc() {
+	#unroll for i := 0; i < 3; i += 1 {}
+	#reverse #unroll for x in s {}
+}`,
+	}
+	q := parser.default_parser()
+	q.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {}
+	parser.parse_file(&q, &bad)
+	testing.expect_value(t, bad.syntax_error_count, 2)
+}
