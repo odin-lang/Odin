@@ -3588,7 +3588,7 @@ gb_internal bool lookup_subtype_polymorphic_selection(Type *dst, Type *src, Sele
 	src = type_deref(src);
 	src_is_ptr = src_is_ptr || src != prev_src;
 	src = base_type(src);
-	if (!is_type_struct(src) || using_path_contains(path, src)) {
+	if (!is_type_struct(src) || is_type_polymorphic_record_unspecialized(src) || using_path_contains(path, src)) {
 		return false;
 	}
 	wait_for_struct_fields(src);
@@ -5708,7 +5708,7 @@ gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isi
 	}
 	src = base_type(src);
 
-	if (!is_type_struct(src) || using_path_contains(path, src)) {
+	if (!is_type_struct(src) || is_type_polymorphic_record_unspecialized(src) || using_path_contains(path, src)) {
 		return 0;
 	}
 	// a polymorphic record is published for reuse before its fields are checked
