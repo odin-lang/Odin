@@ -340,6 +340,16 @@ gb_internal void check_struct_fields(CheckerContext *ctx, Ast *node, Slice<Entit
 		if (is_subtype && p->names.count > 0) {
 			Type *first_type = fields_array[fields_array.count-1]->type;
 			Type *t = base_type(type_deref(first_type));
+			for (isize i = 0; i+1 < fields_array.count; i++) {
+				Entity *previous = fields_array[i];
+				if ((previous->flags&EntityFlags_IsSubtype) && are_types_identical(previous->type, first_type)) {
+					Token name_token = fields_array[fields_array.count-1]->token;
+					gbString type_str = type_to_string(first_type);
+					error(name_token, "Duplicate subtype field type '%s'", type_str);
+					gb_string_free(type_str);
+					break;
+				}
+			}
 
 			if (!does_field_type_allow_using(t) &&
 			    p->names.count >= 1 &&
