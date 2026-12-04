@@ -236,10 +236,16 @@ concatenate_safe :: proc(a: [][]byte, allocator := context.allocator, loc := #ca
 
 @private
 _split :: proc(s, sep: []byte, sep_save, n: int, allocator := context.allocator, loc := #caller_location) -> [][]byte {
+	res, err := _split_safe(s, sep, sep_save, n, allocator, loc)
+	return res if err == nil else nil
+}
+
+@private
+_split_safe :: proc(s, sep: []byte, sep_save, n: int, allocator := context.allocator, loc := #caller_location) -> (data: [][]byte, err: runtime.Allocator_Error) {
 	s, n := s, n
 
 	if n == 0 {
-		return nil
+		return nil, nil
 	}
 
 	if len(sep) == 0 {
@@ -248,7 +254,7 @@ _split :: proc(s, sep: []byte, sep_save, n: int, allocator := context.allocator,
 			n = l
 		}
 
-		res := make([dynamic][]byte, n, allocator, loc=loc)
+		res := make([dynamic][]byte, n, allocator, loc=loc) or_return
 		for i := 0; i < n-1; i += 1 {
 			_, w := utf8.decode_rune(s)
 			res[i] = s[:w]
@@ -257,14 +263,14 @@ _split :: proc(s, sep: []byte, sep_save, n: int, allocator := context.allocator,
 		if n > 0 {
 			res[n-1] = s
 		}
-		return res[:]
+		return res[:], nil
 	}
 
 	if n < 0 {
 		n = count(s, sep) + 1
 	}
 
-	res := make([dynamic][]byte, n, allocator, loc=loc)
+	res := make([dynamic][]byte, n, allocator, loc=loc) or_return
 
 	n -= 1
 
@@ -279,23 +285,39 @@ _split :: proc(s, sep: []byte, sep_save, n: int, allocator := context.allocator,
 	}
 	res[i] = s
 
-	return res[:i+1]
+	return res[:i+1], nil
 }
 
 split :: proc(s, sep: []byte, allocator := context.allocator, loc := #caller_location) -> [][]byte {
 	return _split(s, sep, 0, -1, allocator, loc)
 }
 
+split_safe :: proc(s, sep: []byte, allocator := context.allocator, loc := #caller_location) -> (res: [][]byte, err: runtime.Allocator_Error) {
+	return _split_safe(s, sep, 0, -1, allocator, loc)
+}
+
 split_n :: proc(s, sep: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> [][]byte {
 	return _split(s, sep, 0, n, allocator, loc)
+}
+
+split_n_safe :: proc(s, sep: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> (res: [][]byte, err: runtime.Allocator_Error) {
+	return _split_safe(s, sep, 0, n, allocator, loc)
 }
 
 split_after :: proc(s, sep: []byte, allocator := context.allocator, loc := #caller_location) -> [][]byte {
 	return _split(s, sep, len(sep), -1, allocator, loc)
 }
 
+split_after_safe :: proc(s, sep: []byte, allocator := context.allocator, loc := #caller_location) -> (res: [][]byte, err: runtime.Allocator_Error) {
+	return _split_safe(s, sep, len(sep), -1, allocator, loc)
+}
+
 split_after_n :: proc(s, sep: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> [][]byte {
 	return _split(s, sep, len(sep), n, allocator, loc)
+}
+
+split_after_n_safe :: proc(s, sep: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> (res: [][]byte, err: runtime.Allocator_Error) {
+	return _split_safe(s, sep, len(sep), n, allocator, loc)
 }
 
 
