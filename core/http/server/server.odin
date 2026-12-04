@@ -82,7 +82,8 @@ OS_ASSIGNED_PORT    :: 0
 DEFAULT_MAX_HEADERS :: 128
 
 // Errors regarding general usage of the server/event loop.
-// On Linux, `.Unsupported` typically means `io_uring` is disabled or unavailable in the kernel.
+// On Linux, `.Unsupported` typically means `io_uring` was forced via `ODIN_NBIO_BACKEND=io_uring`
+// on a kernel or environment where it is unavailable.
 General_Error :: nbio.General_Error
 
 Listen_Error :: union #shared_nil {

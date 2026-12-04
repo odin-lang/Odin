@@ -177,6 +177,8 @@ _read_entire_file :: proc(l: ^Event_Loop, path: string, user_data: rawptr, cb: R
 	}
 }
 
+_BACKEND_CONFIG :: #config(ODIN_NBIO_BACKEND, "auto")
+
 NBIO_DEBUG :: #config(NBIO_DEBUG, false)
 
 Debuggable :: union {

@@ -751,33 +751,33 @@ where
 	intrinsics.type_is_multi_pointer(T)
 {
 	val_data := val
-	val_size := size_of(T)
+	val_size := u32(size_of(intrinsics.type_elem_type(T)))
 	ret := syscall(SYS_getsockopt, sock, level, opt, val_data, cast(rawptr) &val_size)
-	return val_size, Errno(-ret)
+	return int(val_size), Errno(-ret)
 }
 
-getsockopt_sock :: proc "contextless" (sock: Fd, level: Socket_API_Level_Sock, opt: Socket_Option, val: ^$T) -> (int, Errno)
+getsockopt_sock :: proc "contextless" (sock: Fd, level: Socket_API_Level_Sock, opt: Socket_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, opt, val)
 }
 
-getsockopt_tcp :: proc "contextless" (sock: Fd, level: Socket_API_Level_TCP, opt: Socket_TCP_Option, val: ^$T) -> (int, Errno)
+getsockopt_tcp :: proc "contextless" (sock: Fd, level: Socket_API_Level_TCP, opt: Socket_TCP_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, Socket_Option(opt), val)
 }
 
-getsockopt_udp :: proc "contextless" (sock: Fd, level: Socket_API_Level_UDP, opt: Socket_UDP_Option, val: ^$T) -> (int, Errno)
+getsockopt_udp :: proc "contextless" (sock: Fd, level: Socket_API_Level_UDP, opt: Socket_UDP_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, Socket_Option(opt), val)
 }
 
 /*
@@ -3095,7 +3095,7 @@ utimensat :: proc "contextless" (dirfd: Fd, name: cstring, utimes: [^]Time_Spec,
 	Available since Linux 2.6.
 */
 epoll_pwait :: proc(epfd: Fd, events: [^]EPoll_Event, count: i32, timeout: i32, sigmask: ^Sig_Set) -> (i32, Errno) {
-	ret := syscall(SYS_epoll_pwait, epfd, events, count, timeout, sigmask)
+	ret := syscall(SYS_epoll_pwait, epfd, events, count, timeout, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
 	return errno_unwrap(ret, i32)
 }
 
@@ -3494,10 +3494,24 @@ faccessat2 :: proc "contextless" (dirfd: Fd, name: cstring, mode: Mode = F_OK, f
 
 /*
 	Wait for an I/O event on an epoll file descriptor.
-	Available since Linux 2.6.
+	Available since Linux 5.11.
 */
 epoll_pwait2 :: proc(epfd: Fd, events: [^]EPoll_Event, count: i32, timeout: ^Time_Spec, sigmask: ^Sig_Set) -> (i32, Errno) {
-	ret := syscall(SYS_epoll_pwait2, epfd, events, count, timeout, sigmask)
+	when size_of(int) == 8 {
+		ret := syscall(SYS_epoll_pwait2, epfd, events, count, timeout, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
+	} else {
+		Kernel_Time_Spec :: struct {
+			sec:  i64,
+			nsec: i64,
+		}
+		kts: Kernel_Time_Spec
+		kts_ptr: ^Kernel_Time_Spec
+		if timeout != nil {
+			kts = {i64(timeout.time_sec), i64(timeout.time_nsec)}
+			kts_ptr = &kts
+		}
+		ret := syscall(SYS_epoll_pwait2, epfd, events, count, kts_ptr, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
+	}
 	return errno_unwrap(ret, i32)
 }
 

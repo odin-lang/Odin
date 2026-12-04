@@ -17,6 +17,18 @@ If the target does not support the needed syscalls for operating the package.
 FULLY_SUPPORTED :: _FULLY_SUPPORTED
 
 /*
+The underlying platform I/O backend used by an event loop.
+*/
+Backend :: enum {
+	None,     // No event loop acquired on the thread.
+	IO_Uring, // Linux io_uring.
+	EPoll,    // Linux epoll.
+	KQueue,   // Darwin / FreeBSD / OpenBSD / NetBSD kqueue.
+	IOCP,     // Windows I/O Completion Ports.
+	Fallback, // Timer-only fallback stub for unsupported targets.
+}
+
+/*
 An event loop, one per thread, consider the fields private.
 Do not copy.
 */
@@ -110,6 +122,18 @@ release_thread_event_loop :: proc() {
 
 current_thread_event_loop :: proc(loc := #caller_location) -> ^Event_Loop {
 	return _current_thread_event_loop(loc)
+}
+
+/*
+Returns the active I/O backend for the given event loop (or the current thread's event loop if `l` is nil),
+or `.None` if no event loop is currently acquired.
+*/
+backend :: proc(l: ^Event_Loop = nil) -> Backend {
+	l_ := l if l != nil else &_tls_event_loop
+	if l_.refs == 0 {
+		return .None
+	}
+	return _backend(l_)
 }
 
 /*
