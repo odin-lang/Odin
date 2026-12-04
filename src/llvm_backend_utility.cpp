@@ -110,12 +110,17 @@ gb_internal LLVMMetadataRef lb_loop_property(LLVMContextRef ctx, String name, LL
 	return LLVMMDNodeInContext2(ctx, ops, 2);
 }
 
-gb_internal void lb_emit_loop_back_edge(lbProcedure *p, lbBlock *header, lbLoopHint hint) {
+// With `cond`, the latch branches back to `header` while it holds, and to `exit` once it doesn't
+gb_internal void lb_emit_loop_back_edge(lbProcedure *p, lbBlock *header, lbLoopHint hint, lbValue cond={}, lbBlock *exit=nullptr) {
 	if (!lb_can_emit_at_curr_block(p)) {
 		return;
 	}
 	lbBlock *latch = p->curr_block;
-	lb_emit_jump(p, header);
+	if (cond.value != nullptr) {
+		lb_emit_if(p, cond, header, exit);
+	} else {
+		lb_emit_jump(p, header);
+	}
 
 	LLVMContextRef ctx = p->module->ctx;
 	LLVMMetadataRef self = LLVMTemporaryMDNode(ctx, nullptr, 0);

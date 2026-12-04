@@ -2244,6 +2244,12 @@ gb_internal lbValue lb_unroll_remaining(lbProcedure *p, Type *rem_type, lbValue 
 	return lb_emit_arith(p, Token_Sub, b, k, rem_type);
 }
 
+// Whether a whole group remains from `idx`
+gb_internal lbValue lb_unroll_group_fits(lbProcedure *p, lbUnrollLoop const &u, Type *rem_type, i64 need, lbValue idx) {
+	lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, idx), u.bound);
+	return lb_emit_comp(p, Token_LtEq, lb_const_int(p->module, rem_type, need), rem);
+}
+
 gb_internal void lb_emit_unroll_tail_check(lbProcedure *p, lbUnrollLoop const &u, lbValue rem) {
 	if (lb_bounds_check_disabled(p)) {
 		return;
@@ -2325,10 +2331,13 @@ gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 
 	/*
 		base := 0
-		for N <= len(array)-base {          // lower <= upper first, then N <= upper-(lower+base), or N-1 for ..=
-			body // for each copy k, at base+k
-			...
-			base += N                   // for ..=, break first when the last copy is at upper
+		if N <= len(array)-base {           // lower <= upper first, then N <= upper-(lower+base), or N-1 for ..=
+			for {
+				body // for each copy k, at base+k
+				...
+				base += N           // for ..=, break first when the last copy is at upper
+				if !(N <= len(array)-base) { break }
+			}
 		}
 		// tail=.Loop
 		for base < len(array) {             // lower+base < upper, or <= for ..=
@@ -2351,7 +2360,7 @@ gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 	}
 
 	lbBlock *tail  = has_tail ? lb_create_block(p, "for.unroll.tail") : u.done;
-	lbBlock *start = has_groups ? lb_create_block(p, "for.unroll.loop") : tail;
+	lbBlock *start = has_groups ? lb_create_block(p, "for.unroll.start") : tail;
 	if (u.counter != nullptr && (has_groups || (has_tail && u.tail != OdinUnrollTail_Loop))) {
 		// what remains is the bound less the key, meaningful from a key at most the bound; after a group it still is
 		lb_emit_if(p, lb_emit_comp(p, Token_LtEq, u.lower, u.bound), start, u.done);
@@ -2360,18 +2369,20 @@ gb_internal void lb_build_unroll_form(lbProcedure *p, lbUnrollLoop const &u) {
 	}
 
 	if (has_groups) {
-		lb_start_block(p, start);
-		lbValue b = lb_addr_load(p, base);
-		lbValue rem = lb_unroll_remaining(p, rem_type, lb_unroll_key(p, u, b), u.bound);
+		// The test also ends each group. Tested only at the top, the copies look conditional to LLVM's first loop passes,
+		// and an accumulator array's lanes come out in split vectors.
 		lbBlock *group = lb_create_block(p, "for.unroll.group");
-		lb_emit_if(p, lb_emit_comp(p, Token_LtEq, lb_const_int(m, rem_type, need), rem), group, tail);
+		lb_start_block(p, start);
+		lb_emit_if(p, lb_unroll_group_fits(p, u, rem_type, need, lb_const_int(m, t_int, 0)), group, tail);
 
 		lb_start_block(p, group);
+		lbValue b = lb_addr_load(p, base);
 		for (i64 k = 0; k < N; k++) {
 			lb_build_unroll_copy_at(p, u, lb_unroll_add(p, b, k), lb_const_int(m, t_int, k), false, k == N-1);
 		}
-		lb_addr_store(p, base, lb_unroll_add(p, b, N));
-		lb_emit_loop_back_edge(p, start, lbLoopHint_NoUnroll);
+		lbValue next = lb_unroll_add(p, b, N);
+		lb_addr_store(p, base, next);
+		lb_emit_loop_back_edge(p, group, lbLoopHint_NoUnroll, lb_unroll_group_fits(p, u, rem_type, need, next), tail);
 	}
 
 	if (!has_tail) {
