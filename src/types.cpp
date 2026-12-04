@@ -5716,6 +5716,7 @@ gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isi
 	UsingPath here = {src, path};
 
 	bool dst_is_polymorphic = is_type_polymorphic(dst);
+	isize match_level = 0;
 
 	for_array(i, src->Struct.fields) {
 		Entity *f = src->Struct.fields[i];
@@ -5726,28 +5727,36 @@ gb_internal isize check_is_assignable_to_using_subtype(Type *src, Type *dst, isi
 			Type *fb = base_type(type_deref(f->type));
 			if (fb->kind == Type_Struct) {
 				if (fb->Struct.polymorphic_parent == dst) {
-					return true;
+					if (match_level != 0) return -1;
+					match_level = level+1;
+					continue;
 				}
 			}
 		}
 
 		if (are_types_identical(f->type, dst)) {
-			return level+1;
+			if (match_level != 0) return -1;
+			match_level = level+1;
+			continue;
 		}
 		if (src_is_ptr && is_type_pointer(dst)) {
 			if (are_types_identical(f->type, type_deref(dst))) {
-				return level+1;
+				if (match_level != 0) return -1;
+				match_level = level+1;
+				continue;
 			}
 		}
 		if (f->flags & EntityFlags_IsSubtype) {
 			isize nested_level = check_is_assignable_to_using_subtype(f->type, dst, level+1, src_is_ptr, allow_polymorphic, &here);
+			if (nested_level < 0) return -1;
 			if (nested_level > 0) {
-				return nested_level;
+				if (match_level != 0) return -1;
+				match_level = nested_level;
 			}
 		}
 	}
 
-	return 0;
+	return match_level;
 }
 
 gb_internal bool check_is_assignable_to_using_offset_zero_subtype(Type *src, Type *dst) {

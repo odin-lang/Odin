@@ -3020,7 +3020,7 @@ gb_internal lbValue lb_emit_conv(lbProcedure *p, lbValue value, Type *t) {
 
 	// NOTE(bill): This has to be done before 'Pointer <-> Pointer' as it's
 	// subtype polymorphism casting
-	if (check_is_assignable_to_using_subtype(src_type, t)) {
+	if (check_is_assignable_to_using_subtype(src_type, t) > 0) {
 		Type *st = type_deref(src_type);
 		st = type_deref(st);
 
@@ -3656,9 +3656,9 @@ gb_internal lbValue lb_emit_comp(lbProcedure *p, TokenKind op_kind, lbValue left
 		i64 ls = type_size_of(lt);
 		i64 rs = type_size_of(rt);
 
-		if (check_is_assignable_to_using_subtype(lt, rt)) {
+		if (check_is_assignable_to_using_subtype(lt, rt) > 0) {
 			left = lb_emit_conv(p, left, rt);
-		} else if (check_is_assignable_to_using_subtype(rt, lt)) {
+		} else if (check_is_assignable_to_using_subtype(rt, lt) > 0) {
 			right = lb_emit_conv(p, right, lt);
 		} else if (ls < rs) { // NOTE(bill): Quick heuristic, larger types are usually the target type
 			left = lb_emit_conv(p, left, rt);
