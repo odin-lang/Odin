@@ -2180,7 +2180,7 @@ parse_field_list :: proc(p: ^Parser, follow: tokenizer.Token_Kind, allowed_flags
 				unreachable()
 			}
 
-			flags := check_field_flag_prefixes(p, len(list), allowed_flags, eaf.flags)
+			flags := check_field_flag_prefixes(p, 1, allowed_flags, eaf.flags)
 
 			field := new_ast_field(names, type, nil)
 			field.docs    = docs
