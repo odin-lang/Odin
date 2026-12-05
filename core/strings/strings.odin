@@ -1601,7 +1601,7 @@ index_rune :: proc(s: string, r: rune) -> (res: int) {
 	return index(s, string(b[:w]))
 }
 
-// Same as `index_rune`, runs through the string in reverse
+// Same as `index_rune`, but runs through the string in reverse.
 @(require_results)
 last_index_rune :: proc(s: string, r: rune) -> (res: int) {
 	switch {
