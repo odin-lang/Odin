@@ -183,6 +183,8 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_1202_errors" %COMMON% 2>&1 | find /c "Error: The default value of a result cannot be the address of a compound literal" | findstr /x "2" || exit /b
 %ODIN% run "..\test_issue_2527" %COMMON% || exit /b
 %ODIN% check "..\test_issue_2527_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_1942_errors" %COMMON% 2>&1 | find /c "Error: Constant declarations are not allowed within a defer statement" | findstr /x "5" || exit /b
+%ODIN% check "..\test_issue_1942_errors" %COMMON% 2>&1 | find /c "Error: Constant declarations are not allowed in the initializer of the" | findstr /x "3" || exit /b
 set "ODIN_LLD_PATH=C:\nonexistent\lld-link.exe"
 %ODIN% build "..\test_issue_8156" -linker:lld %COMMON% 2>&1 | find /c "ODIN_LLD_PATH is set to C:\nonexistent\lld-link.exe" | findstr /x "1" || exit /b
 set "ODIN_LLD_PATH="

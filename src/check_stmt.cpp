@@ -142,6 +142,19 @@ gb_internal void check_stmt_list(CheckerContext *ctx, Slice<Ast *> const &stmts,
 	}
 }
 
+gb_internal void check_init_stmt(CheckerContext *ctx, Ast *init, char const *statement) {
+	if (init->kind != Ast_ValueDecl || init->ValueDecl.is_mutable) {
+		check_stmt(ctx, init, 0);
+		return;
+	}
+	if (!ctx->in_defer) {
+		ERROR_BLOCK();
+		error(init, "Constant declarations are not allowed in the initializer of the '%s' statement", statement);
+		error_line("\tSuggestion: Declare the constant before the '%s' statement\n", statement);
+	}
+	check_stmt_list(ctx, Slice<Ast *>{&init, 1}, Stmt_CheckScopeDecls);
+}
+
 gb_internal bool check_is_terminating_list(Slice<Ast *> const &stmts, String const &label) {
 	// Iterate backwards
 	for (isize n = stmts.count-1; n >= 0; n--) {
@@ -1346,7 +1359,7 @@ gb_internal void check_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags
 	check_label(ctx, ss->label, node);
 
 	if (ss->init != nullptr) {
-		check_stmt(ctx, ss->init, 0);
+		check_init_stmt(ctx, ss->init, "switch");
 	}
 	if (ss->tag != nullptr) {
 		check_expr(ctx, &x, ss->tag);
@@ -2357,6 +2370,13 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 	ast_node(vd, ValueDecl, node);
 	if (!vd->is_mutable) {
+		if (ctx->in_defer && vd->names.count > 0) {
+			ERROR_BLOCK();
+			gbString str = expr_to_string(vd->names[0]);
+			error(vd->names[0], "Constant declarations are not allowed within a defer statement");
+			error_line("\tSuggestion: Declare '%s' before the defer statement\n", str);
+			gb_string_free(str);
+		}
 		// constant value declaration
 		// NOTE(bill): Check `_` declarations
 		for (Ast *name : vd->names) {
@@ -2805,7 +2825,7 @@ gb_internal void check_if_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 	check_label(ctx, is->label, node);
 
 	if (is->init != nullptr) {
-		check_stmt(ctx, is->init, 0);
+		check_init_stmt(ctx, is->init, "if");
 	}
 
 	Operand operand = {Addressing_Invalid};
@@ -3003,7 +3023,7 @@ gb_internal void check_for_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 		}
 	}
 	if (fs->init != nullptr) {
-		check_stmt(ctx, fs->init, 0);
+		check_init_stmt(ctx, fs->init, "for");
 	}
 	if (fs->cond != nullptr) {
 		Operand o = {Addressing_Invalid};
@@ -3107,7 +3127,7 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 		} else {
 			bool out_in_defer = ctx->in_defer;
 			ctx->in_defer = true;
-			check_stmt(ctx, ds->stmt, 0);
+			check_stmt(ctx, ds->stmt, flags & Stmt_CheckScopeDecls);
 			ctx->in_defer = out_in_defer;
 			if (ctx->decl && ctx->decl->proc) {
 				ctx->decl->proc->defer_used += 1;
