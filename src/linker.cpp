@@ -1149,13 +1149,7 @@ try_cross_linking:;
 								LIT(build_context.extra_assembler_flags)
 							);
 						} else {
-							/* TODO-UPDATE-COMMENT: `link_tool_require` now checks that nasm exists before this runs
-							   Proposed:
-							   // Note(bumbread): nasm is not bundled on unix-likes, `link_tool_require` checks for it.
-							   // Shipping binaries on unix-likes gets into the weird territorry of
-							   // "which version of glibc" is it linked with.
-							*/
-							// Note(bumbread): I'm assuming nasm is installed on the host machine.
+							// Note(Jeroen): nasm is not bundled on unix-likes, `link_tool_require` checks for it.
 							// Shipping binaries on unix-likes gets into the weird territorry of
 							// "which version of glibc" is it linked with.
 							result = system_exec_command_line_app("nasm",

@@ -652,6 +652,18 @@ else
 	echo "SUCCESSFUL 0/1"
 	exit 1
 fi
+if [[ $($ODIN check ../test_issue_1942_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Constant declarations are not allowed within a defer statement") -eq 5 ]]; then
+	echo "SUCCESSFUL 1/2"
+else
+	echo "SUCCESSFUL 0/2"
+	exit 1
+fi
+if [[ $($ODIN check ../test_issue_1942_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Constant declarations are not allowed in the initializer of the") -eq 3 ]]; then
+	echo "SUCCESSFUL 2/2"
+else
+	echo "SUCCESSFUL 1/2"
+	exit 1
+fi
 if [[ $(PATH=/nonexistent $ODIN build ../test_issue_8156 -target:js_wasm32 $COMMON_CHECK 2>&1 >/dev/null | grep -c "\`wasm-ld\` is needed to link") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/2"
 else
