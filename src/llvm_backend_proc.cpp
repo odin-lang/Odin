@@ -4879,7 +4879,9 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 	case BuiltinProc_min: {
 		Type *t = type_of_expr(expr);
 		if (ce->args.count == 2) {
-			return lb_emit_min(p, t, lb_build_expr(p, ce->args[0]), lb_build_expr(p, ce->args[1]));
+			lbValue x = lb_build_expr(p, ce->args[0]);
+			lbValue y = lb_build_expr(p, ce->args[1]);
+			return lb_emit_min(p, t, x, y);
 		} else {
 			lbValue x = lb_build_expr(p, ce->args[0]);
 			for (isize i = 1; i < ce->args.count; i++) {
@@ -4892,7 +4894,9 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 	case BuiltinProc_max: {
 		Type *t = type_of_expr(expr);
 		if (ce->args.count == 2) {
-			return lb_emit_max(p, t, lb_build_expr(p, ce->args[0]), lb_build_expr(p, ce->args[1]));
+			lbValue x = lb_build_expr(p, ce->args[0]);
+			lbValue y = lb_build_expr(p, ce->args[1]);
+			return lb_emit_max(p, t, x, y);
 		} else {
 			lbValue x = lb_build_expr(p, ce->args[0]);
 			for (isize i = 1; i < ce->args.count; i++) {
@@ -4961,11 +4965,12 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 	}
 
 	case BuiltinProc_clamp:
-		return lb_emit_clamp(p, type_of_expr(expr),
-		                     lb_build_expr(p, ce->args[0]),
-		                     lb_build_expr(p, ce->args[1]),
-		                     lb_build_expr(p, ce->args[2]));
-
+		{
+			lbValue x = lb_build_expr(p, ce->args[0]);
+			lbValue min = lb_build_expr(p, ce->args[1]);
+			lbValue max = lb_build_expr(p, ce->args[2]);
+			return lb_emit_clamp(p, type_of_expr(expr), x, min, max);
+		}
 
 	case BuiltinProc_soa_zip:
 		return lb_soa_zip(p, ce, tv);
