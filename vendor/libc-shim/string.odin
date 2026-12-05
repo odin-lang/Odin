@@ -59,15 +59,15 @@ strrchr :: proc "c" (str: cstring, ch: i32) -> cstring {
 strncpy :: proc "c" (dst: [^]byte, src: cstring, count: uint) -> cstring {
 	icount := int(count)
 	assert_contextless(icount >= 0)
-    src := cast([^]byte)(src)
-    n := 0
-    for n < icount && src[n] != 0 {
-        dst[n] = src[n]
-        n += 1
-    }
-    for i in n..<icount {
-        dst[i] = 0
-    }
+	src := cast([^]byte)(src)
+	n := 0
+	for n < icount && src[n] != 0 {
+		dst[n] = src[n]
+		n += 1
+	}
+	for i in n..<icount {
+		dst[i] = 0
+	}
 	return cstring(dst)
 }
 
