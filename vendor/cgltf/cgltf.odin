@@ -657,36 +657,27 @@ data :: struct {
 	file:   file_options,
 }
 
+@(private="file")
+foreign lib {
+	cgltf_parse              :: proc "c" (#by_ptr options: options, data_ptr: rawptr, size: uint, out_data: ^^data) -> result ---
+	cgltf_parse_file         :: proc "c" (#by_ptr options: options, path: cstring, out_data: ^^data) -> result ---
+	cgltf_load_buffer_base64 :: proc "c" (#by_ptr options: options, size: uint, base64: cstring, out_data: ^rawptr) -> result ---
+}
+
 @(require_results)
 parse :: proc "c" (#by_ptr options: options, data_ptr: rawptr, size: uint) -> (out_data: ^data, res: result) {
-	foreign lib {
-		cgltf_parse :: proc "c" (
-			#by_ptr options: options,
-			data_ptr: rawptr,
-			size: uint,
-			out_data: ^^data) -> result ---
-	}
 	res = cgltf_parse(options, data_ptr, size, &out_data)
 	return
 }
 
 @(require_results)
 parse_file :: proc "c" (#by_ptr options: options, path: cstring) -> (out_data: ^data, res: result) {
-	foreign lib {
-		cgltf_parse_file :: proc "c" (
-			#by_ptr options: options,
-			path: cstring,
-			out_data: ^^data) -> result ---
-	}
 	res = cgltf_parse_file(options, path, &out_data)
 	return
 }
 
 @(require_results)
 load_buffer_base64 :: proc "c" (#by_ptr options: options, size: uint, base64: cstring) -> (out_data: rawptr, res: result) {
-	foreign lib {
-		cgltf_load_buffer_base64 :: proc "c" (#by_ptr options: options, size: uint, base64: cstring, out_data: ^rawptr) -> result ---
-	}
 	res = cgltf_load_buffer_base64(options, size, base64, &out_data)
 	return
 }

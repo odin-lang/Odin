@@ -3236,6 +3236,24 @@ gb_internal bool is_expr_from_a_parameter(CheckerContext *ctx, Ast *expr) {
 	return false;
 }
 
+gb_internal bool is_expr_from_a_local_variable(Ast *expr) {
+	expr = unparen_expr(expr);
+	while (expr != nullptr && expr->kind == Ast_SelectorExpr) {
+		expr = unparen_expr(expr->SelectorExpr.expr);
+	}
+	if (expr == nullptr || expr->kind != Ast_Ident) {
+		return false;
+	}
+	Entity *e = expr->Ident.entity;
+	if (e == nullptr || e->kind != Entity_Variable) {
+		return false;
+	}
+	if (e->scope == nullptr || (e->scope->flags&ScopeFlag_File) || (e->flags&EntityFlag_Static)) {
+		return false;
+	}
+	return true;
+}
+
 gb_internal bool is_caller_expression(Ast *expr) {
 	if (expr->kind == Ast_BasicDirective && expr->BasicDirective.name.string == "caller_expression") {
 		return true;
@@ -3328,6 +3346,8 @@ gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_
 						} else {
 							if (is_expr_from_a_parameter(ctx, expr)) {
 								error(expr, "Default parameter cannot be another parameter");
+							} else if (is_expr_from_a_local_variable(expr)) {
+								error(expr, "Default parameter cannot be a local variable");
 							} else {
 								param_value.kind = ParameterValue_Value;
 								param_value.ast_value = expr;
@@ -4287,6 +4307,13 @@ gb_internal bool check_procedure_type(CheckerContext *ctx, Type *type, Ast *proc
 	isize variadic_index = -1;
 	bool success = true;
 	isize specialization_count = 0;
+
+	// NOTE(bill): the variables of the enclosing procedure are visible to the signature but not the body
+	u32 prev_signature_flag = c->scope->flags.fetch_or(ScopeFlag_ProcSignature) & ScopeFlag_ProcSignature;
+	defer (if (!prev_signature_flag) {
+		c->scope->flags.fetch_and(~cast(u32)ScopeFlag_ProcSignature);
+	});
+
 	Type *params  = check_get_params(c, c->scope, pt->params, &variadic, &variadic_index, &success, &specialization_count, operands);
 
 	bool no_poly_return = c->disallow_polymorphic_return_types;
