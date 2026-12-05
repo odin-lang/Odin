@@ -605,6 +605,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_issue_2135_errors -target:darwin_arm64 $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: 'objc_send' expected a") -eq 3 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 #########################################################################################################
 
 #
@@ -615,6 +622,10 @@ $ODIN build ../test_issue_2113 $COMMON -debug
 
 # $COMMON_CHECK, as $COMMON's -microarch:native does not apply to a darwin_arm64 cross build
 $ODIN build ../test_issue_objc_class_method_calls -target:darwin_arm64 -build-mode:obj $COMMON_CHECK
+$ODIN build ../test_issue_2135 -target:darwin_arm64 -build-mode:obj $COMMON_CHECK
+if [[ $(uname) == Darwin ]]; then
+	$ODIN run ../test_issue_2135 $COMMON
+fi
 
 if [[ $($ODIN build ../test_issue_2395 $COMMON 2>&1 >/dev/null | grep -c "Error:") -eq 2 ]]; then
 	echo "SUCCESSFUL 1/1"

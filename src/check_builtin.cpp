@@ -337,30 +337,21 @@ gb_internal bool check_builtin_objc_procedure(CheckerContext *c, Operand *operan
 			}
 
 			sel_type = t_objc_Class;
-		} else if (!is_operand_value(self) || !check_is_assignable_to(c, &self, t_objc_id)) {
+		} else if (!is_operand_value(self) ||
+		           !(check_is_assignable_to(c, &self, t_objc_id) || check_is_assignable_to(c, &self, t_objc_Class))) {
 			gbString e = expr_to_string(self.expr);
 			gbString t = type_to_string(self.type);
-			error(self.expr, "'%.*s' expected a type or value derived from intrinsics.objc_object, got '%s' of type %s", LIT(builtin_name), e, t);
+			error(self.expr, "'%.*s' expected a type or value derived from intrinsics.objc_object or intrinsics.objc_class, got '%s' of type %s", LIT(builtin_name), e, t);
 			gb_string_free(t);
 			gb_string_free(e);
 			return false;
 		} else if (!is_type_pointer(self.type)) {
 			gbString e = expr_to_string(self.expr);
 			gbString t = type_to_string(self.type);
-			error(self.expr, "'%.*s' expected a pointer of a value derived from intrinsics.objc_object, got '%s' of type %s", LIT(builtin_name), e, t);
+			error(self.expr, "'%.*s' expected a pointer of a value derived from intrinsics.objc_object or intrinsics.objc_class, got '%s' of type %s", LIT(builtin_name), e, t);
 			gb_string_free(t);
 			gb_string_free(e);
 			return false;
-		} else {
-			Type *type = type_deref(self.type);
-			if (!(type->kind == Type_Named &&
-			      type->Named.type_name != nullptr &&
-			      type->Named.type_name->TypeName.objc_class_name != "")) {
-				gbString t = type_to_string(type);
-				error(self.expr, "'%.*s' expected a named type with the attribute @(obj_class=<string>) , got type %s", LIT(builtin_name), t);
-				gb_string_free(t);
-				return false;
-			}
 		}
 
 
