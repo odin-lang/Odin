@@ -160,6 +160,7 @@ enum LinkTool : u8 {
 	LinkTool_kernel32_lib,
 	LinkTool_libcmt_lib,
 	LinkTool_ar,
+	LinkTool_android_ar,
 	LinkTool_as,
 	LinkTool_nasm,
 	LinkTool_dsymutil,
@@ -247,6 +248,8 @@ gb_global LinkToolInfo const link_tool_infos[LinkTool_COUNT] = {
 	 LINK_TOOL_VS_PROMPT,                                              LINK_TOOL_VS_URL},
 	{"`ar`",                      "create a static library",                   LinkToolDir_PATH,        LINK_TOOL_EXE("ar"),        nullptr,
 	 LINK_TOOL_AR,                                                     LINK_TOOL_AR_URL},
+	{"the Android NDK's `llvm-ar`", "create a static library",               LinkToolDir_Android_NDK, LINK_TOOL_EXE("bin/llvm-ar"), nullptr,
+	 "Install the Android NDK and set ODIN_ANDROID_NDK to its folder", "https://developer.android.com/ndk/downloads"},
 	{"`as`",                      "assemble foreign imported assembly",        LinkToolDir_PATH,        "as",                       nullptr,
 	 LINK_TOOL_XCODE,                                                  nullptr},
 	{"`nasm`",                    "assemble foreign imported assembly",        LINK_TOOL_ODIN_OR_PATH("nasm\\windows\\", "nasm"),   "ODIN_NASM_PATH",
@@ -439,7 +442,7 @@ gb_internal bool link_tools_check(BuildContext *bc) {
 		}
 	} else if (bc->cross_compiling && (bc->different_os || selected_subtarget != Subtarget_Default) && !is_android) {
 	} else if (is_static) {
-		needed[count++] = LinkTool_ar;
+		needed[count++] = is_android ? LinkTool_android_ar : LinkTool_ar;
 	} else {
 		needed[count++] = is_android ? LinkTool_android_clang : LinkTool_clang;
 		if (bc->linker_choice == Linker_lld) {
@@ -1297,7 +1300,7 @@ try_cross_linking:;
 				TIME_SECTION("Static Library Creation");
 
 				String ar = {};
-				if (!link_tool_require(&build_context, LinkTool_ar, &ar)) {
+				if (!link_tool_require(&build_context, is_android ? LinkTool_android_ar : LinkTool_ar, &ar)) {
 					return 1;
 				}
 				String quoted_output = quote_arg(temporary_allocator(), output_filename);
@@ -1338,9 +1341,6 @@ try_cross_linking:;
 					link_settings = gb_string_appendc(link_settings, "-Wl,-init,_odin_entry_point ");
 					link_settings = gb_string_appendc(link_settings, "-Wl,-fini,_odin_exit_point ");
 				}
-			} else if (is_android) {
-				// Always shared even in android!
-				link_settings = gb_string_appendc(link_settings, "-shared ");
 			}
 
 			if (build_context.build_mode == BuildMode_Executable && build_context.reloc_mode == RelocMode_PIC) {
