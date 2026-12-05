@@ -637,6 +637,7 @@ fi
 $ODIN run ../test_issue_8729 $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON -dynamic-map-calls
+$ODIN run ../test_issue_8741 $COMMON
 if [[ $(PATH=/nonexistent $ODIN build ../test_issue_8156 -target:js_wasm32 $COMMON_CHECK 2>&1 >/dev/null | grep -c "\`wasm-ld\` is needed to link") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/2"
 else

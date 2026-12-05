@@ -3747,6 +3747,79 @@ gb_internal void add_comparison_procedures_for_fields(CheckerContext *c, Type *t
 	}
 }
 
+gb_internal void add_comparison_procedure_dependency(CheckerContext *c, TokenKind op, Type *x, Type *y) {
+	i64 size = 0;
+	if (!is_type_untyped(x)) size = gb_max(size, type_size_of(x));
+	if (!is_type_untyped(y)) size = gb_max(size, type_size_of(y));
+
+	if (is_type_cstring(x) && is_type_cstring(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "cstring_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "cstring_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "cstring_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "cstring_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "cstring_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "cstring_ge"); break;
+		}
+	} else if (is_type_cstring16(x) && is_type_cstring16(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "cstring16_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "cstring16_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "cstring16_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "cstring16_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "cstring16_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "cstring16_ge"); break;
+		}
+	} else if (is_type_string16(x) || is_type_string16(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "string16_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "string16_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "string16_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "string16_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "string16_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "string16_ge"); break;
+		}
+	} else if (is_type_string(x) || is_type_string(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "string_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "string_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "string_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "string_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "string_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "string_ge"); break;
+		}
+	} else if (is_type_complex(x) || is_type_complex(y)) {
+		switch (op) {
+		case Token_CmpEq:
+			switch (8*size) {
+			case 64:  add_package_dependency(c, "runtime", "complex64_eq");  break;
+			case 128: add_package_dependency(c, "runtime", "complex128_eq"); break;
+			}
+			break;
+		case Token_NotEq:
+			switch (8*size) {
+			case 64:  add_package_dependency(c, "runtime", "complex64_ne");  break;
+			case 128: add_package_dependency(c, "runtime", "complex128_ne"); break;
+			}
+			break;
+		}
+	} else if (is_type_quaternion(x) || is_type_quaternion(y)) {
+		switch (op) {
+		case Token_CmpEq:
+			switch (8*size) {
+			case 128: add_package_dependency(c, "runtime", "quaternion128_eq");  break;
+			case 256: add_package_dependency(c, "runtime", "quaternion256_eq"); break;
+			}
+			break;
+		case Token_NotEq:
+			switch (8*size) {
+			case 128: add_package_dependency(c, "runtime", "quaternion128_ne");  break;
+			case 256: add_package_dependency(c, "runtime", "quaternion256_ne"); break;
+			}
+			break;
+		}
+	}
+}
 
 gb_internal void check_comparison(CheckerContext *c, Ast *node, Operand *x, Operand *y, TokenKind op) {
 	if (x->mode == Addressing_Type && y->mode == Addressing_Type) {
@@ -3926,77 +3999,7 @@ gb_internal void check_comparison(CheckerContext *c, Ast *node, Operand *x, Oper
 			update_untyped_expr_type(c, x->expr, default_type(x->type), true);
 			update_untyped_expr_type(c, y->expr, default_type(y->type), true);
 
-			i64 size = 0;
-			if (!is_type_untyped(x->type)) size = gb_max(size, type_size_of(x->type));
-			if (!is_type_untyped(y->type)) size = gb_max(size, type_size_of(y->type));
-
-			if (is_type_cstring(x->type) && is_type_cstring(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "cstring_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "cstring_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "cstring_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "cstring_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "cstring_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "cstring_ge"); break;
-				}
-			} else if (is_type_cstring16(x->type) && is_type_cstring16(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "cstring16_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "cstring16_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "cstring16_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "cstring16_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "cstring16_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "cstring16_ge"); break;
-				}
-			} else if (is_type_string16(x->type) || is_type_string16(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "string16_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "string16_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "string16_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "string16_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "string16_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "string16_ge"); break;
-				}
-			} else if (is_type_string(x->type) || is_type_string(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "string_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "string_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "string_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "string_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "string_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "string_ge"); break;
-				}
-			} else if (is_type_complex(x->type) || is_type_complex(y->type)) {
-				switch (op) {
-				case Token_CmpEq:
-					switch (8*size) {
-					case 64:  add_package_dependency(c, "runtime", "complex64_eq");  break;
-					case 128: add_package_dependency(c, "runtime", "complex128_eq"); break;
-					}
-					break;
-				case Token_NotEq:
-					switch (8*size) {
-					case 64:  add_package_dependency(c, "runtime", "complex64_ne");  break;
-					case 128: add_package_dependency(c, "runtime", "complex128_ne"); break;
-					}
-					break;
-				}
-			} else if (is_type_quaternion(x->type) || is_type_quaternion(y->type)) {
-				switch (op) {
-				case Token_CmpEq:
-					switch (8*size) {
-					case 128: add_package_dependency(c, "runtime", "quaternion128_eq");  break;
-					case 256: add_package_dependency(c, "runtime", "quaternion256_eq"); break;
-					}
-					break;
-				case Token_NotEq:
-					switch (8*size) {
-					case 128: add_package_dependency(c, "runtime", "quaternion128_ne");  break;
-					case 256: add_package_dependency(c, "runtime", "quaternion256_ne"); break;
-					}
-					break;
-				}
-			}
+			add_comparison_procedure_dependency(c, op, x->type, y->type);
 		}
 
 		x->type = t_untyped_bool;
