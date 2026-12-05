@@ -477,7 +477,8 @@ gb_internal void scope_lookup_parent(Scope *scope, InternedString name, Scope **
 				return;
 			}
 
-			if (s->flags&ScopeFlag_Proc) {
+			if ((s->flags&(ScopeFlag_Proc|ScopeFlag_ProcSignature)) == ScopeFlag_Proc) {
+				// NOTE(bill): a signature is a type and is part of the enclosing scope, only the body is a boundary
 				gone_thru_proc = true;
 			}
 			if (s->flags&ScopeFlag_Pkg) {

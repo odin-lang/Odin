@@ -126,6 +126,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_signature_scope $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 12 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_soa_slice_escape $COMMON_CHECK 2>&1 >/dev/null | grep -c "It is unsafe to return") -eq 9 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
