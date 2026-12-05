@@ -638,3 +638,123 @@ now_advances_and_remove_nil :: proc(t: ^testing.T) {
 		nbio.remove(nil)
 	}
 }
+
+@(test)
+timer_heap_stress_and_cancel :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		N :: 512
+		State :: struct {
+			fired:        [N]int,
+			total_fired:  int,
+			bad_fired:    bool,
+			spawned_done: bool,
+			victim:       ^nbio.Operation,
+		}
+		state: State
+
+		// Immediate remove of both a 0ms (completed-queue) and a long (>0ms, heap) timeout.
+		zero_op := nbio.timeout_poly(0, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		long_op := nbio.timeout_poly(10 * time.Second, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		nbio.remove(zero_op)
+		nbio.remove(long_op)
+
+		// Sibling removed from inside an earlier timer's callback + newly spawned timer during drain.
+		state.victim = nbio.timeout_poly(20 * time.Millisecond, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		nbio.timeout_poly(2 * time.Millisecond, &state, proc(_: ^nbio.Operation, s: ^State) {
+			nbio.remove(s.victim)
+			nbio.timeout_poly(5 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
+				s.spawned_done = true
+			})
+		})
+
+		// Insert 512 timers with deterministic shuffled deadlines (including duplicates) across 1..32ms.
+		ops: [N]^nbio.Operation
+		cancelled: [N]bool
+		for i in 0 ..< N {
+			ms := ((i * 73 + 19) % 32) + 1
+			ops[i] = nbio.timeout_poly2(time.Duration(ms) * time.Millisecond, &state, i, proc(_: ^nbio.Operation, s: ^State, idx: int) {
+				s.fired[idx] += 1
+				s.total_fired += 1
+			})
+		}
+
+		// Cancel half of them in shuffled order (exercising root, interior, and tail swaps + sift_up/sift_down).
+		expected := N
+		for step in 0 ..< N / 2 {
+			idx := (step * 137 + 11) % N
+			if !cancelled[idx] {
+				cancelled[idx] = true
+				nbio.remove(ops[idx])
+				expected -= 1
+			}
+		}
+
+		ev(t, nbio.run(), nil)
+		e(t, !state.bad_fired)
+		e(t, state.spawned_done)
+		ev(t, state.total_fired, expected)
+		for i in 0 ..< N {
+			ev(t, state.fired[i], 0 if cancelled[i] else 1)
+		}
+	}
+}
+
+@(test)
+cross_thread_timeout_and_next_tick_isolation :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		// 1. A synchronous op (timeout(0)) submitted inside an expired top-of-tick timeout callback
+		// must wait until the next tick rather than running in the same tick.
+		Iso_State :: struct {
+			first_ran:  bool,
+			second_ran: bool,
+		}
+		iso: Iso_State
+		nbio.timeout_poly(time.Millisecond, &iso, proc(_: ^nbio.Operation, s: ^Iso_State) {
+			s.first_ran = true
+			nbio.timeout_poly(0, s, proc(_: ^nbio.Operation, s: ^Iso_State) {
+				s.second_ran = true
+			})
+		})
+		time.sleep(10 * time.Millisecond)
+		ev(t, nbio.tick(0), nil)
+		e(t, iso.first_ran)
+		e(t, !iso.second_ran)
+		ev(t, nbio.run(), nil)
+		e(t, iso.second_ran)
+
+		// 2. A cross-thread timeout queued to an idle loop whose cached `l.now` is stale must
+		// arm relative to the refreshed clock, not fire immediately.
+		Cross_Ctx :: struct {
+			loop:     ^nbio.Event_Loop,
+			fired_at: time.Time,
+			fired:    bool,
+		}
+		ctx := Cross_Ctx{loop = nbio.current_thread_event_loop()}
+		ev(t, nbio.tick(0), nil)
+		time.sleep(50 * time.Millisecond)
+
+		thr := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Cross_Ctx) {
+			nbio.timeout_poly(40 * time.Millisecond, c, proc(_: ^nbio.Operation, c: ^Cross_Ctx) {
+				c.fired_at = time.now()
+				c.fired = true
+			}, l = c.loop)
+		})
+		thread.join(thr)
+		thread.destroy(thr)
+
+		start := time.now()
+		ev(t, nbio.run(), nil)
+		e(t, ctx.fired)
+		e(t, time.diff(start, ctx.fired_at) >= 20 * time.Millisecond)
+	}
+}

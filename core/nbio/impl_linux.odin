@@ -82,25 +82,20 @@ _Recv :: struct {
 #assert(size_of(Operation) <= 384) // Just so we see when we make it bigger.
 #assert(size_of(Specifics) <= 288) // Just so we see when we make it bigger.
 when size_of(int) == 8 {
-	#assert(size_of(Epoll_Operation) <= size_of(Uring_Operation))
+	#assert(size_of(_Operation) <= 24)
+	#assert(size_of(Epoll_Operation) <= 24)
+	#assert(size_of(Uring_Operation) <= 16)
 	when MAX_USER_ARGUMENTS == 4 {
 		#assert(size_of(Operation) == 384)
 	}
 }
 
-_Timeout :: struct {
-	expires: linux.Time_Spec,
-}
+_Timeout :: struct {}
 
 _Poll :: struct {}
 
 _Remove :: struct {
 	target: ^Operation,
-}
-
-_Link_Timeout :: struct {
-	target:  ^Operation,
-	expires: linux.Time_Spec,
 }
 
 _Send_File :: struct {
