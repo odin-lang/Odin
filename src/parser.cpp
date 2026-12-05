@@ -5061,17 +5061,15 @@ struct AstAndFlags {
 	u32      flags;
 };
 
-gb_internal Array<Ast *> convert_to_ident_list(AstFile *f, Array<AstAndFlags> list, bool ignore_flags, bool allow_poly_names) {
+gb_internal Array<Ast *> convert_to_ident_list(AstFile *f, Array<AstAndFlags> list, bool allow_poly_names) {
 	auto idents = array_make<Ast *>(ast_allocator(f), 0, list.count);
 	// Convert to ident list
 	isize i = 0;
 	for (AstAndFlags const &item : list) {
 		Ast *ident = item.node;
 
-		if (!ignore_flags) {
-			if (i != 0) {
-				syntax_error(ident, "Illegal use of prefixes in parameter list");
-			}
+		if (i > 0 && item.flags != 0) {
+			syntax_error(ident, "Field prefixes are allowed only before the first parameter name");
 		}
 
 		switch (ident->kind) {
@@ -5247,7 +5245,7 @@ gb_internal Ast *parse_field_list(AstFile *f, isize *name_count_, u32 allowed_fl
 	if (f->prev_token.kind == Token_Comma) {
 		syntax_error(f->prev_token, "Trailing comma before a colon is not allowed");
 	}
-	Array<Ast *> names = convert_to_ident_list(f, list, true, allow_poly_names); // Copy for semantic reasons
+	Array<Ast *> names = convert_to_ident_list(f, list, allow_poly_names); // Copy for semantic reasons
 	if (names.count == 0) {
 		syntax_error(f->curr_token, "Empty field declaration");
 	}

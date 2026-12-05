@@ -35,7 +35,7 @@ This procedure converts the specified date, provided by its individual
 components, into an ordinal. If the specified date is not a valid date, an error
 is returned.
 */
-components_to_ordinal :: proc "contextless" (#any_int year, #any_int month, #any_int day: i64) -> (ordinal: Ordinal, err: Error) {
+components_to_ordinal :: proc "contextless" (#any_int year, month, day: i64) -> (ordinal: Ordinal, err: Error) {
 	validate(year, month, day) or_return
 	return unsafe_date_to_ordinal({year, i8(month), i8(day)}), .None
 }
@@ -58,7 +58,7 @@ This procedure converts date components, specified by a year, a month and a day,
 into a date object. If the provided date components don't represent a valid
 date, an error is returned.
 */
-components_to_date :: proc "contextless" (#any_int year, #any_int month, #any_int day: i64) -> (date: Date, err: Error) {
+components_to_date :: proc "contextless" (#any_int year, month, day: i64) -> (date: Date, err: Error) {
 	validate(year, month, day) or_return
 	return Date{i64(year), i8(month), i8(day)}, .None
 }
@@ -70,7 +70,7 @@ This procedure converts time components, specified by an hour, a minute, a secon
 and nanoseconds, into a time object. If the provided time components don't
 represent a valid time, an error is returned.
 */
-components_to_time :: proc "contextless" (#any_int hour, #any_int minute, #any_int second: i64, #any_int nanos := i64(0)) -> (time: Time, err: Error) {
+components_to_time :: proc "contextless" (#any_int hour, minute, second: i64, #any_int nanos := i64(0)) -> (time: Time, err: Error) {
 	validate(hour, minute, second, nanos) or_return
 	return Time{i8(hour), i8(minute), i8(second), i32(nanos)}, .None
 }
@@ -82,7 +82,7 @@ This procedure converts date components and time components into a datetime obje
 If the provided date components or time components don't represent a valid
 datetime, an error is returned.
 */
-components_to_datetime :: proc "contextless" (#any_int year, #any_int month, #any_int day, #any_int hour, #any_int minute, #any_int second: i64, #any_int nanos := i64(0)) -> (datetime: DateTime, err: Error) {
+components_to_datetime :: proc "contextless" (#any_int year, month, day, hour, minute, second: i64, #any_int nanos := i64(0)) -> (datetime: DateTime, err: Error) {
 	date := components_to_date(year, month, day)            or_return
 	time := components_to_time(hour, minute, second, nanos) or_return
 	return {date, time, nil}, .None
@@ -256,7 +256,7 @@ Obtain the last day of a given month on a given year.
 This procedure returns the amount of days in a specified month on a specified
 date. If the specified year or month is not valid, an error is returned.
 */
-last_day_of_month :: proc "contextless" (#any_int year: i64, #any_int month: i8) -> (day: i8, err: Error) {
+last_day_of_month :: proc "contextless" (#any_int year: i64, month: i8) -> (day: i8, err: Error) {
 	// Not using formula 2.27 from the book. This is far simpler and gives the same answer.
 
 	validate(Date{year, month, 1}) or_return
