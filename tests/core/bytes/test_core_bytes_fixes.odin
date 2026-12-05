@@ -3,6 +3,7 @@ package test_core_bytes
 import "base:runtime"
 import "core:bytes"
 import "core:testing"
+import "core:unicode/utf8"
 
 @(test)
 test_fix_scrub :: proc(t: ^testing.T) {
@@ -226,4 +227,31 @@ failing_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size,
 		}
 	}
 	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+test_fix_index_any_non_ascii :: proc(t: ^testing.T) {
+	Case :: struct {
+		s, chars: string,
+		want:     int,
+	}
+	cases := []Case{
+		{"abc",       "xc",  2},
+		{"abc",       "xy",  -1},
+		{"é",         "è",   -1},
+		{"aé",        "é",   1},
+		{"xyé",       "éy",  1},
+		{"日本",      "本x", 3},
+		{"日本",      "語x", -1},
+		{"a\xffb",    "\xffx", 1},
+		{"a\xfeb",    "\xffx", -1},
+	}
+	for c in cases {
+		res := bytes.index_any(transmute([]byte)c.s, transmute([]byte)c.chars)
+		testing.expectf(t, res == c.want, "index_any(%q, %q) = %d; want %d", c.s, c.chars, res, c.want)
+		if utf8.valid_string(c.s) && utf8.valid_string(c.chars) {
+			last := bytes.last_index_any(transmute([]byte)c.s, transmute([]byte)c.chars)
+			testing.expectf(t, (res < 0) == (last < 0), "index_any(%q, %q) = %d but last_index_any = %d", c.s, c.chars, res, last)
+		}
+	}
 }
