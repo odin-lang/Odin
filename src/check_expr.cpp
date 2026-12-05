@@ -3256,6 +3256,11 @@ gb_internal void check_cast_error_suggestion(CheckerContext *c, Operand *o, Type
 		}
 	} else if (are_types_identical(src, t_string) && is_type_u8_slice(dst)) {
 		error_line("\tSuggestion: a string may be transmuted to %s\n", b);
+	} else if (is_type_bit_set(src) != is_type_bit_set(dst) && (is_type_integer(src) || is_type_integer(dst))) {
+		Type *set = is_type_bit_set(src) ? o->type : type;
+		gbString backing = type_to_string(bit_set_to_int(set));
+		defer (gb_string_free(backing));
+		error_line("\tSuggestion: a bit_set and its backing integer type '%s' convert with 'transmute'\n", backing);
 	} else if ((is_type_soa_struct(src) && src->Struct.soa_kind == StructSoa_Fixed && dst->kind == Type_Array) ||
 	           (is_type_soa_struct(dst) && dst->Struct.soa_kind == StructSoa_Fixed && src->kind == Type_Array)) {
 		i64   src_count = src->kind == Type_Array ? src->Array.count : src->Struct.soa_count;
@@ -4456,6 +4461,9 @@ gb_internal bool check_cast_internal(CheckerContext *c, Operand *x, Type *type) 
 		Type *elem = core_array_type(bt);
 
 		if (core_type(bt)->kind == Type_Basic) {
+			if (is_type_bit_set(x->type)) {
+				return false;
+			}
 			return check_representable_as_constant(c, x->value, type, &x->value) ||
 			       (is_type_pointer(type) && check_is_castable_to(c, x, type));
 		} else if (!are_types_identical(elem, bt) && elem->kind == Type_Basic && x->type->kind == Type_Basic) {
@@ -4515,7 +4523,7 @@ gb_internal void check_cast(CheckerContext *c, Operand *x, Type *type, bool forb
 
 		ERROR_BLOCK();
 		error(x->expr, "Cannot cast '%s' as '%s' from '%s'", expr_str, to_type, from_type);
-		if (is_const_expr) {
+		if (is_const_expr && !is_type_bit_set(x->type)) {
 			gbString val_str = exact_value_to_string(x->value);
 			if (is_type_float(x->type) && is_type_integer(type)) {
 				error_line("\t%s cannot be represented without truncation/rounding as the type '%s'\n", val_str, to_type);
@@ -4689,8 +4697,10 @@ gb_internal bool check_transmute(CheckerContext *c, Ast *node, Operand *o, Type 
 		if (are_types_identical(src_bt, dst_bt)) {
 			return true;
 		}
-		if ((is_type_integer(src_t) && is_type_integer(dst_t)) ||
-		    is_type_integer(src_t) && is_type_bit_set(dst_t)) {
+		if ((is_type_integer(src_t) || is_type_bit_set(src_t)) &&
+		    (is_type_integer(dst_t) || is_type_bit_set(dst_t))) {
+			bool src_unsigned = is_type_unsigned(src_t) || is_type_bit_set(src_t);
+			bool dst_unsigned = is_type_unsigned(dst_t) || is_type_bit_set(dst_t);
 			if (types_have_same_internal_endian(src_t, dst_t)) {
 				ExactValue src_v = exact_value_to_integer(o->value);
 				GB_ASSERT(src_v.kind == ExactValue_Integer || src_v.kind == ExactValue_Invalid);
@@ -4706,11 +4716,11 @@ gb_internal bool check_transmute(CheckerContext *c, Ast *node, Operand *o, Type 
 				BigInt sz_in_bits = big_int_make_i64(srcz*8);
 				big_int_shl_eq(&umax, &sz_in_bits);
 
-				if (is_type_unsigned(src_t) && !is_type_unsigned(dst_t)) {
+				if (src_unsigned && !dst_unsigned) {
 					if (big_int_cmp(&v, &smax) > 0) {
 						big_int_sub_eq(&v, &umax);
 					}
-				} else if (!is_type_unsigned(src_t) && is_type_unsigned(dst_t)) {
+				} else if (!src_unsigned && dst_unsigned) {
 					if (big_int_is_neg(&v)) {
 						big_int_add_eq(&v, &umax);
 					}

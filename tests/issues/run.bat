@@ -185,6 +185,8 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_2527_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Overloaded procedure 'dup_1' has the same type" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Ambiguous procedure group call 'two'" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_2123_errors" %COMMON% 2>&1 | find /c "Error: Cannot cast" | findstr /x "5" || exit /b
+%ODIN% check "..\test_issue_2123_errors" %COMMON% 2>&1 | find /c "Suggestion: a bit_set and its backing integer type" | findstr /x "4" || exit /b
 %ODIN% check "..\test_issue_1942_errors" %COMMON% 2>&1 | find /c "Error: Constant declarations are not allowed within a defer statement" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_1942_errors" %COMMON% 2>&1 | find /c "Error: Constant declarations are not allowed in the initializer of the" | findstr /x "3" || exit /b
 set "ODIN_LLD_PATH=C:\nonexistent\lld-link.exe"
