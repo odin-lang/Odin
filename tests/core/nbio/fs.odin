@@ -135,3 +135,57 @@ stat_file :: proc(t: ^testing.T) {
 		ev(t, nbio.run(), nil)
 	}
 }
+
+@(test)
+read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		FILENAME :: "test_nbio_offset_errors"
+		payload := [10]byte{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}
+		got: [10]byte
+
+		fh, oerr := nbio.open_sync(FILENAME, mode = {.Read, .Write, .Create, .Trunc})
+		ev(t, oerr, nil)
+		defer os.remove(FILENAME)
+
+		// Write at offset 16, read back at offset 16.
+		nbio.write_poly2(fh, 16, payload[:], t, &got, proc(op: ^nbio.Operation, t: ^testing.T, got: ^[10]byte) {
+			ev(t, op.write.err, nil)
+			ev(t, op.write.written, 10)
+			nbio.read_poly2(op.write.handle, 16, got[:], t, got, proc(op: ^nbio.Operation, t: ^testing.T, got: ^[10]byte) {
+				ev(t, op.read.err, nil)
+				ev(t, op.read.read, 10)
+				ev(t, string(got[:]), "0123456789")
+				nbio.close_poly(op.read.handle, t, proc(op: ^nbio.Operation, t: ^testing.T) {
+					ev(t, op.close.err, nil)
+				})
+			}, all = true)
+		}, all = true)
+
+		// Open errors: Not_Found and Exists.
+		not_found_ok := false
+		nbio.open_poly2("definitely_does_not_exist_nbio_test_12345", t, &not_found_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			ev(t, op.open.err, nbio.FS_Error.Not_Found)
+			ok^ = true
+		})
+
+		exists_ok := false
+		nbio.open_poly2(FILENAME, t, &exists_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			ev(t, op.open.err, nbio.FS_Error.Exists)
+			ok^ = true
+		}, mode = {.Write, .Create, .Excl})
+
+		// Stat invalid handle -> error.
+		stat_err_ok := false
+		nbio.stat_poly2(max(nbio.Handle), t, &stat_err_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			e(t, op.stat.err != nil)
+			ok^ = true
+		})
+
+		ev(t, nbio.run(), nil)
+		e(t, not_found_ok)
+		e(t, exists_ok)
+		e(t, stat_err_ok)
+	}
+}

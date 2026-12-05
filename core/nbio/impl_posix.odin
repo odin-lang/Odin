@@ -15,6 +15,16 @@ import kq "core:sys/kqueue"
 @(private="package")
 _FULLY_SUPPORTED :: true
 
+#assert(
+	_BACKEND_CONFIG == "auto" || _BACKEND_CONFIG == "kqueue",
+	"unsupported ODIN_NBIO_BACKEND for this platform (expected \"auto\" or \"kqueue\")",
+)
+
+@(private="package")
+_backend :: proc(l: ^Event_Loop) -> Backend {
+	return .KQueue
+}
+
 @(private="package")
 _Event_Loop :: struct {
 	// kqueue does not permit multiple {ident, filter} pairs in the kqueue.
@@ -487,6 +497,7 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 		return Handle(handle), nil
 	}
 
+	flags += {.NONBLOCK}
 	if posix.fcntl(posix.FD(handle), .SETFL, flags) < 0 {
 		#partial switch errno := posix.errno(); errno {
 		case .EBADF: return -1, .Invalid_Handle
@@ -563,6 +574,7 @@ Operation_Flag :: enum {
 	For_Kernel,
 	EOF,
 	Error,
+	Non_Seekable,
 }
 Operation_Flags :: bit_set[Operation_Flag]
 
@@ -1068,7 +1080,16 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 	to_read := op.read.buf[op.read.read:]
 	to_read  = to_read[:min(MAX_RW, len(to_read))]
 
-	res := posix.pread(op.read.handle, raw_data(to_read), len(to_read), posix.off_t(op.read.offset) + posix.off_t(op.read.read))
+	res: int
+	if .Non_Seekable in op._impl.flags {
+		res = posix.read(op.read.handle, raw_data(to_read), len(to_read))
+	} else {
+		res = posix.pread(op.read.handle, raw_data(to_read), len(to_read), posix.off_t(op.read.offset) + posix.off_t(op.read.read))
+		if res < 0 && posix.errno() == .ESPIPE && op.read.offset == 0 {
+			op._impl.flags += {.Non_Seekable}
+			res = posix.read(op.read.handle, raw_data(to_read), len(to_read))
+		}
+	}
 	if res < 0 {
 		errno := posix.errno()
 		if errno == .EWOULDBLOCK {
@@ -1110,7 +1131,16 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 	to_write := op.write.buf[op.write.written:]
 	to_write  = to_write[:min(MAX_RW, len(to_write))]
 
-	res := posix.pwrite(op.write.handle, raw_data(to_write), len(to_write), posix.off_t(op.write.offset) + posix.off_t(op.write.written))
+	res: int
+	if .Non_Seekable in op._impl.flags {
+		res = posix.write(op.write.handle, raw_data(to_write), len(to_write))
+	} else {
+		res = posix.pwrite(op.write.handle, raw_data(to_write), len(to_write), posix.off_t(op.write.offset) + posix.off_t(op.write.written))
+		if res < 0 && posix.errno() == .ESPIPE && op.write.offset == 0 {
+			op._impl.flags += {.Non_Seekable}
+			res = posix.write(op.write.handle, raw_data(to_write), len(to_write))
+		}
+	}
 	if res < 0 {
 		errno := posix.errno()
 		if errno == .EWOULDBLOCK {

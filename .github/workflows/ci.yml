@@ -126,6 +126,11 @@ jobs:
         run: ./tests/core/download_assets.sh
       - name: Normal Core library tests
         run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
+      - name: Linux nbio and HTTP server epoll backend tests
+        if: runner.os == 'Linux'
+        run: |
+          ./odin test tests/core/nbio -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
+          ./odin test tests/core/http/server -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
       - name: Compression and archive tests
         run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
       - name: Optimized Core library tests

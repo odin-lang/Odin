@@ -16,6 +16,15 @@ import "core:time"
 
 _FULLY_SUPPORTED :: false
 
+#assert(
+	_BACKEND_CONFIG == "auto",
+	"unsupported ODIN_NBIO_BACKEND for this platform (expected \"auto\")",
+)
+
+_backend :: proc(l: ^Event_Loop) -> Backend {
+	return .Fallback
+}
+
 _Event_Loop :: struct {
 	completed: queue.Queue(^Operation),
 	timeouts:  avl.Tree(^Operation),
