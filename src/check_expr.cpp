@@ -141,6 +141,9 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 
 gb_internal bool is_exact_value_zero(ExactValue const &v);
 
+gb_internal Type *constant_aggregate_elem_type(Type *type, i64 *count, i64 *index_offset);
+gb_internal bool are_constant_values_equal(ExactValue x, ExactValue y, Type *type);
+
 gb_internal IntegerDivisionByZeroKind check_for_integer_division_by_zero(CheckerContext *c, Ast *node);
 
 enum LoadDirectiveResult {
@@ -2702,8 +2705,16 @@ gb_internal bool check_representable_as_constant(CheckerContext *c, ExactValue i
 	}
 
 	type = core_type(type);
+	i64 count = 0;
+	i64 index_offset = 0;
+	Type *elem_type = nullptr;
+	if (in_value.kind != ExactValue_Compound) {
+		elem_type = constant_aggregate_elem_type(type, &count, &index_offset);
+	}
 	if (type == t_invalid) {
 		return false;
+	} else if (elem_type != nullptr) {
+		return check_representable_as_constant(c, in_value, elem_type, out_value);
 	} else if (is_type_boolean(type)) {
 		return in_value.kind == ExactValue_Bool;
 	} else if (is_type_string(type)) {
@@ -3988,7 +3999,13 @@ gb_internal void check_comparison(CheckerContext *c, Ast *node, Operand *x, Oper
 						}
 					}
 				} else {
-					x->value = exact_value_bool(compare_exact_values(op, x->value, y->value));
+					i64 count = 0;
+					i64 index_offset = 0;
+					if (constant_aggregate_elem_type(x->type, &count, &index_offset) != nullptr) {
+						x->value = exact_value_bool(are_constant_values_equal(x->value, y->value, x->type) == (op == Token_CmpEq));
+					} else {
+						x->value = exact_value_bool(compare_exact_values(op, x->value, y->value));
+					}
 				}
 			} else {
 				x->mode = Addressing_Value;
@@ -4592,9 +4609,10 @@ gb_internal void check_cast(CheckerContext *c, Operand *x, Type *type, bool forb
 		}
 	}
 
-	// In this case, the cast involves array programming
-	// so the operand needs to be a computed value
-	if (!is_type_array_like(x->type) && is_type_array_like(type) && !is_type_soa_of_array(x->type, type)) {
+	// In this case, the cast involves array programming, so the operand needs to be a computed
+	// value, unless it is a constant broadcast to an array of a constant type, which stays constant
+	if (!is_type_array_like(x->type) && is_type_array_like(type) && !is_type_soa_of_array(x->type, type) &&
+	    !(x->mode == Addressing_Constant && is_type_constant_type(type))) {
 		x->mode = Addressing_Value;
 	}
 	x->type = type;
@@ -6566,6 +6584,14 @@ gb_internal ExactValue get_constant_field(CheckerContext *c, Operand const *oper
 
 		if (success_) *success_ = false;
 		return empty_exact_value;
+	}
+
+	i64 count = 0;
+	i64 index_offset = 0;
+	if (value.kind != ExactValue_Invalid && !is_type_matrix(operand->type) &&
+	    constant_aggregate_elem_type(operand->type, &count, &index_offset) != nullptr) {
+		if (success_) *success_ = true;
+		return value;
 	}
 
 	if (success_) *success_ = true;
@@ -14712,12 +14738,22 @@ struct ConstantAggregateRun {
 	ExactValue value;
 };
 
-gb_internal bool constant_aggregate_runs(ExactValue value, i64 index_offset, Array<ConstantAggregateRun> *runs) {
+gb_internal bool constant_aggregate_runs(ExactValue value, Type *type, i64 index_offset, i64 count, Array<ConstantAggregateRun> *runs) {
 	if (value.kind == ExactValue_Invalid) {
 		return true;
 	}
 	if (value.kind != ExactValue_Compound) {
-		return false;
+		Type *bt = core_type(type);
+		if (bt->kind != Type_Matrix) {
+			array_add(runs, ConstantAggregateRun{0, count-1, value});
+			return true;
+		}
+		i64 columns = bt->Matrix.column_count;
+		i64 diagonal = gb_min(bt->Matrix.row_count, columns);
+		for (i64 i = 0; i < diagonal; i++) {
+			array_add(runs, ConstantAggregateRun{i*columns + i, i*columns + i, value});
+		}
+		return true;
 	}
 	ast_node(cl, CompoundLit, value.value_compound);
 	for_array(i, cl->elems) {
@@ -14767,7 +14803,7 @@ gb_internal bool are_constant_values_equal(ExactValue x, ExactValue y, Type *typ
 	TEMPORARY_ALLOCATOR_GUARD();
 	auto x_runs = array_make<ConstantAggregateRun>(temporary_allocator(), 0, 16);
 	auto y_runs = array_make<ConstantAggregateRun>(temporary_allocator(), 0, 16);
-	if (!constant_aggregate_runs(x, index_offset, &x_runs) || !constant_aggregate_runs(y, index_offset, &y_runs)) {
+	if (!constant_aggregate_runs(x, type, index_offset, count, &x_runs) || !constant_aggregate_runs(y, type, index_offset, count, &y_runs)) {
 		return false;
 	}
 

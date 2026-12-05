@@ -646,10 +646,11 @@ gb_internal LLVMValueRef lb_big_int_to_llvm(lbModule *m, Type *original_type, Bi
 }
 
 gb_internal void lb_const_array_spread(lbModule *m, lbConstContext cc, Type *array, ExactValue value, lbValue *res) {
-	GB_ASSERT(array->kind == Type_Array);
+	GB_ASSERT(array->kind == Type_Array || array->kind == Type_EnumeratedArray);
 
-	i64 count  = array->Array.count;
-	Type *elem = array->Array.elem;
+	bool enumerated = array->kind == Type_EnumeratedArray;
+	i64 count  = enumerated ? array->EnumeratedArray.count : array->Array.count;
+	Type *elem = enumerated ? array->EnumeratedArray.elem  : array->Array.elem;
 
 	lbValue single_elem = lb_const_value(m, elem, value, cc);
 
@@ -1343,7 +1344,7 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 			true /*DontNullTerminate*/);
 		res.value = data;
 		return res;
-	} else if (is_type_array(type) &&
+	} else if ((is_type_array(type) || is_type_enumerated_array(type)) &&
 		value.kind != ExactValue_Invalid &&
 		value.kind != ExactValue_Compound) {
 
