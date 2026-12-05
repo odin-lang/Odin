@@ -156,9 +156,35 @@ write_operation :: proc(sb: ^strings.Builder, op: ^Operation, opts: ^Print_Optio
 		strings.write_string(sb, " (result")
 		for o in op.operands {
 			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(Value_Type(o.imm)))
+			write_value_type_text(sb, operand_value_type(o))
 		}
 		strings.write_byte(sb, ')')
+
+	case .REF_TEST, .REF_TEST_NULL, .REF_CAST, .REF_CAST_NULL:
+		if len(op.operands) != 1 {
+			write_operands(sb, op.operands, opcode, opts)
+			break
+		}
+		strings.write_byte(sb, ' ')
+		write_value_type_text(sb, ref_type(operand_heap_type(op.operands[0]), opcode == .REF_TEST_NULL || opcode == .REF_CAST_NULL))
+
+	case .TRY_TABLE:
+		if len(op.operands) == 0 {
+			break
+		}
+		write_operand(sb, &op.operands[0], opcode, opts)
+		clauses := op.operands[1:]
+		for i := 0; i < len(clauses); {
+			kind := Catch_Kind(clauses[i].imm)
+			n := 3 if kind == .CATCH || kind == .CATCH_REF else 2
+			if i + n > len(clauses) {
+				break
+			}
+			fmt.sbprintf(sb, " (%s", CATCH_NAMES[kind] if kind <= max(Catch_Kind) else "catch?")
+			write_operands(sb, clauses[i + 1:][:n - 1], opcode, opts)
+			strings.write_byte(sb, ')')
+			i += n
+		}
 
 	case .MEMORY_SIZE, .MEMORY_GROW, .MEMORY_FILL:
 		if len(op.operands) != 1 || index_nonzero(op.operands[0]) {
@@ -311,7 +337,7 @@ write_attribute :: proc(sb: ^strings.Builder, o: ^Operand, opts: ^Print_Options)
 		// nothing
 
 	case .BLOCKTYPE:
-		write_block_type(sb, o.imm)
+		write_block_type(sb, operand_block_type(o^))
 
 	case .MEMARG:
 		// WAT prints a memarg as `[memidx] [offset=N] align=N`, omitting memory 0
@@ -329,9 +355,18 @@ write_attribute :: proc(sb: ^strings.Builder, o: ^Operand, opts: ^Print_Options)
 		strings.write_string(sb, " align=")
 		strings.write_u64(sb, u64(1) << (ma.align & 63))
 
-	case .REFTYPE:
+	case .REFTYPE, .VALTYPE:
 		strings.write_byte(sb, ' ')
-		write_heap_type(sb, u8(o.imm))
+		write_value_type_text(sb, operand_value_type(o^))
+
+	case .HEAPTYPE:
+		strings.write_byte(sb, ' ')
+		write_heap_type_text(sb, operand_heap_type(o^))
+
+	case .CATCH:
+		strings.write_byte(sb, ' ')
+		kind := Catch_Kind(o.imm)
+		strings.write_string(sb, CATCH_NAMES[kind] if kind <= max(Catch_Kind) else "catch?")
 
 	case .LANE:
 		strings.write_byte(sb, ' ')
@@ -341,42 +376,33 @@ write_attribute :: proc(sb: ^strings.Builder, o: ^Operand, opts: ^Print_Options)
 		// v128 literals are printed by the V128_CONST / I8X16_SHUFFLE special
 		// cases in write_operation; a stray half here needs no output.
 
-	case .VALTYPE:
-		strings.write_byte(sb, ' ')
-		strings.write_string(sb, valtype_name(Value_Type(o.imm)))
 	}
 }
 
-// A blocktype annotation. Returns nothing meaningful; kept a proc for symmetry
-// with the old printer. EMPTY prints nothing (the common `block`/`loop` case).
-write_block_type :: proc(sb: ^strings.Builder, v: i64) -> (printed: bool) {
-	switch Block_Type(v) {
-	case .EMPTY:     // no result annotation
-	case .I32:       strings.write_string(sb, " (result i32)");       return true
-	case .I64:       strings.write_string(sb, " (result i64)");       return true
-	case .F32:       strings.write_string(sb, " (result f32)");       return true
-	case .F64:       strings.write_string(sb, " (result f64)");       return true
-	case .V128:      strings.write_string(sb, " (result v128)");      return true
-	case .FUNCREF:   strings.write_string(sb, " (result funcref)");   return true
-	case .EXTERNREF: strings.write_string(sb, " (result externref)"); return true
-	case:
-		if v >= 0 {
-			// a type index (positive s33)
-			strings.write_string(sb, " (type ")
-			strings.write_u64(sb, u64(u32(v)))
-			strings.write_byte(sb, ')')
-			return true
-		}
+// A blocktype annotation. Returns whether anything was printed; the empty
+// block type (nil) prints nothing (the common `block`/`loop` case).
+write_block_type :: proc(sb: ^strings.Builder, bt: Block_Type) -> (printed: bool) {
+	switch v in bt {
+	case Value_Type:
+		strings.write_string(sb, " (result ")
+		write_value_type_text(sb, v)
+		strings.write_byte(sb, ')')
+		return true
+	case u32:
+		strings.write_string(sb, " (type ")
+		strings.write_u64(sb, u64(v))
+		strings.write_byte(sb, ')')
+		return true
 	}
 	return false
 }
 
-write_heap_type :: proc(sb: ^strings.Builder, b: u8) {
-	#partial switch Value_Type(b) {
-	case .FUNCREF:   strings.write_string(sb, "func")
-	case .EXTERNREF: strings.write_string(sb, "extern")
-	case:            strings.write_u64(sb, u64(u32(b)))
-	}
+@(rodata)
+CATCH_NAMES := [Catch_Kind]string{
+	.CATCH         = "catch",
+	.CATCH_REF     = "catch_ref",
+	.CATCH_ALL     = "catch_all",
+	.CATCH_ALL_REF = "catch_all_ref",
 }
 
 write_float :: proc(sb: ^strings.Builder, o: ^Operand) {

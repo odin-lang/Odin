@@ -13,11 +13,13 @@ package rexcode_wasm
 //   * 0xFC misc group:            DECODE_MISC[sub_opcode]
 //
 // These mirror ENCODING_TABLE (the single source of truth) entry-for-entry;
-// unlisted slots default to .INVALID. Four dispatch arrays cover the four
-// opcode spaces: core (DECODE_MAIN), 0xFC misc (DECODE_MISC), 0xFD SIMD
-// (DECODE_SIMD), and 0xFE threads/atomics (DECODE_ATOMIC).
+// unlisted slots default to .INVALID. Five dispatch arrays cover the five
+// opcode spaces: core (DECODE_MAIN), 0xFB GC (DECODE_GC), 0xFC misc
+// (DECODE_MISC), 0xFD SIMD (DECODE_SIMD), and 0xFE threads/atomics
+// (DECODE_ATOMIC).
 
-DECODE_MAIN_COUNT   :: 256    //                  (0..=0xD2)
+DECODE_GC_COUNT     :: 31
+DECODE_MAIN_COUNT   :: 256    //                  (0..=0xD6)
 DECODE_MISC_COUNT   :: 32     // 0xFC sub-opcodes (0..=17)
 DECODE_SIMD_COUNT   :: 0x114  // 0xFD sub-opcodes (0..=0x113)
 DECODE_ATOMIC_COUNT :: 0x4F   // 0xFE sub-opcodes (0..=0x4E)
@@ -30,6 +32,8 @@ DECODE_MAIN := [DECODE_MAIN_COUNT]Opcode{
 	0x03 = .LOOP,
 	0x04 = .IF,
 	0x05 = .ELSE,
+	0x08 = .THROW,
+	0x0A = .THROW_REF,
 	0x0B = .END,
 	0x0C = .BR,
 	0x0D = .BR_IF,
@@ -39,9 +43,12 @@ DECODE_MAIN := [DECODE_MAIN_COUNT]Opcode{
 	0x11 = .CALL_INDIRECT,
 	0x12 = .RETURN_CALL,
 	0x13 = .RETURN_CALL_INDIRECT,
+	0x14 = .CALL_REF,
+	0x15 = .RETURN_CALL_REF,
 	0x1A = .DROP,
 	0x1B = .SELECT,
 	0x1C = .SELECT_T,
+	0x1F = .TRY_TABLE,
 	0x20 = .LOCAL_GET,
 	0x21 = .LOCAL_SET,
 	0x22 = .LOCAL_TEE,
@@ -209,6 +216,45 @@ DECODE_MAIN := [DECODE_MAIN_COUNT]Opcode{
 	0xD0 = .REF_NULL,
 	0xD1 = .REF_IS_NULL,
 	0xD2 = .REF_FUNC,
+	0xD3 = .REF_EQ,
+	0xD4 = .REF_AS_NON_NULL,
+	0xD5 = .BR_ON_NULL,
+	0xD6 = .BR_ON_NON_NULL,
+}
+
+@(rodata)
+DECODE_GC := [DECODE_GC_COUNT]Opcode{
+	0  = .STRUCT_NEW,
+	1  = .STRUCT_NEW_DEFAULT,
+	2  = .STRUCT_GET,
+	3  = .STRUCT_GET_S,
+	4  = .STRUCT_GET_U,
+	5  = .STRUCT_SET,
+	6  = .ARRAY_NEW,
+	7  = .ARRAY_NEW_DEFAULT,
+	8  = .ARRAY_NEW_FIXED,
+	9  = .ARRAY_NEW_DATA,
+	10 = .ARRAY_NEW_ELEM,
+	11 = .ARRAY_GET,
+	12 = .ARRAY_GET_S,
+	13 = .ARRAY_GET_U,
+	14 = .ARRAY_SET,
+	15 = .ARRAY_LEN,
+	16 = .ARRAY_FILL,
+	17 = .ARRAY_COPY,
+	18 = .ARRAY_INIT_DATA,
+	19 = .ARRAY_INIT_ELEM,
+	20 = .REF_TEST,
+	21 = .REF_TEST_NULL,
+	22 = .REF_CAST,
+	23 = .REF_CAST_NULL,
+	24 = .BR_ON_CAST,
+	25 = .BR_ON_CAST_FAIL,
+	26 = .ANY_CONVERT_EXTERN,
+	27 = .EXTERN_CONVERT_ANY,
+	28 = .REF_I31,
+	29 = .I31_GET_S,
+	30 = .I31_GET_U,
 }
 
 @(rodata)

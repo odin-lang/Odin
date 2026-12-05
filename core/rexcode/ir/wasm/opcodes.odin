@@ -19,6 +19,11 @@ package rexcode_wasm
 //   - The 0xFD SIMD (fixed-width + relaxed) vector group (v128.*, i8x16.*, ...).
 //   - The 0xFE threads / atomics group (atomic.fence, *.atomic.load/store/rmw*,
 //     memory.atomic.notify/wait*).
+//   - Typed function references: call_ref / return_call_ref (0x14, 0x15),
+//     ref.as_non_null, br_on_null, br_on_non_null (0xD4..0xD6).
+//   - GC: ref.eq (0xD3) and the 0xFB group (struct.*, array.*, ref.test,
+//     ref.cast, br_on_cast*, any.convert_extern, extern.convert_any, i31).
+//   - Exception handling: throw, throw_ref, try_table (0x08, 0x0A, 0x1F).
 //
 // Per the cross-arch contract: `enum u16`, `INVALID = 0`.
 
@@ -215,6 +220,17 @@ Opcode :: enum u16 {
 	I32_ATOMIC_RMW_CMPXCHG, I64_ATOMIC_RMW_CMPXCHG, I32_ATOMIC_RMW8_CMPXCHG_U,
 	I32_ATOMIC_RMW16_CMPXCHG_U, I64_ATOMIC_RMW8_CMPXCHG_U, I64_ATOMIC_RMW16_CMPXCHG_U,
 	I64_ATOMIC_RMW32_CMPXCHG_U,
+
+	THROW, THROW_REF, TRY_TABLE,
+	CALL_REF, RETURN_CALL_REF,
+	REF_EQ, REF_AS_NON_NULL, BR_ON_NULL, BR_ON_NON_NULL,
+
+	STRUCT_NEW, STRUCT_NEW_DEFAULT, STRUCT_GET, STRUCT_GET_S, STRUCT_GET_U, STRUCT_SET,
+	ARRAY_NEW, ARRAY_NEW_DEFAULT, ARRAY_NEW_FIXED, ARRAY_NEW_DATA, ARRAY_NEW_ELEM,
+	ARRAY_GET, ARRAY_GET_S, ARRAY_GET_U, ARRAY_SET, ARRAY_LEN, ARRAY_FILL, ARRAY_COPY,
+	ARRAY_INIT_DATA, ARRAY_INIT_ELEM,
+	REF_TEST, REF_TEST_NULL, REF_CAST, REF_CAST_NULL, BR_ON_CAST, BR_ON_CAST_FAIL,
+	ANY_CONVERT_EXTERN, EXTERN_CONVERT_ANY, REF_I31, I31_GET_S, I31_GET_U,
 }
 
 // -----------------------------------------------------------------------------
@@ -474,4 +490,20 @@ MNEMONIC_NAMES := [Opcode]string{
 	.I32_ATOMIC_RMW8_CMPXCHG_U = "i32.atomic.rmw8.cmpxchg_u", .I32_ATOMIC_RMW16_CMPXCHG_U = "i32.atomic.rmw16.cmpxchg_u",
 	.I64_ATOMIC_RMW8_CMPXCHG_U = "i64.atomic.rmw8.cmpxchg_u", .I64_ATOMIC_RMW16_CMPXCHG_U = "i64.atomic.rmw16.cmpxchg_u",
 	.I64_ATOMIC_RMW32_CMPXCHG_U = "i64.atomic.rmw32.cmpxchg_u",
+
+	.THROW = "throw", .THROW_REF = "throw_ref", .TRY_TABLE = "try_table",
+	.CALL_REF = "call_ref", .RETURN_CALL_REF = "return_call_ref",
+	.REF_EQ = "ref.eq", .REF_AS_NON_NULL = "ref.as_non_null", .BR_ON_NULL = "br_on_null", .BR_ON_NON_NULL = "br_on_non_null",
+
+	.STRUCT_NEW = "struct.new", .STRUCT_NEW_DEFAULT = "struct.new_default", .STRUCT_GET = "struct.get",
+	.STRUCT_GET_S = "struct.get_s", .STRUCT_GET_U = "struct.get_u", .STRUCT_SET = "struct.set",
+	.ARRAY_NEW = "array.new", .ARRAY_NEW_DEFAULT = "array.new_default", .ARRAY_NEW_FIXED = "array.new_fixed",
+	.ARRAY_NEW_DATA = "array.new_data", .ARRAY_NEW_ELEM = "array.new_elem",
+	.ARRAY_GET = "array.get", .ARRAY_GET_S = "array.get_s", .ARRAY_GET_U = "array.get_u", .ARRAY_SET = "array.set",
+	.ARRAY_LEN = "array.len", .ARRAY_FILL = "array.fill", .ARRAY_COPY = "array.copy",
+	.ARRAY_INIT_DATA = "array.init_data", .ARRAY_INIT_ELEM = "array.init_elem",
+	.REF_TEST = "ref.test", .REF_TEST_NULL = "ref.test", .REF_CAST = "ref.cast", .REF_CAST_NULL = "ref.cast",
+	.BR_ON_CAST = "br_on_cast", .BR_ON_CAST_FAIL = "br_on_cast_fail",
+	.ANY_CONVERT_EXTERN = "any.convert_extern", .EXTERN_CONVERT_ANY = "extern.convert_any",
+	.REF_I31 = "ref.i31", .I31_GET_S = "i31.get_s", .I31_GET_U = "i31.get_u",
 }

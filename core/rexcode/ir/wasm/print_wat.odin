@@ -48,8 +48,9 @@ import "core:strings"
 // custom section are attached to *definitions* as `$name` (or kept as an index
 // comment when the text would not be a legal WAT identifier).
 //
-// Coverage: TYPE, IMPORT (all four kinds), FUNCTION/CODE, TABLE, MEMORY,
-// GLOBAL, EXPORT, START, ELEMENT (active table-0 funcref form), DATA.
+// Coverage: TYPE (with recursion groups, subtypes, struct and array types),
+// IMPORT (all five kinds), TAG, FUNCTION/CODE, TABLE (with initialisers),
+// MEMORY, GLOBAL, EXPORT, START, ELEMENT (all eight segment forms), DATA.
 
 WAT_Options :: struct {
 	indent_unit: string, // one indentation step; default "  "
@@ -105,13 +106,28 @@ sbprint_wat :: proc(sb: ^strings.Builder, m: Module, opts := DEFAULT_WAT_OPTIONS
 	}
 	strings.write_byte(sb, '\n')
 
-	for t, i in m.func_types {
-		fmt.sbprintf(sb, "%s(type (;%d;) ", unit, i)
-		wat_write_functype(sb, t)
-		strings.write_string(sb, ")\n")
+	for g in m.rec_groups {
+		if g.count != 1 {
+			fmt.sbprintf(sb, "%s(rec\n", unit)
+		}
+		for i in g.first..<g.first + g.count {
+			if g.count != 1 {
+				strings.write_string(sb, unit)
+			}
+			fmt.sbprintf(sb, "%s(type (;%d;) ", unit, i)
+			wat_write_sub_type(sb, m.sub_types[i])
+			strings.write_string(sb, ")\n")
+		}
+		if g.count != 1 {
+			fmt.sbprintf(sb, "%s)\n", unit)
+		}
 	}
 
 	wat_write_imports(sb, m, unit)
+
+	for t, i in m.tags {
+		fmt.sbprintf(sb, "%s(tag (;%d;) (type %d))\n", unit, int(count_import_kind(m, .TAG)) + i, t)
+	}
 
 	func_relocs := relocations_for_section(m.relocations, .FUNCTION)
 
@@ -142,25 +158,66 @@ sbprint_wat :: proc(sb: ^strings.Builder, m: Module, opts := DEFAULT_WAT_OPTIONS
 	wat_write_data    (sb, m, unit)
 }
 
+wat_write_sub_type :: proc(sb: ^strings.Builder, t: Sub_Type) {
+	plain := t.final && len(t.supertypes) == 0
+	if !plain {
+		strings.write_string(sb, "(sub final " if t.final else "(sub ")
+		for s in t.supertypes {
+			fmt.sbprintf(sb, "%d ", s)
+		}
+	}
+	switch c in t.composite {
+	case Func_Type:
+		wat_write_functype(sb, c)
+	case Struct_Type:
+		strings.write_string(sb, "(struct")
+		for f in c.fields {
+			strings.write_string(sb, " (field ")
+			wat_write_field_type(sb, f)
+			strings.write_byte(sb, ')')
+		}
+		strings.write_byte(sb, ')')
+	case Array_Type:
+		strings.write_string(sb, "(array ")
+		wat_write_field_type(sb, c.element)
+		strings.write_byte(sb, ')')
+	}
+	if !plain {
+		strings.write_byte(sb, ')')
+	}
+}
+
+wat_write_field_type :: proc(sb: ^strings.Builder, f: Field_Type) {
+	if f.mutable {
+		strings.write_string(sb, "(mut ")
+	}
+	write_value_type_text(sb, f.storage)
+	if f.mutable {
+		strings.write_byte(sb, ')')
+	}
+}
+
 wat_write_functype :: proc(sb: ^strings.Builder, t: Func_Type) {
 	strings.write_string(sb, "(func")
 	defer strings.write_byte(sb, ')')
-	if len(t.params) > 0 {
-		strings.write_string(sb, " (param")
-		defer strings.write_byte(sb, ')')
-		for p in t.params {
-			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(p))
-		}
+	wat_write_params_results(sb, t)
+}
+
+wat_write_params_results :: proc(sb: ^strings.Builder, t: Func_Type) {
+	wat_write_value_types(sb, " (param", t.params)
+	wat_write_value_types(sb, " (result", t.results)
+}
+
+wat_write_value_types :: proc(sb: ^strings.Builder, prefix: string, types: []Value_Type) {
+	if len(types) == 0 {
+		return
 	}
-	if len(t.results) > 0 {
-		strings.write_string(sb, " (result")
-		defer strings.write_byte(sb, ')')
-		for rt in t.results {
-			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(rt))
-		}
+	strings.write_string(sb, prefix)
+	for t in types {
+		strings.write_byte(sb, ' ')
+		write_value_type_text(sb, t)
 	}
+	strings.write_byte(sb, ')')
 }
 
 wat_write_imports :: proc(sb: ^strings.Builder, m: Module, unit: string) -> Parse_Error {
@@ -186,6 +243,7 @@ wat_write_imports :: proc(sb: ^strings.Builder, m: Module, unit: string) -> Pars
 	ti: u32
 	mi: u32
 	gi: u32
+	tgi: u32
 
 	for _ in 0..<count {
 		mod := rd_name(&r) or_return
@@ -212,27 +270,28 @@ wat_write_imports :: proc(sb: ^strings.Builder, m: Module, unit: string) -> Pars
 			fmt.sbprintf(sb, " (type %d)", tidx)
 			fi += 1
 		case .TABLE:
-			rt, _ := rd_byte(&r)
-			min, max, flags, _ := rd_limits(&r, true)
+			rt := rd_reftype(&r) or_return
+			min, max, flags := rd_limits(&r, true) or_return
 			fmt.sbprintf(sb, "table (;%d;)", ti)
 			wat_write_limits(sb, min, max, flags)
-			fmt.sbprintf(sb, " %s", valtype_name(Value_Type(rt)))
+			strings.write_byte(sb, ' ')
+			write_value_type_text(sb, rt)
 			ti += 1
 		case .MEMORY:
-			min, max, flags, _ := rd_limits(&r, false)
+			min, max, flags := rd_limits(&r, false) or_return
 			fmt.sbprintf(sb, "memory (;%d;)", mi)
 			wat_write_limits(sb, min, max, flags)
 			mi += 1
 		case .GLOBAL:
-			vt, _  := rd_byte(&r)
-			mut, _ := rd_byte(&r)
+			vt  := rd_valtype(&r) or_return
+			mut := rd_byte(&r) or_return
 			fmt.sbprintf(sb, "global (;%d;) ", gi)
-			if mut == 1 {
-				fmt.sbprintf(sb, "(mut %s)", valtype_name(Value_Type(vt)))
-			} else {
-				strings.write_string(sb, valtype_name(Value_Type(vt)))
-			}
+			wat_write_field_type(sb, Field_Type{storage = vt, mutable = mut == 1})
 			gi += 1
+		case .TAG:
+			tidx := rd_tag_type(&r) or_return
+			fmt.sbprintf(sb, "tag (;%d;) (type %d)", tgi, tidx)
+			tgi += 1
 		}
 	}
 
@@ -246,39 +305,12 @@ wat_write_function :: proc(sb: ^strings.Builder, m: Module, func_relocs: []Reloc
 	write_id_or_comment(sb, f.name, f.id)
 	fmt.sbprintf(sb, " (type %d)", f.signature)
 
-	type := &Func_Type{}
-	if u32(f.signature) < u32(len(m.func_types)) {
-		type = &m.func_types[f.signature]
+	if type, ok := func_type(m, u32(f.signature)); ok {
+		wat_write_params_results(sb, type^)
 	}
-
-	if len(type.params) > 0 {
-		strings.write_string(sb, " (param")
-		defer strings.write_byte(sb, ')')
-		for p in type.params {
-			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(p))
-		}
-	}
-	if len(type.results) > 0 {
-		strings.write_string(sb, " (result")
-		defer strings.write_byte(sb, ')')
-		for rt in type.results {
-			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(rt))
-		}
-	}
-	locals: []Value_Type
-	if u32(f.id) < u32(len(m.function_locals)) {
-		locals = m.function_locals[f.id]
-	}
-	if len(locals) > 0 {
-		strings.write_string(sb, "\n")
-		strings.write_string(sb, "    (local")
-		defer strings.write_byte(sb, ')')
-		for g in locals {
-			strings.write_byte(sb, ' ')
-			strings.write_string(sb, valtype_name(g))
-		}
+	if u32(f.id) < u32(len(m.function_locals)) && len(m.function_locals[f.id]) > 0 {
+		strings.write_string(sb, "\n   ")
+		wat_write_value_types(sb, " (local", m.function_locals[f.id])
 	}
 	strings.write_byte(sb, '\n')
 
@@ -306,7 +338,7 @@ wat_write_function :: proc(sb: ^strings.Builder, m: Module, func_relocs: []Reloc
 			strings.write_string(sb, opts.separator)
 
 			#partial switch opcode {
-			case .BLOCK, .LOOP, .IF, .ELSE:
+			case .BLOCK, .LOOP, .IF, .ELSE, .TRY_TABLE:
 				level += 1
 			}
 		}
@@ -324,11 +356,21 @@ wat_write_tables :: proc(sb: ^strings.Builder, m: Module, unit: string) {
 		r := section_reader(m.data, sec)
 		count := rd_u32(&r) or_break
 		for _ in 0..<count {
-			rt := rd_byte(&r) or_break
+			init := r.off + 1 < u32(len(r.data)) && r.data[r.off] == 0x40
+			if init {
+				r.off += 2
+			}
+			rt := rd_reftype(&r) or_break
 			min, max, flags := rd_limits(&r, true) or_break
 			fmt.sbprintf(sb, "%s(table (;%d;)", unit, idx)
 			wat_write_limits(sb, min, max, flags)
-			fmt.sbprintf(sb, " %s)\n", valtype_name(Value_Type(rt)))
+			strings.write_byte(sb, ' ')
+			write_value_type_text(sb, rt)
+			if init {
+				strings.write_byte(sb, ' ')
+				wat_write_const_expr(sb, &r)
+			}
+			strings.write_string(sb, ")\n")
 			idx += 1
 		}
 	}
@@ -361,17 +403,14 @@ wat_write_globals :: proc(sb: ^strings.Builder, m: Module, unit: string) {
 		r := section_reader(m.data, sec)
 		count := rd_u32(&r) or_break
 		for _ in 0..<count {
-			vt  := rd_byte(&r) or_break
+			vt  := rd_valtype(&r) or_break
 			mut := rd_byte(&r) or_break
 
 			fmt.sbprintf(sb, "%s(global (;%d;) ", unit, idx)
 			defer strings.write_string(sb, ")\n")
 
-			if mut == 1 {
-				fmt.sbprintf(sb, "(mut %s) ", valtype_name(Value_Type(vt)))
-			} else {
-				fmt.sbprintf(sb, "%s ", valtype_name(Value_Type(vt)))
-			}
+			wat_write_field_type(sb, Field_Type{storage = vt, mutable = mut == 1})
+			strings.write_byte(sb, ' ')
 			wat_write_const_expr(sb, &r)
 			idx += 1
 		}
@@ -389,20 +428,45 @@ wat_write_elements :: proc(sb: ^strings.Builder, m: Module, unit: string) -> Par
 		count := rd_u32(&r) or_break
 		for _ in 0..<count {
 			flags := rd_u32(&r) or_break
-			if flags != 0 {
+			if flags > 7 {
 				fmt.sbprintf(sb, "%s(; elem segment %d: unsupported flags=%d ;)\n", unit, elem_idx, flags)
 				return nil
 			}
+			exprs := flags & 4 != 0
 
-			fmt.sbprintf(sb, "%s(elem (;%d;) (offset ", unit, elem_idx)
+			fmt.sbprintf(sb, "%s(elem (;%d;)", unit, elem_idx)
 			defer strings.write_string(sb, ")\n")
 
-			wat_write_const_expr(sb, &r)
-			strings.write_string(sb, ") func")
+			if flags & 3 == 3 {
+				strings.write_string(sb, " declare")
+			}
+			if flags & 3 == 2 {
+				fmt.sbprintf(sb, " (table %d)", rd_u32(&r) or_return)
+			}
+			if flags & 1 == 0 {
+				strings.write_string(sb, " (offset ")
+				wat_write_const_expr(sb, &r)
+				strings.write_byte(sb, ')')
+			}
+			strings.write_byte(sb, ' ')
+			switch {
+			case flags & 3 == 0:
+				strings.write_string(sb, "funcref" if exprs else "func")
+			case exprs:
+				write_value_type_text(sb, rd_reftype(&r) or_return)
+			case:
+				_ = rd_byte(&r) or_return
+				strings.write_string(sb, "func")
+			}
 			n := rd_u32(&r) or_break
 			for _ in 0..<n {
-				fidx := rd_u32(&r) or_return
-				fmt.sbprintf(sb, " %d", fidx)
+				if exprs {
+					strings.write_string(sb, " (item ")
+					wat_write_const_expr(sb, &r)
+					strings.write_byte(sb, ')')
+				} else {
+					fmt.sbprintf(sb, " %d", rd_u32(&r) or_return)
+				}
 			}
 			elem_idx += 1
 		}
@@ -531,18 +595,66 @@ wat_write_quoted_string :: proc(sb: ^strings.Builder, bytes: []u8) {
 }
 
 
-@(require_results)
-valtype_name :: #force_inline proc "contextless" (t: Value_Type) -> string {
-	switch t {
-	case .I32:       return "i32"
-	case .I64:       return "i64"
-	case .F32:       return "f32"
-	case .F64:       return "f64"
-	case .V128:      return "v128"
-	case .FUNCREF:   return "funcref"
-	case .EXTERNREF: return "externref"
+write_value_type_text :: proc(sb: ^strings.Builder, t: Value_Type) {
+	@(rodata, static)
+	KIND_NAME := [Value_Kind]string{.I32 = "i32", .I64 = "i64", .F32 = "f32", .F64 = "f64", .V128 = "v128", .I8 = "i8", .I16 = "i16", .REF = ""}
+	if t.kind != .REF {
+		strings.write_string(sb, KIND_NAME[t.kind])
+		return
 	}
-	return "?"
+	if name := ref_shorthand_name(t.heap); t.nullable && name != "" {
+		strings.write_string(sb, name)
+		return
+	}
+	strings.write_string(sb, "(ref null " if t.nullable else "(ref ")
+	write_heap_type_text(sb, t.heap)
+	strings.write_byte(sb, ')')
+}
+
+write_heap_type_text :: proc(sb: ^strings.Builder, heap: i32) {
+	if name := heap_type_name(heap); name != "" {
+		strings.write_string(sb, name)
+	} else {
+		strings.write_u64(sb, u64(u32(heap)))
+	}
+}
+
+@(require_results)
+heap_type_name :: proc "contextless" (heap: i32) -> string {
+	#partial switch Heap_Type(heap) {
+	case .FUNC:     return "func"
+	case .EXTERN:   return "extern"
+	case .ANY:      return "any"
+	case .EQ:       return "eq"
+	case .I31:      return "i31"
+	case .STRUCT:   return "struct"
+	case .ARRAY:    return "array"
+	case .EXN:      return "exn"
+	case .NONE:     return "none"
+	case .NOFUNC:   return "nofunc"
+	case .NOEXTERN: return "noextern"
+	case .NOEXN:    return "noexn"
+	}
+	return ""
+}
+
+@(require_results)
+ref_shorthand_name :: proc "contextless" (heap: i32) -> string {
+	#partial switch Heap_Type(heap) {
+	case .FUNC:     return "funcref"
+	case .EXTERN:   return "externref"
+	case .ANY:      return "anyref"
+	case .EQ:       return "eqref"
+	case .I31:      return "i31ref"
+	case .STRUCT:   return "structref"
+	case .ARRAY:    return "arrayref"
+	case .EXN:      return "exnref"
+	case .NONE:     return "nullref"
+	case .NOFUNC:   return "nullfuncref"
+	case .NOEXTERN: return "nullexternref"
+	case .NOEXN:    return "nullexnref"
+	}
+	return ""
 }
 
 @(require_results)
@@ -552,6 +664,7 @@ external_kind_name :: #force_inline proc "contextless" (k: External_Kind) -> str
 	case .TABLE:  return "table"
 	case .MEMORY: return "memory"
 	case .GLOBAL: return "global"
+	case .TAG:    return "tag"
 	}
 	return "?"
 }
