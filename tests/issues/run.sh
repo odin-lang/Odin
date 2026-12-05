@@ -126,7 +126,7 @@ else
 	exit 1
 fi
 
-if [[ $($ODIN check ../test_signature_scope $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 12 ]]; then
+if [[ $($ODIN check ../test_signature_scope $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 13 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
 	echo "SUCCESSFUL 0/1"

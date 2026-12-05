@@ -32,3 +32,9 @@ main :: proc() {
 	_, _, _, _, _, _, _ = r1, r2, r3, r4, r5, r6, r7
 	_, _, _, _ = b1, b2, b3, b4
 }
+
+// A local variable shadows an outer declaration in a signature as it does anywhere else
+shadowing :: proc(S: int) {
+	r: proc(x: S) // 'S' used as a type when not a type
+	_ = r
+}
