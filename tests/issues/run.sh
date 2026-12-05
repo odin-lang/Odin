@@ -638,6 +638,13 @@ $ODIN run ../test_issue_8729 $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON
 $ODIN run ../test_issue_8729_in_only $COMMON -dynamic-map-calls
 $ODIN run ../test_issue_8741 $COMMON
+$ODIN run ../test_issue_1202 $COMMON
+if [[ $($ODIN check ../test_issue_1202_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: The default value of a result cannot be the address of a compound literal") -eq 2 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
 if [[ $(PATH=/nonexistent $ODIN build ../test_issue_8156 -target:js_wasm32 $COMMON_CHECK 2>&1 >/dev/null | grep -c "\`wasm-ld\` is needed to link") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/2"
 else

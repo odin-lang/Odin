@@ -3256,6 +3256,13 @@ gb_internal bool is_caller_expression(Ast *expr) {
 	return name == "caller_expression";
 }
 
+gb_internal bool is_address_of_compound_literal(Ast *expr) {
+	return expr != nullptr &&
+	       expr->kind == Ast_UnaryExpr &&
+	       expr->UnaryExpr.op.kind == Token_And &&
+	       unparen_expr(expr->UnaryExpr.expr)->kind == Ast_CompoundLit;
+}
+
 gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_type, Type **out_type_, Ast *expr, bool allow_caller_location, bool allow_polymorphic_type) {
 	ParameterValue param_value = {};
 	param_value.original_ast_expr = expr;
@@ -3335,7 +3342,7 @@ gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_
 							}
 						}
 					}
-				} else if (allow_caller_location && o.mode == Addressing_Context) {
+				} else if ((allow_caller_location && o.mode == Addressing_Context) || is_address_of_compound_literal(expr)) {
 					param_value.kind = ParameterValue_Value;
 					param_value.ast_value = expr;
 				} else if (o.value.kind != ExactValue_Invalid) {
@@ -4127,6 +4134,10 @@ gb_internal Type *check_get_results(CheckerContext *ctx, Scope *scope, Ast *_res
 			if (default_value != nullptr) {
 				param_value = handle_parameter_value(ctx, type, nullptr, default_value, false);
 			}
+		}
+		if (is_address_of_compound_literal(default_value)) {
+			error(default_value, "The default value of a result cannot be the address of a compound literal, as it would point into the procedure's own stack frame");
+			param_value = {};
 		}
 
 		if (type == nullptr) {
