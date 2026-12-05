@@ -4621,7 +4621,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			// Okay
 		} else if (!is_type_ordered(type) || !(is_type_numeric(type) || is_type_string(type))) {
 			gbString type_str = type_to_string(original_type);
-			error(call, "Expected an ordered numeric type to 'min', got '%s'", type_str);
+			error(call, "Expected an ordered numeric or string type to 'min', got '%s'", type_str);
 			gb_string_free(type_str);
 			return false;
 		}
@@ -4723,7 +4723,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			if (!is_type_ordered(b.type) || !(is_type_numeric(b.type) || is_type_string(b.type))) {
 				gbString type_str = type_to_string(b.type);
 				error(call,
-				      "Expected an ordered numeric type to 'min', got '%s'",
+				      "Expected an ordered numeric or string type to 'min', got '%s'",
 				      type_str);
 				gb_string_free(type_str);
 				return false;
@@ -4784,6 +4784,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			operand->value = value;
 		} else {
 			operand->mode = Addressing_Value;
+			add_comparison_procedure_dependency(c, Token_Lt, operands[0].type, operands[0].type);
 		}
 		operand->type = operands[0].type;
 		break;
@@ -4811,7 +4812,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			// Okay
 		} else if (!is_type_ordered(type) || !(is_type_numeric(type) || is_type_string(type))) {
 			gbString type_str = type_to_string(original_type);
-			error(call, "Expected an ordered numeric type to 'max', got '%s'", type_str);
+			error(call, "Expected an ordered numeric or string type to 'max', got '%s'", type_str);
 			gb_string_free(type_str);
 			return false;
 		}
@@ -4916,7 +4917,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			if (!is_type_ordered(b.type) || !(is_type_numeric(b.type) || is_type_string(b.type))) {
 				gbString type_str = type_to_string(b.type);
 				error(arg,
-				      "Expected an ordered numeric type to 'max', got '%s'",
+				      "Expected an ordered numeric or string type to 'max', got '%s'",
 				      type_str);
 				gb_string_free(type_str);
 				return false;
@@ -4976,6 +4977,7 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			operand->value = value;
 		} else {
 			operand->mode = Addressing_Value;
+			add_comparison_procedure_dependency(c, Token_Gt, operands[0].type, operands[0].type);
 		}
 		operand->type = operands[0].type;
 		break;
@@ -5132,6 +5134,8 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			}
 		} else {
 			operand->mode = Addressing_Value;
+			add_comparison_procedure_dependency(c, Token_Gt, x.type, x.type);
+			add_comparison_procedure_dependency(c, Token_Lt, x.type, x.type);
 		}
 		operand->type = x.type;
 

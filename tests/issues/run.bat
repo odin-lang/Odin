@@ -170,6 +170,7 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% run "..\test_issue_8729" %COMMON% || exit /b
 %ODIN% run "..\test_issue_8729_in_only" %COMMON% || exit /b
 %ODIN% run "..\test_issue_8729_in_only" %COMMON% -dynamic-map-calls || exit /b
+%ODIN% run "..\test_issue_8741" %COMMON% || exit /b
 set "ODIN_LLD_PATH=C:\nonexistent\lld-link.exe"
 %ODIN% build "..\test_issue_8156" -linker:lld %COMMON% 2>&1 | find /c "ODIN_LLD_PATH is set to C:\nonexistent\lld-link.exe" | findstr /x "1" || exit /b
 set "ODIN_LLD_PATH="
