@@ -109,6 +109,7 @@ enum ParameterValueKind {
 	ParameterValue_Location,
 	ParameterValue_Expression,
 	ParameterValue_Value,
+	ParameterValue_Deferred,
 };
 
 struct ParameterValue {

@@ -3,6 +3,7 @@ gb_internal Type *determine_type_from_polymorphic(CheckerContext *ctx, Type *pol
 gb_internal bool subst_check_specialization(CheckerContext *ctx, Type *specialization, Type *type, bool modify_type);
 gb_internal Type *check_get_params(CheckerContext *ctx, Scope *scope, Ast *_params, bool *is_variadic_, isize *variadic_index_, bool *success_, isize *specialization_count_, Array<Operand> const *operands);
 gb_internal void populate_using_entity_scope(CheckerContext *ctx, Ast *node, AstField *field, Type *t, isize level);
+gb_internal bool ast_references_poly_params(Scope *scope, Ast *node);
 
 gb_internal void populate_using_array_index(CheckerContext *ctx, Ast *node, AstField *field, Type *t, String name, i32 idx) {
 	t = base_type(t);
@@ -3532,11 +3533,21 @@ gb_internal Type *check_get_params(CheckerContext *ctx, Scope *scope, Ast *_para
 				if (type_expr != nullptr && type_expr->kind == Ast_TypeidType) {
 					error(type_expr, "A type parameter may not have a default value");
 				} else if (is_type_polymorphic(type)) {
-					// NOTE(bill): The parameter type is still polymorphic (`$T`, `[N]$T`, ...),
+					// NOTE(Jeroen): The parameter type is still polymorphic (`$T`, `[N]$T`, ...),
 					// so the default value cannot be checked against it yet.
-					// Evaluate it as a constant now without the assignment check.
-					// It is validated against the concrete parameter type when the procedure is instantiated (which re-runs this with a non-polymorphic `type`).
-					param_value = handle_parameter_value(ctx, nullptr, nullptr, default_value, true);
+					// A default that names a polymorphic parameter (e.g. `T{}`),
+					// or an untyped compound literal, is not evaluated here at all.
+					// Any other default is evaluated as a constant now,
+					// without the assignment check.
+					// Either way it is validated against the concrete parameter type
+					// when the procedure is instantiated
+					// (which re-runs this with a non-polymorphic `type`).
+					bool untyped_compound_literal = default_value->kind == Ast_CompoundLit && default_value->CompoundLit.type == nullptr;
+					if (operands == nullptr && (untyped_compound_literal || ast_references_poly_params(scope, default_value))) {
+						param_value.kind = ParameterValue_Deferred;
+					} else {
+						param_value = handle_parameter_value(ctx, nullptr, nullptr, default_value, true);
+					}
 				} else {
 					param_value = handle_parameter_value(ctx, type, nullptr, default_value, true);
 				}
@@ -3569,6 +3580,7 @@ gb_internal Type *check_get_params(CheckerContext *ctx, Scope *scope, Ast *_para
 			case ParameterValue_Invalid:
 			case ParameterValue_Constant:
 			case ParameterValue_Nil:
+			case ParameterValue_Deferred:
 				break;
 			case ParameterValue_Location:
 			case ParameterValue_Expression:

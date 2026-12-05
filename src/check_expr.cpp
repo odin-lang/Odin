@@ -7781,10 +7781,14 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 				}
 
 				if (!context_allocator_error) {
-					if (is_type_polymorphic(e->type) && e->Variable.param_value.kind == ParameterValue_Constant) {
-						// NOTE(bill): The parameter type is still polymorphic, so a constant default (e.g. `y: T = 0`) cannot be typed as '$T' here.
-						// Defer it like an untyped argument: determination resolves the parameter from the other arguments, then the default
-						// is taken from the instantiated procedure's parameter, which was checked in the callee's scope against the concrete type.
+					if (is_type_polymorphic(e->type) && (e->Variable.param_value.kind == ParameterValue_Constant || e->Variable.param_value.kind == ParameterValue_Deferred)) {
+						// NOTE(Jeroen): The parameter type is still polymorphic, so a constant default
+						// (e.g. `y: T = 0`) or a deferred one (e.g. `y: T = T{}`)
+						// cannot be typed as '$T' here.
+						// Defer it like an untyped argument: determination resolves the parameter
+						// from the other arguments, then the default is taken from the instantiated
+						// procedure's parameter, which was checked in the callee's scope
+						// against the concrete type.
 						ordered_operands[i].mode = Addressing_Invalid;
 						ordered_operands[i].type = t_invalid;
 						ordered_operands[i].expr = e->Variable.param_value.original_ast_expr;
