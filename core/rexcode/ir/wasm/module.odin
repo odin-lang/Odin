@@ -3,6 +3,7 @@
 
 package rexcode_wasm
 
+import "base:runtime"
 import "core:rexcode/ir"
 
 // =============================================================================
@@ -25,12 +26,13 @@ import "core:rexcode/ir"
 //     by those ops and their label depths, matching how the decoder produced a
 //     flat stream. (Nesting into regions is a valid later refinement.)
 //
-//   * WASM function signatures are `[]Value_Type -> []Value_Type`, not the ir
-//     type table's `Type_Kind`. Rather than lower every primitive into
-//     `ir.Module.types`, WASM keeps its value-typed signatures in the parallel
-//     `func_types` side table (analogous to how `spirv.Module` keeps
-//     `opaque_info` for what the shared core does not slot). `ir.Function.
-//     signature` indexes `func_types` by convention.
+//   * WASM types (function, struct and array types, with their subtyping and
+//     recursion groups) are not the ir type table's `Type_Kind`. WASM keeps
+//     them in the parallel `sub_types` side table (analogous to how
+//     `spirv.Module` keeps `opaque_info` for what the shared core does not
+//     slot), with `rec_groups` recording the recursion groups.
+//     `ir.Function.signature` indexes `sub_types` by convention; `func_type`
+//     returns a function type.
 
 Section_Id :: enum u8 { // Binary section ids (WebAssembly core spec §5.5.2).
 	CUSTOM     = 0,
@@ -46,6 +48,7 @@ Section_Id :: enum u8 { // Binary section ids (WebAssembly core spec §5.5.2).
 	CODE       = 10,
 	DATA       = 11,
 	DATA_COUNT = 12,
+	TAG        = 13,
 }
 
 External_Kind :: enum u8 {
@@ -53,6 +56,7 @@ External_Kind :: enum u8 {
 	TABLE  = 1,
 	MEMORY = 2,
 	GLOBAL = 3,
+	TAG    = 4,
 }
 
 // A parsed binary section header: where its *contents* live in the file and how
@@ -72,11 +76,42 @@ Func_Type :: struct {
 	results: []Value_Type,
 }
 
+Field_Type :: struct {
+	storage: Value_Type,
+	mutable: bool,
+}
+
+Struct_Type :: struct {
+	fields: []Field_Type,
+}
+
+Array_Type :: struct {
+	element: Field_Type,
+}
+
+Composite_Type :: union {
+	Func_Type,
+	Struct_Type,
+	Array_Type,
+}
+
+Sub_Type :: struct {
+	composite:  Composite_Type,
+	supertypes: []u32,
+	group:      u32,
+	final:      bool,
+}
+
+Rec_Group :: struct {
+	first: u32,
+	count: u32,
+}
+
 Import :: struct {
 	kind:        External_Kind,
 	module_name: string,
 	field_name:  string,
-	index:       u32,     // typeidx for FUNC, 0 for other kinds
+	index:       u32,     // typeidx for FUNC and TAG, 0 for other kinds
 }
 
 Export :: struct {
@@ -92,7 +127,7 @@ Export :: struct {
 // imported functions occupy the low indices (their `blocks` are empty -- an
 // import has no body) followed by the module-defined functions (each a single
 // `ir.Block` whose ops are the decoded body). `ir.Function.signature` is the
-// function's typeidx (an index into `func_types`, by convention), and its
+// function's typeidx (an index into `sub_types`, by convention), and its
 // `name` is resolved from the export and "name" custom sections.
 Module :: struct {
 	using base: ir.Module,   // functions, globals, symbols, dataflow (= .STACK), target
@@ -100,7 +135,9 @@ Module :: struct {
 	version: u32,            // WASM_VERSION if 0 on encode
 
 	// --- container sections (the WASM-specific data the ir core has no slot for) ---
-	func_types: []Func_Type, // the type section; ir.Function.signature indexes here
+	sub_types:  []Sub_Type,
+	rec_groups: []Rec_Group,
+	tags:       []u32,
 	imports:    []Import,
 	exports:    []Export,
 	start:      i64,         // -1 if absent, else the start funcidx
@@ -197,10 +234,20 @@ section_name :: #force_inline proc "contextless" (id: Section_Id) -> string {
 	case .CODE:       return "code"
 	case .DATA:       return "data"
 	case .DATA_COUNT: return "data.count"
+	case .TAG:        return "tag"
 	}
 	return "unknown"
 }
 
+
+@(require_results)
+func_type :: proc "contextless" (m: Module, index: u32) -> (^Func_Type, bool) {
+	if index >= u32(len(m.sub_types)) {
+		return nil, false
+	}
+	ft, ok := &m.sub_types[index].composite.(Func_Type)
+	return ft, ok
+}
 
 @(require_results)
 count_import_kind :: proc "contextless" (m: Module, k: External_Kind) -> u32 {
@@ -225,4 +272,13 @@ module_name :: proc "contextless" (m: Module) -> (string, bool) {
 		}
 	}
 	return "", false
+}
+
+@(private)
+custom_section_name_destroy :: proc(cname: Custom_Section_Name, allocator: runtime.Allocator) {
+	delete(cname.functions, allocator)
+	for l in cname.locals {
+		delete(l.locals, allocator)
+	}
+	delete(cname.locals, allocator)
 }

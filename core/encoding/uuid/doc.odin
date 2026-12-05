@@ -11,9 +11,9 @@ Outside of string representations, UUIDs are represented in memory by a 128-bit
 structure organized as an array of 16 bytes.
 
 
-Of the UUID versions which may make use of random number generation, a
-requirement is placed upon them that the underlying generator be
-cryptographically-secure, per RFC 9562's suggestion.
+The UUID versions which may use random numbers assert that `context.random_generator` is
+cryptographically secure, per RFC 9562's suggestion. The default generator is; the example
+shows how to set one up in a scope that has replaced it with one that isn't.
 
 - Version 1 without a node argument.
 - Version 4 in all cases.
@@ -35,7 +35,7 @@ Example:
 			my_uuid = uuid.generate_v7()
 		}
 
-		// Back to the default random number generator.
+		// Back to the enclosing scope's generator.
 	}
 
 

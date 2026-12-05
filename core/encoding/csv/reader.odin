@@ -1,5 +1,3 @@
-// package csv reads and writes comma-separated values (CSV) files.
-// This package supports the format described in [[ RFC 4180; https://tools.ietf.org/html/rfc4180.html ]]
 package encoding_csv
 
 import "core:bufio"
@@ -14,7 +12,7 @@ import "core:unicode/utf8"
 Reader :: struct {
 	// comma is the field delimiter
 	// reader_init will set it to be ','
-	// A "comma" must be a valid rune, nor can it be \r, \n, or the Unicode replacement character (0xfffd)
+	// A "comma" must be a valid rune other than \r, \n, " or the Unicode replacement character (0xfffd)
 	comma: rune,
 
 	// comment, if not 0, is the comment character
@@ -33,10 +31,6 @@ Reader :: struct {
 
 	// If lazy_quotes is true, a quote may appear in an unquoted field and a non-doubled quote may appear in a quoted field
 	lazy_quotes: bool,
-
-	// multiline_fields, when set to true, will treat a field starting with a " as a multiline string
-	// therefore, instead of reading until the next \n, it'll read until the next "
-	multiline_fields: bool,
 
 	// reuse_record controls whether calls to 'read' may return a slice using the backing buffer
 	// for performance
@@ -70,6 +64,7 @@ Reader_Error_Kind :: enum {
 	Invalid_Delim,
 }
 
+@(rodata)
 reader_error_kind_string := [Reader_Error_Kind]string{
 	.Bare_Quote     = "bare \" in non-quoted field",
 	.Quote          = "extra or missing \" in quoted field",
@@ -99,12 +94,12 @@ reader_init :: proc(reader: ^Reader, r: io.Reader, buffer_allocator := context.a
 		reader.comma = ','
 	}
 
-	context.allocator = buffer_allocator
+	reader.raw_buffer.allocator    = buffer_allocator
+	reader.record_buffer.allocator = buffer_allocator
+	reader.field_indices.allocator = buffer_allocator
+	reader.last_record.allocator   = buffer_allocator
 	reserve(&reader.record_buffer, DEFAULT_RECORD_BUFFER_CAPACITY)
-	reserve(&reader.raw_buffer,    0)
-	reserve(&reader.field_indices, 0)
-	reserve(&reader.last_record,   0)
-	bufio.reader_init(&reader.r, r)
+	bufio.reader_init(&reader.r, r, allocator = buffer_allocator)
 }
 
 
@@ -121,13 +116,17 @@ reader_destroy :: proc(r: ^Reader) {
 	delete(r.record_buffer)
 	delete(r.field_indices)
 	delete(r.last_record)
+	r.raw_buffer    = nil
+	r.record_buffer = nil
+	r.field_indices = nil
+	r.last_record   = nil
 	bufio.reader_destroy(&r.r)
 }
 
 /*
-	Returns a record at a time.
+	Returns a record at a time, with the line it ends on, counting from 0.
 
-	for record, row_idx in csv.iterator_next(&r) { ... }
+	for record, line_idx in csv.iterator_next(&r) { ... }
 
 	Iteration stops at the first error, including the end of the input (`.EOF`).
 	Check `iterator_last_error` after the loop, and treat `.EOF` as success.
@@ -143,7 +142,7 @@ iterator_next :: proc(r: ^Reader) -> (record: []string, idx: int, err: Error, mo
 
 // Get the error that ended the iterator loop. It is `.EOF` after a complete read.
 //
-// for record, row_idx in csv.iterator_next(&r) { ... }
+// for record, line_idx in csv.iterator_next(&r) { ... }
 // if err := csv.iterator_last_error(r); err != nil && !csv.is_io_error(err, .EOF) { ... }
 iterator_last_error :: proc(r: Reader) -> (err: Error) {
 	return r.last_iterator_error
@@ -154,17 +153,10 @@ iterator_last_error :: proc(r: Reader) -> (err: Error) {
 // All \r\n sequences are normalized to \n, including multi-line field
 @(require_results)
 read :: proc(r: ^Reader, allocator := context.allocator) -> (record: []string, err: Error) {
-	if r.reuse_record {
-		record, err = _read_record(r, &r.last_record, allocator)
-		resize(&r.last_record, len(record))
-		copy(r.last_record[:], record)
-	} else {
-		record, err = _read_record(r, nil, allocator)
-	}
-	return
+	return _read_record(r, &r.last_record if r.reuse_record else nil, allocator)
 }
 
-// is_io_error checks where an Error is a specific io.Error kind
+// is_io_error checks whether an Error is a specific io.Error kind
 @(require_results)
 is_io_error :: proc(err: Error, io_err: io.Error) -> bool {
 	if v, ok := err.(io.Error); ok {
@@ -196,7 +188,8 @@ read_all :: proc(r: ^Reader, allocator := context.allocator) -> ([][]string, Err
 	}
 }
 
-// read reads a single record (a slice of fields) from the provided input.
+// read_from_string reads a single record (a slice of fields) from the provided input.
+// n is the number of bytes it consumed: the rest of the input is input[n:].
 @(require_results)
 read_from_string :: proc(input: string, record_allocator := context.allocator, buffer_allocator := context.allocator) -> (record: []string, n: int, err: Error) {
 	ir: strings.Reader
@@ -207,12 +200,12 @@ read_from_string :: proc(input: string, record_allocator := context.allocator, b
 	reader_init(&r, input_reader, buffer_allocator)
 	defer reader_destroy(&r)
 	record, err = read(&r, record_allocator)
-	n = int(r.r.r)
+	n = len(input) - strings.reader_length(&ir) - bufio.reader_buffered(&r.r)
 	return
 }
 
 
-// read_all reads all the remaining records from the provided input.
+// read_all_from_string reads all the records from the provided input.
 @(require_results)
 read_all_from_string :: proc(input: string, records_allocator := context.allocator, buffer_allocator := context.allocator) -> ([][]string, Error) {
 	ir: strings.Reader
@@ -238,75 +231,31 @@ is_valid_delim :: proc(r: rune) -> bool {
 _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.allocator) -> ([]string, Error) {
 	@(require_results)
 	read_line :: proc(r: ^Reader) -> ([]byte, io.Error) {
-		if !r.multiline_fields {
-			line, err := bufio.reader_read_slice(&r.r, '\n')
-			if err == .Buffer_Full {
-				clear(&r.raw_buffer)
-				append(&r.raw_buffer, ..line)
-				for err == .Buffer_Full {
-					line, err = bufio.reader_read_slice(&r.r, '\n')
-					append(&r.raw_buffer, ..line)
-				}
-				line = r.raw_buffer[:]
-			}
-			if len(line) > 0 && err == .EOF {
-				err = nil
-				if line[len(line)-1] == '\r' {
-					line = line[:len(line)-1]
-				}
-			}
-			r.line_count += 1
-
-			// normalize \r\n to \n
-			n := len(line)
-			for n >= 2 && string(line[n-2:]) == "\r\n" {
-				line[n-2] = '\n'
-				line = line[:n-1]
-			}
-			return line, err
-
-		} else {
-			// Reading a "line" that can possibly contain multiline fields.
-			// Unfortunately, this means we need to read a character at a time.
-
-			err:       io.Error
-			cur:       rune
-			is_quoted: bool
-
-			field_length := 0
-
+		line, err := bufio.reader_read_slice(&r.r, '\n')
+		if err == .Buffer_Full {
 			clear(&r.raw_buffer)
-
-			read_loop: for err == .None {
-				cur, _, err = bufio.reader_read_rune(&r.r)
-
-				if err != .None { break read_loop }
-
-				switch cur {
-				case '"':
-					is_quoted = field_length == 0
-					field_length += 1
-
-				case '\n', '\r':
-					is_quoted or_break read_loop
-
-				case r.comma:
-					field_length = 0
-
-				case:
-					field_length += 1
-				}
-
-				rune_buf, rune_len := utf8.encode_rune(cur)
-				append(&r.raw_buffer, ..rune_buf[:rune_len])
+			append(&r.raw_buffer, ..line)
+			for err == .Buffer_Full {
+				line, err = bufio.reader_read_slice(&r.r, '\n')
+				append(&r.raw_buffer, ..line)
 			}
-
-			if err == .EOF && len(r.raw_buffer) > 0 {
-				err = nil
-			}
-			return r.raw_buffer[:], err
+			line = r.raw_buffer[:]
 		}
-		unreachable()
+		if len(line) > 0 && err == .EOF {
+			err = nil
+			if line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+		}
+		r.line_count += 1
+
+		// normalize \r\n to \n
+		n := len(line)
+		if n >= 2 && string(line[n-2:]) == "\r\n" {
+			line[n-2] = '\n'
+			line = line[:n-1]
+		}
+		return line, err
 	}
 
 	@(require_results)

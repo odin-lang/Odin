@@ -33,7 +33,7 @@ test_sdl_ttf :: proc(t: ^testing.T) {
 	testing.expect(t, TTF.WasInit() > 0)
 
 	font := TTF.OpenFont(NOTO_SANS, 24)
-	if !testing.expectf(t, font != nil, "could not open %v, run tests/core/download_assets.py to fetch the test assets: %v", NOTO_SANS, SDL.GetError()) {
+	if !testing.expectf(t, font != nil, "could not open %v, run tests/core/download_assets.sh or .bat to fetch the test assets: %v", NOTO_SANS, SDL.GetError()) {
 		TTF.Quit()
 		return
 	}

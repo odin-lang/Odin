@@ -622,6 +622,9 @@ struct Scope {
 
 	DeclInfo *decl_info;
 
+	Futex            pending_using;
+	std::atomic<i32> pending_using_owner;
+
 	std::atomic<u32> flags;
 	union {
 		AstPackage *pkg;
@@ -723,6 +726,8 @@ struct LoadFileCache {
 	BlockingMutex  mutex; // for everything below
 	String         path;
 	gbFileError    file_error;
+	bool           is_dir;
+	bool           outside;
 	String         data;
 	StringMap<u64> hashes;
 };

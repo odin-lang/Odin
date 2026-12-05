@@ -35,14 +35,15 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.BR_TABLE      = {prefix = PREFIX_NONE, opcode = 0x0E, imm = {.BR_TABLE, .NONE}, flags = CTRL, inputs = 1, outputs = 0},
 	.RETURN        = {prefix = PREFIX_NONE, opcode = 0x0F, flags = CTRL, inputs = -1, outputs = -1},
 	.CALL          = {prefix = PREFIX_NONE, opcode = 0x10, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
-	.CALL_INDIRECT = {prefix = PREFIX_NONE, opcode = 0x11, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
+	.CALL_INDIRECT = {prefix = PREFIX_NONE, opcode = 0x11, imm = {.IDX, .IDX}, flags = CTRL, inputs = -1, outputs = -1},
 	.RETURN_CALL          = {prefix = PREFIX_NONE, opcode = 0x12, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
-	.RETURN_CALL_INDIRECT = {prefix = PREFIX_NONE, opcode = 0x13, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
+	.RETURN_CALL_INDIRECT = {prefix = PREFIX_NONE, opcode = 0x13, imm = {.IDX, .IDX}, flags = CTRL, inputs = -1, outputs = -1},
 
 
 	// -------------------------------------------------------------- parametric
 	.DROP   = {prefix = PREFIX_NONE, opcode = 0x1A, inputs = 1, outputs = 0},
 	.SELECT = {prefix = PREFIX_NONE, opcode = 0x1B, inputs = 3, outputs = 1},
+	.SELECT_T = {prefix = PREFIX_NONE, opcode = 0x1C, imm = {.VALTYPES, .NONE}, inputs = 3, outputs = 1},
 
 	// ---------------------------------------------------------------- variable
 	.LOCAL_GET  = {prefix = PREFIX_NONE, opcode = 0x20, imm = {.IDX, .NONE}, inputs = 0, outputs = 1},
@@ -50,6 +51,8 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.LOCAL_TEE  = {prefix = PREFIX_NONE, opcode = 0x22, imm = {.IDX, .NONE}, inputs = 1, outputs = 1},
 	.GLOBAL_GET = {prefix = PREFIX_NONE, opcode = 0x23, imm = {.IDX, .NONE}, inputs = 0, outputs = 1},
 	.GLOBAL_SET = {prefix = PREFIX_NONE, opcode = 0x24, imm = {.IDX, .NONE}, inputs = 1, outputs = 0},
+	.TABLE_GET  = {prefix = PREFIX_NONE, opcode = 0x25, imm = {.IDX, .NONE}, inputs = 1, outputs = 1},
+	.TABLE_SET  = {prefix = PREFIX_NONE, opcode = 0x26, imm = {.IDX, .NONE}, inputs = 2, outputs = 0},
 
 	// ------------------------------------------------------------------- memory
 	.I32_LOAD     = {prefix = PREFIX_NONE, opcode = 0x28, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 1, outputs = 1},
@@ -75,8 +78,8 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.I64_STORE8   = {prefix = PREFIX_NONE, opcode = 0x3C, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 2, outputs = 0},
 	.I64_STORE16  = {prefix = PREFIX_NONE, opcode = 0x3D, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 2, outputs = 0},
 	.I64_STORE32  = {prefix = PREFIX_NONE, opcode = 0x3E, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 2, outputs = 0},
-	.MEMORY_SIZE  = {prefix = PREFIX_NONE, opcode = 0x3F, imm = {.ZERO_BYTE, .NONE}, flags = MEM, inputs = 0, outputs = 1},
-	.MEMORY_GROW  = {prefix = PREFIX_NONE, opcode = 0x40, imm = {.ZERO_BYTE, .NONE}, flags = MEM, inputs = 1, outputs = 1},
+	.MEMORY_SIZE  = {prefix = PREFIX_NONE, opcode = 0x3F, imm = {.IDX, .NONE}, flags = MEM, inputs = 0, outputs = 1},
+	.MEMORY_GROW  = {prefix = PREFIX_NONE, opcode = 0x40, imm = {.IDX, .NONE}, flags = MEM, inputs = 1, outputs = 1},
 
 	// ----------------------------------------------------------------- numeric
 	.I32_CONST = {prefix = PREFIX_NONE, opcode = 0x41, imm = {.I32, .NONE}, inputs = 0, outputs = 1},
@@ -150,7 +153,7 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.I32_EXTEND8_S = {prefix = PREFIX_NONE, opcode = 0xC0, inputs = 1, outputs = 1}, .I32_EXTEND16_S = {prefix = PREFIX_NONE, opcode = 0xC1, inputs = 1, outputs = 1},
 	.I64_EXTEND8_S = {prefix = PREFIX_NONE, opcode = 0xC2, inputs = 1, outputs = 1}, .I64_EXTEND16_S = {prefix = PREFIX_NONE, opcode = 0xC3, inputs = 1, outputs = 1}, .I64_EXTEND32_S = {prefix = PREFIX_NONE, opcode = 0xC4, inputs = 1, outputs = 1},
 
-	.REF_NULL    = {prefix = PREFIX_NONE, opcode = 0xD0, imm = {.REFTYPE, .NONE}, inputs = 0, outputs = 1},
+	.REF_NULL    = {prefix = PREFIX_NONE, opcode = 0xD0, imm = {.HEAPTYPE, .NONE}, inputs = 0, outputs = 1},
 	.REF_IS_NULL = {prefix = PREFIX_NONE, opcode = 0xD1, inputs = 1, outputs = 1},
 	.REF_FUNC    = {prefix = PREFIX_NONE, opcode = 0xD2, imm = {.IDX, .NONE}, inputs = 0, outputs = 1},
 
@@ -159,10 +162,10 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.I32_TRUNC_SAT_F64_S = {prefix = PREFIX_MISC, opcode = 2, inputs = 1, outputs = 1}, .I32_TRUNC_SAT_F64_U = {prefix = PREFIX_MISC, opcode = 3, inputs = 1, outputs = 1},
 	.I64_TRUNC_SAT_F32_S = {prefix = PREFIX_MISC, opcode = 4, inputs = 1, outputs = 1}, .I64_TRUNC_SAT_F32_U = {prefix = PREFIX_MISC, opcode = 5, inputs = 1, outputs = 1},
 	.I64_TRUNC_SAT_F64_S = {prefix = PREFIX_MISC, opcode = 6, inputs = 1, outputs = 1}, .I64_TRUNC_SAT_F64_U = {prefix = PREFIX_MISC, opcode = 7, inputs = 1, outputs = 1},
-	.MEMORY_INIT         = {prefix = PREFIX_MISC, opcode = 8,  imm = {.IDX, .ZERO_BYTE}, flags = MEM, inputs = 3, outputs = 0},
+	.MEMORY_INIT         = {prefix = PREFIX_MISC, opcode = 8,  imm = {.IDX, .IDX}, flags = MEM, inputs = 3, outputs = 0},
 	.DATA_DROP           = {prefix = PREFIX_MISC, opcode = 9,  imm = {.IDX, .NONE}, inputs = 0, outputs = 0},
-	.MEMORY_COPY         = {prefix = PREFIX_MISC, opcode = 10, imm = {.ZERO_BYTE, .ZERO_BYTE}, flags = MEM, inputs = 3, outputs = 0},
-	.MEMORY_FILL         = {prefix = PREFIX_MISC, opcode = 11, imm = {.ZERO_BYTE, .NONE}, flags = MEM, inputs = 3, outputs = 0},
+	.MEMORY_COPY         = {prefix = PREFIX_MISC, opcode = 10, imm = {.IDX, .IDX}, flags = MEM, inputs = 3, outputs = 0},
+	.MEMORY_FILL         = {prefix = PREFIX_MISC, opcode = 11, imm = {.IDX, .NONE}, flags = MEM, inputs = 3, outputs = 0},
 	.TABLE_INIT          = {prefix = PREFIX_MISC, opcode = 12, imm = {.IDX, .IDX}, inputs = 3, outputs = 0},
 	.ELEM_DROP           = {prefix = PREFIX_MISC, opcode = 13, imm = {.IDX, .NONE}, inputs = 0, outputs = 0},
 	.TABLE_COPY          = {prefix = PREFIX_MISC, opcode = 14, imm = {.IDX, .IDX}, inputs = 3, outputs = 0},
@@ -496,6 +499,48 @@ ENCODING_TABLE := [Opcode]Encoding{
 	.I64_ATOMIC_RMW8_CMPXCHG_U  = {prefix = PREFIX_ATOM, opcode = 0x4C, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 3, outputs = 1},
 	.I64_ATOMIC_RMW16_CMPXCHG_U = {prefix = PREFIX_ATOM, opcode = 0x4D, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 3, outputs = 1},
 	.I64_ATOMIC_RMW32_CMPXCHG_U = {prefix = PREFIX_ATOM, opcode = 0x4E, imm = {.MEMARG, .NONE}, flags = MEM, inputs = 3, outputs = 1},
+
+	.THROW           = {prefix = PREFIX_NONE, opcode = 0x08, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = 0},
+	.THROW_REF       = {prefix = PREFIX_NONE, opcode = 0x0A, flags = CTRL, inputs = 1, outputs = 0},
+	.TRY_TABLE       = {prefix = PREFIX_NONE, opcode = 0x1F, imm = {.BLOCKTYPE, .CATCHES}, flags = CTRL, inputs = -1, outputs = -1},
+	.CALL_REF        = {prefix = PREFIX_NONE, opcode = 0x14, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
+	.RETURN_CALL_REF = {prefix = PREFIX_NONE, opcode = 0x15, imm = {.IDX, .NONE}, flags = CTRL, inputs = -1, outputs = -1},
+	.REF_EQ          = {prefix = PREFIX_NONE, opcode = 0xD3, inputs = 2, outputs = 1},
+	.REF_AS_NON_NULL = {prefix = PREFIX_NONE, opcode = 0xD4, inputs = 1, outputs = 1},
+	.BR_ON_NULL      = {prefix = PREFIX_NONE, opcode = 0xD5, imm = {.IDX, .NONE}, flags = CTRL, inputs = 1, outputs = 1},
+	.BR_ON_NON_NULL  = {prefix = PREFIX_NONE, opcode = 0xD6, imm = {.IDX, .NONE}, flags = CTRL, inputs = 1, outputs = 0},
+
+	.STRUCT_NEW         = {prefix = PREFIX_GC, opcode = 0,  imm = {.IDX, .NONE}, inputs = -1, outputs = 1},
+	.STRUCT_NEW_DEFAULT = {prefix = PREFIX_GC, opcode = 1,  imm = {.IDX, .NONE}, inputs = 0, outputs = 1},
+	.STRUCT_GET         = {prefix = PREFIX_GC, opcode = 2,  imm = {.IDX, .IDX}, inputs = 1, outputs = 1},
+	.STRUCT_GET_S       = {prefix = PREFIX_GC, opcode = 3,  imm = {.IDX, .IDX}, inputs = 1, outputs = 1},
+	.STRUCT_GET_U       = {prefix = PREFIX_GC, opcode = 4,  imm = {.IDX, .IDX}, inputs = 1, outputs = 1},
+	.STRUCT_SET         = {prefix = PREFIX_GC, opcode = 5,  imm = {.IDX, .IDX}, inputs = 2, outputs = 0},
+	.ARRAY_NEW          = {prefix = PREFIX_GC, opcode = 6,  imm = {.IDX, .NONE}, inputs = 2, outputs = 1},
+	.ARRAY_NEW_DEFAULT  = {prefix = PREFIX_GC, opcode = 7,  imm = {.IDX, .NONE}, inputs = 1, outputs = 1},
+	.ARRAY_NEW_FIXED    = {prefix = PREFIX_GC, opcode = 8,  imm = {.IDX, .U32}, inputs = -1, outputs = 1},
+	.ARRAY_NEW_DATA     = {prefix = PREFIX_GC, opcode = 9,  imm = {.IDX, .IDX}, inputs = 2, outputs = 1},
+	.ARRAY_NEW_ELEM     = {prefix = PREFIX_GC, opcode = 10, imm = {.IDX, .IDX}, inputs = 2, outputs = 1},
+	.ARRAY_GET          = {prefix = PREFIX_GC, opcode = 11, imm = {.IDX, .NONE}, inputs = 2, outputs = 1},
+	.ARRAY_GET_S        = {prefix = PREFIX_GC, opcode = 12, imm = {.IDX, .NONE}, inputs = 2, outputs = 1},
+	.ARRAY_GET_U        = {prefix = PREFIX_GC, opcode = 13, imm = {.IDX, .NONE}, inputs = 2, outputs = 1},
+	.ARRAY_SET          = {prefix = PREFIX_GC, opcode = 14, imm = {.IDX, .NONE}, inputs = 3, outputs = 0},
+	.ARRAY_LEN          = {prefix = PREFIX_GC, opcode = 15, inputs = 1, outputs = 1},
+	.ARRAY_FILL         = {prefix = PREFIX_GC, opcode = 16, imm = {.IDX, .NONE}, inputs = 4, outputs = 0},
+	.ARRAY_COPY         = {prefix = PREFIX_GC, opcode = 17, imm = {.IDX, .IDX}, inputs = 5, outputs = 0},
+	.ARRAY_INIT_DATA    = {prefix = PREFIX_GC, opcode = 18, imm = {.IDX, .IDX}, inputs = 4, outputs = 0},
+	.ARRAY_INIT_ELEM    = {prefix = PREFIX_GC, opcode = 19, imm = {.IDX, .IDX}, inputs = 4, outputs = 0},
+	.REF_TEST           = {prefix = PREFIX_GC, opcode = 20, imm = {.HEAPTYPE, .NONE}, inputs = 1, outputs = 1},
+	.REF_TEST_NULL      = {prefix = PREFIX_GC, opcode = 21, imm = {.HEAPTYPE, .NONE}, inputs = 1, outputs = 1},
+	.REF_CAST           = {prefix = PREFIX_GC, opcode = 22, imm = {.HEAPTYPE, .NONE}, inputs = 1, outputs = 1},
+	.REF_CAST_NULL      = {prefix = PREFIX_GC, opcode = 23, imm = {.HEAPTYPE, .NONE}, inputs = 1, outputs = 1},
+	.BR_ON_CAST         = {prefix = PREFIX_GC, opcode = 24, imm = {.BR_ON_CAST, .NONE}, flags = CTRL, inputs = 1, outputs = 1},
+	.BR_ON_CAST_FAIL    = {prefix = PREFIX_GC, opcode = 25, imm = {.BR_ON_CAST, .NONE}, flags = CTRL, inputs = 1, outputs = 1},
+	.ANY_CONVERT_EXTERN = {prefix = PREFIX_GC, opcode = 26, inputs = 1, outputs = 1},
+	.EXTERN_CONVERT_ANY = {prefix = PREFIX_GC, opcode = 27, inputs = 1, outputs = 1},
+	.REF_I31            = {prefix = PREFIX_GC, opcode = 28, inputs = 1, outputs = 1},
+	.I31_GET_S          = {prefix = PREFIX_GC, opcode = 29, inputs = 1, outputs = 1},
+	.I31_GET_U          = {prefix = PREFIX_GC, opcode = 30, inputs = 1, outputs = 1},
 }
 
 // Per-mnemonic encode form. Returns a pointer into the rodata table.

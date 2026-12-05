@@ -74,14 +74,20 @@ Sock_Addr_Ip :: struct #raw_union {
 _Send :: struct {
 	endpoint: Sock_Addr_Ip,
 	msghdr:   linux.Msg_Hdr,
-	bufs:     Bufs,
+	bufs:     Bufs(3),
 }
 
 @(private="package")
 _Recv :: struct {
 	addr_out: Sock_Addr_Ip,
 	msghdr:   linux.Msg_Hdr,
-	bufs:     Bufs,
+	bufs:     Bufs(1),
+}
+
+#assert(size_of(Send) <= size_of(Stat))
+#assert(size_of(Recv) <= size_of(Stat))
+when size_of(int) == 8 && MAX_USER_ARGUMENTS == 4 {
+	#assert(size_of(Operation) == 384)
 }
 
 @(private="package")
@@ -113,14 +119,15 @@ _Send_File :: struct {
 
 @(private="package")
 _Splice :: struct {
-	off:     int,
-	len:     int,
-	file:    Handle,
-	pipe:    Handle,
+	off:       int,
+	len:       int,
+	file:      Handle,
+	pipe:      Handle,
 
-	written: int,
+	written:   int,
 
-	sendfile: ^Operation,
+	sendfile:  ^Operation,
+	in_flight: bool,
 }
 
 @(private="package")
@@ -136,9 +143,14 @@ _Stat :: struct {
 @(private="package")
 _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	params := uring.DEFAULT_PARAMS
-	params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER}
+	params.flags += {.SUBMIT_ALL, .SINGLE_ISSUER, .DEFER_TASKRUN}
 
 	uerr := uring.init(&l.ring, &params, QUEUE_SIZE)
+	if uerr == .EINVAL {
+		params = uring.DEFAULT_PARAMS
+		params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER}
+		uerr = uring.init(&l.ring, &params, QUEUE_SIZE)
+	}
 	if uerr != nil {
 		err = General_Error(uerr)
 		return
@@ -230,9 +242,16 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				pool.put(&l.operation_pool, completed)
 			}
 		}
+
+		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
 	}
 
-	err := _flush_submissions(l, timeout)
+	submit_timeout := timeout
+	if n > 0 || queue.len(l.completed) > 0 {
+		submit_timeout = 0
+	}
+
+	err := _flush_submissions(l, submit_timeout)
 	if err != nil { return General_Error(err) }
 
 	l.now = time.now()
@@ -269,7 +288,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				}
 			}
 
-			if completed < len(cqes) { break }
+			if completed < len(cqes) && !uring.cq_ring_needs_flush(&l.ring) { break }
 
 			debug("more events ready than our results buffer handles, getting more")
 			wait = false
@@ -282,7 +301,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		for {
 			ts: linux.Time_Spec
 			ts.time_nsec = uint(timeout)
-			_, err := uring.submit(&l.ring, 0 if timeout == 0 else 1, nil if timeout < 0 else &ts)
+			_, err := uring.submit(&l.ring, 0 if timeout == 0 else 1, nil if timeout <= 0 else &ts)
 			#partial switch err {
 			case .NONE, .ETIME:
 			case .EINTR:
@@ -418,9 +437,10 @@ _create_socket :: proc(
 	err: Create_Socket_Error,
 ) {
 	socket = net.create_socket(family, protocol) or_return
-	// NOTE: this doesn't seem needed with io uring.
-	// defer if err != nil { net.close(socket) }
-	// net.set_blocking(socket, false) or_return
+	if berr := net.set_blocking(socket, false); berr != nil {
+		net.close(socket)
+		return nil, .Invalid_Argument
+	}
 	return
 }
 
@@ -462,19 +482,32 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 
 @(private="package")
 _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Error {
-	// Works by default.
+	if err := net.set_blocking(socket, false); err != nil {
+		switch err {
+		case .None:                unreachable()
+		case .Network_Unreachable: return .Network_Unreachable
+		case .Invalid_Argument:    return .Invalid_Handle
+		case .Unknown:             fallthrough
+		case:                      return Association_Error(net.last_platform_error())
+		}
+	}
 	return nil
 }
 
 @(private="package")
-_wake_up :: proc(l: ^Event_Loop) {
-	assert(l != &_tls_event_loop)
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 	one: u64 = 1
-	// Called from another thread, in which we can't use the uring.
-	n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])
-	// Shouldn't fail.
-	assert(err == nil)
-	assert(n == 8)
+	// Called from another thread or a signal handler, in which we can't use the uring.
+	for {
+		n, err := linux.write(l.wake.read.handle, ([^]byte)(&one)[:size_of(one)])
+		if err == .EINTR {
+			continue
+		}
+		// Shouldn't fail.
+		assert_contextless(err == nil)
+		assert_contextless(n == 8)
+		break
+	}
 }
 
 @(private="package")
@@ -568,6 +601,7 @@ enqueue :: proc(op: ^Operation, sqe: ^linux.IO_Uring_SQE, ok: bool) {
 	assert(uintptr(op) & LINK_TIMEOUT_MASK == 0)
 	debug("enqueue", op.type)
 	if !ok {
+		op._impl.sqe = nil
 		warn("queueing for next tick because the ring is full, queue size may need increasing")
 		pok, _ := queue.push_back(&op.l.unqueued, op)
 		ensure(pok, "unqueued queue allocation failure")
@@ -665,7 +699,7 @@ accept_exec :: proc(op: ^Operation) {
 		linux.Fd(op.accept.socket),
 		&op.accept._impl.sockaddr,
 		&op.accept._impl.sockaddr_len,
-		{},
+		{.NONBLOCK},
 	))
 	link_timeout(op, op.accept.expires)
 }
@@ -685,7 +719,6 @@ accept_callback :: proc(op: ^Operation, res: i32) {
 	}
 
 	op.accept.client = TCP_Socket(res)
-	// net.set_blocking(net.TCP_Socket(op.accept.client), false)
 	op.accept.client_endpoint = sockaddr_storage_to_endpoint_any(&op.accept._impl.sockaddr)
 }
 
@@ -694,14 +727,16 @@ dial_exec :: proc(op: ^Operation) {
 	if op.dial.socket == {} {
 		if op.dial.endpoint.port == 0 {
 			op.dial.err = .Port_Required
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
 		sock, err := create_socket(net.family_from_endpoint(op.dial.endpoint), .TCP)
 		if err != nil {
 			op.dial.err = err
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
@@ -735,7 +770,8 @@ dial_callback :: proc(op: ^Operation, res: i32) {
 timeout_exec :: proc(op: ^Operation) {
 	assert(op.type == .Timeout)
 	if op.timeout.duration <= 0 {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
@@ -771,7 +807,11 @@ close_exec :: proc(op: ^Operation) {
 	case Handle:     fd = linux.Fd(closable)
 	case TCP_Socket: fd = linux.Fd(closable)
 	case UDP_Socket: fd = linux.Fd(closable)
-	case:            op.close.err = .Invalid_Argument; return
+	case:
+		op.close.err = .Invalid_Argument
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
+		return
 	}
 
 	enqueue(op, uring.close(
@@ -790,30 +830,45 @@ recv_exec :: proc(op: ^Operation) {
 	assert(op.type == .Recv)
 
 	if op.recv.err != nil {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
 	bufs, _ := bufs_to_process(&op.recv._impl.bufs, op.recv.bufs, op.recv.received)
-	op.recv._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
 
-	sock: linux.Fd
 	switch socket in op.recv.socket {
 	case TCP_Socket:
-		sock = linux.Fd(socket)
+		if len(bufs) == 1 {
+			enqueue(op, uring.recv(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				bufs[0],
+				{.NOSIGNAL},
+			))
+		} else {
+			op.recv._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
+			enqueue(op, uring.recvmsg(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				&op.recv._impl.msghdr,
+				{.NOSIGNAL},
+			))
+		}
 	case UDP_Socket:
-		sock = linux.Fd(socket)
+		op.recv._impl.msghdr.iov     = transmute([]linux.IO_Vec)bufs
 		op.recv._impl.msghdr.name    = &op.recv._impl.addr_out
 		op.recv._impl.msghdr.namelen = size_of(op.recv._impl.addr_out)
+		enqueue(op, uring.recvmsg(
+			&op.l.ring,
+			u64(uintptr(op)),
+			linux.Fd(socket),
+			&op.recv._impl.msghdr,
+			{.NOSIGNAL},
+		))
 	}
-
-	enqueue(op, uring.recvmsg(
-		&op.l.ring,
-		u64(uintptr(op)),
-		linux.Fd(sock),
-		&op.recv._impl.msghdr,
-		{.NOSIGNAL},
-	))
 	link_timeout(op, op.recv.expires)
 }
 
@@ -875,31 +930,46 @@ send_exec :: proc(op: ^Operation) {
 	assert(op.type == .Send)
 
 	if op.send.err != nil {
-		queue.push_back(&op.l.completed, op)
+		pok, _ := queue.push_back(&op.l.completed, op)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
 	bufs, _ := bufs_to_process(&op.send._impl.bufs, op.send.bufs, op.send.sent)
-	op.send._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
 
-	sock: linux.Fd
 	switch socket in op.send.socket {
 	case TCP_Socket:
-		sock = linux.Fd(socket)
+		if len(bufs) == 1 {
+			enqueue(op, uring.send(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				bufs[0],
+				{.NOSIGNAL},
+			))
+		} else {
+			op.send._impl.msghdr.iov = transmute([]linux.IO_Vec)bufs
+			enqueue(op, uring.sendmsg(
+				&op.l.ring,
+				u64(uintptr(op)),
+				linux.Fd(socket),
+				&op.send._impl.msghdr,
+				{.NOSIGNAL},
+			))
+		}
 	case UDP_Socket:
-		sock = linux.Fd(socket)
+		op.send._impl.msghdr.iov     = transmute([]linux.IO_Vec)bufs
 		op.send._impl.endpoint       = endpoint_to_sockaddr_ip(op.send.endpoint)
 		op.send._impl.msghdr.name    = &op.send._impl.endpoint
 		op.send._impl.msghdr.namelen = size_of(op.send._impl.endpoint)
+		enqueue(op, uring.sendmsg(
+			&op.l.ring,
+			u64(uintptr(op)),
+			linux.Fd(socket),
+			&op.send._impl.msghdr,
+			{.NOSIGNAL},
+		))
 	}
-
-	enqueue(op, uring.sendmsg(
-		&op.l.ring,
-		u64(uintptr(op)),
-		sock,
-		&op.send._impl.msghdr,
-		{.NOSIGNAL},
-	))
 	link_timeout(op, op.send.expires)
 }
 
@@ -1068,26 +1138,26 @@ poll_callback :: proc(op: ^Operation, res: i32) {
 `sendfile` is implemented with 2 splices over a pipe.
 
 Splice A: from file to pipe
-Splice B: from pipe to socket (optionally linked to a timeout)
+Splice B: from pipe to socket (non-blocking)
 
-The splices are hard-linked which means A completes before B.
-B could get an `EWOULDBLOCK`, which is when the remote end has not read enough of the socket data yet.
-In that case we enqueue a poll on the socket and continue when that completes.
-A shouldn't get `EWOULDBLOCK`, but as a cautionary measure we handle it.
-
-The timeout is either linked to the splice B op, or the poll op, either of these is also always in progress in the kernel.
+The splices are hard-linked which means A completes before B in a single submission.
+Because Linux's `sock_splice_write` ignores `SPLICE_F_NONBLOCK` and checks `O_NONBLOCK` on the
+socket instead, all sockets are non-blocking: if the socket send buffer is full, B immediately
+returns `EAGAIN` and we enqueue a poll on the socket linked to `op.sendfile.expires` to wait
+until it becomes writable (or times out).
+A shouldn't get `EAGAIN` unless the pipe is still full, in which case B will drain it.
 */
 sendfile_exec :: proc(op: ^Operation, splice := true) {
 	assert(op.type == .Send_File)
 
-	splice_done := !splice
-	if splice_op := op.sendfile._impl.splice; splice && splice_op != nil {
-		splice_done = splice_op._splice.written == splice_op._splice.len
+	if op.sendfile.err != nil {
+		handle_completed(op, 0)
+		return
 	}
 
 	debug("sendfile_exec")
 
-	if op.sendfile._impl.splice == nil {
+	if op.sendfile._impl.len == 0 {
 		// First stat for the file size.
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			debug("sendfile SEND_ENTIRE_FILE, doing stat")
@@ -1120,7 +1190,8 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		err := linux.pipe2(&rw, {.NONBLOCK, .CLOEXEC})
 		if err != nil {
 			op.sendfile.err = FS_Error(err)
-			queue.push_back(&op.l.completed, op)
+			pok, _ := queue.push_back(&op.l.completed, op)
+			ensure(pok, "completed queue allocation failure")
 			return
 		}
 
@@ -1133,13 +1204,20 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 
 		op.sendfile._impl.splice = splice_op
 		op.sendfile._impl.pipe   = rw[0]
-		op.sendfile._impl.len    = op.sendfile.nbytes 
+		op.sendfile._impl.len    = op.sendfile.nbytes
+	}
+
+	splice_done := !splice
+	if splice_op := op.sendfile._impl.splice; splice_op == nil {
+		splice_done = true
+	} else if splice {
+		splice_done = splice_op._splice.in_flight || splice_op._splice.written == splice_op._splice.len
 	}
 
 	splice_op: ^Operation
 	if !splice_done {
 		splice_op = op.sendfile._impl.splice
-		enqueue(splice_op, uring.splice(
+		a, a_added := uring.splice(
 			&splice_op.l.ring,
 			u64(uintptr(splice_op)),
 			splice_op._splice.file,
@@ -1148,7 +1226,14 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 			-1,
 			u32(min(splice_op._splice.len - splice_op._splice.written, MAX_RW)),
 			{.NONBLOCK},
-		))
+		)
+		if !a_added {
+			// Queue main sendfile op so both splices retry together next tick.
+			enqueue(op, nil, false)
+			return
+		}
+		splice_op._impl.sqe = a
+		splice_op._splice.in_flight = true
 	}
 
 	b, b_added := uring.splice(
@@ -1167,56 +1252,57 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		splice_op._impl.sqe.flags += {.IO_HARDLINK}
 	}
 	enqueue(op, b, b_added)
-
-	link_timeout(op, op.sendfile.expires)
 }
 
 @(require_results)
 splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 	assert(op.type == ._Splice)
+	op._splice.in_flight = false
+
+	sendfile_op := op._splice.sendfile
+	if sendfile_op == nil {
+		close(op._splice.pipe)
+		return true
+	}
 
 	if res < 0 {
 		errno := linux.Errno(-res)
 		#partial switch errno {
 		case .EAGAIN:
-			// Splice A (from file to pipe) would block, this means the buffer is full and it first needs
-			// to be sent over the socket by splice B (from pipe to socket).
-			// So we don't do anything here, once a splice B completes a new splice A will be created.
+			// Splice A (from file to pipe) would block because the pipe is full; the hardlinked
+			// splice B will drain it to the socket, so keep this helper op alive for the next chunk.
+			return false
 
 		case:
-			// Splice A (from file to pipe) error, we need to close the pipes, cancel the pending splice B,
-			// and call the callback with the error.
-
+			// Splice A (from file to pipe) error, close the pipe and fail the hardlinked splice B.
 			debug("sendfile helper splice error, closing pipe")
 
 			close(op._splice.pipe)
 
-			// This is nil if this is a cancel originating from the sendfile.
-			// This is not nil if it is an actual error that happened on this splice.
-			sendfile_op := op._splice.sendfile
-			if sendfile_op != nil {
-				debug("sendfile helper splice error, cancelling main sendfile")
-				assert(sendfile_op.type == .Send_File)
+			debug("sendfile helper splice error, cancelling main sendfile")
+			assert(sendfile_op.type == .Send_File)
 
-				sendfile_op.sendfile._impl.splice = nil
-				sendfile_op.sendfile.err = FS_Error(errno)
-			}
+			sendfile_op.sendfile._impl.splice = nil
+			sendfile_op.sendfile.err = FS_Error(errno)
+			return true
 		}
+	}
 
+	if res == 0 {
+		// Unexpected EOF (file truncated while sending).
+		close(op._splice.pipe)
+		assert(sendfile_op.type == .Send_File)
+		sendfile_op.sendfile._impl.splice = nil
+		sendfile_op.sendfile.err = FS_Error.EOF
 		return true
 	}
 
 	op._splice.written += int(res)
-
-	sendfile_op := op._splice.sendfile
-	if sendfile_op != nil {
-		if op._splice.written < sendfile_op.sendfile.nbytes {
-			return false
-		}
-
-		sendfile_op.sendfile._impl.splice = nil
+	if op._splice.written < sendfile_op.sendfile._impl.len {
+		return false
 	}
 
+	sendfile_op.sendfile._impl.splice = nil
 	assert(op._splice.pipe > 0)
 	close(op._splice.pipe)
 
@@ -1238,7 +1324,8 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			debug("sendfile needs to poll")
 
-			poll_op := poll_poly(op.sendfile.socket, .Send, op, proc(poll_op: ^Operation, sendfile_op: ^Operation) {
+			poll_op := prep_poll(op.sendfile.socket, .Send, proc(poll_op: ^Operation) {
+				sendfile_op := (^Operation)(poll_op.user_data[0])
 				#partial switch poll_op.poll.result {
 				case .Ready:
 					// Do not enqueue a splice right away, we know there is at least one splice call worth of data in the kernel buffer.
@@ -1254,8 +1341,9 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 				debug("sendfile poll error")
 				handle_completed(sendfile_op, 0)
 			})
-
-			link_timeout(poll_op, op.sendfile.expires)
+			poll_op.user_data[0] = op
+			poll_op.poll.expires = op.sendfile.expires
+			exec(poll_op)
 			return false
 
 		case .ECANCELED:
@@ -1265,32 +1353,36 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 		}
 	}
 
-	if op.sendfile.err != nil {
-		debug("sendfile error")
-
-		if op.sendfile._impl.pipe > 0 {
-			close(op.sendfile._impl.pipe)
+	if op.sendfile.err == nil {
+		op.sendfile.sent += int(res)
+		if op.sendfile.sent < op.sendfile._impl.len {
+			debug("sendfile not completely done yet")
+			if op.sendfile.progress_updates && op._impl.removal == nil {
+				op.cb(op)
+			}
+			if op._impl.removal == nil {
+				sendfile_exec(op)
+				return false
+			}
 		}
-
-		splice_op := op.sendfile._impl.splice
-		if splice_op != nil {
-			assert(splice_op.type == ._Splice)
-			splice_op._splice.sendfile = nil
-			_remove(splice_op)
-		}
-
-		return true
 	}
 
-	op.sendfile.sent += int(res)
-	if op.sendfile.sent < op.sendfile._impl.len {
-		debug("sendfile not completely done yet")
-		sendfile_exec(op)
-		if op.sendfile.progress_updates { op.cb(op) }
-		return false
+	if op.sendfile._impl.pipe > 0 {
+		close(op.sendfile._impl.pipe)
+	}
+	if splice_op := op.sendfile._impl.splice; splice_op != nil {
+		assert(splice_op.type == ._Splice)
+		op.sendfile._impl.splice = nil
+		splice_op._splice.sendfile = nil
+		if !splice_op._splice.in_flight {
+			close(splice_op._splice.pipe)
+			if !splice_op.detached {
+				pool.put(&op.l.operation_pool, splice_op)
+			}
+		}
 	}
 
-	debug("sendfile completely done")
+	debug("sendfile done")
 	return true
 }
 
@@ -1355,7 +1447,7 @@ stat_exec :: proc(op: ^Operation) {
 		op.stat.handle,
 		"",
 		{.EMPTY_PATH},
-		{.TYPE, .SIZE},
+		{.TYPE, .SIZE, .MTIME},
 		&op.stat._impl.buf,
 	))
 }
@@ -1381,6 +1473,7 @@ stat_callback :: proc(op: ^Operation, res: i32) {
 
 	op.stat.type = type
 	op.stat.size = i64(op.stat._impl.buf.size)
+	op.stat.last_modified = time.unix(op.stat._impl.buf.mtime.sec, i64(op.stat._impl.buf.mtime.nsec))
 }
 
 @(require_results)

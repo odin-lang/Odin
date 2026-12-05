@@ -2,6 +2,7 @@ package asn1
 
 import "core:strings"
 import dt "core:time"
+import "core:time/datetime"
 
 // Cursor is a position into DER input, advanced by the read_* procs.
 Cursor :: struct {
@@ -80,22 +81,14 @@ expect :: proc "contextless" (r: ^Cursor, tag: Tag) -> (content: []byte, err: Er
 
 // Enters a SEQUENCE, returning a sub-cursor over its content.
 read_sequence :: proc "contextless" (r: ^Cursor) -> (seq: Cursor, err: Error) {
-	content, eerr := expect(r, universal(.Sequence, true))
-	if eerr != .None {
-		return {}, eerr
-	}
-	return Cursor{data = content}, .None
+	return _enter(r, universal(.Sequence, true))
 }
 
 // Enters a SET, returning a sub-cursor over its content. 
 // NOTE: DER requires SET OF contents to be sorted; this cursor does
 // not verify ordering, consumers that care (none in PKIX cert parsing) must check.
 read_set :: proc "contextless" (r: ^Cursor) -> (set: Cursor, err: Error) {
-	content, eerr := expect(r, universal(.Set, true))
-	if eerr != .None {
-		return {}, eerr
-	}
-	return Cursor{data = content}, .None
+	return _enter(r, universal(.Set, true))
 }
 
 // Handles `[number] EXPLICIT ... OPTIONAL`: if the next element is the given 
@@ -112,11 +105,8 @@ read_explicit :: proc "contextless" (r: ^Cursor, number: u32) -> (inner: Cursor,
 	if tag != context_specific(number, true) {
 		return {}, false, .None
 	}
-	content, eerr := expect(r, tag)
-	if eerr != .None {
-		return {}, false, eerr
-	}
-	return Cursor{data = content}, true, .None
+	inner, err = _enter(r, tag)
+	return inner, err == .None, err
 }
 
 // Reads a BOOLEAN. DER: exactly one octet, 0x00 or 0xFF.
@@ -249,20 +239,10 @@ read_oid :: proc "contextless" (r: ^Cursor) -> (raw: []byte, err: Error) {
 	if err != .None {
 		return
 	}
-	if len(raw) == 0 {
-		return nil, .Invalid_Object_Identifier
-	}
 	// Validate: each subidentifier is base-128 with minimal encoding
 	// (no 0x80 lead octet) and terminates (last octet has bit 8 clear).
-	expect_start := true
-	for b in raw {
-		if expect_start && b == 0x80 {
-			return nil, .Invalid_Object_Identifier
-		}
-		expect_start = b & 0x80 == 0
-	}
-	if !expect_start {
-		return nil, .Invalid_Object_Identifier
+	if err = _check_oid(raw); err != .None {
+		return nil, err
 	}
 	return raw, .None
 }
@@ -333,9 +313,7 @@ read_time :: proc "contextless" (r: ^Cursor) -> (value: dt.Time, err: Error) {
 // e.g. {1, 2, 840, 113549, 1, 1, 1}.  Arcs beyond u64 (legal per X.660, see 
 // Arc_Overflow) are not representable; compare such OIDs by their raw bytes instead.
 oid_components :: proc(raw: []byte, allocator := context.allocator) -> (arcs: []u64, err: Error) {
-	if len(raw) == 0 {
-		return nil, .Invalid_Object_Identifier
-	}
+	_check_oid(raw) or_return
 	count := 1 // the first octet encodes two arcs
 	for b in raw {
 		if b & 0x80 == 0 {
@@ -347,40 +325,15 @@ oid_components :: proc(raw: []byte, allocator := context.allocator) -> (arcs: []
 	if merr != nil {
 		return nil, .Allocation_Failed
 	}
+	it := _Oid_Arcs{raw = raw}
 	idx := 0
-	acc: u64 = 0
-	first := true
-	for b in raw {
-		if acc > max(u64) >> 7 {
-			delete(out, allocator)
-			return nil, .Arc_Overflow
-		}
-		acc = acc << 7 | u64(b & 0x7F)
-		if b & 0x80 != 0 {
-			continue
-		}
-		if first {
-			// X.690 section 8.19.4: the first subidentifier encodes the first
-			// two arcs as arc1*40 + arc2 (arc1 limited to 0..2; arc2
-			// unbounded only when arc1 == 2).
-			switch {
-			case acc < 40:
-				out[idx] = 0
-				out[idx + 1] = acc
-			case acc < 80:
-				out[idx] = 1
-				out[idx + 1] = acc - 40
-			case:
-				out[idx] = 2
-				out[idx + 1] = acc - 80
-			}
-			idx += 2
-			first = false
-		} else {
-			out[idx] = acc
-			idx += 1
-		}
-		acc = 0
+	for arc in _next_arc(&it) {
+		out[idx] = arc
+		idx += 1
+	}
+	if it.err != .None {
+		delete(out, allocator)
+		return nil, it.err
 	}
 	return out, .None
 }
@@ -388,9 +341,7 @@ oid_components :: proc(raw: []byte, allocator := context.allocator) -> (arcs: []
 // Renders OID content octets in dotted-decimal form ("1.2.840.113549.1.1.1") for diagnostics.
 // The arcs are streamed directly into the result; the only allocation is the returned string.
 oid_to_string :: proc(raw: []byte, allocator := context.allocator) -> (str: string, err: Error) {
-	if len(raw) == 0 {
-		return "", .Invalid_Object_Identifier
-	}
+	_check_oid(raw) or_return
 
 	sb: strings.Builder
 	if _, berr := strings.builder_init(&sb, allocator); berr != nil {
@@ -403,39 +354,18 @@ oid_to_string :: proc(raw: []byte, allocator := context.allocator) -> (str: stri
 	// Builder writes swallow allocator failures, so tally the written vs expected lengths
 	// and treat any shortfall as an allocation failure.
 	written, expected := 0, 0
-	acc: u64 = 0
-	first := true
-	for b in raw {
-		if acc > max(u64) >> 7 {
-			err = .Arc_Overflow
-			return "", err
-		}
-		acc = acc << 7 | u64(b & 0x7F)
-		if b & 0x80 != 0 {
-			continue
-		}
-		if first {
-			// See oid_components for the X.690 section 8.19.4 split of the first subidentifier.
-			arc1, arc2: u64
-			switch {
-			case acc < 40:
-				arc1, arc2 = 0, acc
-			case acc < 80:
-				arc1, arc2 = 1, acc - 40
-			case:
-				arc1, arc2 = 2, acc - 80
-			}
-			written += strings.write_u64(&sb, arc1)
+	it := _Oid_Arcs{raw = raw}
+	for arc in _next_arc(&it) {
+		if expected > 0 {
 			written += strings.write_byte(&sb, '.')
-			written += strings.write_u64(&sb, arc2)
-			expected += _decimal_len(arc1) + 1 + _decimal_len(arc2)
-			first = false
-		} else {
-			written += strings.write_byte(&sb, '.')
-			written += strings.write_u64(&sb, acc)
-			expected += 1 + _decimal_len(acc)
+			expected += 1
 		}
-		acc = 0
+		written += strings.write_u64(&sb, arc)
+		expected += _decimal_len(arc)
+	}
+	if it.err != .None {
+		err = it.err
+		return "", err
 	}
 	if written != expected {
 		err = .Allocation_Failed
@@ -456,47 +386,81 @@ _decimal_len :: proc "contextless" (v: u64) -> (n: int) {
 }
 
 @(private)
+_enter :: proc "contextless" (r: ^Cursor, tag: Tag) -> (inner: Cursor, err: Error) {
+	inner.data = expect(r, tag) or_return
+	return
+}
+
+@(private)
+_check_oid :: proc "contextless" (raw: []byte) -> Error {
+	if len(raw) == 0 {
+		return .Invalid_Object_Identifier
+	}
+	expect_start := true
+	for b in raw {
+		if expect_start && b == 0x80 {
+			return .Invalid_Object_Identifier
+		}
+		expect_start = b & 0x80 == 0
+	}
+	if !expect_start {
+		return .Invalid_Object_Identifier
+	}
+	return .None
+}
+
+@(private)
+_Oid_Arcs :: struct {
+	raw:    []byte,
+	pos:    int,
+	second: Maybe(u64),
+	err:    Error,
+}
+
+@(private)
+_next_arc :: proc "contextless" (it: ^_Oid_Arcs) -> (arc: u64, ok: bool) {
+	if second, split := it.second.?; split {
+		it.second = nil
+		return second, true
+	}
+	if it.pos == len(it.raw) {
+		return 0, false
+	}
+	first := it.pos == 0
+	for {
+		b := it.raw[it.pos]
+		it.pos += 1
+		if arc > max(u64) >> 7 {
+			it.err = .Arc_Overflow
+			return 0, false
+		}
+		arc = arc << 7 | u64(b & 0x7F)
+		if b & 0x80 == 0 {
+			break
+		}
+	}
+	if first {
+		// X.690 section 8.19.4: the first subidentifier encodes the first
+		// two arcs as arc1*40 + arc2 (arc1 limited to 0..2; arc2
+		// unbounded only when arc1 == 2).
+		arc1 := min(arc / 40, 2)
+		it.second = arc - arc1 * 40
+		return arc1, true
+	}
+	return arc, true
+}
+
+@(private)
 _read_tag :: proc "contextless" (r: ^Cursor) -> (tag: Tag, err: Error) {
 	if is_empty(r) {
 		return {}, .Truncated
 	}
 	b := r.data[r.pos]
 	r.pos += 1
-
-	tag.class = Class(b >> 6)
-	tag.constructed = b & 0x20 != 0
-	number := u32(b & 0x1F)
-
-	if number != 0x1F {
-		tag.number = number
-		return tag, .None
-	}
-
-	// High-tag-number form (X.690 section 8.1.2.4): base-128, minimal (first
-	// octet may not be 0x80), and the resulting number must be >= 31.
-	number = 0
-	for i := 0; ; i += 1 {
-		if is_empty(r) {
-			return {}, .Truncated
-		}
-		nb := r.data[r.pos]
-		r.pos += 1
-		if i == 0 && nb == 0x80 {
-			return {}, .Invalid_Tag
-		}
-		if number > (max(u32) >> 7) {
-			return {}, .Invalid_Tag
-		}
-		number = number << 7 | u32(nb & 0x7F)
-		if nb & 0x80 == 0 {
-			break
-		}
-	}
-	if number < 0x1F {
+	if b & 0x1F == 0x1F {
 		return {}, .Invalid_Tag
 	}
-	tag.number = number
-	return tag, .None
+	return Tag{class = Class(b >> 6), constructed = b & 0x20 != 0, number = u32(b & 0x1F)}, .None
 }
 
 @(private)
@@ -517,7 +481,7 @@ _read_length :: proc "contextless" (r: ^Cursor) -> (length: int, err: Error) {
 		return 0, .Invalid_Length
 	}
 	if n > 4 {
-		// Lengths beyond 2^31 are not plausible inputs here.
+		// Lengths of 2^32 and up: more than TLS ever carries, and the writer won't write them.
 		return 0, .Invalid_Length
 	}
 	if remaining(r) < n {
@@ -595,10 +559,7 @@ _unix_from_fields :: proc "contextless" (year: int, fields: []byte) -> (unix_sec
 	if !mo_ok || !d_ok || !h_ok || !min_ok || !s_ok {
 		return 0, .Invalid_Time
 	}
-	if month < 1 || month > 12 || day < 1 || day > 31 {
-		return 0, .Invalid_Time
-	}
-	if hour > 23 || minute > 59 || second > 59 {
+	if datetime.validate(year, month, day) != .None || datetime.validate(hour, minute, second, 0) != .None {
 		return 0, .Invalid_Time
 	}
 	days := _days_from_civil(i64(year), month, day)

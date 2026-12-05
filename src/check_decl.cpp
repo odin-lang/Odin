@@ -448,6 +448,72 @@ gb_internal Type *clone_enum_type(CheckerContext *ctx, Type *original_enum_type,
 	return et;
 }
 
+gb_internal void check_blank_decl_attributes(Entity *e, DeclInfo *d, AttributeContext *ac) {
+	if (d == nullptr || !is_blank_ident(e->token)) {
+		return;
+	}
+
+	bool is_foreign = false;
+	char const *kind = "type";
+	if (e->kind == Entity_Procedure) {
+		is_foreign = e->Procedure.is_foreign;
+		kind = is_foreign ? "foreign procedure" : "procedure";
+	} else if (e->kind == Entity_Variable) {
+		is_foreign = e->Variable.is_foreign;
+		kind = is_foreign ? "foreign variable" : "variable";
+	}
+
+	for (Ast *attr : d->attributes) {
+		if (attr->kind != Ast_Attribute) continue;
+		for (Ast *elem : attr->Attribute.elems) {
+			Ast *field = elem->kind == Ast_FieldValue ? elem->FieldValue.field : elem;
+			if (field->kind != Ast_Ident) continue;
+			String name = field->Ident.token.string;
+
+			bool needs_symbol = false;
+			if (name == "export") {
+				needs_symbol = ac->is_export;
+			} else if (name == "require") {
+				needs_symbol = ac->require_declaration;
+			} else {
+				needs_symbol = name == "test"                  ||
+				               name == "init"                  ||
+				               name == "fini"                  ||
+				               name == "instrumentation_enter" ||
+				               name == "instrumentation_exit"  ||
+				               name == "link_name"             ||
+				               name == "linkage"               ||
+				               name == "link_section"          ||
+				               name == "raddbg_type_view";
+			}
+			if (!needs_symbol) continue;
+
+			if (name == "test") {
+				error(e->token, "@(test) procedures require a name");
+			} else {
+				ERROR_BLOCK();
+				error(e->token, "An @(%.*s) %s must not use a blank identifier as its name", LIT(name), kind);
+				if (name == "require" && is_foreign) {
+					error_line("\tSuggestion: Use the foreign symbol's name, or keep any name and set @(link_name=\"...\")\n");
+				}
+			}
+
+			ac->test                  = false;
+			ac->init                  = false;
+			ac->fini                  = false;
+			ac->is_export             = false;
+			ac->require_declaration   = false;
+			ac->instrumentation_enter = false;
+			ac->instrumentation_exit  = false;
+			ac->link_name             = {};
+			ac->linkage               = {};
+			ac->link_section          = {};
+			ac->raddbg_type_view      = false;
+			return;
+		}
+	}
+}
+
 gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr, Type *def) {
 	GB_ASSERT(e->type == nullptr);
 
@@ -523,6 +589,7 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 	if (decl != nullptr) {
 		AttributeContext ac = {};
 		check_decl_attributes(ctx, decl->attributes, type_decl_attribute, &ac);
+		check_blank_decl_attributes(e, decl, &ac);
 
 		e->deprecated_message = ac.deprecated_message;
 
@@ -1298,7 +1365,8 @@ gb_internal void check_link_name_uses(Checker *c) {
 		}
 		String name = u->name;
 		bool is_entry_name = name == "main" || (name == "wmain" && build_context.metrics.os == TargetOs_windows);
-		if (is_entry_name && u->kind != LinkNameUse_Variable) {
+		bool runtime_defines_entry = !build_context.no_entry_point || build_context.build_mode == BuildMode_DynamicLibrary;
+		if (is_entry_name && runtime_defines_entry && u->kind != LinkNameUse_Variable) {
 			if (u->kind == LinkNameUse_ForeignProcedure || u->entity->pkg->kind != Package_Runtime) {
 				error(u->decl->proc_lit, "The link name '%.*s' is reserved for internal use", LIT(name));
 			}
@@ -1428,6 +1496,7 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 	if (d != nullptr) {
 		check_decl_attributes(ctx, d->attributes, proc_decl_attribute, &ac);
 	}
+	check_blank_decl_attributes(e, d, &ac);
 
 	if (ac.test) {
 		e->flags |= EntityFlag_Test;
@@ -1783,6 +1852,7 @@ gb_internal void check_global_variable_decl(CheckerContext *ctx, Entity *e, Ast 
 	if (decl != nullptr) {
 		check_decl_attributes(ctx, decl->attributes, var_decl_attribute, &ac);
 	}
+	check_blank_decl_attributes(e, decl, &ac);
 
 	if (ac.require_declaration) {
 		e->flags |= EntityFlag_Require;
@@ -2042,6 +2112,7 @@ gb_internal void check_proc_group_decl(CheckerContext *ctx, Entity *pg_entity, D
 				break;
 			case ProcOverload_ParamCount:
 			case ProcOverload_ParamTypes:
+			case ProcOverload_ParamConstant:
 			case ProcOverload_TargetFeatures:
 				// This is okay :)
 				break;
@@ -2192,6 +2263,7 @@ gb_internal void check_asm_group_decl(CheckerContext *ctx, Entity *asm_entity, D
 				break;
 			case ProcOverload_ParamCount:
 			case ProcOverload_ParamTypes:
+			case ProcOverload_ParamConstant:
 			case ProcOverload_TargetFeatures:
 				// This is okay :)
 				break;
@@ -2475,12 +2547,13 @@ gb_internal bool check_proc_body(CheckerContext *ctx_, Token token, DeclInfo *de
 				if (t->kind == Type_Struct) {
 					Scope *scope = t->Struct.scope;
 					GB_ASSERT(scope != nullptr);
+					wait_for_pending_usings(scope);
 					rw_mutex_lock(&scope->mutex);
 					for (auto const &entry : scope->elements) {
 						Entity *f = entry.value;
 						if (f->kind == Entity_Variable) {
 							Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, nullptr);
-							if (is_value) uvar->flags |= EntityFlag_Value;
+							if (is_value && !is_field_behind_pointer(t, f)) uvar->flags |= EntityFlag_Value;
 
 							ProcUsingVar puv = {e, uvar};
 							array_add(&using_entities, puv);

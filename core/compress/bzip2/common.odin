@@ -4,7 +4,9 @@
 // Its compatible license can be found in `LICENSE-libbzip2`
 package compress_bzip2
 
+import "base:runtime"
 import "core:compress"
+import "core:io"
 
 /*
 	Copyright 2026 Jeroen van Rijn <nom@duclavier.com>.
@@ -19,10 +21,12 @@ import "core:compress"
 	Many thanks to Julian Seward for bzip2.
 */
 
+// The `core:compress` error types this package returns
 Error         :: compress.Error
 General_Error :: compress.General_Error
 BZip2_Error   :: compress.BZip2_Error
 
+// The block size, in steps of 100 kB as in bzip2's `-1` to `-9`; larger blocks compress better
 Level :: enum i32 {
 	Level_1 = 1,
 	Level_2 = 2,
@@ -38,6 +42,7 @@ Level :: enum i32 {
 	Best    = Level_9,
 }
 
+// The 48-bit markers that start a block and end a stream
 BLOCK_MAGIC :: u64(0x314159265359)
 END_MAGIC   :: u64(0x177245385090)
 
@@ -93,6 +98,7 @@ BZIP2_LESSER_ICOST   :: 0
 @(private)
 BZIP2_GREATER_ICOST  :: 15
 
+// The compressor's state, about 8 MiB; `compress_to_slice` takes one so it can be reused
 BZip2 :: struct {
 	block:        [BZIP2_BLOCK_MAX + BZIP2_N_OVERSHOOT]u8,
 	ptr:          [BZIP2_BLOCK_MAX]u32,
@@ -122,8 +128,80 @@ BZip2 :: struct {
 	selector:     [BZIP2_MAX_SELECTORS]u8,
 	selector_mtf: [BZIP2_MAX_SELECTORS]u8,
 }
+#assert((BZIP2_ENCODE_MAX_LEN * (BZIP2_BLOCK_MAX + 64) + 7) / 8 + 32 * 1024 <= (BZIP2_BLOCK_MAX + BZIP2_N_OVERSHOOT) * size_of(u32))
 
+// The most blocks the decoder inverts at once, interleaved; a `Reader` uses fewer to fit
+// `compress.Options.max_memory`
 BZIP2_INTERLEAVE     :: 4
+
+// The output window a `Reader` allocates when `compress.Options.chunk_size` is 0
+CHUNK_SIZE :: 256 * 1024
+
+// A streaming bzip2 decoder; set up by `reader_init`
+Reader :: struct {
+	z:           ^compress.Context,
+	window:      []u8,
+	written:     int,
+	flushed:     int,
+	limit:       i64,
+	total:       i64,
+	total_in:    i64,
+	total_out:   i64,
+	br:          BZip2_Bit_Reader,
+	decoder:     ^BZip2_Decoder,
+	tts:         [BZIP2_INTERLEAVE][]u32,
+	scratch:     [BZIP2_INTERLEAVE][]u8,
+	pending:     [BZIP2_INTERLEAVE]BZip2_Pending,
+	count:       int,
+	interleave:  int,
+	nblock_max:  int,
+	emit:        int,
+	emit_pos:    int,
+	run:         int,
+	memory_max:  int,
+	streams:     int,
+	crc:         u32,
+	combined:    u32,
+	stream_crc:  u32,
+	deferred:    Error,
+	err:         Error,
+	allocator:   runtime.Allocator,
+	options:     compress.Options,
+	state:       BZip2_Stream_State,
+	after:       BZip2_Stream_State,
+	run_byte:    u8,
+	walked:      bool,
+	randomised:  bool,
+	done:        bool,
+	owns_window: bool,
+}
+
+// A streaming bzip2 encoder to an `io.Writer`; set up by `writer_init`
+Writer :: struct {
+	w:         io.Writer,
+	state:     ^BZip2,
+	out:       []u8,
+	total:     i64,
+	done:      i64,
+	flushed:   i64,
+	crc:       u32,
+	combined:  u32,
+	err:       Error,
+	allocator: runtime.Allocator,
+	options:   compress.Options,
+	carried:   u8,
+	finished:  bool,
+	owns_out:  bool,
+}
+
+@(private)
+BZip2_Stream_State :: enum u8 {
+	Header,
+	Block,
+	Emit,
+	Trailer,
+	Done,
+}
 
 @(private)
 BZip2_Pending :: struct {
@@ -134,12 +212,14 @@ BZip2_Pending :: struct {
 
 @(private)
 BZip2_Bit_Reader :: struct {
-	data:  []u8,
-	pos:   int,
-	bits:  u64,
-	count: uint,
-	z:     ^compress.Context,
-	eof:   bool,
+	data:      []u8,
+	pos:       int,
+	bits:      u64,
+	count:     uint,
+	consumed:  i64,
+	z:         ^compress.Context,
+	eof:       bool,
+	input_err: io.Error,
 }
 
 @(private)

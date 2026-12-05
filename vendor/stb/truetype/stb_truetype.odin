@@ -5,8 +5,12 @@ import c "core:c"
 import stbrp "vendor:stb/rect_pack"
 
 @(private)
+ANDROID_ABI :: "arm64-v8a" when ODIN_ARCH == .arm64 else "x86_64" when ODIN_ARCH == .amd64 else "armeabi-v7a" when ODIN_ARCH == .arm32 else "x86"
+
+@(private)
 LIB :: (
-	     "../lib/stb_truetype.lib"      when ODIN_OS == .Windows
+	     "../lib/android/" + ANDROID_ABI + "/stb_truetype.a" when ODIN_PLATFORM_SUBTARGET == .Android
+	else "../lib/stb_truetype.lib"      when ODIN_OS == .Windows
 	else "../lib/stb_truetype.a"        when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD
 	else "../lib/darwin/stb_truetype.a" when ODIN_OS == .Darwin
 	else "../lib/stb_truetype_wasm.o"   when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
@@ -15,7 +19,11 @@ LIB :: (
 
 when LIB != "" {
 	when !#exists(LIB) {
-		#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			#panic("Could not find the compiled STB libraries for Android, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb_android.sh\"` (or `build_stb_android.bat` on Windows) with ODIN_ANDROID_NDK set")
+		} else {
+			#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		}
 	}
 }
 
@@ -227,7 +235,7 @@ fontinfo :: struct {
 
 	numGlyphs: c.int,
 
-	loca, head, glyf, hhea, hmtx, kern, gpos, svg: c.int,
+	loca, head, glyf, hhea, hmtx, vhea, vmtx, kern, gpos, svg: c.int,
 	index_map: c.int,
 	indexToLocFormat: c.int,
 
@@ -397,9 +405,9 @@ foreign stbtt {
 
 	// fills svg with the character's SVG data.
 	// returns data size or 0 if SVG not found.
-	FindSVGDoc       :: proc(info: ^fontinfo, gl: b32) -> [^]byte ---
+	FindSVGDoc       :: proc(info: ^fontinfo, gl: c.int) -> [^]byte ---
 	GetCodepointSVG  :: proc(info: ^fontinfo, unicode_codepoint: rune, svg: ^cstring) -> c.int ---
-	GetGlyphSVG      :: proc(info: ^fontinfo, gl: b32, svg: ^cstring) -> c.int ---
+	GetGlyphSVG      :: proc(info: ^fontinfo, gl: c.int, svg: ^cstring) -> c.int ---
 }
 
 
@@ -443,7 +451,7 @@ foreign stbtt {
 
 	// same as stbtt_MakeCodepointBitmapSubpixel, but prefiltering
 	// is performed (see stbtt_PackSetOversampling)
-	MakeCodepointBitmapSubpixelPrefilter :: proc(info: ^fontinfo, output: [^]byte, out_w, out_h, out_stride: c.int, scale_x, scale_y, shift_x, shift_y: f32, oversample_x, oversample_y: b32, sub_x, sub_y: ^f32, codepoint: rune) ---
+	MakeCodepointBitmapSubpixelPrefilter :: proc(info: ^fontinfo, output: [^]byte, out_w, out_h, out_stride: c.int, scale_x, scale_y, shift_x, shift_y: f32, oversample_x, oversample_y: c.int, sub_x, sub_y: ^f32, codepoint: rune) ---
 
 	// get the bbox of the bitmap centered around the glyph origin; so the
 	// bitmap width is ix1-ix0, height is iy1-iy0, and location to place

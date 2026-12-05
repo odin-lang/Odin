@@ -34,29 +34,36 @@ package compress_ppmd
 import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
+import "core:io"
 
+// The `core:compress` error types this package returns
 Error         :: compress.Error
 General_Error :: compress.General_Error
 PPMd_Error    :: compress.PPMd_Error
 
+// The PPMd variant: H as stored in 7z, I rev.1 as stored in zip
 Variant :: enum u8 {
 	H,
 	I,
 }
 
+// What var.I does when the model's memory is full; var.H always restarts
 Restore_Method :: enum u8 {
-	Restart = 0,
-	Cut_Off = 1,
-	Freeze  = 2,
+	Restart = 0,  // Starts a new model
+	Cut_Off = 1,  // Prunes the model, or restarts it while less than half the memory is in use
+	Freeze  = 2,  // Stops updating the model; not supported
 }
 
+// A PPMd stream's parameters; encoder and decoder must use the same ones
 Properties :: struct {
 	variant:  Variant,
-	order:    u8,
-	mem_size: u32,
-	restore:  Restore_Method,
+	order:    u8,              // The model order, `ORDER_MIN` up to `H_ORDER_MAX` or `I_ORDER_MAX`
+	mem_size: u32,             // The model's memory in bytes, `MEM_SIZE_MIN` to `MEM_SIZE_MAX`
+	restore:  Restore_Method,  // `.Restart` for var.H
 }
 
+// The compression levels `level_properties` maps to model order and memory size; others are
+// clamped to 0 to 9
 Level :: enum i32 {
 	Level_0 = 0,
 	Level_1 = 1,
@@ -73,16 +80,54 @@ Level :: enum i32 {
 	Best    = Level_9,
 }
 
+// A streaming PPMd decoder; set up by `reader_init`
+Reader :: struct {
+	decoder:     Decoder,
+	window:      []u8,
+	options:     compress.Options,
+	total_in:    i64,
+	err:         Error,
+	allocator:   runtime.Allocator,
+	owns_window: bool,
+}
+
+// A streaming PPMd encoder; set up by `writer_init`
+Writer :: struct {
+	model_h:     ^Model_H,
+	model_i:     ^Model_I,
+	rc_h:        Encoder_H,
+	rc_i:        Coder_I,
+	sink:        Sink,
+	window:      []u8,
+	options:     compress.Options,
+	total_in:    i64,
+	err:         Error,
+	allocator:   runtime.Allocator,
+	end_marker:  bool,
+	finished:    bool,
+	owns_window: bool,
+}
+
+// The model order's range for each variant
 ORDER_MIN      :: 2
 H_ORDER_MAX    :: 64
 I_ORDER_MAX    :: 16
+// The model memory size's range, in bytes
 MEM_SIZE_MIN   :: 1 << 11
 MEM_SIZE_MAX   :: 0xFFFF_FFFF - 12 * 3
+// The smallest model memory size `.Cut_Off` accepts
 CUT_OFF_MEM_SIZE_MIN :: (1 + 256 / 2) * 12 * 4 / 3
+// The size of 7z's properties: order, then memory size as a little-endian `u32`
 PROPERTIES_7Z_SIZE  :: 5
+// The size of zip's properties, a little-endian `u16`: order - 1, memory size in MiB - 1 and
+// restore method, in 4, 8 and 4 bits
 PROPERTIES_ZIP_SIZE :: 2
+// The largest model memory size zip's properties hold
 ZIP_MEM_SIZE_MAX    :: 256 << 20
+// The default output buffer of `decompress_to_writer` and the `Writer`
+CHUNK_SIZE          :: 256 * 1024
 
+// The largest model memory this package allocates; `-define:PPMD_MEMORY_MAX` to change it
 when size_of(uintptr) == 8 {
 	MEMORY_MAX :: int(#config(PPMD_MEMORY_MAX, MEM_SIZE_MAX))
 } else {
@@ -90,6 +135,21 @@ when size_of(uintptr) == 8 {
 }
 #assert(MEMORY_MAX <= max(int) - 3)
 
+/*
+Returns the properties for a compression level
+
+Level `l` takes `1 << (19 + l)` bytes of memory, at least 1 MiB for var.I. var.H's order rises
+from 3 to 32, var.I's is `3 + l`, restoring with `.Cut_Off` from level 7.
+
+Inputs:
+- variant: The variant to compress with
+- level: The level, clamped to 0 to 9 (default: .Default)
+- input_size: The input's size, to shrink the memory to the power of two at or above 16 times it,
+  at least 64 KiB, or 1 MiB for var.I; -1 if unknown (default: -1)
+
+Returns:
+- props: The properties
+*/
 level_properties :: proc "contextless" (variant: Variant, level := Level.Default, input_size := -1) -> (props: Properties) {
 	l := clamp(int(level), 0, 9)
 	props.variant  = variant
@@ -114,6 +174,16 @@ level_properties :: proc "contextless" (variant: Variant, level := Level.Default
 	return
 }
 
+/*
+Reads 7z's PPMd properties
+
+Inputs:
+- data: The coder properties; `PROPERTIES_7Z_SIZE` bytes are read
+
+Returns:
+- props: var.H properties
+- err: `.Invalid_Properties` if `data` is short or a value out of range, or `nil`
+*/
 decode_properties_7z :: proc "contextless" (data: []u8) -> (props: Properties, err: Error) {
 	if len(data) < PROPERTIES_7Z_SIZE {
 		return {}, PPMd_Error.Invalid_Properties
@@ -121,16 +191,27 @@ decode_properties_7z :: proc "contextless" (data: []u8) -> (props: Properties, e
 	props.variant  = .H
 	props.order    = data[0]
 	props.mem_size = u32(data[1]) | u32(data[2]) << 8 | u32(data[3]) << 16 | u32(data[4]) << 24
-	if !valid_properties(props) {
-		return {}, PPMd_Error.Invalid_Properties
+	if err = check_properties(props); err != nil {
+		return {}, err
 	}
 	return props, nil
 }
 
+/*
+Writes PPMd properties as 7z stores them
+
+Inputs:
+- props: var.H properties
+
+Returns:
+- data: The coder properties
+- err: `.Invalid_Properties` if `props` isn't var.H or is out of range, or `nil`
+*/
 encode_properties_7z :: proc "contextless" (props: Properties) -> (data: [PROPERTIES_7Z_SIZE]u8, err: Error) {
-	if props.variant != .H || !valid_properties(props) {
+	if props.variant != .H {
 		return {}, PPMd_Error.Invalid_Properties
 	}
+	check_properties(props) or_return
 	data[0] = props.order
 	for i in 0..<4 {
 		data[1 + i] = u8(props.mem_size >> (8 * uint(i)))
@@ -138,6 +219,17 @@ encode_properties_7z :: proc "contextless" (props: Properties) -> (data: [PROPER
 	return data, nil
 }
 
+/*
+Reads zip's PPMd properties, the first two bytes of a method 98 entry's data
+
+Inputs:
+- data: The entry's data; `PROPERTIES_ZIP_SIZE` bytes are read
+
+Returns:
+- props: var.I properties
+- err: `.Unsupported_Restore_Method` for `.Freeze`, `.Invalid_Properties` if `data` is short or a
+  value out of range, or `nil`
+*/
 decode_properties_zip :: proc "contextless" (data: []u8) -> (props: Properties, err: Error) {
 	if len(data) < PROPERTIES_ZIP_SIZE {
 		return {}, PPMd_Error.Invalid_Properties
@@ -150,14 +242,26 @@ decode_properties_zip :: proc "contextless" (data: []u8) -> (props: Properties, 
 		return {}, PPMd_Error.Invalid_Properties
 	}
 	props.restore = Restore_Method(w >> 12)
-	if !valid_properties(props) {
-		return {}, PPMd_Error.Invalid_Properties
+	if err = check_properties(props); err != nil {
+		return {}, err
 	}
 	return props, nil
 }
 
+/*
+Writes PPMd properties as zip stores them, ahead of the compressed data
+
+Inputs:
+- props: var.I properties; the memory size a whole number of MiB up to `ZIP_MEM_SIZE_MAX`
+
+Returns:
+- data: The two bytes
+- err: `.Unsupported_Restore_Method` for `.Freeze`, `.Invalid_Properties` if `props` isn't var.I
+  or is out of range, or `nil`
+*/
 encode_properties_zip :: proc "contextless" (props: Properties) -> (data: [PROPERTIES_ZIP_SIZE]u8, err: Error) {
-	if props.variant != .I || !valid_properties(props) || props.mem_size & (1 << 20 - 1) != 0 || props.mem_size > ZIP_MEM_SIZE_MAX {
+	check_properties(props) or_return
+	if props.variant != .I || props.mem_size & (1 << 20 - 1) != 0 || props.mem_size > ZIP_MEM_SIZE_MAX {
 		return {}, PPMd_Error.Invalid_Properties
 	}
 	w := u32(props.order - 1) | ((props.mem_size >> 20) - 1) << 4 | u32(props.restore) << 12
@@ -167,21 +271,24 @@ encode_properties_zip :: proc "contextless" (props: Properties) -> (data: [PROPE
 }
 
 @(private)
-valid_properties :: proc "contextless" (props: Properties) -> bool {
+check_properties :: proc "contextless" (props: Properties) -> Error {
 	order_max := u8(H_ORDER_MAX) if props.variant == .H else u8(I_ORDER_MAX)
 	if props.order < ORDER_MIN || props.order > order_max {
-		return false
+		return PPMd_Error.Invalid_Properties
 	}
 	if props.mem_size < MEM_SIZE_MIN || props.mem_size > MEM_SIZE_MAX {
-		return false
+		return PPMd_Error.Invalid_Properties
 	}
 	if props.variant == .H {
-		return props.restore == .Restart
+		return nil if props.restore == .Restart else PPMd_Error.Invalid_Properties
 	}
-	if props.restore == .Cut_Off && props.mem_size < CUT_OFF_MEM_SIZE_MIN {
-		return false
+	if props.restore == .Freeze {
+		return PPMd_Error.Unsupported_Restore_Method
 	}
-	return props.restore <= .Freeze
+	if props.restore > .Freeze || (props.restore == .Cut_Off && props.mem_size < CUT_OFF_MEM_SIZE_MIN) {
+		return PPMd_Error.Invalid_Properties
+	}
+	return nil
 }
 
 @(private)
@@ -212,7 +319,6 @@ INIT_BIN_ESC := [8]u16{0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0
 @(private) FLAG_PREV_HIGH :: 1 << 4
 @(private) EMPTY_NODE_H :: u16(0)
 @(private) EMPTY_NODE_I :: u32(0xFFFF_FFFF)
-@(private) RESTORE_FREEZE :: u32(Restore_Method.Freeze)
 
 @(private)
 State :: struct {
@@ -323,22 +429,40 @@ Model_I :: struct {
 }
 
 @(private)
-Reader :: struct {
-	buf:     []u8,
-	pos:     int,
-	z:       ^compress.Context,
-	overrun: bool,
+Input :: struct {
+	buf:       []u8,
+	pos:       int,
+	z:         ^compress.Context,
+	consumed:  i64,
+	overrun:   bool,
+	input_err: io.Error,
 }
 
 @(private)
-Writer :: struct {
-	buf:   [^]u8,
-	pos:   int,
-	cap:   int,
-	grow:  ^[dynamic]u8,
-	limit: int,
-	full:  bool,
-	err:   Error,
+Decoder :: struct {
+	model_h: ^Model_H,
+	model_i: ^Model_I,
+	rc_h:    Decoder_H,
+	rc_i:    Coder_I,
+	input:   Input,
+	size:    i64,
+	limit:   i64,
+	written: i64,
+	done:    bool,
+}
+
+@(private)
+Sink :: struct {
+	buf:     [^]u8,
+	pos:     int,
+	cap:     int,
+	grow:    ^[dynamic]u8,
+	limit:   int,
+	stream:  io.Writer,
+	flushed: i64,
+	full:    bool,
+	stop:    bool,
+	err:     Error,
 }
 
 @(private)
@@ -374,7 +498,7 @@ sub_allocator_init :: proc(sa: ^Sub_Allocator, size: u32, allocator: runtime.All
 		sa.indx2units[i] = u8(k)
 	}
 	if uint(size) > uint(MEMORY_MAX) {
-		return PPMd_Error.Memory_Limit_Exceeded
+		return General_Error.Memory_Limit_Exceeded
 	}
 	sa.align_offset = (4 - size) & 3
 	data := runtime.mem_alloc_non_zeroed(int(sa.align_offset) + int(size), 16, allocator) or_return

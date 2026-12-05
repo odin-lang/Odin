@@ -17,7 +17,7 @@ TABLE_FILE_PROLOG :: `/*
 	This file is generated from "https://github.com/w3c/xml-entities/blob/gh-pages/unicode.xml".
 
 	UPDATE:
-		- Ensure the XML file was downloaded using "tests\core\download_assets.py", given the path to the "tests\assets" directory.
+		- Ensure the XML file was downloaded using "tests/core/download_assets.sh" or ".bat".
 		- Run "core/unicode/tools/generate_entity_table.odin"
 
 	Odin unicode generated tables: https://github.com/odin-lang/Odin/tree/master/core/encoding/entity
@@ -77,7 +77,7 @@ main :: proc() {
 	if err != .None {
 		fmt.eprintfln("Load/Parse error: %v", err)
 		if err == .File_Error {
-			fmt.eprintfln("%q not found. Did you run \"tests\\download_assets.py\"?", filename)
+			fmt.eprintfln("%q not found. Did you run \"tests/core/download_assets.sh\" or \".bat\"?", filename)
 		}
 		os.exit(1)
 	}

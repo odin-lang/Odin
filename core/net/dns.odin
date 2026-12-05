@@ -287,36 +287,8 @@ make_dns_packet :: proc(buf: []byte, id: u16be, hostname: string, type: DNS_Reco
 
 // `records` slice is also destroyed.
 destroy_dns_records :: proc(records: []DNS_Record, allocator := context.allocator) {
-	context.allocator = allocator
-
 	for rec in records {
-		switch r in rec {
-		case DNS_Record_IP4:
-			delete(r.base.record_name)
-
-		case DNS_Record_IP6:
-			delete(r.base.record_name)
-
-		case DNS_Record_CNAME:
-			delete(r.base.record_name)
-			delete(r.host_name)
-
-		case DNS_Record_TXT:
-			delete(r.base.record_name)
-			delete(r.value)
-
-		case DNS_Record_NS:
-			delete(r.base.record_name)
-			delete(r.host_name)
-
-		case DNS_Record_MX:
-			delete(r.base.record_name)
-			delete(r.host_name)
-
-		case DNS_Record_SRV:
-			delete(r.record_name)
-			delete(r.target)
-		}
+		destroy_dns_record(rec, allocator)
 	}
 
 	delete(records, allocator)
@@ -382,6 +354,9 @@ parse_resolv_conf :: proc(resolv_str: string, allocator := context.allocator) ->
 		}
 
 		server_ip_str := strings.trim_left_space(line[id_len:])
+		if end := strings.index_any(server_ip_str, " \t#;"); end >= 0 {
+			server_ip_str = server_ip_str[:end]
+		}
 		if len(server_ip_str) == 0 {
 			continue
 		}
@@ -619,7 +594,7 @@ validate_hostname :: proc(hostname: string) -> (ok: bool) {
 			switch ch {
 			case:
 				return
-			case 'a'..='z', 'A'..='Z', '0'..='9', '-':
+			case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_':
 				continue
 			}
 		}

@@ -92,6 +92,7 @@ enum ParseFileError {
 	ParseFile_GeneralError,
 	ParseFile_FileTooLarge,
 	ParseFile_DirectoryAlreadyExists,
+	ParseFile_Outside,
 
 	ParseFile_Count,
 };
@@ -174,6 +175,9 @@ struct AstFile {
 	bool         in_foreign_block;
 	bool         allow_type;
 	bool         in_when_statement;
+
+	i32          nesting_depth; // the AST level of the node being parsed
+	i32          nesting_peak;  // the deepest AST level reached so far
 
 	isize total_file_decl_count;
 	isize delayed_decl_count;
@@ -267,7 +271,7 @@ struct AstPackage {
 struct Parser {
 	String                 init_fullpath;
 
-	StringSet              imported_files; // fullpath
+	StringMap<AstPackage *> imported_files;
 	BlockingMutex          imported_files_mutex;
 
 	Array<AstPackage *>    packages;
@@ -340,6 +344,8 @@ enum ProcCallingConvention : i32 {
 	ProcCC_PreserveMost = 12,
 	ProcCC_PreserveAll  = 13,
 
+	ProcCC_VectorCall   = 14,
+
 	ProcCC_MAX,
 
 
@@ -361,6 +367,7 @@ gb_global char const *proc_calling_convention_strings[ProcCC_MAX] = {
 	"preserve/none",
 	"preserve/most",
 	"preserve/all",
+	"vectorcall",
 };
 
 gb_internal ProcCallingConvention default_calling_convention(void) {
@@ -405,6 +412,7 @@ enum FieldFlag : u32 {
 	FieldFlag_no_broadcast = 1<<9, // disallow array programming
 
 	FieldFlag_no_capture  = 1<<11,
+	FieldFlag_soa_split   = 1<<12,
 
 	// Internal use by the parser only
 	FieldFlag_Tags      = 1<<15,
@@ -419,7 +427,7 @@ enum FieldFlag : u32 {
 	                      FieldFlag_const|FieldFlag_any_int|FieldFlag_by_ptr|FieldFlag_no_broadcast|
 	                      FieldFlag_no_capture,
 
-	FieldFlag_Struct    = FieldFlag_using|FieldFlag_subtype|FieldFlag_Tags,
+	FieldFlag_Struct    = FieldFlag_using|FieldFlag_subtype|FieldFlag_soa_split|FieldFlag_Tags,
 };
 
 enum StmtAllowFlag {
@@ -446,6 +454,23 @@ gb_global char const *union_type_kind_strings[UnionType_COUNT] = {
 struct AstSplitArgs {
 	Slice<Ast *> positional;
 	Slice<Ast *> named;
+};
+
+// A base the body writes through (e.g. `out` of `out[i] = x`, or `p` of `p.x = y`), which the loop over the snapshot reads once
+struct AstRangeSnapshotTarget {
+	Ast *        base;
+	Slice<Ast *> uses; // the occurrences of it the body writes through
+};
+
+// What the body of a range loop over an array with a header writes, when nothing else in it could change the header,
+// see `escape_range_snapshots`
+struct AstRangeSnapshot {
+	bool                          writes_elems; // through the loop's value
+	Slice<i32>                    columns;      // of an #soa array, those the body writes
+	Slice<Entity *>               outer;        // the outer locals and globals
+	Slice<AstRangeSnapshotTarget> targets;
+	Slice<Entity *>               calls;        // the procedures the body calls, which must write nothing outside their own memory
+	Slice<Ast *>                  bound_reads;  // of an #unroll(N) range, what its upper bound reads
 };
 
 enum AsmMemoryOperandKind : u8 {
@@ -514,6 +539,7 @@ struct AsmMemClassify {
 		Token open, close; \
 		i64 max_count; \
 		Ast *tag; \
+		Type *soa_backing; /*the #soa[N]T an #soa[]T literal is a slice of*/ \
 	}) \
 	AST_KIND(AsmTemplate, "asm template", struct { \
 		Token        token;            \
@@ -592,6 +618,8 @@ AST_KIND(_ExprBegin,  "",  bool) \
 		u8 swizzle_count; /*maximum of 4 components, if set, count >= 2*/ \
 		u8 swizzle_indices; /*2 bits per component*/ \
 		bool is_bit_field; \
+		bool is_soa_column; \
+		bool is_soa_split_view; \
 	}) \
 	AST_KIND(ImplicitSelectorExpr, "implicit selector expression",    struct { Token token; Ast *selector; }) \
 	AST_KIND(SelectorCallExpr, "selector call expression", struct { \
@@ -689,6 +717,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *cond; \
 		Ast *post; \
 		Ast *body; \
+		Slice<Ast *> unroll_args; \
 	}) \
 	AST_KIND(RangeStmt, "range statement", struct { \
 		Scope *scope; \
@@ -700,18 +729,9 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 		Ast *expr; \
 		Ast *body; \
 		bool reverse; \
-	}) \
-	AST_KIND(UnrollRangeStmt, "#unroll range statement", struct { \
-		Scope *scope; \
 		Token unroll_token; \
-		Ast *init; \
-		Slice<Ast *> args; \
-		Token for_token; \
-		Ast *val0; \
-		Ast *val1; \
-		Token in_token; \
-		Ast *expr; \
-		Ast *body; \
+		Slice<Ast *> unroll_args; \
+		AstRangeSnapshot *snapshot; \
 	}) \
 	AST_KIND(CaseClause, "case clause", struct { \
 		Scope *scope; \
@@ -779,6 +799,7 @@ AST_KIND(_DeclBegin,      "", bool) \
 		Token    token;         \
 		Token    relpath;       \
 		String   fullpath;      \
+		String   spelled_path;  \
 		Token    import_name;   \
 		Array<Ast *> attributes;  \
 		CommentGroup *docs;     \

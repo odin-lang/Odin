@@ -98,3 +98,40 @@ read_entire_file :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+stat_file :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		expected, os_err := os.stat(#file, context.temp_allocator)
+		ev(t, os_err, nil)
+
+		State :: struct {
+			t:        ^testing.T,
+			expected: os.File_Info,
+		}
+		state := State{t = t, expected = expected}
+
+		nbio.open_poly(#file, &state, on_open)
+
+		on_open :: proc(op: ^nbio.Operation, state: ^State) {
+			ev(state.t, op.open.err, nil)
+			nbio.stat_poly(op.open.handle, state, on_stat)
+		}
+
+		on_stat :: proc(op: ^nbio.Operation, state: ^State) {
+			ev(state.t, op.stat.err, nil)
+			ev(state.t, op.stat.type, nbio.File_Type.Regular)
+			ev(state.t, op.stat.size, state.expected.size)
+			ev(state.t, op.stat.last_modified, state.expected.modification_time)
+			nbio.close_poly(op.stat.handle, state.t, on_close)
+		}
+
+		on_close :: proc(op: ^nbio.Operation, t: ^testing.T) {
+			ev(t, op.close.err, nil)
+		}
+
+		ev(t, nbio.run(), nil)
+	}
+}

@@ -157,6 +157,11 @@ filters_branch_references :: proc(t: ^testing.T) {
 	filters.branch_init(&st, .X86)
 	filters.branch_decode(&st, calls)
 	testing.expect_value(t, hash.crc32(calls), 0x3da18db7)
+
+	tail := [12]byte{8 = 0x48, 11 = 0x01}
+	filters.branch_init(&st, .PowerPC)
+	testing.expect_value(t, filters.branch_encode(&st, tail[:]), 12)
+	testing.expect_value(t, tail, [12]byte{8 = 0x48, 11 = 0x09})
 }
 
 @(test)
@@ -363,10 +368,10 @@ filters_bcj2_corrupt :: proc(t: ^testing.T) {
 
 	short := make([]byte, len(input) - 1)
 	defer delete(short)
-	testing.expect_value(t, filters.bcj2_decode(short, main, call, jump, rc), compress.BCJ2_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(short, main, call, jump, rc), compress.General_Error.Size_Mismatch)
 	full := make([]byte, len(input))
 	defer delete(full)
-	testing.expect_value(t, filters.bcj2_decode(full, main[:len(main) - 1], call, jump, rc), compress.BCJ2_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(full, main[:len(main) - 1], call, jump, rc), compress.General_Error.Size_Mismatch)
 
 	output: [dynamic]byte
 	defer delete(output)
@@ -422,10 +427,10 @@ filters_bcj2_sizes :: proc(t: ^testing.T) {
 	output: [dynamic]byte
 	defer delete(output)
 
-	testing.expect_value(t, filters.bcj2_decode(buffer[:1], huge, huge, buffer[:3], nil), compress.BCJ2_Error.Size_Mismatch)
-	testing.expect_value(t, filters.bcj2_decode(buffer[:1], buffer[:1], huge, huge, nil), compress.BCJ2_Error.Size_Mismatch)
-	testing.expect_value(t, filters.bcj2_decode(&output, huge, huge, buffer[:3], nil), compress.BCJ2_Error.Size_Mismatch)
-	testing.expect_value(t, filters.bcj2_decode(&output, buffer[:1], huge[:max(int) - 1], buffer[:1], nil), compress.BCJ2_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(buffer[:1], huge, huge, buffer[:3], nil), compress.General_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(buffer[:1], buffer[:1], huge, huge, nil), compress.General_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(&output, huge, huge, buffer[:3], nil), compress.General_Error.Size_Mismatch)
+	testing.expect_value(t, filters.bcj2_decode(&output, buffer[:1], huge[:max(int) - 1], buffer[:1], nil), compress.General_Error.Size_Mismatch)
 	testing.expect_value(t, len(output), 0)
 
 	streams: filters.Bcj2_Streams

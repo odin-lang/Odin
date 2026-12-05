@@ -1,4 +1,4 @@
-// Reader for `PNG` images.
+// Reader and writer for `PNG` images.
 // The PNG specification is at [[ https://www.w3.org/TR/PNG/ ]].
 package png
 
@@ -229,11 +229,10 @@ append_chunk :: proc(list: ^[dynamic]image.PNG_Chunk, src: image.PNG_Chunk, allo
 	}
 
 	c := copy_chunk(src, allocator) or_return
-	length := len(list)
-	append(list, c)
-	if len(list) != length + 1 {
+	if _, append_err := append(list, c); append_err != nil {
 		// Resize during append failed.
-		return .Unable_To_Allocate_Or_Resize
+		delete(c.data, allocator)
+		return append_err
 	}
 
 	return
@@ -450,6 +449,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 	if img == nil {
 		img = new(Image)
+		img.pixels.allocator = allocator
 	}
 	img.which = .PNG
 
@@ -792,9 +792,14 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	}
 
 	buf: [dynamic]u8
-	zlib_error := deflate.inflate_zlib(&buf, idat, expected_size)
+	reservation := min(u64(expected_size), idat_length * compress.DEFLATE_EXPANSION_MAX, u64(MAX_IDAT_SIZE))
+	non_zero_reserve(&buf, int(reservation)) or_return
+	zlib_error := deflate.decompress_zlib(&buf, idat, expected_size)
 	defer delete(buf)
 
+	if zlib_error == compress.General_Error.Size_Mismatch {
+		return {}, .IDAT_Corrupt
+	}
 	if zlib_error != nil {
 		return {}, zlib_error
 	}

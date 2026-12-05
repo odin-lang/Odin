@@ -15,6 +15,7 @@
 #include <llvm-c/Object.h>
 #include <llvm-c/BitWriter.h>
 #include <llvm-c/DebugInfo.h>
+#include <llvm-c/IRReader.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <llvm-c/Comdat.h>
 
@@ -62,6 +63,8 @@ struct lbAddr {
 		struct {
 			lbValue index;
 			Ast *index_expr;
+			i32 column; // the first column of a `#soa_split` field's value, e.g. `s[i].pos`
+			Type *elem; // the type of that value, or nullptr for the whole element
 		} soa;
 		struct {
 			lbValue index;
@@ -119,16 +122,16 @@ struct lbTypeInfoMembers {
 	lbAddr types;
 	lbAddr names;
 	lbAddr offsets;
-	lbAddr usings;
+	lbAddr field_flags;
 	lbAddr tags;
 
 	isize types_index;
 	isize names_index;
 	isize offsets_index;
-	isize usings_index;
+	isize field_flags_index;
 	isize tags_index;
 
-	isize empty_usings_count;
+	isize empty_field_flags_count;
 	isize empty_tags_count;
 
 	lbAddr enum_indices;
@@ -140,6 +143,20 @@ struct lbDebugTypeFrame {
 	Type *type;
 	bool  is_record;  // CodeView can refer back to it with a forward reference
 	isize lowest_cut; // the lowest frame cut back to while lowering this type
+};
+
+// A by-value copy that a procedure's own escape walk kept
+struct lbKeptCopy {
+	LLVMValueRef temp;
+	LLVMValueRef copy;
+	bool         param; // the callee's copy of its own parameter
+};
+
+// Whether the procedures the body of a range loop calls write nothing, which only the read-only scan knows,
+// see `lb_drop_copies_for_read_only_calls`
+struct lbSnapshotCalls {
+	LLVMValueRef        placeholder; // an `i1` the loop over the snapshot needs to be true
+	Slice<LLVMValueRef> callees;
 };
 
 struct lbModule {
@@ -158,7 +175,7 @@ struct lbModule {
 	AstFile *    file; // possibly associated
 	char const * module_name;
 
-	NamedMetaDataKind metadata_kinds[4];
+	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
 
 	i64 estimated_cost;
@@ -220,6 +237,7 @@ struct lbModule {
 	isize             objc_next_block_id;  // Used to name objective-c blocks. Tracked per module.
 
 	PtrMap<u64/*type hash*/, lbAddr> map_cell_info_map; // address of runtime.Map_Info
+	PtrMap<u64/*type hash*/, lbAddr> soa_field_sizes_map; // address of the table from intrinsics.type_soa_field_sizes
 	PtrMap<u64/*type hash*/, lbAddr> map_info_map;      // address of runtime.Map_Cell_Info
 
 	PtrMap<Ast *, lbAddr> exact_value_compound_literal_addr_map; // Key: Ast_CompoundLit
@@ -228,6 +246,12 @@ struct lbModule {
 
 	BlockingMutex pad_types_mutex;
 	Array<lbPadType> pad_types;
+
+	BlockingMutex          kept_copies_mutex; // also guards call_temps and snapshot_calls
+	Array<lbKeptCopy>      kept_copies;
+	Array<LLVMValueRef>    call_temps;        // by-value arguments' temporaries, each only live until its call returns
+	Array<lbSnapshotCalls> snapshot_calls;
+	bool                   large_call_temps;  // some are marked for lb_place_large_call_temps
 };
 
 struct lbEntityCorrection {
@@ -264,6 +288,7 @@ struct lbGenerator : LinkerData {
 	bool modules_in_parallel;
 
 	String target_features;
+	String tune_cpu; // empty: tune for the target CPU
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;
@@ -381,6 +406,22 @@ struct lbGlobalVariable {
 };
 
 
+struct lbPendingCopy {
+	LLVMValueRef temp;
+	LLVMValueRef copy;
+	LLVMValueRef local; // the copy is kept if this local's address escapes or if there is no such local
+	unsigned     align;
+	i32          call;  // the call an argument copy is for
+};
+
+// NOTE(bill): What may write some memory between two points of a block.
+// A call, or a store through a pointer, reaches a local only once its address escapes.
+enum lbWrites {
+	lbWrites_None,
+	lbWrites_Through, // a call, or a store through a pointer
+	lbWrites_Direct,  // a store into the memory itself
+};
+
 struct lbProcedure {
 	u32 flags;
 	u16 state_flags;
@@ -401,6 +442,7 @@ struct lbProcedure {
 	bool         is_export;
 	bool         is_entry_point;
 	bool         is_startup;
+	bool         sanitize_address;
 
 	lbFunctionType *abi_function_type;
 
@@ -415,11 +457,12 @@ struct lbProcedure {
 	Array<lbBranchBlocks> branch_blocks;
 	Scope *          curr_scope;
 	i32              scope_index;
-	lbBlock *        decl_block;
+	LLVMValueRef     decls_end; // placeholder in entry_block: allocas and argument spills go before it
 	lbBlock *        entry_block;
 	lbBlock *        curr_block;
 	lbTargetList *   target_list;
 	PtrMap<Entity *, lbValue> direct_parameters;
+	PtrSet<LLVMValueRef>      parameter_storage; // nothing writes it once the procedure is entered
 	bool             in_multi_assignment;
 	Array<lbMultiAssignCopySlot> multi_assign_copy_slots;
 	Array<LLVMValueRef> raw_input_parameters;
@@ -444,6 +487,7 @@ struct lbProcedure {
 	PtrMap<Ast *, lbValue> selector_values;
 	PtrMap<Ast *, lbAddr>  selector_addr;
 	PtrMap<LLVMValueRef, lbTupleFix> tuple_fix_map;
+	PtrMap<Ast *, lbAddr>  range_snapshot_bases; // the copies of bases the body of a loop over a snapshot writes through
 
 	Array<lbValue> asan_stack_locals;
 
@@ -457,6 +501,15 @@ struct lbProcedure {
 	lbProcedure *objc_names;
 
 	Type *internal_gen_type; // map_set, map_get, etc.
+
+	// by-value parameters
+	PtrMap<LLVMValueRef, u64> uncaptured_arg_masks;
+	Array<lbPendingCopy>      pending_copies;
+	Array<LLVMValueRef>       call_temps; // e.g. a `byval` argument's temporary
+	PtrMap<LLVMValueRef, i32> any_boxes;  // a boxed pointer -> the call it is an argument of
+	Array<i32>                call_stack; // the calls whose arguments are being built
+	i32                       call_count;
+	bool                      boxing_variadic_args; // converting a call's variadic `..any` arguments, which the callee does not keep
 };
 
 
@@ -540,7 +593,8 @@ gb_internal void lb_emit_defer_stmts(lbProcedure *p, lbDeferExitKind kind, lbBlo
 gb_internal void lb_emit_defer_stmts(lbProcedure *p, lbDeferExitKind kind, lbBlock *block, Ast *node);
 gb_internal lbValue lb_emit_transmute(lbProcedure *p, lbValue value, Type *t);
 gb_internal lbValue lb_emit_comp(lbProcedure *p, TokenKind op_kind, lbValue left, lbValue right);
-gb_internal lbValue lb_emit_call(lbProcedure *p, lbValue value, Array<lbValue> const &args, ProcInlining inlining = ProcInlining_none, ProcTailing tailing = ProcTailing_none, lbValue *sret_dst = nullptr);
+// `result_dsts` has one entry per result: where the callee writes that result if it returns it through memory, or no value for a temporary
+gb_internal lbValue lb_emit_call(lbProcedure *p, lbValue value, Array<lbValue> const &args, ProcInlining inlining = ProcInlining_none, ProcTailing tailing = ProcTailing_none, lbValue *result_dsts = nullptr);
 gb_internal lbValue lb_emit_conv(lbProcedure *p, lbValue value, Type *t);
 gb_internal lbValue lb_emit_comp_against_nil(lbProcedure *p, TokenKind op_kind, lbValue x);
 
@@ -550,10 +604,11 @@ gb_internal void lb_emit_jump(lbProcedure *p, lbBlock *target_block);
 gb_internal void lb_emit_if(lbProcedure *p, lbValue cond, lbBlock *true_block, lbBlock *false_block);
 gb_internal void lb_start_block(lbProcedure *p, lbBlock *b);
 
-gb_internal lbValue lb_build_call_expr(lbProcedure *p, Ast *expr, lbValue *sret_dst = nullptr);
+gb_internal lbValue lb_build_call_expr(lbProcedure *p, Ast *expr, lbValue *result_dsts = nullptr);
 gb_internal lbProcedure *lb_create_dummy_procedure(lbModule *m, String link_name, Type *type);
 gb_internal void lb_begin_procedure_body(lbProcedure *p);
 gb_internal void lb_end_procedure_body(lbProcedure *p);
+gb_internal unsigned lb_no_alias_data_pointers(Entity *e);
 
 gb_internal lbAddr lb_find_or_generate_context_ptr(lbProcedure *p);
 gb_internal lbContextData *lb_push_context_onto_stack(lbProcedure *p, lbAddr ctx);
@@ -572,12 +627,16 @@ gb_internal void lb_add_foreign_library_path(lbModule *m, Entity *e);
 
 gb_internal lbValue lb_typeid(lbModule *m, Type *type);
 
+gb_internal bool    lb_is_plain_load(lbModule *m, LLVMValueRef value);
 gb_internal lbValue lb_address_from_load_or_generate_local(lbProcedure *p, lbValue value);
 gb_internal i64     lb_known_value_address_alignment(lbProcedure *p, lbValue value, lbValue ptr, i64 assumed);
 gb_internal lbValue lb_aligned_address_from_load_or_generate_local(lbProcedure *p, lbValue value);
 gb_internal lbValue lb_address_from_load(lbProcedure *p, lbValue value);
 gb_internal void    lb_add_defer_node(lbProcedure *p, isize scope_index, Ast *stmt);
 gb_internal lbAddr lb_add_local_generated(lbProcedure *p, Type *type, bool zero_init);
+
+gb_internal lbWrites lb_writes_since_load(lbProcedure *p, LLVMValueRef load);
+gb_internal lbValue  lb_address_of_load_to_read(lbProcedure *p, lbValue value);
 
 gb_internal lbValue lb_emit_runtime_call(lbProcedure *p, char const *c_name, Array<lbValue> const &args);
 
@@ -619,6 +678,7 @@ gb_internal lbValue lb_generate_local_array(lbProcedure *p, Type *elem_type, i64
 gb_internal lbValue lb_generate_global_array(lbModule *m, Type *elem_type, i64 count, String prefix, i64 id);
 gb_internal lbValue lb_gen_map_key_hash(lbProcedure *p, lbValue const &map_ptr, lbValue key, lbValue *key_ptr_);
 gb_internal lbValue lb_gen_map_cell_info_ptr(lbModule *m, Type *type);
+gb_internal lbValue lb_gen_soa_field_sizes_ptr(lbModule *m, Type *type);
 gb_internal lbValue lb_gen_map_info_ptr(lbModule *m, Type *map_type);
 
 gb_internal lbValue lb_internal_dynamic_map_get_ptr(lbProcedure *p, lbValue const &map_ptr, lbValue const &key);
@@ -656,13 +716,15 @@ gb_internal lbValue lb_emit_logical_binary_expr(lbProcedure *p, TokenKind op, As
 gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block, lbBlock *false_block);
 
 gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValueRef *values, isize value_count_);
-gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_, bool force_non_named=false);
+gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
+gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 
 gb_internal lbValue lb_expr_untyped_const_to_typed(lbModule *m, Ast *expr, Type *t);
 gb_internal bool lb_is_expr_untyped_const(Ast *expr);
 
 gb_internal LLVMValueRef llvm_alloca(lbProcedure *p, LLVMTypeRef llvm_type, isize alignment, char const *name = "");
+gb_internal void lb_position_before_decls_end(lbProcedure *p);
 
 gb_internal void lb_mem_zero_ptr(lbProcedure *p, LLVMValueRef ptr, Type *type, unsigned alignment);
 
@@ -684,6 +746,7 @@ gb_internal LLVMValueRef lb_mem_zero_ptr_internal(lbProcedure *p, LLVMValueRef p
 
 gb_internal bool lb_const_has_misaligned_pointer(LLVMTargetDataRef td, LLVMValueRef c, u64 offset, u64 base_align);
 gb_internal void lb_add_attribute_to_proc(lbModule *m, LLVMValueRef proc_value, char const *name, u64 value=0);
+gb_internal void lb_add_tune_cpu_to_proc(lbModule *m, LLVMValueRef proc_value);
 
 gb_internal gb_inline i64 lb_max_zero_init_size(void) {
 	if (build_context.metrics.os == TargetOs_darwin && build_context.metrics.arch == TargetArch_arm64) {
@@ -728,7 +791,7 @@ gb_internal u64 lb_get_metadata_custom_u64(lbModule *m, LLVMValueRef v_ref, Stri
 #define LB_TYPE_INFO_TYPES_NAME        "__$type_info_types_data"
 #define LB_TYPE_INFO_NAMES_NAME        "__$type_info_names_data"
 #define LB_TYPE_INFO_OFFSETS_NAME      "__$type_info_offsets_data"
-#define LB_TYPE_INFO_USINGS_NAME       "__$type_info_usings_data"
+#define LB_TYPE_INFO_FIELD_FLAGS_NAME  "__$type_info_field_flags_data"
 #define LB_TYPE_INFO_TAGS_NAME         "__$type_info_tags_data"
 #define LB_TYPE_INFO_ENUM_INDICES_NAME "__$type_info_enum_indices"
 
@@ -804,6 +867,7 @@ lbCallingConventionKind const lb_calling_convention_map[ProcCC_MAX] = {
 	lbCallingConvention_PreserveMost,  // ProcCC_PreserveMost,
 	lbCallingConvention_PreserveAll,   // ProcCC_PreserveAll,
 
+	lbCallingConvention_X86_VectorCall, // ProcCC_VectorCall,
 };
 
 gb_internal lbCallingConventionKind lb_calling_convention_kind(ProcCallingConvention cc);
@@ -872,3 +936,4 @@ gb_global char const *llvm_linkage_strings[] = {
 #define ODIN_METADATA_IS_PACKED str_lit("odin-is-packed")
 #define ODIN_METADATA_MIN_ALIGN str_lit("odin-min-align")
 #define ODIN_METADATA_MAX_ALIGN str_lit("odin-max-align")
+#define ODIN_METADATA_CALL_TEMP str_lit("odin-call-temp")

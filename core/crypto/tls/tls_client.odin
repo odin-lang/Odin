@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:bytes"
 import "core:crypto"
 import "core:crypto/aes"
+import "core:crypto/cert_store"
 import "core:crypto/ecdh"
 import "core:crypto/ecdsa"
 import "core:crypto/ed25519"
@@ -25,8 +26,8 @@ import "core:thread"
 MAX_SERVER_RESPONSES_SIZE :: 256 * 1024
 
 // client_handshake performs a TLS handshake given an established
-// TCP connection (`net_socket`).  `trust_roots` is expected to be
-// populated with certificate authority certificates.
+// TCP connection (`net_socket`).  `store` holds the trusted roots;
+// nil verifies the server's chain against the operating system's.
 //
 // Debugging options (that destroy security):
 // - unsafe_skip_verify: Omits checking the certificate chain.
@@ -40,7 +41,7 @@ client_handshake :: proc(
 	socket:               ^Socket,
 	net_socket:           net.TCP_Socket,
 	host_name:            string,
-	trust_roots:          []^x509.Certificate,
+	store:                ^cert_store.Store = nil,
 	alpn_protocols:       []Alpn_Protocols = nil,
 	unsafe_skip_verify:   bool = false,
 	unsafe_secret_logger: ^os.File = nil,
@@ -54,7 +55,7 @@ client_handshake :: proc(
 		net_socket,
 		SUPPORTED_GROUPS,
 		host_name,
-		trust_roots,
+		store,
 		alpn_protocols,
 		unsafe_skip_verify,
 		unsafe_secret_logger,
@@ -72,7 +73,7 @@ _client_handshake :: proc(
 	net_socket:           net.TCP_Socket,
 	supported_groups:     []Named_Group,
 	host_name:            string,
-	trust_roots:          []^x509.Certificate,
+	store:                ^cert_store.Store,
 	alpn_protocols:       []Alpn_Protocols,
 	unsafe_skip_verify:   bool,
 	unsafe_secret_logger: ^os.File,
@@ -353,7 +354,7 @@ _client_handshake :: proc(
 			&msg_buf,
 			&record_buf,
 			host_name,
-			trust_roots,
+			store,
 			unsafe_skip_verify,
 			allocator,
 		)
@@ -537,16 +538,16 @@ _client_handshake :: proc(
 		return err
 	}
 	sync.wait_group_add(&socket._state.done, 2)
-	thread.create_and_start_with_poly_data(
-		socket,
-		worker_sender,
-		self_cleanup = true,
-	)
-	thread.create_and_start_with_poly_data(
-		socket,
-		worker_receiver,
-		self_cleanup = true,
-	)
+	socket._state.workers[0] = thread.create_and_start_with_poly_data(socket, worker_sender)
+	socket._state.workers[1] = thread.create_and_start_with_poly_data(socket, worker_receiver)
+	if socket._state.workers[0] == nil || socket._state.workers[1] == nil {
+		chan.close(socket._state.tx_chan)
+		chan.close(socket._state.rx_chan)
+		destroy_workers(socket)
+		destroy_channels(socket)
+		socket._state.done = {}
+		return runtime.Allocator_Error.Out_Of_Memory
+	}
 	socket._state.handshaked = true
 
 	return nil
@@ -1117,7 +1118,7 @@ do_certificate :: proc(
 	buf:                ^Buffer,
 	record_buf:         ^Buffer,
 	host_name:          string,
-	trust_roots:        []^x509.Certificate,
+	store:              ^cert_store.Store,
 	unsafe_skip_verify: bool,
 	allocator:          runtime.Allocator,
 ) -> (leaf: x509.Certificate, leaf_data: []byte, err: Error) {
@@ -1164,7 +1165,7 @@ do_certificate :: proc(
 			leaf_data = bytes.clone_safe(cert_der, allocator) or_return
 			leaf, cert_err = x509.parse(leaf_data, allocator)
 		case:
-			cert := new(x509.Certificate) or_return
+			cert := new(x509.Certificate, allocator) or_return
 			cert^, cert_err = x509.parse(cert_der, allocator)
 			if cert_err == nil {
 				append(&cert_chain, cert) or_return
@@ -1188,16 +1189,7 @@ do_certificate :: proc(
 	}
 
 	// Validate the cert chain.
-	verify_opts := x509.Verify_Options{
-		roots         = trust_roots,
-		intermediates = cert_chain[:],
-		current_time  = time.now(),
-		dns_name      = host_name,
-		required_eku  = .Server_Auth,
-	}
-
-	verified_chain, cert_err := x509.verify_chain(&leaf, verify_opts, allocator)
-	if cert_err != nil {
+	if cert_err := cert_store.verify(store, &leaf, cert_chain[:], host_name, time.now(), allocator); cert_err != nil {
 		alert: Alert_Description
 		#partial switch cert_err {
 		case .Signature_Invalid, .Unsupported_Algorithm, .Not_Yet_Valid, .Expired:
@@ -1213,7 +1205,6 @@ do_certificate :: proc(
 		buffer_send_alert(record_buf, socket, alert)
 		return leaf, leaf_data, alert_to_error(.Fatal, alert)
 	}
-	delete(verified_chain, allocator)
 
 	return
 }

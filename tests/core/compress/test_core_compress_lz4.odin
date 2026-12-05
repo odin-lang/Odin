@@ -165,6 +165,23 @@ compress_lz4_concatenated_frames :: proc(t: ^testing.T) {
 	defer delete(only_skippable)
 	append(&only_skippable, ..skippable[:])
 	lz4_test_unpack_frame(t, "skippable only", only_skippable[:], nil)
+
+	truncated: [dynamic]byte
+	defer delete(truncated)
+	append(&truncated, ..LZ4_VECTOR_B5)
+	append(&truncated, ..skippable[:len(skippable) - 1])
+	for kind in Stream_Kind {
+		input := truncated[:]
+		br: bytes.Reader
+		tr: Trickle_Reader
+		output: [dynamic]byte
+		defer delete(output)
+		ctx := stream_test_context(kind, &input, &br, &tr, &output)
+		defer compress.destroy_context(&ctx)
+		err := lz4.decompress_frame(&ctx)
+		testing.expectf(t, err == compress.General_Error.Stream_Too_Short, "truncated skippable frame, %v: decompress_frame returned %v", kind, err)
+		testing.expectf(t, bytes.equal(output[:], inputs.text), "truncated skippable frame, %v: output differs (%v vs %v bytes)", kind, len(output), len(inputs.text))
+	}
 }
 
 @(test)
@@ -200,6 +217,7 @@ compress_lz4_block_errors :: proc(t: ^testing.T) {
 		{{0x10, 'a', 0, 0, 0x00}, 64, lz4.LZ4_Error.Invalid_Offset},
 		{{0x10, 'a', 2, 0, 0x00}, 64, lz4.LZ4_Error.Offset_Out_Of_Range},
 		{{0x50, 'a', 'b'}, 64, lz4.LZ4_Error.Literal_Overrun},
+		{{0xf0, 255, 255}, 64, lz4.LZ4_Error.Literal_Overrun},
 		{{0xf0}, 64, compress.General_Error.Stream_Too_Short},
 		{{0x50, 'h', 'e', 'l', 'l', 'o'}, 4, compress.General_Error.Output_Too_Short},
 		{{0x1f, 'a', 1, 0, 1, 0x00}, 10, compress.General_Error.Output_Too_Short},
@@ -265,10 +283,12 @@ compress_lz4_block_output_too_short :: proc(t: ^testing.T) {
 	s := new(lz4.LZ4)
 	defer free(s)
 	input  := transmute([]byte)context_test_data
-	output := make([]byte, lz4.compress_block_bound(len(input)) - 1)
+	output := make([]byte, lz4.compress_block_bound(len(input)))
 	defer delete(output)
 
-	_, err := lz4.compress_block(s, output, input)
+	n, err := lz4.compress_block(s, output, input)
+	testing.expect_value(t, err, nil)
+	_, err = lz4.compress_block(s, output[:n - 1], input)
 	testing.expect_value(t, err, compress.Error(compress.General_Error.Output_Too_Short))
 }
 
@@ -327,13 +347,13 @@ compress_lz4_dictionary_round_trip :: proc(t: ^testing.T) {
 		defer delete(plain)
 		defer delete(packed)
 		plain_n, _ := lz4.compress_block(s, plain, inputs.text, level)
-		n, err := lz4.compress_block(s, packed, inputs.text, level, inputs.dictionary)
+		n, err := lz4.compress_block(s, packed, inputs.text, level, dictionary = inputs.dictionary)
 		testing.expectf(t, err == nil, "%v: compress_block with dictionary returned %v", level, err)
 		testing.expectf(t, n < plain_n, "%v: dictionary did not help (%v vs %v)", level, n, plain_n)
 
 		output := make([]byte, len(inputs.text))
 		defer delete(output)
-		w, unpack_err := lz4.decompress_block_to_slice(output, packed[:n], inputs.dictionary)
+		w, unpack_err := lz4.decompress_block_to_slice(output, packed[:n], dictionary = inputs.dictionary)
 		testing.expectf(t, unpack_err == nil && w == len(output) && bytes.equal(output, inputs.text), "%v: dictionary round trip failed (%v)", level, unpack_err)
 
 		_, missing_err := lz4.decompress_block_to_slice(output, packed[:n])
@@ -351,10 +371,17 @@ compress_lz4_dictionary_round_trip :: proc(t: ^testing.T) {
 			packed: [dynamic]byte
 			defer delete(packed)
 			options := lz4.Frame_Options{block_max_size = .Max_64KiB, flags = lz4.DEFAULT_FRAME_FLAGS + ({.Independent_Blocks} if independent else {}), dictionary_id = 0x12345678}
-			err := lz4.compress_frame(&packed, data[:], level, options, inputs.dictionary)
+			err := lz4.compress_frame(&packed, data[:], level, options, dictionary = inputs.dictionary)
 			testing.expectf(t, err == nil, "%v, %v: compress_frame with dictionary returned %v", independent, level, err)
 			lz4_test_unpack_frame(t, "dictionary frame", packed[:], data[:], inputs.dictionary)
 		}
+	}
+}
+
+lz4_sinks_reject :: proc(t: ^testing.T, label: string, frame: []byte) {
+	for kind in Stream_Kind {
+		err := codec_sinks_check(t, label, .LZ4, kind, frame)
+		testing.expectf(t, err != nil, "%v, %v: accepted", label, kind)
 	}
 }
 
@@ -386,6 +413,7 @@ compress_lz4_frame_errors :: proc(t: ^testing.T) {
 		defer delete(output)
 		err := lz4.decompress_frame(&output, corrupt)
 		testing.expectf(t, err == c.want, "corrupt byte %v: decompress_frame returned %v, want %v", c.offset, err, c.want)
+		lz4_sinks_reject(t, "corrupt byte", corrupt)
 	}
 
 	checksummed := bytes.clone(LZ4_VECTOR_B4_CHECKSUM)
@@ -394,6 +422,7 @@ compress_lz4_frame_errors :: proc(t: ^testing.T) {
 	output: [dynamic]byte
 	defer delete(output)
 	testing.expect_value(t, lz4.decompress_frame(&output, checksummed), compress.Error(lz4.LZ4_Error.Block_Checksum_Failed))
+	lz4_sinks_reject(t, "block checksum", checksummed)
 
 	s := new(lz4.LZ4)
 	defer free(s)
@@ -403,12 +432,49 @@ compress_lz4_frame_errors :: proc(t: ^testing.T) {
 	sized[6] += 1
 	sized[14] = u8(xxhash.XXH32(sized[4:14]) >> 8)
 	clear(&output)
-	testing.expect_value(t, lz4.decompress_frame(&output, sized[:n]), compress.Error(lz4.LZ4_Error.Content_Size_Mismatch))
+	testing.expect_value(t, lz4.decompress_frame(&output, sized[:n]), compress.Error(compress.General_Error.Size_Mismatch))
+	lz4_sinks_reject(t, "content size", sized[:n])
+
+	stored := make([]byte, lz4.compress_frame_bound(len(inputs.random)))
+	defer delete(stored)
+	m, _ := lz4.compress_frame(s, stored, inputs.random)
+	stored[6] -= 1
+	stored[14] = u8(xxhash.XXH32(stored[4:14]) >> 8)
+	clear(&output)
+	testing.expect_value(t, lz4.decompress_frame(&output, stored[:m]), compress.Error(compress.General_Error.Size_Mismatch))
+	lz4_sinks_reject(t, "stored past content size", stored[:m])
 
 	oversized := []byte{0x04, 0x22, 0x4d, 0x18, 0x40, 0x40, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
 	oversized[6] = u8(xxhash.XXH32(oversized[4:6]) >> 8)
 	clear(&output)
 	testing.expect_value(t, lz4.decompress_frame(&output, oversized), compress.Error(lz4.LZ4_Error.Block_Too_Large))
+	lz4_sinks_reject(t, "oversized block", oversized)
+}
+
+@(test)
+compress_lz4_many_matches :: proc(t: ^testing.T) {
+	g := Lz4_Test_Lcg{state = 0x6d61}
+	text: [200]byte
+	for &c in text {
+		c = 'a' + byte(lz4_test_lcg_next(&g) % 26)
+	}
+	data: [dynamic]byte
+	defer delete(data)
+	for k := 80; k >= 4; k -= 1 {
+		append(&data, ..text[:k])
+		append(&data, 128 + byte(k))
+	}
+	append(&data, ..text[:])
+
+	for level in ([]lz4.Level{.Level_10, .Level_12}) {
+		packed: [dynamic]byte
+		defer delete(packed)
+		testing.expect_value(t, lz4.compress_frame(&packed, data[:], level), nil)
+		output: [dynamic]byte
+		defer delete(output)
+		testing.expect_value(t, lz4.decompress_frame(&output, packed[:]), nil)
+		testing.expectf(t, bytes.equal(output[:], data[:]), "%v: round trip differs", level)
+	}
 }
 
 @(test)

@@ -1,20 +1,12 @@
 package tests_core
 
-import rlibc "core:c/libc"
-
-@(init)
-download_assets :: proc "contextless" () {
-	if rlibc.system("python3 " + ODIN_ROOT + "tests/core/download_assets.py " + ODIN_ROOT + "tests/core/assets") != 0 {
-		panic_contextless("downloading test assets failed!")
-	}
-}
-
 @(require) import "bytes"
 @(require) import "c/libc"
-@(require) import "compress"
 @(require) import "container"
+@(require) import "crypto/cert_store"
 @(require) import "crypto/x509"
 @(require) import "diff"
+@(require) import "dynlib"
 @(require) import "encoding/asn1"
 @(require) import "encoding/base32"
 @(require) import "encoding/base64"
@@ -26,6 +18,8 @@ download_assets :: proc "contextless" () {
 @(require) import "encoding/hxa"
 @(require) import "encoding/ini"
 @(require) import "encoding/json"
+@(require) import "encoding/json/differential"
+@(require) import "encoding/pem"
 @(require) import "encoding/uuid"
 @(require) import "encoding/varint"
 @(require) import "encoding/xml"
@@ -37,6 +31,7 @@ download_assets :: proc "contextless" () {
 @(require) import "math/bits"
 @(require) import "math/cmplx"
 @(require) import "math/ease"
+@(require) import "math/fixed"
 @(require) import "math/linalg"
 @(require) import "math/linalg/glsl"
 @(require) import "math/linalg/hlsl"
@@ -45,18 +40,26 @@ download_assets :: proc "contextless" () {
 @(require) import "mem"
 @(require) import "nbio"
 @(require) import "net"
+@(require) import "http/server"
 @(require) import "odin"
 @(require) import "os"
+@(require) import "path/filepath"
 @(require) import "reflect"
 @(require) import "runtime"
+@(require) import "simd"
 @(require) import "slice"
+@(require) import "sort"
 @(require) import "strconv"
 @(require) import "strings"
 @(require) import "sync"
 @(require) import "sync/chan"
+@(require) import "sys/darwin"
 @(require) import "sys/posix"
+@(require) import "sys/info"
 @(require) import "sys/kqueue"
 @(require) import "sys/windows"
+@(require) import "terminal/ansi"
+@(require) import "testing"
 @(require) import "text/edit"
 @(require) import "text/i18n"
 @(require) import "text/match"

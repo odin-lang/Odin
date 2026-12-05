@@ -2,9 +2,11 @@ package encoding_cbor
 
 import "base:intrinsics"
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:encoding/hex"
 import "core:io"
+import "core:math"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -18,6 +20,10 @@ INITIAL_STREAMED_BYTES_CAPACITY :: 16
 // The default maximum amount of bytes to allocate on a buffer/container at once to prevent
 // malicious input from causing massive allocations.
 DEFAULT_MAX_PRE_ALLOC :: mem.Kilobyte
+
+// The maximum nesting of arrays, maps and tags when decoding or unmarshalling;
+// deeper input returns `.Max_Depth_Exceeded`.
+MAX_DEPTH :: #config(CBOR_MAX_DEPTH, 128)
 
 // Known/common headers are defined, undefined headers can still be valid.
 // Higher 3 bits is for the major type and lower 5 bits for the additional information.
@@ -160,17 +166,17 @@ Decode_Data_Error :: enum {
 	Bad_Major,                // An invalid major type was encountered.
 	Bad_Argument,             // A general unexpected value (most likely invalid additional info in header).
 	Bad_Tag_Value,            // When the type of value for the given tag is not valid.
-	Nested_Indefinite_Length, // When an streamed/indefinite length container nests another, this is not allowed.
-	Nested_Tag,               // When a tag's value is another tag, this is not allowed.
+	Nested_Indefinite_Length, // When a chunk of an indefinite-length string is itself indefinite-length.
 	Length_Too_Big,           // When the length of a container (map, array, bytes, string) is more than `max(int)`.
 	Disallowed_Streaming,     // When the `.Disallow_Streaming` flag is set and a streaming header is encountered.
 	Break,                    // When the `break` header was found without any stream to break off.
+	Max_Depth_Exceeded,       // When arrays, maps and tags nest deeper than `MAX_DEPTH`.
 }
 
 Encode_Data_Error :: enum {
 	None,
 	Invalid_Simple, // When a simple is being encoded that is out of the range `0..=19` and `32..=max(u8)`.
-	Int_Too_Big,    // When an int is being encoded that is larger than `max(u64)` or smaller than `min(u64)`.
+	Int_Too_Big,    // When an int is being encoded that is larger than `max(u64)` or smaller than `-max(u64) - 1`.
 	Bad_Tag_Value,  // When the type of value is not supported by the tag implementation.
 }
 
@@ -178,6 +184,7 @@ Unmarshal_Data_Error :: enum {
 	None,
 	Invalid_Parameter,     // When the given `any` can not be unmarshalled into.
 	Non_Pointer_Parameter, // When the given `any` is not a pointer.
+	Multiple_Use_Field,    // When a map key or struct field occurs twice, without `.Allow_Duplicate_Fields`.
 }
 
 Marshal_Data_Error :: enum {
@@ -273,6 +280,14 @@ decode_to_unmarshal_err_p2 :: #force_inline proc(v: $T, v2: $T2, err: Decode_Err
 	return v, v2, err_conv(err)
 }
 
+@(private)
+_builder_err :: proc(err: $E) -> E {
+	if err == io.Error.Short_Write {
+		return mem.Allocator_Error.Out_Of_Memory
+	}
+	return err
+}
+
 // Recursively frees all memory allocated when decoding the passed value.
 destroy :: proc(val: Value, allocator := context.allocator) {
 	context.allocator = allocator
@@ -320,13 +335,15 @@ to_diagnostic_format :: proc {
 }
 
 // Turns the given CBOR value into a human-readable string.
-// See docs on the proc group `diagnose` for more info.
+// See docs on the proc group `to_diagnostic_format` for more info.
 to_diagnostic_format_string :: proc(val: Value, padding := 0, allocator := context.allocator, loc := #caller_location) -> (string, mem.Allocator_Error) #optional_allocator_error {
 	b := strings.builder_make(allocator, loc)
 	w := strings.to_stream(&b)
 	err := to_diagnostic_format_writer(w, val, padding)
-	if err == .EOF {
-		// The string builder stream only returns .EOF, and only if it can't write (out of memory).
+	if err == .Short_Write {
+		// The string builder stream only returns .Short_Write, and only if it can't write
+		// (out of memory).
+		strings.builder_destroy(&b)
 		return "", .Out_Of_Memory
 	}
 	assert(err == nil)
@@ -335,7 +352,7 @@ to_diagnostic_format_string :: proc(val: Value, padding := 0, allocator := conte
 }
 
 // Writes the given CBOR value into the writer as human-readable text.
-// See docs on the proc group `diagnose` for more info.
+// See docs on the proc group `to_diagnostic_format` for more info.
 to_diagnostic_format_writer :: proc(w: io.Writer, val: Value, padding := 0) -> io.Error {
 	@(require_results)
 	indent :: proc(padding: int) -> int {
@@ -372,31 +389,18 @@ to_diagnostic_format_writer :: proc(w: io.Writer, val: Value, padding := 0) -> i
 
 	padding := padding
 	switch v in val {
-	case u8:  io.write_uint(w, uint(v)) or_return
-	case u16: io.write_uint(w, uint(v)) or_return
-	case u32: io.write_uint(w, uint(v)) or_return
+	case u8:  io.write_u64(w, u64(v)) or_return
+	case u16: io.write_u64(w, u64(v)) or_return
+	case u32: io.write_u64(w, u64(v)) or_return
 	case u64: io.write_u64(w, v) or_return
-	case Negative_U8:  io.write_int(w, int(negative_to_int(v))) or_return
-	case Negative_U16: io.write_int(w, int(negative_to_int(v))) or_return
-	case Negative_U32: io.write_int(w, int(negative_to_int(v))) or_return
-	case Negative_U64: io.write_i128(w, i128(negative_to_int(v))) or_return
+	case Negative_U8:  io.write_i64(w, i64(negative_to_int(v))) or_return
+	case Negative_U16: io.write_i64(w, i64(negative_to_int(v))) or_return
+	case Negative_U32: io.write_i64(w, negative_to_int(v)) or_return
+	case Negative_U64: io.write_i128(w, negative_to_int(v)) or_return
 
-	// NOTE: not using io.write_float because it removes the sign, 
-	//       which we want for the diagnostic format.
-	// NOTE(bplu4t2f): The note above must be stale.
-	//                 The existing tests expect that the sign is stripped, except for "+Inf".
-	case f16:
-		buf: [64]byte
-		str := strconv.write_float(buf[:], f64(v), 'f', 2*size_of(f16), 8*size_of(f16), nil)
-		io.write_string(w, str) or_return
-	case f32:
-		buf: [128]byte
-		str := strconv.write_float(buf[:], f64(v), 'f', 2*size_of(f32), 8*size_of(f32), nil)
-		io.write_string(w, str) or_return
-	case f64:
-		buf: [256]byte
-		str := strconv.write_float(buf[:], f64(v), 'f', 2*size_of(f64), 8*size_of(f64), nil)
-		io.write_string(w, str) or_return
+	case f16: _write_diagnostic_float(w, f64(v)) or_return
+	case f32: _write_diagnostic_float(w, f64(v)) or_return
+	case f64: _write_diagnostic_float(w, v) or_return
 
 	case bool: io.write_string(w, "true" if v else "false") or_return
 	case Nil: io.write_string(w, "null") or_return
@@ -406,9 +410,7 @@ to_diagnostic_format_writer :: proc(w: io.Writer, val: Value, padding := 0) -> i
 		hex.encode_into_writer(w, v^) or_return
 		io.write_string(w, "'") or_return
 	case ^Text:
-		io.write_string(w, `"`) or_return
-		io.write_string(w, v^) or_return
-		io.write_string(w, `"`) or_return
+		json.write_quoted_json_string(w, v^) or_return
 	case ^Array:
 		if v == nil || len(v) == 0 {
 			io.write_string(w, "[]") or_return
@@ -470,6 +472,34 @@ to_diagnostic_format_writer :: proc(w: io.Writer, val: Value, padding := 0) -> i
 	return nil
 }
 
+_write_diagnostic_float :: proc(w: io.Writer, f: f64) -> io.Error {
+	switch {
+	case math.is_nan(f):     _ = io.write_string(w, "NaN") or_return
+	case math.is_inf(f,  1): _ = io.write_string(w, "Infinity") or_return
+	case math.is_inf(f, -1): _ = io.write_string(w, "-Infinity") or_return
+	case:
+		buf: [64]byte
+		a := abs(f)
+		if a != 0 && (a < 1e-6 || a >= 1e21) {
+			mantissa, _, exponent := strings.partition(strconv.write_float(buf[:], f, 'e', -1, 64, flags = {}), "e")
+			io.write_string(w, mantissa) or_return
+			if strings.index_byte(mantissa, '.') < 0 {
+				io.write_string(w, ".0") or_return
+			}
+			io.write_byte(w, 'e') or_return
+			io.write_string(w, exponent[:1]) or_return
+			io.write_string(w, strings.trim_left(exponent[1:], "0")) or_return
+		} else {
+			s := strconv.write_float(buf[:], f, 'f', -1, 64, flags = {})
+			io.write_string(w, s) or_return
+			if strings.index_byte(s, '.') < 0 {
+				io.write_string(w, ".0") or_return
+			}
+		}
+	}
+	return nil
+}
+
 /*
 Converts from JSON to CBOR.
 
@@ -492,22 +522,31 @@ from_json :: proc(val: json.Value, allocator := context.allocator) -> (Value, me
 			container := new(Text) or_return
 
 			// We need the string to have a nil byte at the end so we clone to cstring.
-			container^ = string(strings.clone_to_cstring(v) or_return)
+			text, text_err := strings.clone_to_cstring(v)
+			if text_err != nil {
+				free(container)
+				return nil, text_err
+			}
+			container^ = string(text)
 			return container, nil
 		case json.Array:
-			arr  := new(Array) or_return
-			arr^  = make([]Value, len(v)) or_return
+			arr := new(Array) or_return
+			defer if err != nil { destroy(arr) }
+			arr^ = make([]Value, len(v)) or_return
 			for _, i in arr {
 				arr[i] = internal(v[i]) or_return
 			}
 			return arr, nil
 		case json.Object:
-			m  := new(Map) or_return
-			dm := make([dynamic]Map_Entry, 0, len(v)) or_return
+			m := new(Map) or_return
+			defer if err != nil { destroy(m) }
+			m^ = make([]Map_Entry, len(v)) or_return
+			i := 0
 			for mkey, mval in v {
-				append(&dm, Map_Entry{from_json(mkey) or_return, from_json(mval) or_return})
+				m[i].key   = internal(mkey) or_return
+				m[i].value = internal(mval) or_return
+				i += 1
 			}
-			m^ = dm[:]
 			return m, nil
 		}
 		return nil, nil
@@ -518,40 +557,83 @@ from_json :: proc(val: json.Value, allocator := context.allocator) -> (Value, me
 }
 
 /*
-Converts from CBOR to JSON.
+Converts from CBOR to JSON, as RFC 8949 section 6.1 advises.
 
-NOTE: overflow on integers or floats is not handled.
+Byte strings become base64url strings without padding, or as a tag 21, 22 or 23 around them
+hints. Bignums (tags 2 and 3) become base64url strings of their bytes, negative ones with a
+leading `~`; any other tag becomes its content. Integers outside `i64` become floats.
+Non-finite floats, `undefined` and simple values become `null`.
 
 Everything is copied to the given allocator, the passed in CBOR value can be `destroy`'ed after.
 
 If a CBOR map with non-string keys is encountered it is turned into an array of tuples.
 */
 to_json :: proc(val: Value, allocator := context.allocator) -> (json.Value, mem.Allocator_Error) #optional_allocator_error {
-	internal :: proc(val: Value) -> (ret: json.Value, err: mem.Allocator_Error) {
-		switch v in val {
-		case Simple: return json.Integer(v), nil
+	insert :: proc(obj: ^json.Object, key: string, elem: json.Value) -> mem.Allocator_Error {
+		key_ptr, value_ptr, just_inserted, err := map_entry(obj, key)
+		if err != nil {
+			json.destroy_value(elem)
+			return err
+		}
+		if !just_inserted {
+			json.destroy_value(value_ptr^)
+			value_ptr^ = elem
+			return nil
+		}
+		owned, clone_err := strings.clone(key)
+		if clone_err != nil {
+			delete_key(obj, key)
+			json.destroy_value(elem)
+			return clone_err
+		}
+		key_ptr^   = owned
+		value_ptr^ = elem
+		return nil
+	}
 
+	BASE64URL_HINT :: 21
+	BASE64_HINT    :: 22
+	BASE16_HINT    :: 23
+
+	encode_bytes :: proc(b: []byte, hint: Tag_Number) -> (s: string, err: mem.Allocator_Error) {
+		switch hint {
+		case BASE64_HINT: return base64.encode(b)
+		case BASE16_HINT: return string(hex.encode_upper(b) or_return), nil
+		case:             return base64.encode(b, base64.ENC_URL_TABLE, options = {.No_Padding})
+		}
+	}
+
+	number :: proc(f: f64) -> json.Value {
+		if math.is_nan(f) || math.is_inf(f) {
+			return json.Null{}
+		}
+		return json.Float(f)
+	}
+
+	internal :: proc(val: Value, hint: Tag_Number) -> (ret: json.Value, err: mem.Allocator_Error) {
+		switch v in val {
 		case u8:  return json.Integer(v), nil
 		case u16: return json.Integer(v), nil
 		case u32: return json.Integer(v), nil
-		case u64: return json.Integer(v), nil
+		case u64: return json.Integer(v) if v <= u64(max(i64)) else json.Float(v), nil
 
 		case Negative_U8:  return json.Integer(negative_to_int(v)), nil
 		case Negative_U16: return json.Integer(negative_to_int(v)), nil
 		case Negative_U32: return json.Integer(negative_to_int(v)), nil
-		case Negative_U64: return json.Integer(negative_to_int(v)), nil
+		case Negative_U64:
+			i := negative_to_int(v)
+			return json.Integer(i) if i >= i128(min(i64)) else json.Float(i), nil
 
-		case f16: return json.Float(v), nil
-		case f32: return json.Float(v), nil
-		case f64: return json.Float(v), nil
+		case f16: return number(f64(v)), nil
+		case f32: return number(f64(v)), nil
+		case f64: return number(v), nil
 
 		case bool: return json.Boolean(v), nil
 
-		case Undefined: return json.Null{}, nil
-		case Nil:       return json.Null{}, nil
+		case Simple, Undefined, Nil: return json.Null{}, nil
 
-		case ^Bytes: return json.String(strings.clone(string(v^)) or_return), nil
-		case ^Text:  return json.String(strings.clone(v^) or_return),         nil
+		case ^Bytes: return json.String(encode_bytes(v^, hint) or_return), nil
+		case ^Text:  return json.String(strings.clone(v^) or_return), nil
 
 		case ^Map:
 			keys_all_strings :: proc(m: ^Map) -> bool {
@@ -567,57 +649,84 @@ to_json :: proc(val: Value, allocator := context.allocator) -> (json.Value, mem.
 
 			if keys_all_strings(v) {
 				obj := make(json.Object, len(v)) or_return
+				defer if err != nil { json.destroy_value(obj) }
 				for entry in v {
-					k: string
 					#partial switch kv in entry.key {
-					case ^Bytes: k = string(kv^)
-					case ^Text:  k = kv^
-					case:        unreachable()
+					case ^Bytes:
+						k := encode_bytes(kv^, hint) or_return
+						defer delete(k)
+						insert(&obj, k, internal(entry.value, hint) or_return) or_return
+					case ^Text:
+						insert(&obj, kv^, internal(entry.value, hint) or_return) or_return
 					}
-
-					v := internal(entry.value) or_return
-					obj[k] = v
 				}
 				return obj, nil
 			} else {
 				// Resort to an array of tuples if keys aren't all strings.
 				arr := make(json.Array, 0, len(v)) or_return
+				defer if err != nil { json.destroy_value(arr) }
 				for entry in v {
 					entry_arr := make(json.Array, 0, 2) or_return
-					append(&entry_arr, internal(entry.key) or_return) or_return
-					append(&entry_arr, internal(entry.value) or_return) or_return
-					append(&arr, entry_arr) or_return
+					key, key_err := internal(entry.key, hint)
+					if key_err != nil {
+						json.destroy_value(entry_arr)
+						return nil, key_err
+					}
+					append(&entry_arr, key)
+					value, value_err := internal(entry.value, hint)
+					if value_err != nil {
+						json.destroy_value(entry_arr)
+						return nil, value_err
+					}
+					append(&entry_arr, value)
+					if _, append_err := append(&arr, entry_arr); append_err != nil {
+						json.destroy_value(entry_arr)
+						return nil, append_err
+					}
 				}
 				return arr, nil
 			}
 
 		case ^Array:
 			arr := make(json.Array, 0, len(v)) or_return
+			defer if err != nil { json.destroy_value(arr) }
 			for entry in v {
-				append(&arr, internal(entry) or_return) or_return
+				elem := internal(entry, hint) or_return
+				if _, append_err := append(&arr, elem); append_err != nil {
+					json.destroy_value(elem)
+					return nil, append_err
+				}
 			}
 			return arr, nil
 
 		case ^Tag:
-			obj := make(json.Object, 2) or_return
-			obj[strings.clone("number") or_return] = internal(v.number) or_return
-			obj[strings.clone("value") or_return]  = internal(v.value) or_return
-			return obj, nil
+			if b, is_bytes := v.value.(^Bytes); is_bytes && (v.number == TAG_UNSIGNED_BIG_NR || v.number == TAG_NEGATIVE_BIG_NR) {
+				prefix := 1 if v.number == TAG_NEGATIVE_BIG_NR else 0
+				s := make([]byte, prefix + base64.encoded_len(b^, {.No_Padding})) or_return
+				if prefix == 1 {
+					s[0] = '~'
+				}
+				_, _ = base64.encode_into_buf(s[prefix:], b^, base64.ENC_URL_TABLE, {.No_Padding})
+				return json.String(string(s)), nil
+			}
+			if v.number >= BASE64URL_HINT && v.number <= BASE16_HINT {
+				return internal(v.value, v.number)
+			}
+			return internal(v.value, hint)
 
 		case: return json.Null{}, nil
 		}
 	}
 
 	context.allocator = allocator
-	return internal(val)
+	return internal(val, BASE64URL_HINT)
 }
 
-_int_to_uint :: proc {
-	_i8_to_uint,
-	_i16_to_uint,
-	_i32_to_uint,
-	_i64_to_uint,
-	_i128_to_uint,
+_int_to_uint :: #force_inline proc "contextless" (v: $T) -> (u: intrinsics.type_integer_to_unsigned(T), m: Major) where intrinsics.type_is_integer(T) {
+	if v < 0 {
+		return intrinsics.type_integer_to_unsigned(T)(~v), .Negative
+	}
+	return intrinsics.type_integer_to_unsigned(T)(v), .Unsigned
 }
 
 _u128_to_u64 :: #force_inline proc(v: u128) -> (u64, Encode_Data_Error) {
@@ -628,46 +737,7 @@ _u128_to_u64 :: #force_inline proc(v: u128) -> (u64, Encode_Data_Error) {
 	return u64(v), nil
 }
 
-_i8_to_uint :: #force_inline proc(v: i8) -> (u: u8, m: Major) {
-	if v < 0 {
-		return u8(abs(v)-1), .Negative
-	}
-
-	return u8(v), .Unsigned
-}
-
-_i16_to_uint :: #force_inline proc(v: i16) -> (u: u16, m: Major) {
-	if v < 0 {
-		return u16(abs(v)-1), .Negative
-	}
-
-	return u16(v), .Unsigned
-}
-
-_i32_to_uint :: #force_inline proc(v: i32) -> (u: u32, m: Major) {
-	if v < 0 {
-		return u32(abs(v)-1), .Negative
-	}
-
-	return u32(v), .Unsigned
-}
-
-_i64_to_uint :: #force_inline proc(v: i64) -> (u: u64, m: Major) {
-	if v < 0 {
-		return u64(abs(v)-1), .Negative
-	}
-
-	return u64(v), .Unsigned
-}
-
-_i128_to_uint :: proc(v: i128) -> (u: u64, m: Major, err: Encode_Data_Error) {
-	if v < 0 {
-		m = .Negative
-		u, err = _u128_to_u64(u128(abs(v) - 1))
-		return
-	}
-
-	m = .Unsigned
-	u, err = _u128_to_u64(u128(v))
-	return
+_encode_i128 :: proc(e: Encoder, v: i128) -> Encode_Error {
+	u, major := _int_to_uint(v)
+	return _encode_u64(e, _u128_to_u64(u) or_return, major)
 }

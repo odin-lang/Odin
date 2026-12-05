@@ -4337,11 +4337,11 @@ CLOBBER_FORMS := [2480]lib.Clobber{
 	// .IRETQ
 	{implicit_wr={.RSP}, implicit_rd={.RSP}, flags_wr={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, reads_mem=true, side_effects={.SERIALIZING, .CONTROL}},
 	// .INT
-	{read={0}, implicit_wr={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
+	{read={0}, implicit_wr={.RSP}, implicit_rd={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
 	// .INT3
-	{implicit_wr={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
+	{implicit_wr={.RSP}, implicit_rd={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
 	// .INTO
-	{implicit_wr={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
+	{implicit_wr={.RSP}, implicit_rd={.RSP}, flags_wr={.IF}, flags_rd={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, writes_mem=true, side_effects={.INTERRUPT, .CONTROL}},
 	// .SYSCALL
 	{implicit_wr={.RCX, .R11}, flags_wr={.CF, .PF, .AF, .ZF, .SF, .OF, .DF, .IF}, side_effects={.INTERRUPT, .CONTROL}},
 	// .SYSRET
@@ -7373,19 +7373,19 @@ CLOBBER_FORMS := [2480]lib.Clobber{
 	// .PREFETCH
 	{read={0}, reads_mem=true, side_effects={.HINT}},
 	// .IN
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
-	{written={0}, read={1}, side_effects={.PRIVILEGED}},
+	{read={1}, implicit_wr={.RAX}, side_effects={.PRIVILEGED}},
+	{read={1}, implicit_wr={.RAX}, side_effects={.PRIVILEGED}},
+	{read={1}, implicit_wr={.RAX}, side_effects={.PRIVILEGED}},
+	{implicit_wr={.RAX}, implicit_rd={.RDX}, side_effects={.PRIVILEGED}},
+	{implicit_wr={.RAX}, implicit_rd={.RDX}, side_effects={.PRIVILEGED}},
+	{implicit_wr={.RAX}, implicit_rd={.RDX}, side_effects={.PRIVILEGED}},
 	// .OUT
-	{read={0, 1}, side_effects={.PRIVILEGED}},
-	{read={0, 1}, side_effects={.PRIVILEGED}},
-	{read={0, 1}, side_effects={.PRIVILEGED}},
-	{read={0, 1}, side_effects={.PRIVILEGED}},
-	{read={0, 1}, side_effects={.PRIVILEGED}},
-	{read={0, 1}, side_effects={.PRIVILEGED}},
+	{read={0}, implicit_rd={.RAX}, side_effects={.PRIVILEGED}},
+	{read={0}, implicit_rd={.RAX}, side_effects={.PRIVILEGED}},
+	{read={0}, implicit_rd={.RAX}, side_effects={.PRIVILEGED}},
+	{implicit_rd={.RAX, .RDX}, side_effects={.PRIVILEGED}},
+	{implicit_rd={.RAX, .RDX}, side_effects={.PRIVILEGED}},
+	{implicit_rd={.RAX, .RDX}, side_effects={.PRIVILEGED}},
 	// .TPAUSE
 	{read={0}, implicit_rd={.RAX, .RDX}, flags_wr={.CF}, side_effects={.HINT}},
 	// .UMONITOR

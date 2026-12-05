@@ -337,7 +337,6 @@ gb_internal void add_scope(CheckerContext *c, Ast *node, Scope *scope) {
 	case Ast_IfStmt:          node->IfStmt.scope          = scope; break;
 	case Ast_ForStmt:         node->ForStmt.scope         = scope; break;
 	case Ast_RangeStmt:       node->RangeStmt.scope       = scope; break;
-	case Ast_UnrollRangeStmt: node->UnrollRangeStmt.scope = scope; break;
 	case Ast_CaseClause:      node->CaseClause.scope      = scope; break;
 	case Ast_SwitchStmt:      node->SwitchStmt.scope      = scope; break;
 	case Ast_TypeSwitchStmt:  node->TypeSwitchStmt.scope  = scope; break;
@@ -359,7 +358,6 @@ gb_internal Scope *scope_of_node(Ast *node) {
 	case Ast_IfStmt:          return node->IfStmt.scope;
 	case Ast_ForStmt:         return node->ForStmt.scope;
 	case Ast_RangeStmt:       return node->RangeStmt.scope;
-	case Ast_UnrollRangeStmt: return node->UnrollRangeStmt.scope;
 	case Ast_CaseClause:      return node->CaseClause.scope;
 	case Ast_SwitchStmt:      return node->SwitchStmt.scope;
 	case Ast_TypeSwitchStmt:  return node->TypeSwitchStmt.scope;
@@ -635,10 +633,7 @@ gb_internal u64 check_feature_flags(Entity *e) {
 	if (e == nullptr) {
 		return 0;
 	}
-	AstFile *file = nullptr;
-	if (e->file == nullptr) {
-		file = e->file;
-	}
+	AstFile *file = e->file;
 	if (file == nullptr) {
 		if (e->decl_info && e->decl_info->decl_node) {
 			file = e->decl_info->decl_node->file();
@@ -989,12 +984,23 @@ gb_internal void poly_dep_capture_unreplayable(CheckerContext *c) {
 }
 
 
+gb_internal AstPackage **find_package_by_path(CheckerInfo *info, String path) {
+	AstPackage **found = string_map_get(&info->packages, path);
+	if (found == nullptr) {
+		AstPackage *pkg = find_package_by_identity(path);
+		if (pkg != nullptr) {
+			found = string_map_get(&info->packages, pkg->fullpath);
+		}
+	}
+	return found;
+}
+
 gb_internal AstPackage *get_runtime_package(CheckerInfo *info) {
 	String name = str_lit("runtime");
 	gbAllocator a = heap_allocator();
 	String path = get_fullpath_base_collection(a, name, nullptr);
 	defer (gb_free(a, path.text));
-	auto found = string_map_get(&info->packages, path);
+	auto found = find_package_by_path(info, path);
 	if (found == nullptr) {
 		gb_printf_err("Name: %.*s\n", LIT(name));
 		gb_printf_err("Fullpath: %.*s\n", LIT(path));
@@ -1015,7 +1021,7 @@ gb_internal AstPackage *get_core_package(CheckerInfo *info, String name) {
 	gbAllocator a = heap_allocator();
 	String path = get_fullpath_core_collection(a, name, nullptr);
 	defer (gb_free(a, path.text));
-	auto found = string_map_get(&info->packages, path);
+	auto found = find_package_by_path(info, path);
 	if (found == nullptr) {
 		gb_printf_err("Name: %.*s\n", LIT(name));
 		gb_printf_err("Fullpath: %.*s\n", LIT(path));
@@ -1037,7 +1043,7 @@ gb_internal AstPackage *try_get_core_package(CheckerInfo *info, String name) {
 	gbAllocator a = heap_allocator();
 	String path = get_fullpath_core_collection(a, name, nullptr);
 	defer (gb_free(a, path.text));
-	auto found = string_map_get(&info->packages, path);
+	auto found = find_package_by_path(info, path);
 	if (found == nullptr) {
 		return nullptr;
 	}
@@ -1273,7 +1279,7 @@ gb_internal void init_universal(void) {
 
 	add_global_string_constant("ODIN_VENDOR",                   bc->ODIN_VENDOR);
 	add_global_string_constant("ODIN_VERSION",                  bc->ODIN_VERSION);
-	add_global_string_constant("ODIN_ROOT",                     bc->ODIN_ROOT);
+	add_global_string_constant("ODIN_ROOT",                     path_prefix_map_apply(bc->ODIN_ROOT));
 	add_global_string_constant("ODIN_BUILD_PROJECT_NAME",       bc->ODIN_BUILD_PROJECT_NAME);
 
 	add_global_bool_constant("ODIN_BEDROCK", bc->bedrock);
@@ -1447,6 +1453,18 @@ gb_internal void init_universal(void) {
 	}
 
 	{
+		GlobalEnumValue values[OdinUnrollTail_COUNT] = {
+			{OdinUnrollTail_strings[OdinUnrollTail_Loop],     OdinUnrollTail_Loop},
+			{OdinUnrollTail_strings[OdinUnrollTail_Unrolled], OdinUnrollTail_Unrolled},
+			{OdinUnrollTail_strings[OdinUnrollTail_None],     OdinUnrollTail_None},
+		};
+
+		add_global_enum_type(str_lit("Unroll_Tail"), values, gb_count_of(values), &t_unroll_tail);
+		GB_ASSERT(t_unroll_tail->kind == Type_Named);
+		scope_insert(intrinsics_pkg->scope, t_unroll_tail->Named.type_name);
+	}
+
+	{
 		GlobalEnumValue values[ProcCC_MAX] = {
 			{"Invalid",       ProcCC_Invalid},
 			{"Odin",          ProcCC_Odin},
@@ -1466,6 +1484,8 @@ gb_internal void init_universal(void) {
 			{"PreserveNone",  ProcCC_PreserveNone},
 			{"PreserveMost",  ProcCC_PreserveMost},
 			{"PreserveAll",   ProcCC_PreserveAll},
+
+			{"Vector_Call",   ProcCC_VectorCall},
 		};
 
 		auto fields = add_global_enum_type(str_lit("Odin_Calling_Convention"), values, gb_count_of(values), &t_odin_calling_convention, t_u8);
@@ -1528,6 +1548,7 @@ gb_internal void init_universal(void) {
 		}
 		add_global_bool_constant("__ODIN_LLVM_F16_SUPPORTED", f16_supported);
 	}
+	add_global_bool_constant("__ODIN_INTERNAL_BY_REFERENCE", bc->internal_by_reference);
 
 	{
 		GlobalEnumValue values[3] = {
@@ -2697,6 +2718,7 @@ gb_internal void add_type_info_type_internal(CheckerContext *c, Type *t) {
 					/*fallthrough*/
 				case StructSoa_Slice:
 				case StructSoa_Fixed:
+				case StructSoa_FixedCapacityDynamic:
 					add_type_info_type_internal(c, alloc_type_pointer(e->type));
 					break;
 				default:
@@ -2999,6 +3021,7 @@ gb_internal void add_min_dep_type_info(Checker *c, Type *t) {
 					add_min_dep_type_info(c, t_allocator);
 					/*fallthrough*/
 				case StructSoa_Slice:
+				case StructSoa_FixedCapacityDynamic:
 					add_min_dep_type_info(c, t_int);
 					add_min_dep_type_info(c, t_uint);
 					/*fallthrough*/
@@ -3360,10 +3383,6 @@ gb_internal void generate_minimum_dependency_set_internal(Checker *c, Entity *st
 					is_init = false;
 				}
 
-				if (is_blank_ident(e->token)) {
-					error(e->token, "An @(init) procedure must not use a blank identifier as its name");
-				}
-
 
 				if (is_init) {
 					add_to_set(c, e);
@@ -3394,10 +3413,6 @@ gb_internal void generate_minimum_dependency_set_internal(Checker *c, Entity *st
 				if ((e->scope->flags & (ScopeFlag_File|ScopeFlag_Pkg)) == 0) {
 					error(e->token, "@(fini) procedures must be declared at the file scope");
 					is_fini = false;
-				}
-
-				if (is_blank_ident(e->token)) {
-					error(e->token, "An @(fini) procedure must not use a blank identifier as its name");
 				}
 
 				if (is_fini) {
@@ -3500,6 +3515,8 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 		str_lit("__ashlti3"),
 		str_lit("__multi3"),
 		str_lit("__lshrti3"),
+		str_lit("__ashrti3"),
+		str_lit("__muloti4"),
 	);
 
 	FORCE_ADD_RUNTIME_ENTITIES(!build_context.no_rtti,
@@ -3514,6 +3531,10 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 	FORCE_ADD_RUNTIME_ENTITIES(!build_context.no_entry_point,
 		// Global variables
 		str_lit("args__"),
+	);
+
+	FORCE_ADD_RUNTIME_ENTITIES(build_context.command_kind == Command_test && build_context.metrics.os == TargetOs_wasi,
+		str_lit("_wasi_setup_args"),
 	);
 
 	FORCE_ADD_RUNTIME_ENTITIES((build_context.no_crt && !is_arch_wasm()),
@@ -6218,7 +6239,12 @@ gb_internal void check_add_import_decl(CheckerContext *ctx, Ast *decl) {
 	GB_ASSERT(scope->flags&ScopeFlag_Pkg);
 
 
-	String import_name = path_to_entity_name(id->import_name.string, id->fullpath, false);
+	String name_path = id->spelled_path.len > 0 ? id->spelled_path : id->fullpath;
+	String last = path_last_element_spelled(name_path);
+	if (last == "." || last == "..") {
+		name_path = path_to_full_path(permanent_allocator(), name_path);
+	}
+	String import_name = path_to_entity_name(id->import_name.string, name_path, false);
 	if (is_blank_ident(import_name)) {
 		force_use = true;
 	}
@@ -6348,7 +6374,8 @@ gb_internal void check_foreign_import_fullpaths(Checker *c) {
 			for (Ast *fp_node : fl->filepaths) {
 				Operand op = {};
 				check_expr(&ctx, &op, fp_node);
-				if (op.mode != Addressing_Constant && op.value.kind != ExactValue_String) {
+				String file_str = {};
+				if (op.mode != Addressing_Constant || !exact_value_to_path_string(op.value, &file_str)) {
 					gbString s = expr_to_string(op.expr);
 					error(fp_node, "Expected a constant string value, got '%s'", s);
 					gb_string_free(s);
@@ -6361,8 +6388,6 @@ gb_internal void check_foreign_import_fullpaths(Checker *c) {
 					continue;
 				}
 
-				String file_str = op.value.value_string;
-				file_str = string_trim_whitespace(file_str);
 				String fullpath = file_str;
 				if (!is_arch_wasm() || string_ends_with(file_str, str_lit(".o"))) {
 					String foreign_path = {};
@@ -7086,7 +7111,8 @@ gb_internal bool check_proc_info(Checker *c, ProcInfo *pi, UntypedExprInfoMap *u
 	if (body_was_checked) {
 		pi->decl->proc->proc_info = pi;
 
-		if (analysis_in_use(AnalysisFlag_Escape) || analysis_in_use(AnalysisFlag_Atomic) || !build_context.no_bounds_check) {
+		if (analysis_in_use(AnalysisFlag_Escape) || analysis_in_use(AnalysisFlag_Atomic) || !build_context.no_bounds_check ||
+		    build_context.optimization_level >= OptimizationLevel_Size) {
 			per_thread_array_add(&c->info.checked_bodies_queue, pi);
 		}
 
@@ -8327,12 +8353,26 @@ gb_internal void check_parsed_files(Checker *c) {
 	thread_pool_wait();
 
 	TIME_SECTION("check entry point");
-	if (build_context.build_mode == BuildMode_Executable && !build_context.no_entry_point && build_context.command_kind != Command_test) {
+	if (build_context.build_mode == BuildMode_Executable && build_context.command_kind != Command_test) {
 		Scope *s = c->info.init_scope;
 		GB_ASSERT(s != nullptr);
 		GB_ASSERT(s->flags&ScopeFlag_Init);
-		Entity *e = scope_lookup_current(s, string_interner_insert(str_lit("main")));
-		if (e == nullptr) {
+		char const *missing = nullptr;
+		if (!build_context.no_entry_point) {
+			if (scope_lookup_current(s, string_interner_insert(str_lit("main"))) == nullptr) {
+				missing = "Undefined entry point procedure 'main'";
+			}
+		} else if (!build_context.no_crt && !is_arch_wasm() && build_context.metrics.os != TargetOs_freestanding &&
+		           (build_context.command_kind & Command__does_build) != 0) {
+			missing = "-no-entry-point with the C run-time needs a procedure exported as 'main', or -no-crt";
+			for (LinkNameUse const &u : c->info.link_names) {
+				if (u.name == "main" && u.kind == LinkNameUse_Procedure) {
+					missing = nullptr;
+					break;
+				}
+			}
+		}
+		if (missing != nullptr) {
 			Token token = {};
 			token.pos.file_id = 0;
 			token.pos.line    = 1;
@@ -8342,7 +8382,7 @@ gb_internal void check_parsed_files(Checker *c) {
 				token = f->first_token;
 			}
 
-			error(token, "Undefined entry point procedure 'main'");
+			error(token, "%s", missing);
 		}
 	} else if (build_context.build_mode == BuildMode_DynamicLibrary && build_context.no_entry_point) {
 		c->info.entry_point = nullptr;
@@ -8365,7 +8405,7 @@ gb_internal void check_parsed_files(Checker *c) {
 		check_atomics(c);
 	}
 
-	if (analysis_in_use(AnalysisFlag_Escape) || !build_context.no_bounds_check) {
+	if (analysis_in_use(AnalysisFlag_Escape) || !build_context.no_bounds_check || build_context.optimization_level >= OptimizationLevel_Size) {
 		TIME_SECTION("check escapes");
 		check_escapes(c);
 	}

@@ -1,11 +1,22 @@
 package encoding_hxa
 
+import "base:intrinsics"
 import "base:runtime"
 
 LATEST_VERSION :: 3
 VERSION_API :: "0.3"
 
 MAGIC_NUMBER :: 'H'<<0 | 'x'<<8 | 'A'<<16 | '\x00'<<24
+
+// The maximum nesting of meta data when reading or writing; deeper input returns
+// `.Max_Depth_Exceeded` from `read` and `.Invalid_Data` from `write`.
+MAX_DEPTH :: #config(HXA_MAX_DEPTH, 128)
+
+Error :: union #shared_nil {
+	runtime.Allocator_Error,
+	Read_Error,
+	Write_Error,
+}
 
 Header :: struct #packed {
 	magic_number:        u32le,
@@ -163,7 +174,7 @@ CONVENTION_SOFT_TRANSFORM :: "transform"
 meta_destroy :: proc(meta: Meta, allocator := context.allocator, loc := #caller_location) {
 	if nested, ok := meta.value.([]Meta); ok {
 		for m in nested {
-			meta_destroy(m, loc=loc)
+			meta_destroy(m, allocator, loc=loc)
 		}
 		delete(nested, allocator, loc=loc)
 	}
@@ -171,7 +182,7 @@ meta_destroy :: proc(meta: Meta, allocator := context.allocator, loc := #caller_
 nodes_destroy :: proc(nodes: []Node, allocator := context.allocator, loc := #caller_location) {
 	for node in nodes {
 		for meta in node.meta_data {
-			meta_destroy(meta, loc=loc)
+			meta_destroy(meta, allocator, loc=loc)
 		}
 		delete(node.meta_data, allocator, loc=loc)
 
@@ -191,4 +202,27 @@ nodes_destroy :: proc(nodes: []Node, allocator := context.allocator, loc := #cal
 file_destroy :: proc(file: File, loc := #caller_location) {
 	nodes_destroy(file.nodes, file.allocator, loc=loc)
 	delete(file.backing, file.allocator, loc=loc)
+}
+
+@(private)
+image_dimensions :: proc(type: Image_Type) -> int {
+	switch type {
+	case .Image_1D:              return 1
+	case .Image_2D, .Image_Cube: return 2
+	case .Image_3D:              return 3
+	}
+	return 0
+}
+
+@(private)
+image_pixel_count :: proc(img: Node_Image) -> (count: u64, ok: bool) {
+	count = 6 if img.type == .Image_Cube else 1
+	for d in 0..<image_dimensions(img.type) {
+		overflow: bool
+		count, overflow = intrinsics.overflow_mul(count, u64(img.resolution[d]))
+		if overflow {
+			return
+		}
+	}
+	return count, true
 }
