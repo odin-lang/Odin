@@ -6420,13 +6420,50 @@ gb_internal ExactValue get_constant_soa_field(Type *soa, ExactValue value, Selec
 	return result->tav.value();
 }
 
-// NOTE: elements omitted from a constant compound literal are reported as an invalid value; for simple types, use
-// the zero value of the type so that it can be used in further constant evaluation
-gb_internal ExactValue constant_zero_value_if_omitted(ExactValue value, Type *type) {
+gb_internal Type *constant_aggregate_elem_type(Type *type, i64 *count, i64 *index_offset) {
+	Type *bt = core_type(type);
+	if (bt == nullptr || !is_type_constant_type(bt)) {
+		return nullptr;
+	}
+	*index_offset = 0;
+	switch (bt->kind) {
+	case Type_Array:
+		*count = bt->Array.count;
+		return bt->Array.elem;
+	case Type_EnumeratedArray:
+		*count = bt->EnumeratedArray.count;
+		*index_offset = exact_value_to_i64(*bt->EnumeratedArray.min_value);
+		return bt->EnumeratedArray.elem;
+	case Type_Matrix:
+		*count = bt->Matrix.row_count * bt->Matrix.column_count;
+		return bt->Matrix.elem;
+	case Type_SimdVector:
+		*count = bt->SimdVector.count;
+		return bt->SimdVector.elem;
+	}
+	return nullptr;
+}
+
+// NOTE: elements omitted from a constant compound literal are reported as an invalid value;
+// for simple types and bit_sets, use the zero value of the type, and for arrays, enumerated
+// arrays, matrices and simd vectors an empty compound literal, so that it can be used in
+// further constant evaluation
+gb_internal ExactValue constant_zero_value_if_omitted(ExactValue value, Type *type, Ast *node) {
 	if (value.kind != ExactValue_Invalid || type == nullptr) {
 		return value;
 	}
-	if (is_type_boolean(type)) {
+	i64 count = 0;
+	i64 index_offset = 0;
+	if (node != nullptr && constant_aggregate_elem_type(type, &count, &index_offset) != nullptr) {
+		Ast *zero = ast_compound_lit(node->file(), nullptr, {}, ast_token(node), ast_end_token(node));
+		zero->tav.mode = Addressing_Constant;
+		zero->tav.type = type;
+		zero->tav.set_value(exact_value_compound(zero));
+		return zero->tav.value();
+	}
+	if (is_type_bit_set(type)) {
+		return exact_value_i64(0);
+	} else if (is_type_boolean(type)) {
 		return exact_value_bool(false);
 	} else if (is_type_integer(type) || is_type_rune(type) || is_type_enum(type)) {
 		return exact_value_i64(0);
@@ -7022,7 +7059,7 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 		bool success = false;
 		ExactValue field_value = get_constant_field(c, operand, sel, &success);
 		if (success) {
-			field_value = constant_zero_value_if_omitted(field_value, entity->type);
+			field_value = constant_zero_value_if_omitted(field_value, entity->type, node);
 			operand->mode = Addressing_Constant;
 			operand->expr = node;
 			operand->value = field_value;
@@ -7048,7 +7085,7 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 		bool success = false;
 		ExactValue field_value = get_constant_field(c, operand, sel, &success);
 		if (success) {
-			field_value = constant_zero_value_if_omitted(field_value, entity->type);
+			field_value = constant_zero_value_if_omitted(field_value, entity->type, node);
 			operand->mode = Addressing_Constant;
 			operand->expr = node;
 			operand->value = field_value;
@@ -13744,7 +13781,7 @@ gb_internal ExprKind check_index_expr(CheckerContext *c, Operand *o, Ast *node, 
 				o->expr = node;
 				return kind;
 			}
-			o->value = constant_zero_value_if_omitted(o->value, o->type);
+			o->value = constant_zero_value_if_omitted(o->value, o->type, node);
 		}
 	}
 
@@ -14669,7 +14706,116 @@ gb_internal ExactValue compound_lit_elem_value(Ast *elem) {
 	return elem->tav.value();
 }
 
+struct ConstantAggregateRun {
+	i64        lo;
+	i64        hi;
+	ExactValue value;
+};
+
+gb_internal bool constant_aggregate_runs(ExactValue value, i64 index_offset, Array<ConstantAggregateRun> *runs) {
+	if (value.kind == ExactValue_Invalid) {
+		return true;
+	}
+	if (value.kind != ExactValue_Compound) {
+		return false;
+	}
+	ast_node(cl, CompoundLit, value.value_compound);
+	for_array(i, cl->elems) {
+		Ast *elem = cl->elems[i];
+		if (elem->kind != Ast_FieldValue) {
+			array_add(runs, ConstantAggregateRun{i, i, elem->tav.value()});
+			continue;
+		}
+		ast_node(fv, FieldValue, elem);
+		ExactValue elem_value = fv->value->tav.value();
+		if (is_ast_range(fv->field)) {
+			ast_node(ie, BinaryExpr, fv->field);
+			TypeAndValue lo = type_and_value_of_expr(ie->left);
+			TypeAndValue hi = type_and_value_of_expr(ie->right);
+			if (lo.mode != Addressing_Constant || hi.mode != Addressing_Constant) {
+				return false;
+			}
+			i64 last = exact_value_to_i64(hi.value) - index_offset;
+			if (ie->op.kind == Token_RangeHalf) {
+				last -= 1;
+			}
+			array_add(runs, ConstantAggregateRun{exact_value_to_i64(lo.value) - index_offset, last, elem_value});
+		} else {
+			if (fv->field->tav.mode != Addressing_Constant) {
+				return false;
+			}
+			i64 index = exact_value_to_i64(fv->field->tav.value()) - index_offset;
+			array_add(runs, ConstantAggregateRun{index, index, elem_value});
+		}
+	}
+	return true;
+}
+
+gb_internal bool are_constant_values_equal(ExactValue x, ExactValue y, Type *type) {
+	i64 count = 0;
+	i64 index_offset = 0;
+	Type *elem_type = constant_aggregate_elem_type(type, &count, &index_offset);
+	if (elem_type == nullptr) {
+		x = constant_zero_value_if_omitted(x, type, nullptr);
+		y = constant_zero_value_if_omitted(y, type, nullptr);
+		if (x.kind == ExactValue_Invalid || y.kind == ExactValue_Invalid) {
+			return x.kind == y.kind;
+		}
+		return compare_exact_values(Token_CmpEq, x, y);
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	auto x_runs = array_make<ConstantAggregateRun>(temporary_allocator(), 0, 16);
+	auto y_runs = array_make<ConstantAggregateRun>(temporary_allocator(), 0, 16);
+	if (!constant_aggregate_runs(x, index_offset, &x_runs) || !constant_aggregate_runs(y, index_offset, &y_runs)) {
+		return false;
+	}
+
+	auto by_lo = [](void const *a, void const *b) -> int {
+		i64 a_lo = (cast(ConstantAggregateRun const *)a)->lo;
+		i64 b_lo = (cast(ConstantAggregateRun const *)b)->lo;
+		return (a_lo > b_lo) - (a_lo < b_lo);
+	};
+	array_sort(x_runs, by_lo);
+	array_sort(y_runs, by_lo);
+
+	auto starts = array_make<i64>(temporary_allocator(), 0, 2*(x_runs.count + y_runs.count) + 1);
+	array_add(&starts, i64(0));
+	for (auto const &r : x_runs) { array_add(&starts, r.lo); array_add(&starts, r.hi+1); }
+	for (auto const &r : y_runs) { array_add(&starts, r.lo); array_add(&starts, r.hi+1); }
+	auto ascending = [](void const *a, void const *b) -> int {
+		i64 a_at = *cast(i64 const *)a;
+		i64 b_at = *cast(i64 const *)b;
+		return (a_at > b_at) - (a_at < b_at);
+	};
+	array_sort(starts, ascending);
+
+	isize xi = 0;
+	isize yi = 0;
+	for_array(i, starts) {
+		i64 at = starts[i];
+		if (at >= count || (i > 0 && at == starts[i-1])) {
+			continue;
+		}
+		while (xi < x_runs.count && x_runs[xi].hi < at) { xi += 1; }
+		while (yi < y_runs.count && y_runs[yi].hi < at) { yi += 1; }
+		ExactValue xv = (xi < x_runs.count && x_runs[xi].lo <= at) ? x_runs[xi].value : ExactValue{};
+		ExactValue yv = (yi < y_runs.count && y_runs[yi].lo <= at) ? y_runs[yi].value : ExactValue{};
+		if (!are_constant_values_equal(xv, yv, elem_type)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 gb_internal bool compare_exact_values_compound_lit(TokenKind op, ExactValue x, ExactValue y) {
+	i64 count = 0;
+	i64 index_offset = 0;
+	Type *type = x.value_compound->tav.type;
+	if (constant_aggregate_elem_type(type, &count, &index_offset) != nullptr) {
+		return are_constant_values_equal(x, y, type) == (op == Token_CmpEq);
+	}
+
 	ast_node(x_cl, CompoundLit, x.value_compound);
 	ast_node(y_cl, CompoundLit, y.value_compound);
 
