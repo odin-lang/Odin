@@ -1,14 +1,12 @@
-#+build !js
 package math
 
 import "base:intrinsics"
 
 // On windows_i386 the CRT's sin and cos reduce large arguments with x87 fsin: from about
 // |x| = 9e4 the error near multiples of pi exceeds 2 ulp, and from 2^63 the result is garbage.
-// sincos_f64 reduces exactly and stays within 1.5 ulp everywhere, at the cost of about 1 ulp
-// more than the CRT below 9e4.
+// _pure_sin_f64 / _pure_cos_f64 reduce exactly and stay within 1 ulp everywhere.
 @(private="file")
-TRIG_VIA_SINCOS :: ODIN_OS == .Windows && ODIN_ARCH == .i386
+USE_PURE_TRIG :: USE_PURE_TRANSCENDENTALS || (ODIN_OS == .Windows && ODIN_ARCH == .i386)
 
 @(default_calling_convention="none", private="file")
 foreign _ {
@@ -50,27 +48,24 @@ foreign _ {
 
 @(require_results)
 sin_f16 :: proc "contextless" (θ: f16) -> f16 {
-	when TRIG_VIA_SINCOS {
-		s, _ := sincos_f64(f64(θ))
-		return f16(s)
+	when USE_PURE_TRIG {
+		return f16(_pure_sin_f64(f64(θ)))
 	} else {
 		return _sin_f16(θ)
 	}
 }
 @(require_results)
 sin_f32 :: proc "contextless" (θ: f32) -> f32 {
-	when TRIG_VIA_SINCOS {
-		s, _ := sincos_f64(f64(θ))
-		return f32(s)
+	when USE_PURE_TRIG {
+		return f32(_pure_sin_f64(f64(θ)))
 	} else {
 		return _sin_f32(θ)
 	}
 }
 @(require_results)
 sin_f64 :: proc "contextless" (θ: f64) -> f64 {
-	when TRIG_VIA_SINCOS {
-		s, _ := sincos_f64(θ)
-		return s
+	when USE_PURE_TRIG {
+		return _pure_sin_f64(θ)
 	} else {
 		return _sin_f64(θ)
 	}
@@ -78,43 +73,114 @@ sin_f64 :: proc "contextless" (θ: f64) -> f64 {
 
 @(require_results)
 cos_f16 :: proc "contextless" (θ: f16) -> f16 {
-	when TRIG_VIA_SINCOS {
-		_, c := sincos_f64(f64(θ))
-		return f16(c)
+	when USE_PURE_TRIG {
+		return f16(_pure_cos_f64(f64(θ)))
 	} else {
 		return _cos_f16(θ)
 	}
 }
 @(require_results)
 cos_f32 :: proc "contextless" (θ: f32) -> f32 {
-	when TRIG_VIA_SINCOS {
-		_, c := sincos_f64(f64(θ))
-		return f32(c)
+	when USE_PURE_TRIG {
+		return f32(_pure_cos_f64(f64(θ)))
 	} else {
 		return _cos_f32(θ)
 	}
 }
 @(require_results)
 cos_f64 :: proc "contextless" (θ: f64) -> f64 {
-	when TRIG_VIA_SINCOS {
-		_, c := sincos_f64(θ)
-		return c
+	when USE_PURE_TRIG {
+		return _pure_cos_f64(θ)
 	} else {
 		return _cos_f64(θ)
 	}
 }
 
+sincos :: proc{
+	sincos_f16, sincos_f16le, sincos_f16be,
+	sincos_f32, sincos_f32le, sincos_f32be,
+	sincos_f64, sincos_f64le, sincos_f64be,
+}
+
+@(require_results)
+sincos_f16 :: proc "contextless" (x: f16) -> (sin, cos: f16) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f16(s), f16(c)
+}
+@(require_results)
+sincos_f16le :: proc "contextless" (x: f16le) -> (sin, cos: f16le) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f16le(s), f16le(c)
+}
+@(require_results)
+sincos_f16be :: proc "contextless" (x: f16be) -> (sin, cos: f16be) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f16be(s), f16be(c)
+}
+
+@(require_results)
+sincos_f32 :: proc "contextless" (x: f32) -> (sin, cos: f32) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f32(s), f32(c)
+}
+@(require_results)
+sincos_f32le :: proc "contextless" (x: f32le) -> (sin, cos: f32le) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f32le(s), f32le(c)
+}
+@(require_results)
+sincos_f32be :: proc "contextless" (x: f32be) -> (sin, cos: f32be) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f32be(s), f32be(c)
+}
+
+@(require_results)
+sincos_f64 :: proc "contextless" (x: f64) -> (sin, cos: f64) #no_bounds_check {
+	return _pure_sincos_f64(x)
+}
+@(require_results)
+sincos_f64le :: proc "contextless" (x: f64le) -> (sin, cos: f64le) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f64le(s), f64le(c)
+}
+@(require_results)
+sincos_f64be :: proc "contextless" (x: f64be) -> (sin, cos: f64be) #no_bounds_check {
+	s, c := _pure_sincos_f64(f64(x))
+	return f64be(s), f64be(c)
+}
+
+@(require_results)
+_trig_reduce_f64 :: proc "contextless" (x: f64) -> (j: u64, z: f64) {
+	if x < PI_OVER_4 {
+		return 0, x
+	}
+	q, r, c := _payne_hanek_pi2_f64(x)
+	return q * 2, r + c
+}
+
 @(require_results)
 pow_f16 :: proc "contextless" (x, power: f16) -> f16 {
-	return _pow_f16(x, power)
+	when USE_PURE_TRANSCENDENTALS {
+		return f16(_pure_pow_f64(f64(x), f64(power)))
+	} else {
+		return _pow_f16(x, power)
+	}
 }
 @(require_results)
 pow_f32 :: proc "contextless" (x, power: f32) -> f32 {
-	return _pow_f32(x, power)
+	when USE_PURE_TRANSCENDENTALS {
+		return f32(_pure_pow_f64(f64(x), f64(power)))
+	} else {
+		return _pow_f32(x, power)
+	}
 }
 @(require_results)
 pow_f64 :: proc "contextless" (x, power: f64) -> f64 {
-	return _pow_f64(x, power)
+	when USE_PURE_TRANSCENDENTALS {
+		return _pure_pow_f64(x, power)
+	} else {
+		return _pow_f64(x, power)
+	}
 }
 
 @(require_results)
@@ -132,15 +198,27 @@ fmuladd_f64 :: proc "contextless" (a, b, c: f64) -> f64 {
 
 @(require_results)
 exp_f16 :: proc "contextless" (x: f16) -> f16 {
-	return _exp_f16(x)
+	when USE_PURE_TRANSCENDENTALS {
+		return f16(_pure_exp_f64(f64(x)))
+	} else {
+		return _exp_f16(x)
+	}
 }
 @(require_results)
 exp_f32 :: proc "contextless" (x: f32) -> f32 {
-	return _exp_f32(x)
+	when USE_PURE_TRANSCENDENTALS {
+		return f32(_pure_exp_f64(f64(x)))
+	} else {
+		return _exp_f32(x)
+	}
 }
 @(require_results)
 exp_f64 :: proc "contextless" (x: f64) -> f64 {
-	return _exp_f64(x)
+	when USE_PURE_TRANSCENDENTALS {
+		return _pure_exp_f64(x)
+	} else {
+		return _exp_f64(x)
+	}
 }
 
 
