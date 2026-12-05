@@ -122,9 +122,9 @@ emit_call_indirect :: proc(b: ^Builder, typeidx: u32, tableidx: u32 = 0) {
 	emit(b, .CALL_INDIRECT, op_typeidx(typeidx), op_table(tableidx))
 }
 
-emit_block :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .BLOCK, op_blocktype(bt)) }
-emit_loop  :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .LOOP,  op_blocktype(bt)) }
-emit_if    :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .IF,    op_blocktype(bt)) }
+emit_block :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .BLOCK, op_blocktype(bt)) }
+emit_loop  :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .LOOP,  op_blocktype(bt)) }
+emit_if    :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .IF,    op_blocktype(bt)) }
 emit_else  :: proc(b: ^Builder) { emit(b, .ELSE) }
 emit_end   :: proc(b: ^Builder) { emit(b, .END) }
 

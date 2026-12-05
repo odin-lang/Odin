@@ -103,7 +103,7 @@ test_encoder_rejects_bad_operands :: proc(t: ^testing.T) {
 		op:   wasm.Operation,
 		code: wasm.Error_Code,
 	}
-	block_type_too_big := wasm.Operand{kind = .ATTRIBUTE, imm = 1 << 32, aux = u16(wasm.Attr.BLOCKTYPE)}
+	block_type_too_big := wasm.Operand{kind = .ATTRIBUTE, imm = 1 << 32, aux = u16(wasm.Attr.BLOCKTYPE), flags = 2}
 	index_too_big := wasm.Operand{kind = .REF, imm = 1 << 32, aux = u16(wasm.Index_Kind.LOCAL)}
 	lane_too_big := wasm.Operand{kind = .ATTRIBUTE, imm = 256, aux = u16(wasm.Attr.LANE)}
 
@@ -111,10 +111,10 @@ test_encoder_rejects_bad_operands :: proc(t: ^testing.T) {
 	big_i32    := [?]wasm.Operand{wasm.op_int(1 << 31)}
 	small_i32  := [?]wasm.Operand{wasm.op_int(-1 << 31 - 1)}
 	wide_align := [?]wasm.Operand{wasm.op_memarg(wasm.memarg(64, 0))}
-	bad_block  := [?]wasm.Operand{wasm.op_blocktype(wasm.Block_Type(-63))}
+	bad_block  := [?]wasm.Operand{wasm.op_blocktype(wasm.I8)}
 	big_block  := [?]wasm.Operand{block_type_too_big}
-	bad_ref    := [?]wasm.Operand{wasm.op_reftype(.I32)}
-	bad_select := [?]wasm.Operand{wasm.op_valtype(wasm.Value_Type(0x40))}
+	bad_ref    := [?]wasm.Operand{wasm.op_heaptype(-1)}
+	bad_select := [?]wasm.Operand{wasm.op_valtype(wasm.I16)}
 	big_index  := [?]wasm.Operand{index_too_big}
 	big_lane   := [?]wasm.Operand{lane_too_big}
 	big_label  := [?]wasm.Operand{wasm.op_labelidx(0), index_too_big}
@@ -152,7 +152,7 @@ test_builder_emits_wasm_3_immediates :: proc(t: ^testing.T) {
 	wasm.emit_store(&b, .I64_STORE, wasm.memarg(3, 1 << 33))
 	wasm.emit(&b, .MEMORY_INIT, wasm.op_data(5), wasm.op_memory(1))
 	wasm.emit(&b, .MEMORY_COPY, wasm.op_memory(1), wasm.op_memory(0))
-	wasm.emit(&b, .SELECT_T, wasm.op_valtype(.F32))
+	wasm.emit(&b, .SELECT_T, wasm.op_valtype(wasm.F32))
 	wasm.emit(&b, .TABLE_GET, wasm.op_table(3))
 	blk := wasm.take_block(&b)
 

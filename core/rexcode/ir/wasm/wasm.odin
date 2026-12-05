@@ -110,3 +110,4 @@ PREFIX_NONE :: u8(0x00)
 PREFIX_MISC :: u8(0xFC)   // saturating truncation, bulk memory / table
 PREFIX_SIMD :: u8(0xFD)   // vector (v128)
 PREFIX_ATOM :: u8(0xFE)   // threads / atomics
+PREFIX_GC   :: u8(0xFB)

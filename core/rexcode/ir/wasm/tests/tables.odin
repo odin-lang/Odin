@@ -20,6 +20,7 @@ test_encoding_and_decoding_tables_agree :: proc(t: ^testing.T) {
 	check_decode_table(t, wasm.PREFIX_MISC, wasm.DECODE_MISC[:])
 	check_decode_table(t, wasm.PREFIX_SIMD, wasm.DECODE_SIMD[:])
 	check_decode_table(t, wasm.PREFIX_ATOM, wasm.DECODE_ATOMIC[:])
+	check_decode_table(t, wasm.PREFIX_GC, wasm.DECODE_GC[:])
 }
 
 @(test)
@@ -55,6 +56,8 @@ decode_table_lookup :: proc(prefix: u8, sub: u16) -> wasm.Opcode {
 		if int(sub) < wasm.DECODE_SIMD_COUNT { return wasm.DECODE_SIMD[sub] }
 	case wasm.PREFIX_ATOM:
 		if int(sub) < wasm.DECODE_ATOMIC_COUNT { return wasm.DECODE_ATOMIC[sub] }
+	case wasm.PREFIX_GC:
+		if int(sub) < wasm.DECODE_GC_COUNT { return wasm.DECODE_GC[sub] }
 	}
 	return .INVALID
 }
@@ -76,20 +79,26 @@ sample_operands :: proc(imm: [2]wasm.Imm_Kind) -> []wasm.Operand {
 	for k in imm {
 		switch k {
 		case .NONE, .ZERO_BYTE:
-		case .BLOCKTYPE: append(&out, wasm.op_blocktype(.I32))
+		case .BLOCKTYPE: append(&out, wasm.op_blocktype(wasm.ref_type(3, false)))
 		case .I32:       append(&out, wasm.op_i32(min(i32)))
 		case .I64:       append(&out, wasm.op_i64(min(i64)))
 		case .F32:       append(&out, wasm.op_f32(-1.5))
 		case .F64:       append(&out, wasm.op_f64(2.25))
 		case .IDX:       append(&out, wasm.op_wasm_index(.NONE, 300))
 		case .MEMARG:    append(&out, wasm.op_memarg(wasm.memarg(3, 1 << 40, 2)))
-		case .REFTYPE:   append(&out, wasm.op_reftype(.EXTERNREF))
+		case .HEAPTYPE:  append(&out, wasm.op_heaptype(i32(wasm.Heap_Type.EXTERN)))
 		case .BR_TABLE:  append(&out, wasm.op_labelidx(2), wasm.op_labelidx(0), wasm.op_labelidx(1))
 		case .LANE:      append(&out, wasm.op_lane(1))
 		case .LANES16:
 			lo, hi := wasm.op_v128({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
 			append(&out, lo, hi)
-		case .VALTYPES:  append(&out, wasm.op_valtype(.F64), wasm.op_valtype(.V128))
+		case .VALTYPES:  append(&out, wasm.op_valtype(wasm.F64), wasm.op_valtype(wasm.ref_type(70_000, true)))
+		case .U32:       append(&out, wasm.op_int(1000))
+		case .CATCHES:
+			append(&out, wasm.op_catch(.CATCH), wasm.op_tag(4), wasm.op_labelidx(1))
+			append(&out, wasm.op_catch(.CATCH_ALL_REF), wasm.op_labelidx(0))
+		case .BR_ON_CAST:
+			append(&out, wasm.op_labelidx(2), wasm.op_reftype(wasm.ANYREF), wasm.op_reftype(wasm.ref_type(9, false)))
 		}
 	}
 	return out[:]

@@ -93,9 +93,49 @@ encode_operation :: proc(
 		case .NONE:
 			// nothing
 
-		case .BLOCKTYPE, .I32, .I64:
+		case .BLOCKTYPE:
+			switch bt in operand_block_type(op.operands[opi]) {
+			case Value_Type: write_value_type(code, &off, bt)
+			case u32:        write_sleb(code, &off, i64(bt))
+			case:
+				code[off] = 0x40
+				off += 1
+			}
+			opi += 1
+
+		case .I32, .I64:
 			write_sleb(code, &off, op.operands[opi].imm)
 			opi += 1
+
+		case .U32:
+			write_uleb(code, &off, u64(op.operands[opi].imm))
+			opi += 1
+
+		case .HEAPTYPE:
+			write_heap_type(code, &off, operand_heap_type(op.operands[opi]))
+			opi += 1
+
+		case .CATCHES:
+			clauses := op.operands[opi:]
+			write_uleb(code, &off, u64(catch_count(clauses)))
+			for i := 0; i < len(clauses); i += catch_clause_len(clauses[i]) {
+				code[off] = u8(clauses[i].imm)
+				off += 1
+				for o in clauses[i + 1:][:catch_clause_len(clauses[i]) - 1] {
+					write_uleb(code, &off, u64(operand_index(o)))
+				}
+			}
+			opi = len(op.operands)
+
+		case .BR_ON_CAST:
+			from := operand_value_type(op.operands[opi + 1])
+			to   := operand_value_type(op.operands[opi + 2])
+			code[off] = u8(from.nullable) | u8(to.nullable) << 1
+			off += 1
+			write_uleb(code, &off, u64(operand_index(op.operands[opi])))
+			write_heap_type(code, &off, from.heap)
+			write_heap_type(code, &off, to.heap)
+			opi += 3
 
 		case .F32:
 			write_u32_block(code, &off, u32(op.operands[opi].imm))
@@ -130,11 +170,6 @@ encode_operation :: proc(
 			write_uleb(code, &off, ma.offset)
 			opi += 1
 
-		case .REFTYPE:
-			code[off] = u8(op.operands[opi].imm)
-			off += 1
-			opi += 1
-
 		case .BR_TABLE:
 			// operands = [default, case0, case1, ...] -- every entry a label depth.
 			cases := op.operands[opi + 1:]
@@ -166,14 +201,27 @@ encode_operation :: proc(
 			types := op.operands[opi:]
 			write_uleb(code, &off, u64(len(types)))
 			for t in types {
-				code[off] = u8(t.imm)
-				off += 1
+				write_value_type(code, &off, operand_value_type(t))
 			}
 			opi = len(op.operands)
 		}
 	}
 
 	return off - pc, true
+}
+
+@(private="file", require_results)
+catch_clause_len :: #force_inline proc "contextless" (o: Operand) -> int {
+	kind := Catch_Kind(o.imm)
+	return 3 if kind == .CATCH || kind == .CATCH_REF else 2
+}
+
+@(private="file", require_results)
+catch_count :: proc "contextless" (clauses: []Operand) -> (n: int) {
+	for i := 0; i < len(clauses); i += catch_clause_len(clauses[i]) {
+		n += 1
+	}
+	return
 }
 
 @(private)
@@ -198,14 +246,16 @@ check_operands :: proc(op: ^Operation, form: ^Encoding) -> Error_Code {
 	for k in form.imm {
 		switch k {
 		case .NONE, .ZERO_BYTE:
-		case .BLOCKTYPE, .I32, .I64, .F32, .F64, .IDX, .MEMARG, .REFTYPE, .LANE:
+		case .BLOCKTYPE, .I32, .I64, .F32, .F64, .IDX, .MEMARG, .HEAPTYPE, .LANE, .U32:
 			need += 1
 		case .LANES16:
 			need += 2
+		case .BR_ON_CAST:
+			need += 3
 		case .BR_TABLE:
 			need += 1
 			variadic = true
-		case .VALTYPES:
+		case .VALTYPES, .CATCHES:
 			variadic = true
 		}
 	}
@@ -219,23 +269,41 @@ check_operands :: proc(op: ^Operation, form: ^Encoding) -> Error_Code {
 		case .F32, .F64:
 			opi += 1
 		case .BLOCKTYPE:
-			v := op.operands[opi].imm
-			if v < 0 ? !block_type_known(v) : v > i64(max(u32)) {
+			o := op.operands[opi]
+			if o.flags > BLOCK_TYPE_INDEX || o.imm < 0 || o.imm > i64(max(u32)) {
+				return .IMMEDIATE_OUT_OF_RANGE
+			}
+			if t, is_value := operand_block_type(o).(Value_Type); is_value && !value_type_valid(t) {
 				return .IMMEDIATE_OUT_OF_RANGE
 			}
 			opi += 1
-		case .IDX:
+		case .IDX, .U32:
 			v := op.operands[opi].imm
 			if v < 0 || v > i64(max(u32)) {
 				return .IMMEDIATE_OUT_OF_RANGE
 			}
 			opi += 1
-		case .REFTYPE:
+		case .HEAPTYPE:
 			v := op.operands[opi].imm
-			if v < 0 || v > 0xFF || !value_type_is_ref(Value_Type(v)) {
+			if v < i64(min(i32)) || v > i64(max(i32)) || !heap_type_valid(i32(v)) {
 				return .IMMEDIATE_OUT_OF_RANGE
 			}
 			opi += 1
+		case .BR_ON_CAST:
+			for o in op.operands[opi + 1:][:2] {
+				if t := operand_value_type(o); t.kind != .REF || !value_type_valid(t) {
+					return .IMMEDIATE_OUT_OF_RANGE
+				}
+			}
+			opi += 3
+		case .CATCHES:
+			clauses := op.operands[opi:]
+			for i := 0; i < len(clauses); i += catch_clause_len(clauses[i]) {
+				if clauses[i].imm < 0 || clauses[i].imm > i64(max(Catch_Kind)) || i + catch_clause_len(clauses[i]) > len(clauses) {
+					return .OPERAND_MISMATCH
+				}
+			}
+			opi = len(op.operands)
 		case .LANE:
 			v := op.operands[opi].imm
 			if v < 0 || v > 0xFF {
@@ -251,7 +319,7 @@ check_operands :: proc(op: ^Operation, form: ^Encoding) -> Error_Code {
 			opi = len(op.operands)
 		case .VALTYPES:
 			for t in op.operands[opi:] {
-				if t.imm < 0 || t.imm > 0xFF || !value_type_is_known(Value_Type(t.imm)) {
+				if t.imm < 0 || t.imm > i64(max(u32)) || !value_type_valid(operand_value_type(t)) {
 					return .IMMEDIATE_OUT_OF_RANGE
 				}
 			}
@@ -286,9 +354,34 @@ encoded_size :: proc(op: ^Operation, form: ^Encoding) -> u32 {
 	for k in form.imm {
 		switch k {
 		case .NONE:
-		case .BLOCKTYPE, .I32, .I64:
+		case .BLOCKTYPE:
+			switch bt in operand_block_type(op.operands[opi]) {
+			case Value_Type: size += value_type_size(bt)
+			case u32:        size += sleb_size(i64(bt))
+			case:            size += 1
+			}
+			opi += 1
+		case .I32, .I64:
 			size += sleb_size(op.operands[opi].imm)
 			opi  += 1
+		case .U32:
+			size += uleb_size(u64(op.operands[opi].imm))
+			opi  += 1
+		case .HEAPTYPE:
+			size += heap_type_size(operand_heap_type(op.operands[opi]))
+			opi  += 1
+		case .CATCHES:
+			clauses := op.operands[opi:]
+			size += uleb_size(u64(catch_count(clauses)))
+			for o in clauses {
+				size += 1 if operand_attr(o) == .CATCH else uleb_size(u64(operand_index(o)))
+			}
+			opi = len(op.operands)
+		case .BR_ON_CAST:
+			size += 1 + uleb_size(u64(operand_index(op.operands[opi])))
+			size += heap_type_size(operand_value_type(op.operands[opi + 1]).heap)
+			size += heap_type_size(operand_value_type(op.operands[opi + 2]).heap)
+			opi  += 3
 		case .F32:
 			size += 4
 			opi  += 1
@@ -305,9 +398,6 @@ encoded_size :: proc(op: ^Operation, form: ^Encoding) -> u32 {
 			if ma.memory != 0 {
 				size += uleb_size(u64(ma.memory))
 			}
-			opi  += 1
-		case .REFTYPE:
-			size += 1
 			opi  += 1
 		case .BR_TABLE:
 			cases := op.operands[opi + 1:]
@@ -327,7 +417,10 @@ encoded_size :: proc(op: ^Operation, form: ^Encoding) -> u32 {
 			opi  += 2
 		case .VALTYPES:
 			types := op.operands[opi:]
-			size += uleb_size(u64(len(types))) + u32(len(types))
+			size += uleb_size(u64(len(types)))
+			for t in types {
+				size += value_type_size(operand_value_type(t))
+			}
 			opi = len(op.operands)
 		}
 	}

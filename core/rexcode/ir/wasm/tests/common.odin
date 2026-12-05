@@ -60,6 +60,14 @@ module_bytes :: proc(sections: ..[]u8) -> []u8 {
 parse_module :: proc(data: []u8) -> (m: wasm.Module, err: wasm.Reader_Error) {
 	errors := make([dynamic]wasm.Error, context.temp_allocator)
 	m.data = data
-	err = wasm.parse_container(data, &m, &errors, context.temp_allocator)
+	_, err = wasm.parse_container(data, &m, &errors, context.temp_allocator)
 	return
+}
+
+@(private)
+parse_module_at :: proc(data: []u8) -> (at: u32, err: wasm.Reader_Error) {
+	errors := make([dynamic]wasm.Error, context.temp_allocator)
+	m: wasm.Module
+	m.data = data
+	return wasm.parse_container(data, &m, &errors, context.temp_allocator)
 }

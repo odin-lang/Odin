@@ -21,12 +21,20 @@ package rexcode_wasm
 //                                                    the exact WASM Index_Kind is
 //                                                    kept in `aux`, losslessly)
 //   a branch label depth          -> REF (.BLOCK)  (op_labelidx)
-//   a blocktype (s33)             -> ATTRIBUTE     (op_blocktype)
+//   a blocktype                   -> ATTRIBUTE     (op_blocktype; a Block_Type
+//                                                    union: the value type or
+//                                                    type index in imm, which
+//                                                    one in flags)
 //   a memarg (align, offset, mem) -> ATTRIBUTE     (op_memarg; offset in imm,
 //                                                    memory index in flags,
 //                                                    align exponent in space)
-//   a select t* value type        -> ATTRIBUTE     (op_valtype)
-//   a ref.null heap type          -> ATTRIBUTE     (op_reftype)
+//   a select t* value type        -> ATTRIBUTE     (op_valtype; the Value_Type
+//                                                    bit_field in imm)
+//   a ref.null / ref.test heap type -> ATTRIBUTE   (op_heaptype)
+//   a br_on_cast reference type   -> ATTRIBUTE     (op_reftype)
+//   a try_table catch clause      -> ATTRIBUTE     (op_catch), then its tag
+//                                                    (catch, catch_ref) and
+//                                                    label as REFs
 //   a SIMD lane index             -> ATTRIBUTE     (op_lane)
 //   a v128 literal / shuffle mask -> two ATTRIBUTE (op_v128 -> lo, hi halves)
 //
@@ -51,6 +59,8 @@ Index_Kind :: enum u16 {
 	LABEL,    // br / br_if / br_table relative depth
 	DATA,
 	ELEM,
+	FIELD,
+	TAG,
 }
 
 // The `ir.Operand.aux` tag for the ATTRIBUTE-kind WASM immediates. (REF operands
@@ -65,6 +75,22 @@ Attr :: enum u16 {
 	V128_LO,   // low 8 bytes of a v128 literal / shuffle mask
 	V128_HI,   // high 8 bytes
 	VALTYPE,
+	HEAPTYPE,
+	CATCH,
+}
+
+Catch_Kind :: enum u8 {
+	CATCH         = 0x00,
+	CATCH_REF     = 0x01,
+	CATCH_ALL     = 0x02,
+	CATCH_ALL_REF = 0x03,
+}
+
+// Block signature: nil for the empty block type (0x40), a single result value
+// type, or a type index (a positive s33 on the wire).
+Block_Type :: union {
+	Value_Type,
+	u32,
 }
 
 // `ir.Operand.flags` bit: a REF whose index is a symbol id the linker fixes up
@@ -80,26 +106,13 @@ Memarg :: struct {
 }
 #assert(size_of(Memarg) == 16)
 
-// Block signature. Negative sentinels are the s33 single-byte forms; a
-// non-negative value is a type index encoded as a positive signed LEB128.
-Block_Type :: enum i64 {
-	EMPTY     = -64,   // 0x40
-	I32       = -1,    // 0x7F
-	I64       = -2,    // 0x7E
-	F32       = -3,    // 0x7D
-	F64       = -4,    // 0x7C
-	V128      = -5,    // 0x7B
-	FUNCREF   = -16,   // 0x70
-	EXTERNREF = -17,   // 0x6F
-}
-
 // -----------------------------------------------------------------------------
 // Index_Kind <-> ir.Ref_Space
 // -----------------------------------------------------------------------------
 
 // Best-fit shared space for a WASM index space (used for printer annotation and
 // generic ir tooling). The exact `Index_Kind` still lives in `aux`, so spaces
-// the shared enum lacks (TABLE/DATA/ELEM) map to NONE here without loss.
+// the shared enum lacks (TABLE/DATA/ELEM/FIELD/TAG) map to NONE here without loss.
 @(require_results)
 ref_space_for :: #force_inline proc "contextless" (k: Index_Kind) -> Ref_Space {
 	switch k {
@@ -109,7 +122,7 @@ ref_space_for :: #force_inline proc "contextless" (k: Index_Kind) -> Ref_Space {
 	case .TYPE:   return .TYPE
 	case .MEMORY: return .MEMORY
 	case .LABEL:  return .BLOCK
-	case .TABLE, .DATA, .ELEM: return .NONE
+	case .TABLE, .DATA, .ELEM, .FIELD, .TAG: return .NONE
 	case .NONE:   return .NONE
 	}
 	return .NONE
@@ -144,6 +157,8 @@ op_wasm_index :: #force_inline proc "contextless" (kind: Index_Kind, value: u32,
 @(require_results) op_memory :: #force_inline proc "contextless" (n: u32) -> Operand { return op_wasm_index(.MEMORY, n) }
 @(require_results) op_data   :: #force_inline proc "contextless" (n: u32) -> Operand { return op_wasm_index(.DATA,   n) }
 @(require_results) op_elem   :: #force_inline proc "contextless" (n: u32) -> Operand { return op_wasm_index(.ELEM,   n) }
+@(require_results) op_field  :: #force_inline proc "contextless" (n: u32) -> Operand { return op_wasm_index(.FIELD,  n) }
+@(require_results) op_tag    :: #force_inline proc "contextless" (n: u32) -> Operand { return op_wasm_index(.TAG,    n) }
 
 // Branch label depth (number of enclosing blocks to break out of).
 @(require_results) op_labelidx :: #force_inline proc "contextless" (depth: u32) -> Operand { return op_wasm_index(.LABEL, depth) }
@@ -167,23 +182,40 @@ op_memarg :: #force_inline proc "contextless" (ma: Memarg) -> Operand {
 
 @(require_results)
 op_valtype :: #force_inline proc "contextless" (t: Value_Type) -> Operand {
-	return Operand{kind = .ATTRIBUTE, imm = i64(t), aux = u16(Attr.VALTYPE)}
-}
-
-@(require_results)
-op_blocktype :: #force_inline proc "contextless" (bt: Block_Type) -> Operand {
-	return Operand{kind = .ATTRIBUTE, imm = i64(bt), aux = u16(Attr.BLOCKTYPE)}
-}
-
-@(require_results)
-op_block_typeidx :: #force_inline proc "contextless" (type_index: u32) -> Operand {
-	return Operand{kind = .ATTRIBUTE, imm = i64(type_index), aux = u16(Attr.BLOCKTYPE)}
+	return Operand{kind = .ATTRIBUTE, imm = i64(transmute(u32)t), aux = u16(Attr.VALTYPE)}
 }
 
 @(require_results)
 op_reftype :: #force_inline proc "contextless" (t: Value_Type) -> Operand {
-	return Operand{kind = .ATTRIBUTE, imm = i64(t), aux = u16(Attr.REFTYPE)}
+	return Operand{kind = .ATTRIBUTE, imm = i64(transmute(u32)t), aux = u16(Attr.REFTYPE)}
 }
+
+@(require_results)
+op_heaptype :: #force_inline proc "contextless" (heap: i32) -> Operand {
+	return Operand{kind = .ATTRIBUTE, imm = i64(heap), aux = u16(Attr.HEAPTYPE)}
+}
+
+@(require_results)
+op_catch :: #force_inline proc "contextless" (kind: Catch_Kind) -> Operand {
+	return Operand{kind = .ATTRIBUTE, imm = i64(kind), aux = u16(Attr.CATCH)}
+}
+
+@(require_results)
+op_blocktype :: #force_inline proc "contextless" (bt: Block_Type) -> Operand {
+	o := Operand{kind = .ATTRIBUTE, aux = u16(Attr.BLOCKTYPE)}
+	switch v in bt {
+	case Value_Type:
+		o.imm, o.flags = i64(transmute(u32)v), BLOCK_TYPE_VALUE
+	case u32:
+		o.imm, o.flags = i64(v), BLOCK_TYPE_INDEX
+	}
+	return o
+}
+
+@(private)
+BLOCK_TYPE_VALUE :: u32(1)
+@(private)
+BLOCK_TYPE_INDEX :: u32(2)
 
 @(require_results)
 op_lane :: #force_inline proc "contextless" (n: u8) -> Operand {
@@ -214,6 +246,25 @@ op_v128 :: #force_inline proc "contextless" (bytes: [16]u8) -> (lo, hi: Operand)
 @(require_results)
 operand_memarg :: #force_inline proc "contextless" (o: Operand) -> Memarg {
 	return Memarg{offset = u64(o.imm), memory = o.flags, align = u8(o.space)}
+}
+
+@(require_results)
+operand_value_type :: #force_inline proc "contextless" (o: Operand) -> Value_Type {
+	return transmute(Value_Type)u32(o.imm)
+}
+
+@(require_results)
+operand_heap_type :: #force_inline proc "contextless" (o: Operand) -> i32 {
+	return i32(o.imm)
+}
+
+@(require_results)
+operand_block_type :: #force_inline proc "contextless" (o: Operand) -> (bt: Block_Type) {
+	switch o.flags {
+	case BLOCK_TYPE_VALUE: bt = transmute(Value_Type)u32(o.imm)
+	case BLOCK_TYPE_INDEX: bt = u32(o.imm)
+	}
+	return
 }
 
 // v128 bytes from a lo/hi ATTRIBUTE pair.

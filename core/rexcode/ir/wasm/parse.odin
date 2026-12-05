@@ -21,7 +21,9 @@ import "core:unicode/utf8"
 //
 // How the container maps onto the ir core:
 //
-//   * TYPE       -> `func_types`.
+//   * TYPE       -> `sub_types` (every subtype, in type-index order) and
+//                   `rec_groups`.
+//   * TAG        -> `tags` (each tag's type index).
 //   * FUNCTION   -> the typeidx per defined function (folded into signatures).
 //   * CODE       -> for *each* defined function, the locals go to
 //                   `function_locals` and the body `expr` is decoded (via the
@@ -60,8 +62,8 @@ decode :: proc(
 	m.start         = -1
 	m.data          = data
 
-	if err := parse_container(data, m, errors, allocator); err != nil {
-		append(errors, Error{location = 0, code = parse_error_code(err)})
+	if at, err := parse_container(data, m, errors, allocator); err != nil {
+		append(errors, Error{location = at, code = parse_error_code(err)})
 		return 0, false
 	}
 
@@ -85,14 +87,15 @@ parse_error_code :: proc "contextless" (err: Reader_Error) -> Error_Code {
 // Container walk
 // =============================================================================
 
-parse_container :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocator: runtime.Allocator) -> Reader_Error {
+parse_container :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocator: runtime.Allocator) -> (at: u32, err: Reader_Error) {
 	r := reader(data, 0)
 	if (rd_u32le_block(&r) or_else 0) != WASM_MAGIC {
-		return .BAD_MAGIC
+		return 0, .BAD_MAGIC
 	}
+	at = 4
 	m.version = rd_u32le_block(&r) or_return
 	if m.version != WASM_VERSION {
-		return .BAD_VERSION
+		return 4, .BAD_VERSION
 	}
 
 	// Pass 1: collect every section header (id, content offset, size, count).
@@ -100,85 +103,104 @@ parse_container :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocat
 	secs.allocator = allocator
 	last_rank := 0
 	for r.off < u32(len(data)) {
+		at = r.off
 		raw_id := rd_byte(&r) or_return
 		if raw_id > u8(max(Section_Id)) {
-			return .BAD_SECTION_ID
+			return at, .BAD_SECTION_ID
 		}
 		id := Section_Id(raw_id)
-		size := rd_u32(&r) or_return
-		content := r.off
-		if size > reader_remaining(&r) {
-			return .BAD_SECTION
-		}
 		if id != .CUSTOM {
 			rank := section_rank(id)
 			if rank <= last_rank {
-				return .BAD_SECTION_ORDER
+				return at, .BAD_SECTION_ORDER
 			}
 			last_rank = rank
 		}
+		at = r.off
+		size := rd_u32(&r) or_return
+		content := r.off
+		if size > reader_remaining(&r) {
+			return content, .BAD_SECTION
+		}
 		sec := Section{id = id, offset = content, size = size}
+		sub := section_reader(data, sec)
+		at = content
 		switch id {
 		case .CUSTOM:
-			sub := section_reader(data, sec)
 			sec.name = rd_name(&sub) or_return
 		case .START:
 			// funcidx only, no vector count
 		case .TYPE, .IMPORT, .FUNCTION, .TABLE, .MEMORY, .GLOBAL,
-		     .EXPORT, .ELEMENT, .CODE, .DATA, .DATA_COUNT:
-			sub := section_reader(data, sec)
+		     .EXPORT, .ELEMENT, .CODE, .DATA, .DATA_COUNT, .TAG:
 			sec.count = rd_u32(&sub) or_return
 		}
+		at = r.off
 		append(&secs, sec) or_return
 		r.off = content + size
 	}
 	m.sections = secs[:]
 
 	// Pass 2: parse the structured sections.
-	func_typeidx: []u32
-	codes:        []Code_Body
-	data_count:   Maybe(u32)
-	data_segments: u32
-	for &sec in m.sections {
+	p: Sections
+	for sec in m.sections {
 		s := section_reader(data, sec)
-		#partial switch sec.id {
-		case .TYPE:       m.func_types  = parse_types           (&s, allocator) or_return
-		case .IMPORT:     m.imports     = parse_imports         (&s, allocator) or_return
-		case .FUNCTION:   func_typeidx  = parse_function_section(&s, allocator) or_return
-		case .EXPORT:     m.exports     = parse_exports         (&s, allocator) or_return
-		case .CODE:       codes         = parse_code            (&s, allocator) or_return
-		case .START:      m.start       = i64(rd_u32(&s) or_return)
-		case .DATA_COUNT: data_count    = rd_u32(&s) or_return
-		case .DATA:       data_segments = check_data_section    (&s, allocator) or_return
-		case .TABLE:      check_limits_section  (&s, table = true)  or_return
-		case .MEMORY:     check_limits_section  (&s, table = false) or_return
-		case .GLOBAL:     check_global_section  (&s, allocator) or_return
-		case .ELEMENT:    check_element_section (&s, allocator) or_return
-		case:             continue
+		if e := parse_section(m, &s, sec, &p, allocator); e != nil {
+			return s.off, e
 		}
 		if s.off != sec.offset + sec.size {
-			return .SECTION_SIZE_MISMATCH
+			return s.off, .SECTION_SIZE_MISMATCH
 		}
 	}
-	if len(codes) != len(func_typeidx) {
-		return .FUNCTION_CODE_MISMATCH
+	if len(p.codes) != len(p.func_typeidx) {
+		return p.code_at, .FUNCTION_CODE_MISMATCH
 	}
-	if n, ok := data_count.?; ok && n != data_segments {
-		return .DATA_COUNT_MISMATCH
+	if n, ok := p.data_count.?; ok && n != p.data_segments {
+		return p.data_at, .DATA_COUNT_MISMATCH
 	}
 
+	at = 0
 	parse_custom_sections(m, allocator) or_return
 
 	// Relocations must be parsed before the bodies: the CODE group is threaded
 	// into body decode so relocatable index fields become symbolic refs.
 	m.relocations = parse_relocations(m^, allocator) or_return
 
-	build_functions(m, func_typeidx, codes, errors, allocator) or_return
-	if data_count == nil && functions_use_data_index(m.functions) {
-		return .DATA_COUNT_REQUIRED
+	build_functions(m, p.func_typeidx, p.codes, errors, allocator) or_return
+	if p.data_count == nil && functions_use_data_index(m.functions) {
+		return p.code_at, .DATA_COUNT_REQUIRED
 	}
 	apply_name_section(m)
-	return nil
+	return 0, nil
+}
+
+@(private)
+Sections :: struct {
+	func_typeidx:     []u32,
+	codes:            []Code_Body,
+	data_count:       Maybe(u32),
+	data_segments:    u32,
+	code_at, data_at: u32,
+}
+
+@(private, require_results)
+parse_section :: proc(m: ^Module, s: ^Reader, sec: Section, p: ^Sections, allocator: runtime.Allocator) -> (err: Reader_Error) {
+	#partial switch sec.id {
+	case .TYPE:       m.sub_types, m.rec_groups = parse_types(s, allocator) or_return
+	case .IMPORT:     m.imports       = parse_imports         (s, allocator) or_return
+	case .FUNCTION:   p.func_typeidx  = parse_function_section(s, allocator) or_return
+	case .TAG:        m.tags          = parse_tags            (s, allocator) or_return
+	case .EXPORT:     m.exports       = parse_exports         (s, allocator) or_return
+	case .CODE:       p.codes         = parse_code            (s, allocator) or_return; p.code_at = sec.offset
+	case .START:      m.start         = i64(rd_u32(s) or_return)
+	case .DATA_COUNT: p.data_count    = rd_u32(s) or_return
+	case .DATA:       p.data_segments = check_data_section    (s, allocator) or_return; p.data_at = sec.offset
+	case .TABLE:      check_table_section  (s, allocator) or_return
+	case .MEMORY:     check_limits_section (s) or_return
+	case .GLOBAL:     check_global_section (s, allocator) or_return
+	case .ELEMENT:    check_element_section(s, allocator) or_return
+	case:             s.off = sec.offset + sec.size
+	}
+	return
 }
 
 // =============================================================================
@@ -209,6 +231,8 @@ Parse_Error :: enum u8 {
 	BAD_MUTABILITY,
 	DATA_COUNT_MISMATCH,
 	DATA_COUNT_REQUIRED,
+	BAD_TAG,
+	BAD_TABLE,
 }
 
 Reader_Error :: union #shared_nil {
@@ -319,25 +343,26 @@ rd_name :: proc "contextless" (r: ^Reader) -> (val: string, err: Parse_Error) {
 }
 
 @(private, require_results)
-rd_valtype :: proc "contextless" (r: ^Reader) -> (t: Value_Type, err: Parse_Error) {
-	t = Value_Type(rd_byte(r) or_return)
-	if !value_type_is_known(t) {
+rd_valtype :: proc "contextless" (r: ^Reader, packed := false) -> (t: Value_Type, err: Parse_Error) {
+	start := r.off
+	ok: bool
+	if t, ok = read_value_type(r.data, &r.off, packed); !ok {
+		if r.off >= u32(len(r.data)) {
+			return t, .TRUNCATED
+		}
+		r.off = start
 		err = .BAD_VALTYPE
 	}
 	return
 }
 
 @(private, require_results)
-rd_valtype_vec :: proc(r: ^Reader, allocator: runtime.Allocator) -> (out: []Value_Type, err: Reader_Error) {
-	n := rd_count(r) or_return
-	vec := make([]Value_Type, int(n), allocator) or_return
-	defer if err != nil {
-		delete(vec, allocator)
+rd_reftype :: proc "contextless" (r: ^Reader) -> (t: Value_Type, err: Parse_Error) {
+	t = rd_valtype(r) or_return
+	if !value_type_is_ref(t) {
+		err = .BAD_VALTYPE
 	}
-	for &v in vec {
-		v = rd_valtype(r) or_return
-	}
-	return vec, nil
+	return
 }
 
 @(private, require_results)
@@ -356,16 +381,30 @@ rd_limits :: proc "contextless" (r: ^Reader, table: bool) -> (min: u64, max: May
 }
 
 @(private, require_results)
-check_limits_section :: proc "contextless" (r: ^Reader, table: bool) -> Parse_Error {
+check_limits_section :: proc "contextless" (r: ^Reader) -> Parse_Error {
 	n := rd_count(r) or_return
 	for _ in 0..<n {
-		if table {
-			t := rd_valtype(r) or_return
-			if !value_type_is_ref(t) {
-				return .BAD_VALTYPE
+		_, _, _ = rd_limits(r, false) or_return
+	}
+	return nil
+}
+
+@(private, require_results)
+check_table_section :: proc(r: ^Reader, allocator: runtime.Allocator) -> Reader_Error {
+	n := rd_count(r) or_return
+	for _ in 0..<n {
+		init := r.off < u32(len(r.data)) && r.data[r.off] == 0x40
+		if init {
+			r.off += 1
+			if (rd_byte(r) or_return) != 0x00 {
+				return .BAD_TABLE
 			}
 		}
-		_, _, _ = rd_limits(r, table) or_return
+		_ = rd_reftype(r) or_return
+		_, _, _ = rd_limits(r, true) or_return
+		if init {
+			skip_const_expr(r, allocator) or_return
+		}
 	}
 	return nil
 }
@@ -400,10 +439,7 @@ check_element_section :: proc(r: ^Reader, allocator: runtime.Allocator) -> Reade
 		}
 		if flags & 3 != 0 {
 			if exprs {
-				t := rd_valtype(r) or_return
-				if !value_type_is_ref(t) {
-					return .BAD_VALTYPE
-				}
+				_ = rd_reftype(r) or_return
 			} else if (rd_byte(r) or_return) != 0x00 {
 				return .BAD_SEGMENT
 			}
@@ -481,35 +517,153 @@ section_rank :: proc "contextless" (id: Section_Id) -> int {
 	case .FUNCTION:   return 3
 	case .TABLE:      return 4
 	case .MEMORY:     return 5
-	case .GLOBAL:     return 6
-	case .EXPORT:     return 7
-	case .START:      return 8
-	case .ELEMENT:    return 9
-	case .DATA_COUNT: return 10
-	case .CODE:       return 11
-	case .DATA:       return 12
+	case .TAG:        return 6
+	case .GLOBAL:     return 7
+	case .EXPORT:     return 8
+	case .START:      return 9
+	case .ELEMENT:    return 10
+	case .DATA_COUNT: return 11
+	case .CODE:       return 12
+	case .DATA:       return 13
 	}
 	return 0
 }
 
 @(private, require_results)
-parse_types :: proc(r: ^Reader, allocator: runtime.Allocator) -> (out: []Func_Type, err: Reader_Error) {
-	n := rd_count(r) or_return
-	types := make([]Func_Type, int(n), allocator) or_return
+parse_types :: proc(r: ^Reader, allocator: runtime.Allocator) -> (types: []Sub_Type, groups: []Rec_Group, err: Reader_Error) {
+	t: Type_Pools
+	t.types.allocator = allocator
+	t.spans.allocator = allocator
+	t.values.allocator = allocator
+	t.fields.allocator = allocator
+	t.supertypes.allocator = allocator
+	defer delete(t.spans)
 	defer if err != nil {
-		for ft in types {
-			delete(ft.params, allocator)
-			delete(ft.results, allocator)
+		delete(t.types)
+		delete(t.values)
+		delete(t.fields)
+		delete(t.supertypes)
+		delete(groups, allocator)
+		types, groups = nil, nil
+	}
+	groups = make([]Rec_Group, rd_count(r) or_return, allocator) or_return
+	for &g, gi in groups {
+		count := u32(1)
+		if r.off < u32(len(r.data)) && r.data[r.off] == 0x4E {
+			r.off += 1
+			count = rd_count(r) or_return
 		}
-		delete(types, allocator)
+		g = Rec_Group{first = u32(len(t.types)), count = count}
+		for _ in 0..<count {
+			parse_sub_type(r, &t, u32(gi)) or_return
+		}
 	}
-	for &ft in types {
-		form := rd_byte(r) or_return
-		if form != 0x60 { return nil, .BAD_TYPE_FORM }
-		ft.params  = rd_valtype_vec(r, allocator) or_return
-		ft.results = rd_valtype_vec(r, allocator) or_return
+	_ = shrink(&t.values) or_return
+	_ = shrink(&t.fields) or_return
+	_ = shrink(&t.supertypes) or_return
+	_ = shrink(&t.types) or_return
+	for &st, i in t.types {
+		span := t.spans[i]
+		st.supertypes = t.supertypes[span.supertypes:][:len(st.supertypes)]
+		switch &c in st.composite {
+		case Func_Type:
+			c.params  = t.values[span.composite:][:len(c.params)]
+			c.results = t.values[span.composite + u32(len(c.params)):][:len(c.results)]
+		case Struct_Type:
+			c.fields = t.fields[span.composite:][:len(c.fields)]
+		case Array_Type:
+		}
 	}
-	return types, nil
+	return t.types[:], groups, nil
+}
+
+@(private)
+Type_Pools :: struct {
+	types:      [dynamic]Sub_Type,
+	spans:      [dynamic]Type_Span,
+	values:     [dynamic]Value_Type,
+	fields:     [dynamic]Field_Type,
+	supertypes: [dynamic]u32,
+}
+
+@(private)
+Type_Span :: struct {
+	composite:  u32,
+	supertypes: u32,
+}
+
+@(private, require_results)
+parse_sub_type :: proc(r: ^Reader, t: ^Type_Pools, group: u32) -> Reader_Error {
+	st := Sub_Type{group = group, final = true}
+	span := Type_Span{supertypes = u32(len(t.supertypes))}
+	if r.off < u32(len(r.data)) && (r.data[r.off] == 0x4F || r.data[r.off] == 0x50) {
+		st.final = r.data[r.off] == 0x4F
+		r.off += 1
+		n := rd_count(r) or_return
+		for _ in 0..<n {
+			append(&t.supertypes, rd_u32(r) or_return) or_return
+		}
+		st.supertypes = ([^]u32)(nil)[:n]
+	}
+	switch rd_byte(r) or_return {
+	case 0x60:
+		span.composite = u32(len(t.values))
+		params  := rd_count(r) or_return
+		for _ in 0..<params {
+			append(&t.values, rd_valtype(r) or_return) or_return
+		}
+		results := rd_count(r) or_return
+		for _ in 0..<results {
+			append(&t.values, rd_valtype(r) or_return) or_return
+		}
+		st.composite = Func_Type{params = ([^]Value_Type)(nil)[:params], results = ([^]Value_Type)(nil)[:results]}
+	case 0x5F:
+		span.composite = u32(len(t.fields))
+		n := rd_count(r) or_return
+		for _ in 0..<n {
+			append(&t.fields, rd_field_type(r) or_return) or_return
+		}
+		st.composite = Struct_Type{fields = ([^]Field_Type)(nil)[:n]}
+	case 0x5E:
+		st.composite = Array_Type{element = rd_field_type(r) or_return}
+	case:
+		return .BAD_TYPE_FORM
+	}
+	append(&t.spans, span) or_return
+	append(&t.types, st) or_return
+	return nil
+}
+
+@(private, require_results)
+rd_field_type :: proc "contextless" (r: ^Reader) -> (f: Field_Type, err: Parse_Error) {
+	f.storage = rd_valtype(r, packed = true) or_return
+	switch rd_byte(r) or_return {
+	case 0: f.mutable = false
+	case 1: f.mutable = true
+	case:   err = .BAD_MUTABILITY
+	}
+	return
+}
+
+@(private, require_results)
+parse_tags :: proc(r: ^Reader, allocator: runtime.Allocator) -> (out: []u32, err: Reader_Error) {
+	n := rd_count(r) or_return
+	tags := make([]u32, int(n), allocator) or_return
+	defer if err != nil {
+		delete(tags, allocator)
+	}
+	for &tag in tags {
+		tag = rd_tag_type(r) or_return
+	}
+	return tags, nil
+}
+
+@(private, require_results)
+rd_tag_type :: proc "contextless" (r: ^Reader) -> (type_index: u32, err: Parse_Error) {
+	if (rd_byte(r) or_return) != 0x00 {
+		return 0, .BAD_TAG
+	}
+	return rd_u32(r)
 }
 
 @(private, require_results)
@@ -527,11 +681,10 @@ parse_imports :: proc(r: ^Reader, allocator: runtime.Allocator) -> (out: []Impor
 		case .FUNC:
 			imp.index = rd_u32(r) or_return
 		case .TABLE:
-			rt := rd_valtype(r) or_return // reftype
-			if !value_type_is_ref(rt) {
-				return nil, .BAD_VALTYPE
-			}
+			_ = rd_reftype(r) or_return
 			_, _, _ = rd_limits(r, true) or_return
+		case .TAG:
+			imp.index = rd_tag_type(r) or_return
 		case .MEMORY:
 			_, _, _ = rd_limits(r, false) or_return
 		case .GLOBAL:
@@ -611,6 +764,9 @@ parse_code :: proc(r: ^Reader, allocator: runtime.Allocator) -> (out: []Code_Bod
 		body_end := r.off + total
 		body := Reader{data = r.data[:body_end], off = r.off}
 
+		defer if err != nil {
+			r.off = body.off
+		}
 		nl := rd_count(&body) or_return
 		cb.locals = make([]Local_Group, int(nl), allocator) or_return
 		local_total: u64
@@ -795,7 +951,7 @@ build_functions :: proc(
 		(imp.kind == .FUNC) or_continue
 		funcs[idx] = Function{
 			name      = imp.field_name,
-			signature = Type_Ref(imp.index),   // typeidx into func_types
+			signature = Type_Ref(imp.index),   // typeidx into sub_types
 		}
 		idx += 1
 	}
@@ -825,7 +981,11 @@ build_functions :: proc(
 			body_rel := cb.body_offset - code_off
 			body_relocs := relocs_for_body(code_relocs, body_rel, cb.body_size, allocator)
 
+			errors_before := len(errors)
 			ops, _, _ := decode_ops(body, body_relocs, errors, allocator)
+			for &e in errors[errors_before:] {
+				e.location += cb.body_offset
+			}
 			if !body_well_nested(ops, allocator) {
 				append(errors, Error{location = cb.body_offset, code = .MALFORMED_MODULE})
 			}
@@ -855,7 +1015,7 @@ body_well_nested :: proc(ops: []Operation, allocator: runtime.Allocator) -> bool
 	defer delete(open_ifs)
 	for op, i in ops {
 		#partial switch Opcode(op.opcode) {
-		case .BLOCK, .LOOP:
+		case .BLOCK, .LOOP, .TRY_TABLE:
 			if _, err := append(&open_ifs, false); err != nil {
 				return false
 			}
@@ -884,7 +1044,7 @@ functions_use_data_index :: proc "contextless" (functions: []Function) -> bool {
 		for blk in f.blocks {
 			for op in blk.ops {
 				#partial switch Opcode(op.opcode) {
-				case .MEMORY_INIT, .DATA_DROP:
+				case .MEMORY_INIT, .DATA_DROP, .ARRAY_NEW_DATA, .ARRAY_INIT_DATA:
 					return true
 				}
 			}
