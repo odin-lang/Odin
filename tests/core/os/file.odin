@@ -73,6 +73,27 @@ make_read_at_file :: proc(t: ^testing.T, data: []byte) -> (f: ^os.File, name: st
 }
 
 @(test)
+test_open_truncate :: proc(t: ^testing.T) {
+	modes := []os.File_Flags{{.Write, .Trunc}, {.Read, .Write, .Trunc}}
+	for flags in modes {
+		f, name := make_read_at_file(t, {1, 2, 3, 4})
+		defer os.remove(name)
+		testing.expect_value(t, os.close(f), nil)
+
+		truncated, err := os.open(name, flags)
+		testing.expect_value(t, err, nil)
+		if err != nil {
+			continue
+		}
+		defer os.close(truncated)
+
+		size, size_err := os.file_size(truncated)
+		testing.expect_value(t, size_err, nil)
+		testing.expect_value(t, size, 0)
+	}
+}
+
+@(test)
 test_read_at_past_end :: proc(t: ^testing.T) {
 	data: [100]byte
 	for i in 0..<len(data) {

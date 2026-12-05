@@ -116,6 +116,10 @@ _open_internal :: proc(name: string, wide: []u16, flags: File_Flags, perm: Permi
 		create_mode = win32.OPEN_ALWAYS
 	case flags & {.Trunc} == {.Trunc}:
 		create_mode = win32.TRUNCATE_EXISTING
+		if .Write in flags && .Append not_in flags {
+			// TRUNCATE_EXISTING requires the GENERIC_WRITE bit.
+			access |= win32.GENERIC_WRITE
+		}
 	}
 
 	attrs: u32 = win32.FILE_ATTRIBUTE_NORMAL|win32.FILE_FLAG_BACKUP_SEMANTICS
