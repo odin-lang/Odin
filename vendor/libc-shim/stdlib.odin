@@ -13,7 +13,7 @@ import "core:strings"
 @(require, linkage="strong", link_name="malloc")
 malloc :: proc "c" (size: uint) -> rawptr {
 	context = g_ctx
-	ptr, err := runtime.mem_alloc_non_zeroed(int(size))
+	ptr, err := runtime.mem_alloc_non_zeroed(max(int(size), 1))
 	assert(err == nil, "allocation failure")
 	return raw_data(ptr)
 }
