@@ -80,13 +80,13 @@ ignore_signal :: proc "c" (_: posix.Signal) {}
 test_process_exec_interrupted_by_signals :: proc(t: ^testing.T) {
 	action := posix.sigaction_t{sa_handler = ignore_signal}
 	previous: posix.sigaction_t
-	testing.expect_value(t, posix.sigaction(.SIGUSR1, &action, &previous), posix.result.OK)
-	defer posix.sigaction(.SIGUSR1, &previous, nil)
+	testing.expect_value(t, posix.sigaction(.SIGUSR2, &action, &previous), posix.result.OK)
+	defer posix.sigaction(.SIGUSR2, &previous, nil)
 
 	done: bool
 	interrupter := thread.create_and_start_with_poly_data2(&done, posix.pthread_self(), proc(done: ^bool, target: posix.pthread_t) {
 		for !sync.atomic_load(done) {
-			posix.pthread_kill(target, .SIGUSR1)
+			posix.pthread_kill(target, .SIGUSR2)
 			time.sleep(100 * time.Microsecond)
 		}
 	})
