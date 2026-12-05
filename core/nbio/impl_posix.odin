@@ -62,12 +62,12 @@ _Dial :: struct {}
 
 @(private="package")
 _Recv :: struct {
-	bufs: Bufs,
+	bufs: Bufs(1),
 }
 
 @(private="package")
 _Send :: struct {
-	bufs: Bufs,
+	bufs: Bufs(1),
 }
 
 @(private="package")
@@ -137,11 +137,12 @@ _destroy :: proc(l: ^Event_Loop) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	debug("tick")
 
-	if n := queue.len(l.completed); n > 0 {
+	completed_n := queue.len(l.completed)
+	if completed_n > 0 {
 		l.now = time.now()
-		debug("processing", n, "already completed")
+		debug("processing", completed_n, "already completed")
 
-		for _ in 0 ..< n {
+		for _ in 0 ..< completed_n {
 			op := queue.pop_front(&l.completed)
 			handle_completed(op)
 		}
@@ -160,7 +161,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	ts_backing: posix.timespec
 	ts_pointer: ^posix.timespec // nil means forever.
-	if queue.len(l.completed) == 0 && len(l.submitted) > 0 {
+	if completed_n == 0 && queue.len(l.completed) == 0 && len(l.submitted) > 0 {
 		if timeout >= 0 {
 			debug("timeout", timeout)
 			ts_backing = {tv_sec=posix.time_t(timeout/time.Second), tv_nsec=c.long(timeout%time.Second)}
@@ -512,7 +513,7 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 }
 
 @(private="package")
-_wake_up :: proc(l: ^Event_Loop) {
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 	// TODO: only if we are sleeping (like Windows).
 	ev := [1]kq.KEvent{
 		{
@@ -525,9 +526,15 @@ _wake_up :: proc(l: ^Event_Loop) {
 		},
 	}
 	t: posix.timespec
-	n, err := kq.kevent(l.kqueue, ev[:], nil, &t)
-	assert(err == nil)
-	assert(n == 0)
+	for {
+		n, err := kq.kevent(l.kqueue, ev[:], nil, &t)
+		if err == .EINTR {
+			continue
+		}
+		assert_contextless(err == nil)
+		assert_contextless(n == 0)
+		break
+	}
 }
 
 @(private="package")
@@ -914,6 +921,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 
 	defer if result == .Done && op.sendfile._impl.mapping != nil {
 		posix.munmap(raw_data(op.sendfile._impl.mapping), len(op.sendfile._impl.mapping))
+		op.sendfile._impl.mapping = nil
 	}
 
 	if op.sendfile.err != nil || .Done in op._impl.flags {
@@ -942,9 +950,15 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 						return .Done
 					}
 					op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
+					if op.sendfile.nbytes <= 0 {
+						op.sendfile.err = FS_Error.Invalid_Argument
+						return .Done
+					}
+					nbytes = op.sendfile.nbytes
 				}
 			} else {
 				nbytes -= op.sendfile.sent
+				assert(nbytes > 0)
 			}
 
 			n, ok := posix_sendfile(op.sendfile.file, op.sendfile.socket, op.sendfile.offset + op.sendfile.sent, nbytes)
@@ -956,7 +970,18 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				op.sendfile.err = posix_tcp_send_error()
 				if op.sendfile.err == .Would_Block {
 					op.sendfile.err = nil
-					if op.sendfile.progress_updates { op.cb(op) }
+					// Darwin's `sendfile` can return EAGAIN even after sending all requested bytes
+					// (e.g. when the final byte fills the socket send buffer). Continuing would pass
+					// `nbytes = 0` on the next tick, which means "send until EOF" on Darwin/FreeBSD.
+					if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent >= op.sendfile.nbytes {
+						return .Done
+					}
+					if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+						op.cb(op)
+					}
+					if .Removed in op._impl.flags {
+						return .Done
+					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
 					link_timeout(op, op.sendfile.expires)
 					return .Pending
@@ -965,7 +990,11 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				return .Done
 			}
 
-			assert(op.sendfile.nbytes == SEND_ENTIRE_FILE || op.sendfile.sent == op.sendfile.nbytes)
+			if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent < op.sendfile.nbytes {
+				op.sendfile.err = FS_Error.EOF
+			} else {
+				assert(op.sendfile.nbytes == SEND_ENTIRE_FILE || op.sendfile.sent == op.sendfile.nbytes)
+			}
 			return .Done
 		}
 	}
@@ -979,6 +1008,10 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 				return .Done
 			}
 			op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
+			if op.sendfile.nbytes <= 0 {
+				op.sendfile.err = FS_Error.Invalid_Argument
+				return .Done
+			}
 		}
 
 		if op.sendfile._impl.mapping == nil {
@@ -1011,7 +1044,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		op.sendfile.sent += n
 
 		if op.sendfile.sent < op.sendfile.nbytes {
-			if op.sendfile.progress_updates { op.cb(op) }
+			if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+				op.cb(op)
+			}
+			if .Removed in op._impl.flags {
+				return .Done
+			}
 			return sendfile_exec_emulated(op)
 		}
 
@@ -1161,6 +1199,8 @@ stat_exec :: proc(op: ^Operation) {
 	}
 
 	op.stat.size = i64(stat.st_size)
+
+	op.stat.last_modified = time.unix(i64(stat.st_mtim.tv_sec), i64(stat.st_mtim.tv_nsec))
 }
 
 add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {

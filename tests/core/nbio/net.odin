@@ -453,3 +453,77 @@ vectored :: proc(t: ^testing.T) {
 		ev(t, nbio.run(), nil)
 	}
 }
+
+
+@(test)
+vectored_heap_fallback :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, ep := open_next_available_local_port(t)
+
+		to_send := [5][]byte{
+			{'a', 'b'},
+			{'c', 'd', 'e'},
+			{'f'},
+			{'g', 'h', 'i', 'j'},
+			{'k', 'l', 'm'},
+		}
+
+		to_recv := [5][]byte{
+			{0, 0},
+			{0, 0, 0},
+			{0},
+			{0, 0, 0, 0},
+			{0, 0, 0},
+		}
+
+		// Server
+		{
+			nbio.accept_poly2(sock, t, &to_send, on_accept)
+
+			on_accept :: proc(op: ^nbio.Operation, t: ^testing.T, to_send: ^[5][]byte) {
+				ev(t, op.accept.err, nil)
+				e(t, op.accept.client != 0)
+				nbio.send_poly3(op.accept.client, to_send^[:], t, op.accept.socket, to_send, on_send)
+			}
+
+			on_send :: proc(op: ^nbio.Operation, t: ^testing.T, server: net.TCP_Socket, to_send: ^[5][]byte) {
+				ev(t, op.send.err, nil)
+				ev(t, op.send.sent, 13)
+				ev(t, len(op.send.bufs), 5)
+
+				for buf, i in to_send^ {
+					ev(t, string(op.send.bufs[i]), string(buf))
+				}
+
+				nbio.close(op.send.socket.(net.TCP_Socket))
+				nbio.close(server)
+			}
+		}
+
+		// Client
+		{
+			nbio.dial_poly3(ep, t, &to_recv, &to_send, on_dial)
+
+			on_dial :: proc(op: ^nbio.Operation, t: ^testing.T, to_recv: ^[5][]byte, expected: ^[5][]byte) {
+				ev(t, op.dial.err, nil)
+				nbio.recv_poly2(op.dial.socket, to_recv^[:], t, expected, on_recv, all=true)
+			}
+
+			on_recv :: proc(op: ^nbio.Operation, t: ^testing.T, expected: ^[5][]byte) {
+				ev(t, op.recv.err, nil)
+				ev(t, op.recv.received, 13)
+				ev(t, len(op.recv.bufs), 5)
+
+				for buf, i in expected^ {
+					ev(t, string(op.recv.bufs[i]), string(buf))
+				}
+
+				nbio.close(op.recv.socket.(net.TCP_Socket))
+			}
+		}
+
+		ev(t, nbio.run(), nil)
+	}
+}

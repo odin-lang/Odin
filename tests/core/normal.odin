@@ -40,6 +40,7 @@ package tests_core
 @(require) import "mem"
 @(require) import "nbio"
 @(require) import "net"
+@(require) import "http/server"
 @(require) import "odin"
 @(require) import "os"
 @(require) import "path/filepath"
