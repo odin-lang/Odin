@@ -398,40 +398,28 @@ Defer_Stmt :: struct {
 }
 
 For_Stmt :: struct {
-	using node: Stmt,
-	label:     ^Expr, // possibly nil
-	for_pos:   tokenizer.Pos,
-	init:      ^Stmt, // possibly nil
-	cond:      ^Expr, // possibly nil
-	post:      ^Stmt, // possibly nil
-	body:      ^Stmt,
+	using node:  Stmt,
+	label:       ^Expr,   // possibly nil
+	unroll_args: []^Expr, // set for `#unroll(...) for`, which then starts the node
+	for_pos:     tokenizer.Pos,
+	init:        ^Stmt,   // possibly nil
+	cond:        ^Expr,   // possibly nil
+	post:        ^Stmt,   // possibly nil
+	body:        ^Stmt,
 }
 
 Range_Stmt :: struct {
-	using node: Stmt,
-	label:     ^Expr, // possibly nil
-	init:      ^Stmt,
-	for_pos:   tokenizer.Pos,
-	vals:      []^Expr,
-	in_pos:    tokenizer.Pos,
-	expr:      ^Expr,
-	body:      ^Stmt,
-	reverse:   bool,
-}
-
-Inline_Range_Stmt :: Unroll_Range_Stmt
-
-Unroll_Range_Stmt :: struct {
-	using node: Stmt,
-	label:     ^Expr, // possibly nil
-	unroll_pos: tokenizer.Pos,
-	args:       []^Expr,
-	for_pos:    tokenizer.Pos,
-	val0:       ^Expr,
-	val1:       ^Expr, // possibly nil
-	in_pos:     tokenizer.Pos,
-	expr:       ^Expr,
-	body:       ^Stmt,
+	using node:  Stmt,
+	label:       ^Expr,   // possibly nil
+	unroll_args: []^Expr, // possibly nil, even with `unroll`
+	init:        ^Stmt,
+	for_pos:     tokenizer.Pos,
+	vals:        []^Expr,
+	in_pos:      tokenizer.Pos,
+	expr:        ^Expr,
+	body:        ^Stmt,
+	reverse:     bool,
+	unroll:      bool,    // `#unroll for`, which then starts the node
 }
 
 
@@ -590,6 +578,7 @@ Field_Flag :: enum {
 	Const,
 	Any_Int,
 	Subtype,
+	Soa_Split,
 	By_Ptr,
 	No_Broadcast,
 	No_Capture,
@@ -611,6 +600,7 @@ field_flag_strings := [Field_Flag]string{
 	.Const              = "#const",
 	.Any_Int            = "#any_int",
 	.Subtype            = "#subtype",
+	.Soa_Split          = "#soa_split",
 	.By_Ptr             = "#by_ptr",
 	.No_Broadcast       = "#no_broadcast",
 	.No_Capture         = "#no_capture",
@@ -627,6 +617,7 @@ field_hash_flag_strings := []struct{key: string, flag: Field_Flag}{
 	{"const",        .Const},
 	{"any_int",      .Any_Int},
 	{"subtype",      .Subtype},
+	{"soa_split",    .Soa_Split},
 	{"by_ptr",       .By_Ptr},
 	{"no_broadcast", .No_Broadcast},
 	{"no_capture",   .No_Capture},
@@ -637,6 +628,7 @@ Field_Flags_Struct :: Field_Flags{
 	.Using,
 	.Tags,
 	.Subtype,
+	.Soa_Split,
 }
 Field_Flags_Record_Poly_Params :: Field_Flags{
 	.Typeid_Token,
@@ -1029,7 +1021,6 @@ Any_Node :: union {
 	^Defer_Stmt,
 	^For_Stmt,
 	^Range_Stmt,
-	^Inline_Range_Stmt,
 	^Case_Clause,
 	^Switch_Stmt,
 	^Type_Switch_Stmt,
@@ -1135,7 +1126,6 @@ Any_Stmt :: union {
 	^Defer_Stmt,
 	^For_Stmt,
 	^Range_Stmt,
-	^Inline_Range_Stmt,
 	^Case_Clause,
 	^Switch_Stmt,
 	^Type_Switch_Stmt,

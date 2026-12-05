@@ -372,10 +372,6 @@ gb_internal bool check_is_terminating(Ast *node, String const &label) {
 		}
 	case_end;
 
-	case_ast_node(rs, UnrollRangeStmt, node);
-		return false;
-	case_end;
-
 	case_ast_node(rs, RangeStmt, node);
 		return false;
 	case_end;
@@ -787,7 +783,7 @@ gb_internal bool check_using_stmt_entity(CheckerContext *ctx, AstUsingStmt *us, 
 	}
 
 	add_entity_use(ctx, expr, e);
-	
+
 	ERROR_BLOCK();
 
 	switch (e->kind) {
@@ -858,11 +854,12 @@ gb_internal bool check_using_stmt_entity(CheckerContext *ctx, AstUsingStmt *us, 
 
 			Scope *found = t->Struct.scope;
 			GB_ASSERT(found != nullptr);
+			wait_for_pending_usings(found);
 			for (auto const &entry : found->elements) {
 				Entity *f = entry.value;
 				if (f->kind == Entity_Variable) {
 					Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, expr);
-					if (!is_ptr && e->flags & EntityFlag_Value) uvar->flags |= EntityFlag_Value;
+					if (!is_ptr && e->flags & EntityFlag_Value && !is_field_behind_pointer(t, f)) uvar->flags |= EntityFlag_Value;
 					if (e->flags & EntityFlag_Param)            uvar->flags |= EntityFlag_Param;
 					if (e->flags & EntityFlag_SoaPtrField)      uvar->flags |= EntityFlag_SoaPtrField;
 					Entity *prev = scope_insert(ctx->scope, uvar);
@@ -930,26 +927,125 @@ gb_internal void error_var_decl_identifier(Ast *name) {
 	}
 }
 
-gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
-	ast_node(irs, UnrollRangeStmt, node);
-	check_open_scope(ctx, node);
-	defer (check_close_scope(ctx));
+// Whether a for loop's value can refer to the elements of what it iterates over (`for &x in ...`)
+gb_internal bool check_range_elems_are_addressable(Operand const &operand) {
+	bool is_var = operand.mode == Addressing_Variable || is_type_pointer(operand.type);
+	Type *t = base_type(type_deref(operand.type));
+	switch (t->kind) {
+	case Type_Array:
+		// for #soa container with array element type, the element carries Addressing_SoaVariable,
+		// rather than Addressing_Variable; the element itself has no address,
+		// but each component does, so for &v in soa[i] is addressable
+		return is_var || operand.mode == Addressing_SoaVariable;
+	case Type_EnumeratedArray:
+	case Type_FixedCapacityDynamicArray:
+		return is_var;
+	case Type_DynamicArray:
+	case Type_Slice:
+	case Type_Map:
+		return true;
+	case Type_Struct:
+		return t->Struct.soa_kind != StructSoa_None && (!soa_has_inline_fields(t) || is_var);
+	}
+	return false;
+}
 
-	Type *val0 = nullptr;
-	Type *val1 = nullptr;
-	Entity *entities[2] = {};
-	isize entity_count = 0;
-
-	i64 unroll_count = -1;
-
-	if (irs->args.count > 0) {
-		if (irs->args.count > 1) {
-			error(irs->args[1], "#unroll only supports a single argument for the unroll per loop amount");
+// A for loop's value made to refer to the element itself (`for &x in ...`)
+gb_internal void check_range_value_by_ref(CheckerContext *ctx, Ast *node, Ast *expr, Entity *entity) {
+	entity->flags &= ~EntityFlag_Value;
+	entity->flags |= EntityFlag_ForValue;
+	entity->Variable.for_loop_parent_type = type_of_expr(expr);
+	if (analysis_in_use(AnalysisFlag_Atomic)) {
+		if (Entity *e = check_atomic_location(expr)) {
+			per_thread_array_add(&ctx->info->checked_addresses_queue, CheckedAddress{node, e});
 		}
-		Ast *arg = irs->args[0];
+	}
+}
+
+// Whether a range's upper bound gives the same value each time the loop evaluates it: it is made of constants and
+// integer or enum parameters, which can be neither assigned nor addressed, with operators which neither write nor call
+gb_internal bool unroll_bound_is_invariant(Ast *e) {
+	e = unparen_expr(e);
+	if (e->tav.mode == Addressing_Constant) {
+		return true;
+	}
+	switch (e->kind) {
+	case_ast_node(i, Ident, e);
+		Entity *v = entity_of_node(e);
+		if (v == nullptr || v->kind != Entity_Variable) {
+			return false;
+		}
+		u64 param = EntityFlag_Param|EntityFlag_Value;
+		if ((v->flags & param) != param || (v->flags & (EntityFlag_Result|EntityFlag_ByPtr|EntityFlag_Using)) != 0) {
+			return false;
+		}
+		return is_type_integer(v->type) || is_type_enum(v->type);
+	case_end;
+	case_ast_node(ue, UnaryExpr, e);
+		switch (ue->op.kind) {
+		case Token_Add:
+		case Token_Sub:
+		case Token_Xor:
+		case Token_Not:
+			return unroll_bound_is_invariant(ue->expr);
+		}
+		return false;
+	case_end;
+	case_ast_node(be, BinaryExpr, e);
+		return unroll_bound_is_invariant(be->left) && unroll_bound_is_invariant(be->right);
+	case_end;
+	case_ast_node(tc, TypeCast, e);
+		return unroll_bound_is_invariant(tc->expr);
+	case_end;
+	case_ast_node(ac, AutoCast, e);
+		return unroll_bound_is_invariant(ac->expr);
+	case_end;
+	case_ast_node(ce, CallExpr, e);
+		// A conversion such as `int(n)`
+		return ce->proc->tav.mode == Addressing_Type && ce->args.count == 1 && unroll_bound_is_invariant(ce->args[0]);
+	case_end;
+	}
+	return false;
+}
+
+struct UnrollArgs {
+	i64            count    = -1;
+	OdinUnrollTail tail     = OdinUnrollTail_Loop;
+	Ast *          tail_arg = nullptr;
+};
+
+gb_internal UnrollArgs check_unroll_args(CheckerContext *ctx, Slice<Ast *> const &args) {
+	UnrollArgs u = {};
+	for_array(i, args) {
+		Ast *arg = args[i];
 		if (arg->kind == Ast_FieldValue) {
-			error(arg, "#unroll does not yet support named arguments");
-			arg = arg->FieldValue.value;
+			ast_node(fv, FieldValue, arg);
+			String name = fv->field->kind == Ast_Ident ? fv->field->Ident.token.string : str_lit("");
+			if (name != "tail") {
+				error(fv->field, "Unknown #unroll argument '%.*s', expected 'tail'", LIT(name));
+				continue;
+			}
+			if (u.tail_arg != nullptr) {
+				error(fv->field, "Duplicate #unroll argument 'tail'");
+				continue;
+			}
+			u.tail_arg = arg;
+			if (i == 0) {
+				error(arg, "'tail' needs an unroll count before it, e.g. '#unroll(4, tail=.Unrolled)'");
+			}
+
+			Operand o = {};
+			check_expr_with_type_hint(ctx, &o, fv->value, t_unroll_tail);
+			if (o.mode == Addressing_Constant && are_types_identical(o.type, t_unroll_tail)) {
+				u.tail = cast(OdinUnrollTail)exact_value_to_i64(o.value);
+			} else if (o.mode != Addressing_Invalid) {
+				error(fv->value, "Expected a constant of type 'intrinsics.Unroll_Tail' for 'tail', i.e. '.Loop', '.Unrolled', or '.None'");
+			}
+			continue;
+		}
+		if (i > 0) {
+			error(arg, "Expected a named argument after the unroll count, e.g. 'tail=.Unrolled'");
+			continue;
 		}
 
 		Operand x = {};
@@ -966,7 +1062,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				if (v < 1) {
 					error(x.expr, "Expected a constant integer >= 1 for #unroll, got %lld", cast(long long)v);
 				} else {
-					unroll_count = v;
+					u.count = v;
 					if (v > 1024) {
 						error(x.expr, "Too large of a value for #unroll, got %lld, expected <= 1024", cast(long long)v);
 					}
@@ -975,26 +1071,56 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 
 		}
 	}
+	return u;
+}
 
-	Ast *expr = unparen_expr(irs->expr);
+gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
+	ast_node(rs, RangeStmt, node);
+	check_open_scope(ctx, node);
+	defer (check_close_scope(ctx));
+	check_label(ctx, rs->label, node);
+
+	Type *val0 = nullptr;
+	Type *val1 = nullptr;
+	Entity *entities[3] = {};
+	isize entity_count = 0;
+
+	if (rs->init != nullptr) {
+		error(rs->init, "'#unroll for' does not support an init statement");
+		check_stmt(ctx, rs->init, mod_flags);
+	}
+
+	UnrollArgs args = check_unroll_args(ctx, rs->unroll_args);
+	i64 unroll_count = args.count;
+	ExactValue constant_count = {};
+
+	Ast *expr = unparen_expr(rs->expr);
 
 	ExactValue inline_for_depth = exact_value_i64(0);
+	bool is_possibly_addressable = false;
+	bool is_soa = false;
 
 	if (is_ast_range(expr)) {
 		ast_node(ie, BinaryExpr, expr);
 		Operand x = {};
 		Operand y = {};
 
-		bool ok = check_range(ctx, expr, true, &x, &y, &inline_for_depth);
-		if (!ok) {
+		if (!check_range(ctx, expr, true, &x, &y, unroll_count > 0 ? nullptr : &constant_count)) {
 			goto skip_expr;
+		}
+		if (unroll_count > 0) {
+			if (is_type_float(x.type)) {
+				error(expr, "#unroll(%lld) does not support float ranges", cast(long long)unroll_count);
+			} else if (x.mode == Addressing_Constant && y.mode == Addressing_Constant) {
+				constant_count = exact_value_interval_count(ie->op.kind, x.value, y.value);
+			}
 		}
 
 		val0 = x.type;
 		val1 = t_int;
 	} else {
 		Operand operand = {Addressing_Invalid};
-		check_expr_or_type(ctx, &operand, irs->expr);
+		check_expr_or_type(ctx, &operand, rs->expr);
 
 		if (operand.mode == Addressing_Type) {
 			if (!is_type_enum(operand.type)) {
@@ -1006,23 +1132,19 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 				val0 = operand.type;
 				val1 = t_int;
 				add_type_info_type(ctx, operand.type);
+				if (unroll_count > 0 && build_context.no_rtti) {
+					error(node, "#unroll(%lld) over an enum type is not allowed when runtime type information (RTTI) has been disallowed", cast(long long)unroll_count);
+				}
 
 				Type *bt = base_type(operand.type);
-				inline_for_depth = exact_value_i64(bt->Enum.fields.count);
+				constant_count = exact_value_i64(bt->Enum.fields.count);
 				goto skip_expr;
 			}
 		} else if (operand.mode != Addressing_Invalid) {
 			Type *t = base_type(operand.type);
 			switch (t->kind) {
 			case Type_Basic:
-				if (is_type_string16(t) && t->Basic.kind != Basic_cstring) {
-					val0 = t_rune;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(operand.value.value_string.len);
-					if (unroll_count > 0) {
-						error(node, "#unroll(%lld) does not support strings", cast(long long)unroll_count);
-					}
-				} else if (is_type_string(t) && t->Basic.kind != Basic_cstring) {
+				if (is_type_string(t) && !is_type_cstring(t) && !is_type_cstring16(t)) {
 					val0 = t_rune;
 					val1 = t_int;
 					inline_for_depth = exact_value_i64(operand.value.value_string.len);
@@ -1034,39 +1156,35 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			case Type_Array:
 				val0 = t->Array.elem;
 				val1 = t_int;
-				inline_for_depth = unroll_count > 0 ? exact_value_i64(unroll_count) : exact_value_i64(t->Array.count);
+				constant_count = exact_value_i64(t->Array.count);
 				break;
 			case Type_EnumeratedArray:
 				val0 = t->EnumeratedArray.elem;
 				val1 = t->EnumeratedArray.index;
-				if (unroll_count > 0) {
-					error(node, "#unroll(%lld) does not support enumerated arrays", cast(long long)unroll_count);
-				}
-				inline_for_depth = exact_value_i64(t->EnumeratedArray.count);
+				constant_count = exact_value_i64(t->EnumeratedArray.count);
 				break;
 
 			case Type_Slice:
-				if (unroll_count > 0) {
-					val0 = t->Slice.elem;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
-				}
-				break;
 			case Type_DynamicArray:
-				if (unroll_count > 0) {
-					val0 = t->DynamicArray.elem;
-					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
-				}
-				break;
 			case Type_FixedCapacityDynamicArray:
 				if (unroll_count > 0) {
-					val0 = t->FixedCapacityDynamicArray.elem;
+					val0 = base_any_array_type(t);
 					val1 = t_int;
-					inline_for_depth = exact_value_i64(unroll_count);
 				}
 				break;
+			case Type_Struct:
+				if (t->Struct.soa_kind == StructSoa_Fixed) {
+					val0 = t->Struct.soa_elem;
+					val1 = t_int;
+					constant_count = exact_value_i64(t->Struct.soa_count);
+				} else if (t->Struct.soa_kind != StructSoa_None && unroll_count > 0) {
+					val0 = t->Struct.soa_elem;
+					val1 = t_int;
+				}
+				is_soa = val0 != nullptr;
+				break;
 			}
+			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
 
 		if (val0 == nullptr) {
@@ -1077,28 +1195,60 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			defer (gb_string_free(t));
 			error(operand.expr, "Cannot iterate over '%s' of type '%s' in an '#unroll for' statement", s, t);
 
-			if (is_type_slice(operand.type) || is_type_dynamic_array(operand.type) || is_type_fixed_capacity_dynamic_array(operand.type)) {
+			if (is_type_slice(operand.type)                        ||
+			    is_type_dynamic_array(operand.type)                ||
+			    is_type_fixed_capacity_dynamic_array(operand.type) ||
+			    is_type_soa_struct(operand.type)) {
 				error_line("\tSuggestion: An unroll count `#unroll(N)` must be specified with an array of a runtime-known length\n");
 			}
 
-		} else if (operand.mode != Addressing_Constant && (
-				unroll_count <= 0 &&
-				compare_exact_values(Token_CmpEq, inline_for_depth, exact_value_i64(0)))) {
+		} else if (operand.mode != Addressing_Constant &&
+		           unroll_count <= 0                   &&
+		           constant_count.kind != ExactValue_Integer) {
 			error(operand.expr, "An '#unroll for' expression must be known at compile time");
 		}
 	}
 
 	skip_expr:; // NOTE(zhiayang): again, declaring a variable immediately after a label... weird.
 
-	Ast * lhs[2] = {irs->val0, irs->val1};
-	Type *rhs[2] = {val0, val1};
-
-	for (isize i = 0; i < 2; i++) {
-		if (lhs[i] == nullptr) {
-			continue;
+	if (unroll_count > 0) {
+		inline_for_depth = exact_value_i64(args.tail == OdinUnrollTail_Unrolled ? 2*unroll_count - 1 : unroll_count);
+	} else if (constant_count.kind != ExactValue_Invalid) {
+		inline_for_depth = constant_count;
+	}
+	if (args.tail == OdinUnrollTail_None && unroll_count > 1) {
+		if (constant_count.kind == ExactValue_Integer) {
+			ExactValue left = exact_binary_operator_value(Token_Mod, constant_count, exact_value_i64(unroll_count));
+			if (compare_exact_values(Token_NotEq, left, exact_value_i64(0))) {
+				gbString count = exact_value_to_string(constant_count);
+				error(args.tail_arg, "#unroll(%lld, tail=.None) needs a count that is a multiple of %lld, got %s", cast(long long)unroll_count, cast(long long)unroll_count, count);
+				gb_string_free(count);
+			}
+		} else if (!build_context.no_bounds_check) {
+			add_package_dependency(ctx, "runtime", "unroll_tail_error_contextless");
+			add_package_dependency(ctx, "runtime", "unroll_tail_error_with_context");
 		}
-		Ast * name = lhs[i];
+	}
+
+	// With N, a third value is the lane: the index modulo N
+	isize max_vals = unroll_count > 0 ? 3 : 2;
+	if (rs->vals.count == 3 && max_vals == 2) {
+		error(rs->vals[2], "A third value, the lane, needs an unroll count, e.g. '#unroll(4) for x, i, lane in s'");
+	} else if (rs->vals.count > max_vals) {
+		error(rs->vals[max_vals], "Expected a maximum of %td identifiers, got %td", max_vals, rs->vals.count);
+	}
+
+	Type *rhs[3] = {val0, val1, t_int};
+
+	for (isize i = 0; i < gb_min(rs->vals.count, 3); i++) {
+		Ast * name = rs->vals[i];
 		Type *type = rhs[i];
+
+		bool is_addressed = false;
+		if (name->kind == Ast_UnaryExpr && name->UnaryExpr.op.kind == Token_And) {
+			is_addressed = true;
+			name = name->UnaryExpr.expr;
+		}
 
 		Entity *entity = nullptr;
 		if (name->kind == Ast_Ident) {
@@ -1112,6 +1262,21 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 			if (found == nullptr) {
 				entity = alloc_entity_variable(ctx->scope, token, type, EntityState_Resolved);
 				entity->flags |= EntityFlag_Value;
+				if (is_soa && i == 0) {
+					entity->flags |= EntityFlag_ForValue|EntityFlag_SoaPtrField;
+					entity->Variable.for_loop_parent_type = type_of_expr(expr);
+				}
+				if (is_addressed) {
+					if (is_possibly_addressable && i == 0) {
+						check_range_value_by_ref(ctx, node, expr, entity);
+					} else {
+						error(token, "The %s variable '%.*s' cannot be made addressable",
+						      i == 0 ? "element" :
+						      i == 1 ? "index" :
+						               "lane",
+						      LIT(str));
+					}
+				}
 				add_entity_definition(&ctx->checker->info, name, entity);
 			} else {
 				TokenPos pos = found->token.pos;
@@ -1164,8 +1329,7 @@ gb_internal void check_unroll_range_stmt(CheckerContext *ctx, Ast *node, u32 mod
 		}
 	}
 
-	u32 new_flags = mod_flags & ~Stmt_BreakAllowed & ~Stmt_ContinueAllowed;
-	check_stmt(ctx, irs->body, new_flags);
+	check_stmt(ctx, rs->body, mod_flags | Stmt_BreakAllowed | Stmt_ContinueAllowed);
 }
 
 gb_internal void check_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
@@ -1552,6 +1716,9 @@ gb_internal void check_type_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_
 	TypeSet seen = {};
 	defer (type_set_destroy(&seen));
 
+	Ast *first_shim_case = nullptr;
+	isize shim_case_count = 0;
+
 	for (Ast *stmt : bs->stmts) {
 		if (stmt->kind != Ast_CaseClause) {
 			// NOTE(bill): error handled by above multiple default checker
@@ -1597,6 +1764,14 @@ gb_internal void check_type_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_
 					continue;
 				}
 
+				if (is_type_polymorphic(y.type)) {
+					gbString str = type_to_string(y.type);
+					error(type_expr, "Invalid use of a polymorphic type '%s' in a type switch case", str);
+					gb_string_free(str);
+					continue;
+				}
+
+				Type *seen_type = y.type;
 				if (switch_kind == TypeSwitch_Union) {
 					GB_ASSERT(is_type_union(bt));
 					bool tag_type_found = false;
@@ -1607,13 +1782,25 @@ gb_internal void check_type_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_
 						}
 					}
 					if (!tag_type_found) {
+						Type *vt = type_info_variant_shim_type(bt, y.type);
+						if (vt != nullptr) {
+							tag_type_found = true;
+							seen_type = vt;
+
+							if (first_shim_case == nullptr) {
+								first_shim_case = type_expr;
+							}
+							shim_case_count += 1;
+						}
+					}
+					if (!tag_type_found) {
 						gbString type_str = type_to_string(y.type);
 						error(y.expr, "Unknown variant type, got '%s'", type_str);
 						gb_string_free(type_str);
 						continue;
 					}
 					case_type = y.type;
-					add_type_info_type(ctx, y.type);
+					add_type_info_type(ctx, seen_type);
 				} else if (switch_kind == TypeSwitch_Any) {
 					case_type = y.type;
 					add_type_info_type(ctx, y.type);
@@ -1621,7 +1808,7 @@ gb_internal void check_type_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_
 					GB_PANIC("Unknown type to type switch statement");
 				}
 
-				if (type_set_update(&seen, y.type)) {
+				if (type_set_update(&seen, seen_type)) {
 					TokenPos pos = cc->token.pos;
 					gbString expr_str = expr_to_string(y.expr);
 					error(y.expr,
@@ -1663,6 +1850,16 @@ gb_internal void check_type_switch_stmt(CheckerContext *ctx, Ast *node, u32 mod_
 		}
 		check_stmt_list(ctx, cc->stmts, mod_flags);
 		check_close_scope(ctx);
+	}
+
+	if (first_shim_case != nullptr) {
+		gbString type_str = expr_to_string(first_shim_case);
+		if (shim_case_count == 1) {
+			warning(first_shim_case, "'case %s' on 'runtime.Type_Info.variant' is deprecated as it now holds pointers; use 'case ^%s'", type_str, type_str);
+		} else {
+			warning(first_shim_case, "'case %s' and %td other value cases on 'runtime.Type_Info.variant' are deprecated as it now holds pointers; use 'case ^%s' and so on", type_str, shim_case_count-1, type_str);
+		}
+		gb_string_free(type_str);
 	}
 
 	if (!is_partial && is_type_union(type_deref(x.type))) {
@@ -1728,7 +1925,6 @@ gb_internal void check_block_stmt_for_errors(CheckerContext *ctx, Ast *body)  {
 			case Ast_IfStmt:
 			case Ast_ForStmt:
 			case Ast_RangeStmt:
-			case Ast_UnrollRangeStmt:
 			case Ast_SwitchStmt:
 			case Ast_TypeSwitchStmt:
 				// TODO(bill): Is this a correct checking system?
@@ -1823,7 +2019,7 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 	Operand rhs_operand = {};
 
 	bool is_range = false;
-	bool is_possibly_addressable = true;
+	bool is_possibly_addressable = false;
 	isize max_val_count = 2;
 
 	if (is_ast_range(expr)) {
@@ -1831,7 +2027,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 		Operand x = {};
 		Operand y = {};
 
-		is_possibly_addressable = false;
 		is_range = true;
 
 		bool ok = check_range(ctx, expr, true, &x, &y, nullptr);
@@ -1856,8 +2051,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				gb_string_free(t);
 				goto skip_expr_range_stmt;
 			} else {
-				is_possibly_addressable = false;
-
 				if (is_reverse) {
 					error(node, "#reverse for is not supported for enum types");
 				}
@@ -1880,13 +2073,11 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 					}
 				}
 			}
-			bool is_ptr = is_type_pointer(operand.type);
 			Type *t = base_type(type_deref(operand.type));
 
 			switch (t->kind) {
 			case Type_Basic:
 				if (t->Basic.kind == Basic_string16) {
-					is_possibly_addressable = false;
 					array_add(&vals, t_rune);
 					array_add(&vals, t_int);
 					if (is_reverse) {
@@ -1895,7 +2086,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 						add_package_dependency(ctx, "runtime", "string16_decode_rune");
 					}
 				} else if (t->Basic.kind == Basic_string || t->Basic.kind == Basic_UntypedString) {
-					is_possibly_addressable = false;
 					array_add(&vals, t_rune);
 					array_add(&vals, t_int);
 					if (is_reverse) {
@@ -1910,7 +2100,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				array_add(&vals, t->BitSet.elem);
 				max_val_count = 1;
 				is_bit_set = true;
-				is_possibly_addressable = false;
 				add_type_info_type(ctx, operand.type);
 				if (build_context.no_rtti && is_type_enum(t->BitSet.elem)) {
 					error(node, "Iteration over a bit_set of an enum is not allowed runtime type information (RTTI) has been disallowed");
@@ -1930,42 +2119,31 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 				break;
 
 			case Type_EnumeratedArray:
-				is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
 				array_add(&vals, t->EnumeratedArray.elem);
 				array_add(&vals, t->EnumeratedArray.index);
 				break;
 
 			case Type_Array:
-				// for #soa container with array element type, the element carries Addressing_SoaVariable,
-				// rather than Addressing_Variable; the element itself has no address,
-				// but each component does, so for &v in soa[i] is addressable
-				is_possibly_addressable = operand.mode == Addressing_Variable ||
-				                          operand.mode == Addressing_SoaVariable ||
-				                          is_ptr;
 				array_add(&vals, t->Array.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_FixedCapacityDynamicArray:
-				is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
 				array_add(&vals, t->FixedCapacityDynamicArray.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_DynamicArray:
-				is_possibly_addressable = true;
 				array_add(&vals, t->DynamicArray.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_Slice:
-				is_possibly_addressable = true;
 				array_add(&vals, t->Slice.elem);
 				array_add(&vals, t_int);
 				break;
 
 			case Type_Map:
-				is_possibly_addressable = true;
 				is_map = true;
 				array_add(&vals, t->Map.key);
 				array_add(&vals, t->Map.value);
@@ -1988,8 +2166,6 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 			case Type_Tuple:
 				{
-					is_possibly_addressable = false;
-
 					isize count = t->Tuple.variables.count;
 					if (count < 1) {
 						ERROR_BLOCK();
@@ -2052,17 +2228,13 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 			case Type_Struct:
 				if (t->Struct.soa_kind != StructSoa_None) {
-					if (t->Struct.soa_kind == StructSoa_Fixed) {
-						is_possibly_addressable = operand.mode == Addressing_Variable || is_ptr;
-					} else {
-						is_possibly_addressable = true;
-					}
 					is_soa = true;
 					array_add(&vals, t->Struct.soa_elem);
 					array_add(&vals, t_int);
 				}
 				break;
 			}
+			is_possibly_addressable = check_range_elems_are_addressable(operand);
 		}
 
 		if (vals.count == 0 || vals[0] == nullptr) {
@@ -2131,12 +2303,7 @@ gb_internal void check_range_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags)
 
 				if (is_addressed) {
 					if (is_possibly_addressable && i == addressable_index) {
-						entity->flags &= ~EntityFlag_Value;
-						if (analysis_in_use(AnalysisFlag_Atomic)) {
-							if (Entity *e = check_atomic_location(expr)) {
-								per_thread_array_add(&ctx->info->checked_addresses_queue, CheckedAddress{node, e});
-							}
-						}
+						check_range_value_by_ref(ctx, node, expr, entity);
 					} else {
 						char const *idx_name = is_map ? "key" : (is_bit_set || i == 0) ? "element" : "index";
 						error(token, "The %s variable '%.*s' cannot be made addressable", idx_name, LIT(str));
@@ -2224,6 +2391,7 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 				entity = alloc_entity_variable(ctx->scope, token, nullptr);
 				entity->identifier = name;
 				add_semantic_ident(ctx->info, name, entity, true);
+				add_semantic_attributes(ctx->info, entity, vd->attributes);
 
 				Ast *fl = ctx->foreign_context.curr_library;
 				if (fl != nullptr) {
@@ -2277,12 +2445,10 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 		if (init_type == nullptr) {
 			init_type = t_invalid;
 		} else if (is_type_polymorphic(base_type(init_type))) {
-			/* DISABLED: This error seems too aggressive for instantiated generic types.
 			gbString str = type_to_string(init_type);
 			error(vd->type, "Invalid use of a polymorphic type '%s' in variable declaration", str);
 			gb_string_free(str);
 			init_type = t_invalid;
-			*/
 		}
 		if (init_type == t_invalid && entity_count == 1 && (mod_flags & (Stmt_BreakAllowed|Stmt_FallthroughAllowed))) {
 			Entity *e = entities[0];
@@ -2426,11 +2592,12 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 
 				Scope *scope = t->Struct.scope;
 				GB_ASSERT(scope != nullptr);
+				wait_for_pending_usings(scope);
 				for (auto const &entry : scope->elements) {
 					Entity *f = entry.value;
 					if (f->kind == Entity_Variable) {
 						Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, e->identifier);
-						uvar->flags |= (e->flags & EntityFlag_Value);
+						if (!is_field_behind_pointer(t, f)) uvar->flags |= (e->flags & EntityFlag_Value);
 						Entity *prev = scope_insert(ctx->scope, uvar);
 						if (prev != nullptr) {
 							error(token, "Namespace collision while 'using' '%.*s' of: %.*s", LIT(name), LIT(prev->token.string));
@@ -2717,7 +2884,8 @@ gb_internal void check_unsafe_return(Operand const &o, Type *type, Ast *expr) {
 			unsafe_return_error(o, "a slice of a compound literal");
 		}
 	} else if (o.mode == Addressing_Constant && is_type_slice(type)) {
-		if (is_load_directive_call(o.expr)) {
+		// Constant strings are loaded into read-only memory, so this is fine.
+		if (o.value.kind == ExactValue_String || o.value.kind == ExactValue_String16) {
 			return;
 		}
 
@@ -2828,6 +2996,12 @@ gb_internal void check_for_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 	check_open_scope(ctx, node);
 	check_label(ctx, fs->label, node);
 
+	if (fs->unroll_args.count != 0) {
+		i64 n = check_unroll_args(ctx, fs->unroll_args).count;
+		if (n > 1) {
+			error(fs->unroll_args[0], "#unroll(%lld) can only be applied to a 'for in' statement, other 'for' statements take '#unroll(1)'", cast(long long)n);
+		}
+	}
 	if (fs->init != nullptr) {
 		check_stmt(ctx, fs->init, 0);
 	}
@@ -2911,11 +3085,11 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 	case_end;
 
 	case_ast_node(rs, RangeStmt, node);
-		check_range_stmt(ctx, node, mod_flags);
-	case_end;
-
-	case_ast_node(irs, UnrollRangeStmt, node);
-		check_unroll_range_stmt(ctx, node, mod_flags);
+		if (rs->unroll_token.kind != Token_Invalid) {
+			check_unroll_range_stmt(ctx, node, mod_flags);
+		} else {
+			check_range_stmt(ctx, node, mod_flags);
+		}
 	case_end;
 
 	case_ast_node(ss, SwitchStmt, node);
@@ -2991,12 +3165,12 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 		switch (token.kind) {
 		case Token_break:
 			if ((flags & Stmt_BreakAllowed) == 0 && bs->label == nullptr) {
-				error(token, "'break' only allowed in non-inline loops or 'switch' statements");
+				error(token, "'break' only allowed in loops or 'switch' statements");
 			}
 			break;
 		case Token_continue:
 			if ((flags & Stmt_ContinueAllowed) == 0 && bs->label == nullptr) {
-				error(token, "'continue' only allowed in non-inline loops");
+				error(token, "'continue' only allowed in loops");
 			}
 			break;
 		case Token_fallthrough:

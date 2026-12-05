@@ -86,6 +86,8 @@ gb_internal void     check_not_tuple                (CheckerContext *c, Operand 
 gb_internal void     convert_to_typed               (CheckerContext *c, Operand *operand, Type *target_type, bool no_final_update=false);
 gb_internal gbString expr_to_string                 (Ast *expression);
 gb_internal gbString expr_to_string                 (Ast *expression, gbAllocator allocator);
+gb_internal gbString expr_to_string_exact           (Ast *expression);
+gb_internal gbString expr_to_string_exact           (Ast *expression, gbAllocator allocator);
 gb_internal void     update_untyped_expr_type       (CheckerContext *c, Ast *e, Type *type, bool final);
 gb_internal bool     check_is_terminating           (Ast *node, String const &label);
 gb_internal bool     check_has_break                (Ast *stmt, String const &label, bool implicit);
@@ -112,6 +114,8 @@ gb_internal void add_map_key_type_dependencies(CheckerContext *ctx, Type *key);
 gb_internal Type *make_soa_struct_fixed(CheckerContext *ctx, Ast *array_typ_expr, Ast *elem_expr, Type *elem, i64 count, Type *generic_type);
 gb_internal Type *make_soa_struct_slice(CheckerContext *ctx, Ast *array_typ_expr, Ast *elem_expr, Type *elem);
 gb_internal Type *make_soa_struct_dynamic_array(CheckerContext *ctx, Ast *array_typ_expr, Ast *elem_expr, Type *elem);
+gb_internal Type *make_soa_struct_fixed_capacity_dynamic_array(CheckerContext *ctx, Ast *array_typ_expr, Ast *elem_expr, Type *elem, i64 capacity, Type *generic_type);
+gb_internal isize add_soa_columns(CheckerContext *ctx, Type *soa, Scope *scope, isize extra_field_count);
 
 gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, Ast *call, i32 id, Type *type_hint);
 
@@ -330,6 +334,7 @@ gb_internal void add_map_get_dependencies(CheckerContext *c) {
 	if (build_context.bedrock) {
 		return;
 	}
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_get");
 	} else {
@@ -349,6 +354,7 @@ gb_internal void add_map_set_dependencies(CheckerContext *c) {
 		t_map_set_proc = alloc_type_proc_from_types(map_set_args, gb_count_of(map_set_args), t_rawptr, false, ProcCC_Odin);
 	}
 
+	add_package_dependency(c, "runtime", "map_seed_from_map_data");
 	if (build_context.dynamic_map_calls) {
 		add_package_dependency(c, "runtime", "__dynamic_map_set");
 	} else {
@@ -372,20 +378,26 @@ gb_internal void check_scope_decls(CheckerContext *c, Slice<Ast *> const &nodes,
 
 	check_collect_entities(c, nodes);
 
-	// NOTE: checking a declaration can insert entities into this very scope - a procedure alias
-	// goes through `override_entity_in_scope`, which inserts into the scope being iterated - so
-	// the iteration must not be invalidated by `s->elements` growing; see ScopeMapIterator.
+	auto entities = array_make<Entity *>(heap_allocator(), 0, s->elements.count);
+	defer (array_free(&entities));
+
+	// NOTE: the declarations are copied out of `s->elements` and sorted by source position before any is checked,
+	// so they are checked in the order they were written, and checking one cannot invalidate the iteration when it
+	// inserts into this very scope (a procedure alias goes through `override_entity_in_scope`).
 	for (auto const &entry : s->elements) {
-		Entity *e = entry.value;\
+		Entity *e = entry.value;
 		switch (e->kind) {
 		case Entity_Constant:
 		case Entity_TypeName:
 		case Entity_Procedure:
 		case Entity_AsmTemplate:
+			array_add(&entities, e);
 			break;
-		default:
-			continue;
 		}
+	}
+	array_sort(entities, entity_variable_pos_cmp);
+
+	for (Entity *e : entities) {
 		DeclInfo *d = decl_info_of_entity(e);
 		if (d != nullptr) {
 			check_entity_decl(c, e, d, nullptr);
@@ -624,6 +636,13 @@ gb_internal bool poly_proc_lookup_operands(Type *src, Type *dst, Array<Operand> 
 			}
 			break;
 		case Addressing_Value:
+			if (is_constant_param && o.value.kind == ExactValue_Procedure) {
+				// NOTE: keyed by the procedure's declaration: the expression naming it differs at every call
+				Entity *proc = strip_entity_wrapping(o.value.value_procedure);
+				Ast *ident = proc != nullptr ? proc->identifier.load() : nullptr;
+				lo.value = exact_value_procedure(ident != nullptr ? ident : o.value.value_procedure);
+			}
+			break;
 		case Addressing_Context:
 		case Addressing_Variable:
 		case Addressing_MapIndex:
@@ -716,6 +735,24 @@ gb_internal bool poly_proc_lookup_operands_equal(Slice<PolyProcLookupOperand> co
 	return true;
 }
 
+gb_internal bool check_proc_params_assignable(CheckerContext *c, Type *x, Type *y);
+
+// NOTE(bill): A polymorphic procedure or record that instantiates itself with a new type each time never finishes
+// 	`f :: proc(x: $T) { f([1]T{x}) }`.
+// Instantiations within core, vendor, examples, and tests nest at most 9 deep.
+enum { MAX_POLYMORPHIC_INSTANTIATION_DEPTH = 100 };
+
+gb_internal void check_polymorphic_instantiation_depth(isize depth, Token const &token, String const &name) {
+	if (depth <= MAX_POLYMORPHIC_INSTANTIATION_DEPTH) {
+		return;
+	}
+
+	// NOTE(bill): This stops the compiler and is reported even whilst errors are muted.
+	global_error_context.mute_depth = 0;
+	error(token, "Polymorphic instantiations are nested too deeply: the limit is %d levels. '%.*s' probably instantiates itself with a new type each time", MAX_POLYMORPHIC_INSTANTIATION_DEPTH, LIT(name));
+	exit_with_errors();
+}
+
 gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, Entity *base_entity, Type *type,
                                                         Array<Operand> const *param_operands, Ast *poly_def_node, PolyProcData *poly_proc_data) {
 	///////////////////////////////////////////////////////////////////////////////
@@ -756,11 +793,15 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	if (!src->Proc.is_polymorphic || src->Proc.is_poly_specialized) {
 		// NOTE: polymorphic procedure check not idempotent without this
 		if (src->Proc.is_poly_specialized && base_entity->Procedure.generated_from_polymorphic) {
-			if (are_types_identical(src, dst) || are_types_identical(base_type(base_entity->type), dst)) {
-				if (poly_proc_data) {
-					poly_proc_data->gen_entity = base_entity;
+			if (dst != nullptr) {
+				Type *bt = base_type(base_entity->type);
+				if (are_types_identical(src, dst) || are_types_identical(bt, dst) ||
+				    (are_proc_properties_identical(dst, bt) && check_proc_params_assignable(old_c, dst, bt))) {
+					if (poly_proc_data) {
+						poly_proc_data->gen_entity = base_entity;
+					}
+					return true;
 				}
-				return true;
 			}
 		}
 		return false;
@@ -771,8 +812,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 			return false;
 		}
 
-		if (dst->Proc.param_count  != src->Proc.param_count ||
-		    dst->Proc.result_count != src->Proc.result_count) {
+		if (dst->Proc.param_count  != src->Proc.param_count  ||
+		    dst->Proc.result_count != src->Proc.result_count ||
+		    !are_proc_properties_identical(src, dst)) {
 		    return false;
 		}
 	}
@@ -944,6 +986,16 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 		return false;
 	}
 
+	if (dst != nullptr) {
+		// NOTE: only the parameters are inferred from `dst`, so the specialization must still be
+		// assignable to it (e.g. `proc(^$T) -> T` must not become `proc(^i32) -> f32`)
+		if (!are_types_identical(final_proc_type, dst) &&
+		    !(are_proc_properties_identical(dst, final_proc_type) && check_proc_params_assignable(old_c, dst, final_proc_type))) {
+			record_lookup(nullptr);
+			return false;
+		}
+	}
+
 	u64 final_hash = proc_type_identity_hash(final_proc_type);
 	rw_mutex_shared_lock(&gen_procs->mutex); // @local-mutex
 	for_array(i, gen_procs->procs) {
@@ -960,6 +1012,15 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 		}
 	}
 	rw_mutex_shared_unlock(&gen_procs->mutex); // @local-mutex
+
+	isize instantiation_depth = 1;
+	for (ProcInfo *pi = global_error_context.instantiations.proc; pi != nullptr; pi = pi->poly_parent) {
+		if (pi->generated_from_polymorphic) {
+			instantiation_depth += 1;
+		}
+	}
+	Token instantiation_token = poly_def_node != nullptr ? ast_token(poly_def_node) : base_entity->token;
+	check_polymorphic_instantiation_depth(instantiation_depth, instantiation_token, name);
 
 	// NOTE(bill): Clone a polymorphic procedure's body before taking `gen_procs`' exclusive lock so lookups of it don't wait on the clone
 	Ast *proc_lit = clone_ast(old_decl->proc_lit);
@@ -1034,6 +1095,7 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	entity->Procedure.futex_parameter = base_entity->Procedure.futex_parameter;
 	entity->Procedure.synchronizes        = base_entity->Procedure.synchronizes;
 	entity->Procedure.synchronizes_shared = base_entity->Procedure.synchronizes_shared;
+	entity->Procedure.fast_math_flags     = base_entity->Procedure.fast_math_flags;
 	entity->Procedure.generated_from_polymorphic = true;
 
 	if (base_entity->flags & EntityFlag_Cold) {
@@ -1041,6 +1103,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	}
 	if (base_entity->flags & EntityFlag_Disabled) {
 		entity->flags |= EntityFlag_Disabled;
+	}
+	if (base_entity->flags & EntityFlag_NotExported) {
+		entity->flags |= EntityFlag_NotExported;
 	}
 
 	d->entity.store(entity);
@@ -1397,12 +1462,14 @@ gb_internal i64 check_distance_between_types(CheckerContext *c, Operand *operand
 		PolyProcData poly_proc_data = {};
 		if (check_polymorphic_procedure_assignment(c, operand, type, operand->expr, &poly_proc_data)) {
 			Entity *e = poly_proc_data.gen_entity;
-			add_type_and_value(c, operand->expr, Addressing_Value, e->type, exact_value_procedure(operand->expr));
-			Ast *expr = unparen_expr(operand->expr);
-			if (expr->kind == Ast_SelectorExpr) {
-				add_entity_use(c, expr->SelectorExpr.selector, e);
-			} else {
-				add_entity_use(c, operand->expr, e);
+			if (!c->in_proc_group && !c->no_polymorphic_errors) {
+				add_type_and_value(c, operand->expr, Addressing_Value, e->type, exact_value_procedure(operand->expr));
+				Ast *expr = unparen_expr(operand->expr);
+				if (expr->kind == Ast_SelectorExpr) {
+					add_entity_use(c, expr->SelectorExpr.selector, e);
+				} else {
+					add_entity_use(c, expr, e);
+				}
 			}
 			return 4;
 		}
@@ -1436,7 +1503,7 @@ gb_internal i64 check_distance_between_types(CheckerContext *c, Operand *operand
 			}
 		}
 	}
-	
+
 	if (is_type_matrix(dst)) {
 		if (are_types_identical(src, dst)) {
 			return 5;
@@ -1597,6 +1664,79 @@ gb_internal AstPackage *get_package_of_type(Type *type) {
 		}
 		return nullptr;
 	}
+}
+
+gb_internal Type *check_using_subtype_value_cut(Type *src, Type *dst) {
+	if (src == nullptr || dst == nullptr || is_type_untyped(src) || is_type_pointer(src) || are_types_identical(src, dst)) {
+		return nullptr;
+	}
+
+	Type *embedded = nullptr;
+	if (check_is_assignable_to_using_subtype(src, dst) > 0) {
+		embedded = dst;
+	} else {
+		Type *bdst = base_type(dst);
+		if (bdst == nullptr || bdst->kind != Type_Union) {
+			return nullptr;
+		}
+		wait_for_record_signal(&bdst->Union.variants_wait_signal, &bdst->Union.checking_thread);
+		for (Type *vt : bdst->Union.variants) {
+			if (are_types_identical(vt, src)) {
+				return nullptr;
+			}
+		}
+		for (Type *vt : bdst->Union.variants) {
+			if (check_is_assignable_to_using_subtype(src, vt) > 0) {
+				embedded = vt;
+				break;
+			}
+		}
+	}
+	if (embedded == nullptr || is_type_pointer(embedded)) {
+		return nullptr;
+	}
+	return embedded;
+}
+
+gb_internal void error_using_subtype_value_cut(Ast *expr, Type *src, Type *expected, Type *embedded, char const *role, String where, char const *where_type) {
+	gbString src_str      = type_to_string(src);
+	gbString expected_str = type_to_string(expected);
+	gbString embedded_str = type_to_string(embedded);
+
+	ERROR_BLOCK();
+	error(expr, "Wrong %s type '%s' in %.*s of type '%s', expected '%s'", role, src_str, LIT(where), where_type, expected_str);
+	error_line("\t'%s' embeds '%s' through 'using', but is a different type and does not fit in it\n", src_str, embedded_str);
+
+	gb_string_free(embedded_str);
+	gb_string_free(expected_str);
+	gb_string_free(src_str);
+}
+
+gb_internal bool check_compound_literal_elem_fits(CheckerContext *c, Operand *o, Type *elem_type, Type *literal_type, char const *role, String context_name) {
+	if (o->mode == Addressing_Invalid || o->mode == Addressing_Type) {
+		return true;
+	}
+	Type *embedded = check_using_subtype_value_cut(o->type, elem_type);
+	if (embedded == nullptr) {
+		return true;
+	}
+
+	gbString literal_str = nullptr;
+	Type *blt = base_type(literal_type);
+	if (blt->kind == Type_Array && blt->Array.count < 0) {
+		gbString elem_str = type_to_string(blt->Array.elem);
+		literal_str = gb_string_make(heap_allocator(), "[?]");
+		literal_str = gb_string_append_length(literal_str, elem_str, gb_string_length(elem_str));
+		gb_string_free(elem_str);
+	} else {
+		literal_str = type_to_string(literal_type);
+	}
+
+	error_using_subtype_value_cut(o->expr, o->type, elem_type, embedded, role, context_name, literal_str);
+	gb_string_free(literal_str);
+
+	o->mode = Addressing_Invalid;
+	return false;
 }
 
 
@@ -2018,6 +2158,61 @@ gb_internal Type *check_in_progress_type_alias(CheckerContext *c, Entity *e) {
 	return t;
 }
 
+// Whether `e` is a column of `#soa[dynamic; N]T` reached through `using` on a value, which is not addressable
+gb_internal bool is_soa_inline_column_of_value(Entity *e) {
+	if ((e->flags & EntityFlag_Using) == 0 || e->using_parent == nullptr) {
+		return false;
+	}
+	if (!is_type_slice(e->type)) {
+		return false;
+	}
+	Entity *parent = e->using_parent;
+	if ((parent->flags & EntityFlag_Value) == 0 || is_type_pointer(parent->type)) {
+		return false;
+	}
+	Type *soa = base_type(parent->type);
+	return is_type_soa_struct(soa) && soa->Struct.soa_kind == StructSoa_FixedCapacityDynamic;
+}
+
+// Whether the variable `e` is an #soa element: the value of a for-in loop over an #soa array, or an #soa pointer
+gb_internal bool is_soa_element_variable(Entity *e) {
+	if (e == nullptr || e->kind != Entity_Variable) {
+		return false;
+	}
+	if (is_type_soa_pointer(e->type)) {
+		return true;
+	}
+	return (e->flags & EntityFlag_SoaPtrField) != 0 &&
+	       e->Variable.for_loop_parent_type != nullptr &&
+	       is_type_soa_struct(type_deref(e->Variable.for_loop_parent_type));
+}
+
+// Whether the operand `o` of `expr` is an #soa element, or a `#soa_split` field's value in one, spread over columns
+gb_internal bool is_soa_element_operand(Operand const *o, Ast *expr) {
+	expr = unparen_expr(expr);
+	if (o->mode == Addressing_SoaVariable) {
+		// NOTE(bill): a lane, `soa[i][j]`, is in a single column
+		return !(expr->kind == Ast_IndexExpr && is_type_array(type_of_expr(expr->IndexExpr.expr)));
+	}
+	return is_type_soa_pointer(o->type) || is_soa_element_variable(entity_of_node(expr));
+}
+
+// Whether `e`, reached through `using` on an #soa element, is a `#soa_split` field's value
+gb_internal bool is_soa_split_using_variable(Entity *e) {
+	Entity *parent = e->using_parent;
+	return (e->flags & EntityFlag_Using) != 0 &&
+	       is_soa_element_variable(parent) &&
+	       is_soa_split_selection(type_deref(parent->type), lookup_field(parent->type, entity_interned_name(e), false));
+}
+
+gb_internal void error_soa_column_not_addressable(Operand *o, Ast *node) {
+	gbString str = expr_to_string(node);
+	error(node, "Cannot take the column '%s' of an #soa array, value is not addressable", str);
+	gb_string_free(str);
+	o->mode = Addressing_Invalid;
+	o->type = t_invalid;
+}
+
 gb_internal Entity *check_ident(CheckerContext *c, Operand *o, Ast *n, Type *named_type, Type *type_hint, bool allow_import_name) {
 	GB_ASSERT(n->kind == Ast_Ident);
 	o->mode = Addressing_Invalid;
@@ -2053,7 +2248,11 @@ gb_internal Entity *check_ident(CheckerContext *c, Operand *o, Ast *n, Type *nam
 	if (e->parent_proc_decl != nullptr &&
 	    e->parent_proc_decl != c->curr_proc_decl) {
 		if (e->kind == Entity_Variable) {
-			if ((e->flags & EntityFlag_Static) == 0) {
+			Entity *root = e;
+			while (root->using_parent != nullptr && root->using_parent->kind == Entity_Variable) {
+				root = root->using_parent;
+			}
+			if ((root->flags & EntityFlag_Static) == 0) {
 				error(n, "Nested procedures do not capture its parent's variables: %.*s", LIT(name));
 				return nullptr;
 			}
@@ -2168,6 +2367,11 @@ gb_internal Entity *check_ident(CheckerContext *c, Operand *o, Ast *n, Type *nam
 		o->mode = Addressing_Variable;
 		if (e->flags & EntityFlag_Value) {
 			o->mode = Addressing_Value;
+		}
+		if (is_soa_inline_column_of_value(e)) {
+			error_soa_column_not_addressable(o, n);
+		} else if (o->mode == Addressing_Variable && is_soa_split_using_variable(e)) {
+			o->mode = Addressing_SoaVariable;
 		}
 		break;
 
@@ -2599,7 +2803,7 @@ gb_internal bool check_representable_as_constant(CheckerContext *c, ExactValue i
 		case Basic_i32be:
 		case Basic_i64be:
 			if (c->bit_field_bit_size == 0) {
-				// NOTE: the check below is a magnitude test (mp_count_bits() <= 64), 
+				// NOTE: the check below is a magnitude test (mp_count_bits() <= 64),
 				// big_int_to_i64 would wrap u64 max to -1 and pass for any signed type.
 				// Compare magnitudes instead
 				if (!big_int_can_be_represented_in_64_bits(&i)) {
@@ -3041,6 +3245,23 @@ gb_internal void check_cast_error_suggestion(CheckerContext *c, Operand *o, Type
 		}
 	} else if (are_types_identical(src, t_string) && is_type_u8_slice(dst)) {
 		error_line("\tSuggestion: a string may be transmuted to %s\n", b);
+	} else if ((is_type_soa_struct(src) && src->Struct.soa_kind == StructSoa_Fixed && dst->kind == Type_Array) ||
+	           (is_type_soa_struct(dst) && dst->Struct.soa_kind == StructSoa_Fixed && src->kind == Type_Array)) {
+		i64   src_count = src->kind == Type_Array ? src->Array.count : src->Struct.soa_count;
+		i64   dst_count = dst->kind == Type_Array ? dst->Array.count : dst->Struct.soa_count;
+		Type *src_elem  = src->kind == Type_Array ? src->Array.elem  : src->Struct.soa_elem;
+		Type *dst_elem  = dst->kind == Type_Array ? dst->Array.elem  : dst->Struct.soa_elem;
+		if (src_count != dst_count) {
+			error_line("\tNote: an #soa array and an array convert only at the same length, %lld vs %lld\n", cast(long long)src_count, cast(long long)dst_count);
+		} else {
+			gbString se = type_to_string(src_elem);
+			gbString de = type_to_string(dst_elem);
+			error_line("\tNote: an #soa array and an array convert only with the same element type, '%s' vs '%s'\n", se, de);
+			gb_string_free(de);
+			gb_string_free(se);
+		}
+	} else if ((is_type_soa_slice(src) && is_type_slice(dst)) || (is_type_slice(src) && is_type_soa_slice(dst))) {
+		error_line("\tSuggestion: 'copy' copies the elements between a slice and an #soa slice\n");
 	} else if (check_integer_exceed_suggestion(c, o, type)) {
 		return;
 	}
@@ -3274,6 +3495,19 @@ gb_internal void check_unary_expr(CheckerContext *c, Operand *o, Token op, Ast *
 			}
 			o->mode = Addressing_Invalid;
 			return;
+		}
+		if (o->mode == Addressing_SoaVariable && node->kind == Ast_UnaryExpr) {
+			// NOTE(bill): `soa[i]`, `p^` and `soa[i][j]` have pointers of their own
+			Ast *expr = unparen_expr(node->UnaryExpr.expr);
+			if (expr->kind == Ast_SelectorExpr || expr->kind == Ast_Ident) {
+				ERROR_BLOCK();
+				gbString str = expr_to_string(expr);
+				error(op, "Cannot take the pointer address of '%s' which is a '#soa_split' field of an #soa element", str);
+				error_line("\tEach of its fields is stored in an #soa column of its own. Take the address of one of its fields instead.\n");
+				gb_string_free(str);
+				o->mode = Addressing_Invalid;
+				return;
+			}
 		}
 		if (analysis_in_use(AnalysisFlag_Atomic)) {
 			if (Entity *e = check_atomic_location(o->expr)) {
@@ -3513,6 +3747,79 @@ gb_internal void add_comparison_procedures_for_fields(CheckerContext *c, Type *t
 	}
 }
 
+gb_internal void add_comparison_procedure_dependency(CheckerContext *c, TokenKind op, Type *x, Type *y) {
+	i64 size = 0;
+	if (!is_type_untyped(x)) size = gb_max(size, type_size_of(x));
+	if (!is_type_untyped(y)) size = gb_max(size, type_size_of(y));
+
+	if (is_type_cstring(x) && is_type_cstring(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "cstring_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "cstring_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "cstring_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "cstring_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "cstring_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "cstring_ge"); break;
+		}
+	} else if (is_type_cstring16(x) && is_type_cstring16(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "cstring16_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "cstring16_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "cstring16_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "cstring16_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "cstring16_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "cstring16_ge"); break;
+		}
+	} else if (is_type_string16(x) || is_type_string16(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "string16_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "string16_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "string16_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "string16_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "string16_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "string16_ge"); break;
+		}
+	} else if (is_type_string(x) || is_type_string(y)) {
+		switch (op) {
+		case Token_CmpEq: add_package_dependency(c, "runtime", "string_eq"); break;
+		case Token_NotEq: add_package_dependency(c, "runtime", "string_ne"); break;
+		case Token_Lt:    add_package_dependency(c, "runtime", "string_lt"); break;
+		case Token_Gt:    add_package_dependency(c, "runtime", "string_gt"); break;
+		case Token_LtEq:  add_package_dependency(c, "runtime", "string_le"); break;
+		case Token_GtEq:  add_package_dependency(c, "runtime", "string_ge"); break;
+		}
+	} else if (is_type_complex(x) || is_type_complex(y)) {
+		switch (op) {
+		case Token_CmpEq:
+			switch (8*size) {
+			case 64:  add_package_dependency(c, "runtime", "complex64_eq");  break;
+			case 128: add_package_dependency(c, "runtime", "complex128_eq"); break;
+			}
+			break;
+		case Token_NotEq:
+			switch (8*size) {
+			case 64:  add_package_dependency(c, "runtime", "complex64_ne");  break;
+			case 128: add_package_dependency(c, "runtime", "complex128_ne"); break;
+			}
+			break;
+		}
+	} else if (is_type_quaternion(x) || is_type_quaternion(y)) {
+		switch (op) {
+		case Token_CmpEq:
+			switch (8*size) {
+			case 128: add_package_dependency(c, "runtime", "quaternion128_eq");  break;
+			case 256: add_package_dependency(c, "runtime", "quaternion256_eq"); break;
+			}
+			break;
+		case Token_NotEq:
+			switch (8*size) {
+			case 128: add_package_dependency(c, "runtime", "quaternion128_ne");  break;
+			case 256: add_package_dependency(c, "runtime", "quaternion256_ne"); break;
+			}
+			break;
+		}
+	}
+}
 
 gb_internal void check_comparison(CheckerContext *c, Ast *node, Operand *x, Operand *y, TokenKind op) {
 	if (x->mode == Addressing_Type && y->mode == Addressing_Type) {
@@ -3692,77 +3999,7 @@ gb_internal void check_comparison(CheckerContext *c, Ast *node, Operand *x, Oper
 			update_untyped_expr_type(c, x->expr, default_type(x->type), true);
 			update_untyped_expr_type(c, y->expr, default_type(y->type), true);
 
-			i64 size = 0;
-			if (!is_type_untyped(x->type)) size = gb_max(size, type_size_of(x->type));
-			if (!is_type_untyped(y->type)) size = gb_max(size, type_size_of(y->type));
-
-			if (is_type_cstring(x->type) && is_type_cstring(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "cstring_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "cstring_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "cstring_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "cstring_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "cstring_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "cstring_ge"); break;
-				}
-			} else if (is_type_cstring16(x->type) && is_type_cstring16(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "cstring16_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "cstring16_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "cstring16_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "cstring16_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "cstring16_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "cstring16_ge"); break;
-				}
-			} else if (is_type_string16(x->type) || is_type_string16(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "string16_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "string16_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "string16_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "string16_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "string16_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "string16_ge"); break;
-				}
-			} else if (is_type_string(x->type) || is_type_string(y->type)) {
-				switch (op) {
-				case Token_CmpEq: add_package_dependency(c, "runtime", "string_eq"); break;
-				case Token_NotEq: add_package_dependency(c, "runtime", "string_ne"); break;
-				case Token_Lt:    add_package_dependency(c, "runtime", "string_lt"); break;
-				case Token_Gt:    add_package_dependency(c, "runtime", "string_gt"); break;
-				case Token_LtEq:  add_package_dependency(c, "runtime", "string_le"); break;
-				case Token_GtEq:  add_package_dependency(c, "runtime", "string_ge"); break;
-				}
-			} else if (is_type_complex(x->type) || is_type_complex(y->type)) {
-				switch (op) {
-				case Token_CmpEq:
-					switch (8*size) {
-					case 64:  add_package_dependency(c, "runtime", "complex64_eq");  break;
-					case 128: add_package_dependency(c, "runtime", "complex128_eq"); break;
-					}
-					break;
-				case Token_NotEq:
-					switch (8*size) {
-					case 64:  add_package_dependency(c, "runtime", "complex64_ne");  break;
-					case 128: add_package_dependency(c, "runtime", "complex128_ne"); break;
-					}
-					break;
-				}
-			} else if (is_type_quaternion(x->type) || is_type_quaternion(y->type)) {
-				switch (op) {
-				case Token_CmpEq:
-					switch (8*size) {
-					case 128: add_package_dependency(c, "runtime", "quaternion128_eq");  break;
-					case 256: add_package_dependency(c, "runtime", "quaternion256_eq"); break;
-					}
-					break;
-				case Token_NotEq:
-					switch (8*size) {
-					case 128: add_package_dependency(c, "runtime", "quaternion128_ne");  break;
-					case 256: add_package_dependency(c, "runtime", "quaternion256_ne"); break;
-					}
-					break;
-				}
-			}
+			add_comparison_procedure_dependency(c, op, x->type, y->type);
 		}
 
 		x->type = t_untyped_bool;
@@ -3964,6 +4201,11 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 		return are_types_identical(dst->Slice.elem, src->Slice.elem);
 	}
 
+	// NOTE(bill): `(#soa[N]T)(a)` and `([N]T)(s)` copy the elements into the other layout.
+	if (is_type_soa_of_array(dst, src) || is_type_soa_of_array(src, dst)) {
+		return true;
+	}
+
 	// Cast between booleans and integers
 	if (is_type_boolean(src) || is_type_integer(src)) {
 		if (is_type_boolean(dst) || is_type_integer(dst)) {
@@ -4009,7 +4251,7 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 	if (is_type_quaternion(src) && is_type_quaternion(dst)) {
 		return true;
 	}
-	
+
 	if (is_type_matrix(src) && is_type_matrix(dst)) {
 		GB_ASSERT(src->kind == Type_Matrix);
 		GB_ASSERT(dst->kind == Type_Matrix);
@@ -4018,13 +4260,13 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 		if (!check_is_castable_to(c, &op, dst->Matrix.elem)) {
 			return false;
 		}
-		
+
 		if (src->Matrix.row_count != src->Matrix.column_count) {
 			i64 src_count = src->Matrix.row_count*src->Matrix.column_count;
 			i64 dst_count = dst->Matrix.row_count*dst->Matrix.column_count;
 			return src_count == dst_count;
 		}
-		
+
 		return is_matrix_square(dst) && is_matrix_square(src);
 	}
 
@@ -4200,7 +4442,7 @@ gb_internal bool check_cast_internal(CheckerContext *c, Operand *x, Type *type) 
 			return check_representable_as_constant(c, x->value, type, &x->value) ||
 			       (is_type_pointer(type) && check_is_castable_to(c, x, type));
 		} else if (!are_types_identical(elem, bt) && elem->kind == Type_Basic && x->type->kind == Type_Basic) {
-			return check_representable_as_constant(c, x->value, elem, &x->value) || 
+			return check_representable_as_constant(c, x->value, elem, &x->value) ||
 			       (is_type_pointer(elem) && check_is_castable_to(c, x, elem));
 		} else if (check_is_castable_to(c, x, type)) {
 			x->value = {};
@@ -4211,6 +4453,8 @@ gb_internal bool check_cast_internal(CheckerContext *c, Operand *x, Type *type) 
 		if (x->mode != Addressing_Constant) {
 			x->mode = Addressing_Value;
 		} else if (is_type_slice(type) && is_type_string(x->type)) {
+			x->mode = Addressing_Value;
+		} else if (is_type_any(type)) {
 			x->mode = Addressing_Value;
 		} else if (is_type_union(type)) {
 			if (is_type_union_constantable(type)) {
@@ -4336,7 +4580,7 @@ gb_internal void check_cast(CheckerContext *c, Operand *x, Type *type, bool forb
 		if (is_type_string(src) && is_type_string(dst)) {
 			bool dst_utf16 = is_type_string16(dst) || is_type_cstring16(dst);
 
-			// NOTE: keyed off the value's encoding rather than the source type; it may have been re-expressed 
+			// NOTE: keyed off the value's encoding rather than the source type; it may have been re-expressed
 			// when it was checked against the target type
 			if (dst_utf16 && x->value.kind == ExactValue_String) {
 				x->value = exact_value_string16(string_to_string16(permanent_allocator(), x->value.value_string));
@@ -4350,7 +4594,7 @@ gb_internal void check_cast(CheckerContext *c, Operand *x, Type *type, bool forb
 
 	// In this case, the cast involves array programming
 	// so the operand needs to be a computed value
-	if (!is_type_array_like(x->type) && is_type_array_like(type)) {
+	if (!is_type_array_like(x->type) && is_type_array_like(type) && !is_type_soa_of_array(x->type, type)) {
 		x->mode = Addressing_Value;
 	}
 	x->type = type;
@@ -4605,10 +4849,10 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 		x->mode = Addressing_Invalid;
 		return;
 	}
-		
+
 	Type *xt = base_type(x->type);
 	Type *yt = base_type(y->type);
-	
+
 	if (is_type_matrix(x->type)) {
 		GB_ASSERT(xt->kind == Type_Matrix);
 		if (op.kind == Token_Mul) {
@@ -4616,7 +4860,7 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 				if (!are_types_identical(xt->Matrix.elem, yt->Matrix.elem)) {
 					goto matrix_error;
 				}
-				
+
 				if (xt->Matrix.column_count != yt->Matrix.row_count) {
 					goto matrix_error;
 				}
@@ -4657,11 +4901,11 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 				if (!are_types_identical(xt->Matrix.elem, yt->Array.elem)) {
 					goto matrix_error;
 				}
-				
+
 				if (xt->Matrix.column_count != yt->Array.count) {
 					goto matrix_error;
 				}
-				
+
 				// Treat arrays as column vectors
 				x->mode = Addressing_Value;
 				if (xt->Matrix.row_count == yt->Array.count) {
@@ -4681,18 +4925,18 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 	} else {
 		GB_ASSERT(!is_type_matrix(xt));
 		GB_ASSERT(is_type_matrix(yt));
-		
+
 		if (op.kind == Token_Mul) {
 			// NOTE(bill): no need to handle the matrix case here since it should be handled above
 			if (xt->kind == Type_Array) {
 				if (!are_types_identical(yt->Matrix.elem, xt->Array.elem)) {
 					goto matrix_error;
 				}
-				
+
 				if (xt->Array.count != yt->Matrix.row_count) {
 					goto matrix_error;
 				}
-				
+
 				// Treat arrays as row vectors
 				x->mode = Addressing_Value;
 				if (yt->Matrix.column_count == xt->Array.count) {
@@ -4717,8 +4961,8 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 matrix_success:
 	x->type = check_matrix_type_hint(x->type, type_hint);
 	return;
-	
-	
+
+
 matrix_error:
 	gbString xts = type_to_string(x->type);
 	gbString yts = type_to_string(y->type);
@@ -4730,7 +4974,7 @@ matrix_error:
 	x->type = t_invalid;
 	x->mode = Addressing_Invalid;
 	return;
-	
+
 }
 
 gb_internal void check_binary_expr_dependency(CheckerContext *c, Token op, Type *bt, bool REQUIRE) {
@@ -4776,13 +5020,9 @@ gb_internal void check_binary_expr_dependency(CheckerContext *c, Token op, Type 
 			break;
 		}
 	} else if (op.kind == Token_Shr || op.kind == Token_ShrEq) {
-		if (bt->kind == Type_Basic) switch (bt->Basic.kind) {
-		case Basic_u128:
-		case Basic_i128:
-			if (is_arch_wasm()) {
-				add_package_dependency(c, "runtime", "__lshrti3", REQUIRE);
-			}
-			break;
+		if (bt->kind == Type_Basic && is_arch_wasm()) switch (bt->Basic.kind) {
+		case Basic_u128: add_package_dependency(c, "runtime", "__lshrti3", REQUIRE); break;
+		case Basic_i128: add_package_dependency(c, "runtime", "__ashrti3", REQUIRE); break;
 		}
 	}
 }
@@ -5310,18 +5550,18 @@ gb_internal void update_untyped_expr_type(CheckerContext *c, Ast *e, Type *type,
 			// See above note in UnaryExpr case
 			break;
 		}
-		
+
 		// NOTE(bill): This is a bit of a hack to get around the edge cases of ternary if expressions
 		// having an untyped value
 		Operand x = make_operand_from_node(te->x);
-		Operand y = make_operand_from_node(te->y);		
+		Operand y = make_operand_from_node(te->y);
 		if (x.mode != Addressing_Constant || check_is_expressible(c, &x, type)) {
 			update_untyped_expr_type(c, te->x, type, final);
 		}
 		if (y.mode != Addressing_Constant || check_is_expressible(c, &y, type)) {
 			update_untyped_expr_type(c, te->y, type, final);
 		}
-		
+
 	case_end;
 
 	case_ast_node(te, TernaryWhenExpr, e);
@@ -5570,7 +5810,7 @@ gb_internal void convert_to_typed(CheckerContext *c, Operand *operand, Type *tar
 
 		break;
 	}
-	
+
 	case Type_SimdVector: {
 		Type *elem = base_array_type(t);
 		if (check_is_assignable_to(c, operand, elem)) {
@@ -5583,13 +5823,13 @@ gb_internal void convert_to_typed(CheckerContext *c, Operand *operand, Type *tar
 
 		break;
 	}
-	
+
 	case Type_Matrix: {
 		Type *elem = base_array_type(t);
 		if (check_is_assignable_to(c, operand, elem)) {
 			if (t->Matrix.row_count != t->Matrix.column_count) {
 				ERROR_BLOCK();
-				
+
 				convert_untyped_error(c, operand, target_type, true);
 				error_line("\tNote: Only a square matrix types can be initialized with a scalar value\n");
 				return;
@@ -5603,7 +5843,7 @@ gb_internal void convert_to_typed(CheckerContext *c, Operand *operand, Type *tar
 		}
 		break;
 	}
-		
+
 
 	case Type_Union:
 		if (!is_operand_nil(*operand) && !is_operand_uninit(*operand)) {
@@ -5720,7 +5960,7 @@ gb_internal void convert_to_typed(CheckerContext *c, Operand *operand, Type *tar
 		}
 		break;
 	}
-	
+
 	if (is_type_any(target_type) && is_type_untyped(operand->type)) {
 		if (is_type_untyped_nil(operand->type) && is_type_untyped_uninit(operand->type)) {
 
@@ -5900,15 +6140,14 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 				if (success_) *success_ = false;
 				if (finish_) *finish_ = true;
 				return empty_exact_value;
-			} else if (is_type_struct(node->tav.type) || is_type_bit_field(node->tav.type)) {
+			} else if ((is_type_struct(node->tav.type) && !is_type_soa_struct(node->tav.type)) || is_type_bit_field(node->tav.type)) {
 				bool found = false;
 				for (Ast *elem : cl->elems) {
 					if (elem->kind != Ast_FieldValue) {
 						continue;
 					}
 					ast_node(fv, FieldValue, elem);
-					auto name = fv->field->Ident.interned;
-					Selection sub_sel = lookup_field(node->tav.type, name, false);
+					Selection sub_sel = lookup_field_value(node->tav.type, fv->field, false);
 					if (sub_sel.index.count > 0 &&
 					    sub_sel.index[0] == index) {
 						value = fv->value->tav.value();
@@ -5920,7 +6159,7 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 					// Use the zero value if it is not found
 					value = {};
 				}
-			} else if (is_type_array(node->tav.type) || is_type_enumerated_array(node->tav.type)) {
+			} else if (is_type_array(node->tav.type) || is_type_enumerated_array(node->tav.type) || is_type_soa_struct(node->tav.type)) {
 				for (Ast *elem : cl->elems) {
 					if (elem->kind != Ast_FieldValue) {
 						continue;
@@ -6002,6 +6241,11 @@ gb_internal ExactValue get_constant_field_single(CheckerContext *c, ExactValue v
 				if (finish_) *finish_ = false;
 				return value;
 			}
+			if (cl->elems[index]->kind == Ast_FieldValue) {
+				if (success_) *success_ = false;
+				if (finish_) *finish_ = true;
+				return empty_exact_value;
+			}
 
 			TypeAndValue tav = type_and_value_of_expr(cl->elems[index]);
 			if (tav.mode == Addressing_Constant) {
@@ -6077,6 +6321,15 @@ gb_internal ExactValue get_constant_soa_field(Type *soa, ExactValue value, Selec
 	i32 field_index = sel.index[0];
 	Entity *field   = soa->Struct.fields[field_index];
 
+	// NOTE(bill): the element's field for the column, after the columns of any `#soa_split` fields before it
+	if (elem->kind == Type_Struct) {
+		i32 column = field_index;
+		field_index = soa_split_column_field(elem, &column);
+		if (is_soa_split_field(elem->Struct.fields[field_index])) {
+			return empty_exact_value;
+		}
+	}
+
 	Type *field_elem_type = base_type(field->type)->Array.elem;
 
 	isize count   = soa->Struct.soa_count;
@@ -6105,7 +6358,7 @@ gb_internal ExactValue get_constant_soa_field(Type *soa, ExactValue value, Selec
 		if (elem->kind == Type_Struct && ecl->elems.count > 0 && ecl->elems[0]->kind == Ast_FieldValue) {
 			for (Ast *e : ecl->elems) {
 				ast_node(fv, FieldValue, e);
-				if (fv->field->kind == Ast_Ident && fv->field->Ident.token.string == field->token.string) {
+				if (fv->field->kind == Ast_Ident && lookup_field_value(elem, fv->field, false).entity == elem->Struct.fields[field_index]) {
 					fn = fv->value;
 					break;
 				}
@@ -6213,6 +6466,15 @@ gb_internal ExactValue get_constant_field(CheckerContext *c, Operand const *oper
 		return get_constant_soa_field(base_type(operand->type), value, sel, success_);
 	}
 	if (value.kind == ExactValue_Compound) {
+		Type *src = value.value_compound->tav.type;
+		if (src != nullptr && is_type_struct(src) && is_type_struct(operand->type) && !are_types_identical(src, operand->type)) {
+			Selection path = {};
+			path.index.allocator = permanent_allocator();
+			if (lookup_subtype_polymorphic_selection(operand->type, src, &path) && !path.indirect) {
+				array_add_elems(&path.index, sel.index.data, sel.index.count);
+				sel.index = path.index;
+			}
+		}
 		while (sel.index.count > 0) {
 			i32 index = sel.index[0];
 			sel = sub_selection(sel, 1);
@@ -6426,6 +6688,30 @@ gb_internal Entity *check_entity_from_ident_or_selector(CheckerContext *c, Ast *
 	return nullptr;
 }
 
+// `s.f` for a `#soa_split` field `f` of the elements of the #soa array `s`: an `#soa[]` view of the field's columns
+gb_internal Entity *check_soa_split_view(CheckerContext *c, Operand *operand, Ast *node) {
+	ast_node(se, SelectorExpr, node);
+	Type *soa = base_type(type_deref(operand->type));
+	if (operand->mode == Addressing_Type || !is_type_soa_struct(soa) || !is_type_struct(soa->Struct.soa_elem)) {
+		return nullptr;
+	}
+	Selection sel = lookup_field(soa->Struct.soa_elem, se->selector->Ident.interned, false);
+	if (sel.entity == nullptr || sel.index.count != 1 || !is_soa_split_field(sel.entity)) {
+		return nullptr;
+	}
+
+	operand->expr = node;
+	add_entity_use(c, se->selector, sel.entity);
+	if (soa_has_inline_fields(soa) && !is_type_pointer(operand->type) && operand->mode != Addressing_Variable) {
+		error_soa_column_not_addressable(operand, node);
+		return sel.entity;
+	}
+	se->is_soa_split_view = true;
+	operand->type = make_soa_struct_slice(c, nullptr, nullptr, sel.entity->type);
+	operand->mode = Addressing_Value;
+	add_type_and_value(c, node, operand->mode, operand->type, operand->value);
+	return sel.entity;
+}
 
 gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *node, Type *type_hint) {
 	ast_node(se, SelectorExpr, node);
@@ -6686,6 +6972,12 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 	end_of_array_selector_swizzle:;
 	}
 
+	if (entity == nullptr && selector->kind == Ast_Ident && operand->type != nullptr) {
+		if (Entity *field = check_soa_split_view(c, operand, node)) {
+			return field;
+		}
+	}
+
 	if (entity == nullptr) {
 		gbString op_str   = expr_to_string(op_expr);
 		gbString type_str = type_to_string_shorthand(operand->type);
@@ -6793,6 +7085,12 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 
 	add_entity_use(c, selector, entity);
 
+	// NOTE(bill): an #soa element, whose `#soa_split` fields have no address
+	Type *soa_elem = nullptr;
+	if (is_soa_element_operand(operand, op_expr)) {
+		soa_elem = type_deref(operand->type);
+	}
+
 	operand->type = entity->type;
 	operand->expr = node;
 
@@ -6812,14 +7110,25 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 		if (sel.is_bit_field) {
 			se->is_bit_field = true;
 		}
+		if (entity->flags & EntityFlag_SoaPtrField) {
+			// NOTE(bill): A column of an #soa array other than `#soa[N]T` is a slice of its `len` elements.
+			// The columns of `#soa[dynamic; N]T` are stored inline, so it must be addressable, as when it is sliced.
+			Type *column = base_type(entity->type);
+			if (column->kind == Type_Array && !sel.indirect && operand->mode != Addressing_Variable) {
+				error_soa_column_not_addressable(operand, node);
+				break;
+			}
+			se->is_soa_column = true;
+			operand->type = soa_column_slice_type(entity->type);
+			operand->mode = Addressing_Value;
+			break;
+		}
 		if (sel.indirect) {
 			operand->mode = Addressing_Variable;
 		} else if (operand->mode == Addressing_Context) {
 			// Do nothing
 		} else if (operand->mode == Addressing_MapIndex) {
 			operand->mode = Addressing_Value;
-		} else if (entity->flags & EntityFlag_SoaPtrField) {
-			operand->mode = Addressing_SoaVariable;
 		} else if (operand->mode == Addressing_OptionalOk || operand->mode == Addressing_OptionalOkPtr) {
 			operand->mode = Addressing_Value;
 		} else if (operand->mode == Addressing_SoaVariable) {
@@ -6828,6 +7137,9 @@ gb_internal Entity *check_selector(CheckerContext *c, Operand *operand, Ast *nod
 			operand->mode = Addressing_Variable;
 		} else {
 			operand->mode = Addressing_Value;
+		}
+		if (operand->mode == Addressing_Variable && soa_elem != nullptr && is_soa_split_selection(soa_elem, sel)) {
+			operand->mode = Addressing_SoaVariable;
 		}
 		break;
 	case Entity_TypeName:
@@ -6909,6 +7221,20 @@ gb_internal bool check_identifier_exists(Scope *s, Ast *node, bool nested = fals
 	return false;
 }
 
+// a union type assertion x.(T) uses type info for the msg if it panics,
+// but when used as "v, ok" it can't panic and needs no TI added;
+// check_promote_optional_ok only converts it into v, ok after the expression check
+// (via check_type_assertion) has already decided whether to add that type info;
+// the following forms use this function to mark the expr before the expression check (and skip adding TI):
+// v, ok := x.(T); v, ok = x.(T); a two-value return x.(T);
+// and x.(T) or_else / or_return / or_break / or_continue
+gb_internal void mark_optional_ok_if_type_assertion(Ast *expr) {
+	expr = unparen_expr(expr);
+	if (expr != nullptr && expr->kind == Ast_TypeAssertion) {
+		expr->TypeAssertion.optional_ok = true;
+	}
+}
+
 gb_internal bool check_assignment_arguments(CheckerContext *ctx, Array<Operand> const &lhs, Array<Operand> *operands, Slice<Ast *> const &rhs) {
 	bool optional_ok = false;
 	isize tuple_index = 0;
@@ -6924,6 +7250,9 @@ gb_internal bool check_assignment_arguments(CheckerContext *ctx, Array<Operand> 
 			type_hint = lhs[tuple_index].type;
 		}
 
+		if (lhs.count == 2 && rhs.count == 1) {
+			mark_optional_ok_if_type_assertion(rhs_expr);
+		}
 		check_expr_base(c, &o, rhs_expr, type_hint);
 		if (o.mode == Addressing_NoValue) {
 			error_operand_no_value(&o);
@@ -7086,6 +7415,9 @@ gb_internal bool check_unpack_arguments(CheckerContext *ctx, Entity **lhs, isize
 			o.expr = rhs;
 			add_type_and_value(c, rhs, o.mode, o.type, o.value);
 		} else {
+			if (allow_ok && lhs_count == 2 && rhs_arguments.count == 1) {
+				mark_optional_ok_if_type_assertion(rhs);
+			}
 			check_expr_base(c, &o, rhs, type_hint);
 		}
 		if (o.mode == Addressing_NoValue) {
@@ -7250,6 +7582,29 @@ gb_internal void materialize_deferred_untyped_arg(CheckerContext *c, Operand *o,
 			o->type = t_invalid;
 		}
 	}
+}
+
+// NOTE(bill): The element type that the arguments of a polymorphic variadic parameter determine.
+// The first typed argument decides it.
+// With only untyped arguments, the default type of the first one does.
+// An untyped `nil`, or an argument whose type comes from the parameter, cannot decide it.
+gb_internal Type *polymorphic_variadic_element_hint(Slice<Operand> const &operands) {
+	Type *untyped_default = nullptr;
+	for (Operand const &o : operands) {
+		if (o.deferred_untyped_arg || o.type == nullptr || !is_operand_value(o)) {
+			continue;
+		}
+		if (is_type_typed(o.type)) {
+			return o.type;
+		}
+		if (untyped_default == nullptr) {
+			Type *t = default_type(o.type);
+			if (is_type_typed(t)) {
+				untyped_default = t;
+			}
+		}
+	}
+	return untyped_default;
 }
 
 gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, Ast *call,
@@ -7418,6 +7773,12 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 
 					Entity *vt = pt->params->Tuple.variables[pt->variadic_index];
 					o.type = vt->type;
+					if (is_type_polymorphic(vt->type)) {
+						// NOTE(bill): The arguments determine a polymorphic element type, e.g. the `E` of `proc(args: ..$E)`.
+						if (Type *elem = polymorphic_variadic_element_hint(variadic_operands)) {
+							o.type = alloc_type_slice(elem);
+						}
+					}
 				} else {
 					dummy_argument_count += 1;
 					o.type = t_untyped_nil;
@@ -7451,14 +7812,17 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 				}
 
 				if (!context_allocator_error) {
-					if (is_type_polymorphic(e->type) && e->Variable.param_value.kind == ParameterValue_Constant) {
-						// NOTE(bill): The parameter type is still polymorphic, so a constant default (e.g. `y: T = 0`) cannot be typed as '$T' here.
-						// Defer it like an untyped argument: determination resolves the parameter from the other arguments,
-						// then the default is materialized against the concrete type (reporting a clear error if it does not fit).
+					if (is_type_polymorphic(e->type) && (e->Variable.param_value.kind == ParameterValue_Constant || e->Variable.param_value.kind == ParameterValue_Deferred)) {
+						// NOTE(Jeroen): The parameter type is still polymorphic, so a constant default
+						// (e.g. `y: T = 0`) or a deferred one (e.g. `y: T = T{}`)
+						// cannot be typed as '$T' here.
+						// Defer it like an untyped argument: determination resolves the parameter
+						// from the other arguments, then the default is taken from the instantiated
+						// procedure's parameter, which was checked in the callee's scope
+						// against the concrete type.
 						ordered_operands[i].mode = Addressing_Invalid;
 						ordered_operands[i].type = t_invalid;
-						// NOTE(bill): Check a clone, as the callee's default expression is shared by every call site.
-						ordered_operands[i].expr = clone_ast(e->Variable.param_value.original_ast_expr);
+						ordered_operands[i].expr = e->Variable.param_value.original_ast_expr;
 						ordered_operands[i].deferred_untyped_arg = true;
 					} else {
 						ordered_operands[i].mode = Addressing_Value;
@@ -7624,8 +7988,28 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 
 		for (isize i = 0; i < pt->param_count; i++) {
 			Operand *o = &ordered_operands[i];
+			Entity *param = pt->params->Tuple.variables[i];
+			if (o->deferred_untyped_arg && !visited[i] && param->kind == Entity_Variable && !is_type_polymorphic(param->type)) {
+				o->deferred_untyped_arg = false;
+				o->mode = Addressing_Value;
+				o->type = param->type;
+				o->expr = param->Variable.param_value.original_ast_expr;
+				switch (param->Variable.param_value.kind) {
+				case ParameterValue_Nil:
+					o->type = t_untyped_nil;
+					break;
+				case ParameterValue_Constant:
+					o->mode  = Addressing_Constant;
+					o->value = param->Variable.param_value.value;
+					break;
+				case ParameterValue_Invalid:
+					o->mode = Addressing_Invalid;
+					err = CallArgumentError_WrongTypes;
+					break;
+				}
+			}
 			if (o->deferred_untyped_arg) {
-				materialize_deferred_untyped_arg(c, o, pt->params->Tuple.variables[i]->type, show_error);
+				materialize_deferred_untyped_arg(c, o, param->type, show_error);
 				if (o->mode == Addressing_Invalid) {
 					err = CallArgumentError_WrongTypes;
 				}
@@ -7669,14 +8053,35 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 		Type *elem = base_type(slice)->Slice.elem;
 		Type *t = elem;
 
-		if (is_type_polymorphic(t)) {
+		// NOTE(bill): The arguments are not checked against an element type that is still polymorphic.
+		bool element_determined = !is_type_polymorphic(t);
+		if (!element_determined) {
 			if (show_error) {
-				error(call, "Ambiguous call to a polymorphic variadic procedure with no variadic input %s", type_to_string(final_proc_type));
+				ERROR_BLOCK();
+				gbString elem_str = type_to_string(elem);
+				String name = var_entity->token.string;
+				if (variadic_operands.count == 0) {
+					error(call, "Cannot infer the polymorphic type '%s' of the variadic parameter '%.*s' without an argument for it", elem_str, LIT(name));
+					error_line("\tSuggestion: Pass a typed argument, or a typed slice with '..', e.g. '..[]T{}'\n");
+				} else {
+					Operand const &first = variadic_operands[0];
+					bool passed_a_type = first.mode == Addressing_Type;
+					set_caret_label(passed_a_type ? "a type, not a value" : "untyped; its type cannot be determined here");
+					error(first.expr, "Cannot infer the polymorphic type '%s' of the variadic parameter '%.*s' from its arguments", elem_str, LIT(name));
+					if (passed_a_type) {
+						gbString type_str = expr_to_string(first.expr);
+						error_line("\tSuggestion: Pass a value of the type, e.g. '%s{}'\n", type_str);
+						gb_string_free(type_str);
+					} else {
+						error_line("\tSuggestion: Give one of the arguments a type, e.g. 'T(x)' or 'T{...}'\n");
+					}
+				}
+				gb_string_free(elem_str);
 			}
 			err = CallArgumentError_AmbiguousPolymorphicVariadic;
 		}
 
-		for_array(operand_index, variadic_operands) {
+		for (isize operand_index = 0; element_determined && operand_index < variadic_operands.count; operand_index++) {
 			Operand *o = &variadic_operands[operand_index];
 			Operand deferred_local;
 			if (o->deferred_untyped_arg) {
@@ -7707,11 +8112,30 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 					}
 					return CallArgumentError_MultipleVariadicExpand;
 				}
+			} else if (o->mode != Addressing_Invalid && o->mode != Addressing_Type) {
+				Type *embedded = check_using_subtype_value_cut(o->type, t);
+				if (embedded != nullptr) {
+					if (show_error) {
+						gbString elem_str = type_to_string(t);
+						gbString param_str = gb_string_make(heap_allocator(), "..");
+						param_str = gb_string_append_length(param_str, elem_str, gb_string_length(elem_str));
+						gbString where_str = gb_string_make(heap_allocator(), "variadic parameter '");
+						where_str = gb_string_append_length(where_str, var_entity->token.string.text, var_entity->token.string.len);
+						where_str = gb_string_appendc(where_str, "'");
+						String where = make_string(cast(u8 *)where_str, gb_string_length(where_str));
+						error_using_subtype_value_cut(o->expr, o->type, t, embedded, "argument", where, param_str);
+						gb_string_free(where_str);
+						gb_string_free(param_str);
+						gb_string_free(elem_str);
+					}
+					err = CallArgumentError_WrongTypes;
+					continue;
+				}
 			}
 			score += eval_param_and_score(c, o, t, err, true, var_entity, show_error);
 		}
 
-		if (!vari_expand && variadic_operands.count != 0) {
+		if (element_determined && !vari_expand && variadic_operands.count != 0) {
 			// NOTE(bill, 2024-07-14): minimize the stack usage for variadic parameters with the backing array
 			if (c->decl && c->decl->proc) {
 				poly_dep_capture_unreplayable(c);
@@ -9131,6 +9555,28 @@ gb_internal isize lookup_polymorphic_record_parameter(Type *t, String parameter_
 	return -1;
 }
 
+gb_internal bool polymorphic_record_has_errors(Type *named_type) {
+	// NOTE(bill): whilst this thread is still checking it, its errors so far count for the check referring to it
+	for (ErrorRecordInstantiation *r = global_error_context.instantiations.records; r != nullptr; r = r->prev) {
+		if (r->named_type == named_type) {
+			if (error_thread_count() != r->errors_before) {
+				error_count_again();
+			}
+			return false;
+		}
+	}
+
+	Type *bt = base_type(named_type);
+	switch (bt->kind) {
+	case Type_Struct:
+		wait_for_struct_fields(bt);
+		return bt->Struct.has_errors.load();
+	case Type_Union:
+		wait_for_union_variants(bt);
+		return bt->Union.has_errors.load();
+	}
+	return false;
+}
 
 gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *original_type, Array<Operand> ordered_operands, Ast *call) {
 	isize param_count = get_record_polymorphic_params(original_type)->variables.count;
@@ -9138,17 +9584,36 @@ gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *origin
 	GenTypesData *found_gen_types = ensure_polymorphic_record_entity_has_gen_types(c, original_type);
 	mutex_lock(&found_gen_types->mutex);
 
-	// NOTE(bill, 2026-1010):
+	// NOTE(bill, 2026-10-10):
 	// check_struct_type/check_union_type release this mutex early (after publishing, before checking members)
-	// to avoid a cross-record ABBA, clearing gen_types_locked. The cache-hit path keeps it until scope end.
+	// to avoid a cross-record ABBA, clearing gen_types_locked. The cache-hit path releases it before waiting
+	// for the instantiation to be checked.
 	bool gen_types_locked = true;
 	defer (if (gen_types_locked) mutex_unlock(&found_gen_types->mutex));
+
+	Type *failed_type = nullptr;
 
 	Entity *found_entity = find_polymorphic_record_entity(found_gen_types, param_count, ordered_operands);
 	if (found_entity) {
 		add_declaration_dependency(c, found_entity);
-		return found_entity->type;
+
+		mutex_unlock(&found_gen_types->mutex);
+		gen_types_locked = false;
+		if (!polymorphic_record_has_errors(found_entity->type)) {
+			return found_entity->type;
+		}
+
+		// NOTE: an instantiation with errors is checked again (unpublished) at every use, so that each use
+		// reports or mutes them just as the first use did
+		failed_type = found_entity->type;
 	}
+
+	isize instantiation_depth = 1;
+	for (ErrorRecordInstantiation *r = global_error_context.instantiations.records; r != nullptr; r = r->prev) {
+		instantiation_depth += 1;
+	}
+	Token instantiation_token = call != nullptr ? ast_token(call) : original_type->Named.type_name->token;
+	check_polymorphic_instantiation_depth(instantiation_depth, instantiation_token, original_type->Named.name);
 
 	CheckerContext ctx = *c;
 
@@ -9165,11 +9630,15 @@ gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *origin
 	GB_ASSERT(ctx.scope != nullptr);
 
 	Type *bt = base_type(original_type);
-	String generated_name = make_string_c(expr_to_string(call));
+	String generated_name = failed_type ? failed_type->Named.name : make_string_c(expr_to_string_exact(call));
 
 	Type *named_type = alloc_type_named(generated_name, nullptr, nullptr);
-	ErrorRecordInstantiation instantiation = {global_error_context.instantiations.records, call, named_type};
+	ErrorRecordInstantiation instantiation = {global_error_context.instantiations.records, call, failed_type ? failed_type : named_type, error_thread_count()};
 	global_error_context.instantiations.records = &instantiation;
+
+	Type *        original_type_for_poly = failed_type == nullptr ? original_type   : nullptr;
+	GenTypesData *gen_types_to_unlock    = failed_type == nullptr ? found_gen_types : nullptr;
+
 	if (bt->kind == Type_Struct) {
 		Ast *node = clone_ast(bt->Struct.node);
 
@@ -9179,7 +9648,7 @@ gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *origin
 		set_base_type(named_type, struct_type);
 
 		check_open_scope(&ctx, node);
-		check_struct_type(&ctx, struct_type, node, &ordered_operands, named_type, original_type, found_gen_types);
+		check_struct_type(&ctx, struct_type, node, &ordered_operands, named_type, original_type_for_poly, gen_types_to_unlock);
 
 		// check_struct_type released found_gen_types->mutex after publishing the instantiation.
 		gen_types_locked = false;
@@ -9193,7 +9662,7 @@ gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *origin
 		set_base_type(named_type, union_type);
 
 		check_open_scope(&ctx, node);
-		check_union_type(&ctx, union_type, node, &ordered_operands, named_type, original_type, found_gen_types);
+		check_union_type(&ctx, union_type, node, &ordered_operands, named_type, original_type_for_poly, gen_types_to_unlock);
 
 		// check_union_type released found_gen_types->mutex after publishing the instantiation.
 		gen_types_locked = false;
@@ -9203,6 +9672,9 @@ gb_internal Type *instantiate_polymorphic_record(CheckerContext *c, Type *origin
 	}
 	global_error_context.instantiations.records = instantiation.prev;
 
+	if (failed_type != nullptr) {
+		return failed_type;
+	}
 	add_declaration_dependency(c, named_type->Named.type_name);
 	return named_type;
 }
@@ -9248,7 +9720,7 @@ gb_internal CallArgumentError check_polymorphic_record_type(CheckerContext *c, O
 
 				if (fv->value == nullptr) {
 					error(fv->eq, "Expected a value");
-					err = CallArgumentError_InvalidFieldValue; 
+					err = CallArgumentError_InvalidFieldValue;
 					continue;
 				}
 				if (fv->field->kind == Ast_Ident) {
@@ -9566,6 +10038,7 @@ gb_internal ExprKind check_call_expr_as_type_cast(CheckerContext *c, Operand *op
 			Entity *e = ot->Named.type_name;
 			add_entity_use(c, ident, e);
 			add_type_and_value(c, call, Addressing_Type, ot, empty_exact_value);
+			operand->expr = call;
 		} else {
 			operand->mode = Addressing_Invalid;
 			operand->type = t_invalid;
@@ -9617,13 +10090,12 @@ gb_internal ExprKind check_call_expr_as_type_cast(CheckerContext *c, Operand *op
 			}
 			check_expr_with_type_hint(c, operand, arg, t);
 			if (operand->mode != Addressing_Invalid) {
-				if (is_type_polymorphic(t)) {
-					error(call, "A polymorphic type cannot be used in a type conversion");
-				} else {
-					// NOTE(bill): Otherwise the compiler can override the polymorphic type
-					// as it assumes it is determining the type
-					check_cast(c, operand, t);
-				}
+				// NOTE: with a polymorphic type, `no_polymorphic_errors` stops the cast from
+				// determining that type from the value being converted, see #713
+				bool prev_no_polymorphic_errors = c->no_polymorphic_errors;
+				c->no_polymorphic_errors = prev_no_polymorphic_errors || is_type_polymorphic(t);
+				check_cast(c, operand, t);
+				c->no_polymorphic_errors = prev_no_polymorphic_errors;
 			}
 			operand->type = t;
 			operand->expr = call;
@@ -9672,7 +10144,10 @@ gb_internal void check_objc_call_expr(CheckerContext *c, Operand *operand, Ast *
 		self_type    = t_objc_Class;
 		params_start = 0;
 	} else {
-		GB_ASSERT(ce->args.count > 0);
+		if (ce->args.count == 0) {
+			// Argument checking already reports the missing receiver.
+			return;
+		}
 		GB_ASSERT(is_type_objc_ptr_to_object(params[0]->type));
 
 		if (ce->args[0]->kind == Ast_CallExpr && ce->args[0]->CallExpr.objc_super_target) {
@@ -9719,12 +10194,12 @@ gb_internal ExprKind check_call_expr(CheckerContext *c, Operand *operand, Ast *c
 		ast_node(bd, BasicDirective, proc);
 		String name = bd->name.string;
 		if (
-		    name == "location" || 
+		    name == "location" ||
 		    name == "exists" ||
-		    name == "assert" || 
-		    name == "panic" || 
-		    name == "defined" || 
-		    name == "config" || 
+		    name == "assert" ||
+		    name == "panic" ||
+		    name == "defined" ||
+		    name == "config" ||
 		    name == "load" ||
 		    name == "load_directory" ||
 		    name == "load_hash" ||
@@ -9882,6 +10357,12 @@ gb_internal ExprKind check_call_expr(CheckerContext *c, Operand *operand, Ast *c
 		}
 		if (c->curr_proc_decl != nullptr && analysis_in_use(AnalysisFlag_Escape)) {
 			per_thread_array_add(&c->info->checked_calls_queue, CheckedCall{c->curr_proc_decl, callee});
+
+			// NOTE(bill): The deferred procedure is called at the end of the scope, see `escape_defer_call`.
+			Entity *deferred = callee->Procedure.deferred_procedure.entity;
+			if (deferred != nullptr) {
+				per_thread_array_add(&c->info->checked_calls_queue, CheckedCall{c->curr_proc_decl, deferred});
+			}
 		}
 		if (callee->Procedure.futex != ProcedureFutex_None && call->CallExpr.args.count > 0 && analysis_in_use(AnalysisFlag_Atomic)) {
 			per_thread_array_add(&c->info->checked_atomics_queue, CheckedAtomic{call, c->curr_proc_decl, BuiltinProc_Invalid, callee->Procedure.futex});
@@ -10122,7 +10603,7 @@ gb_internal void check_expr_with_type_hint(CheckerContext *c, Operand *o, Ast *e
 	}
 }
 
-gb_internal bool check_set_index_data(Operand *o, Type *t, bool indirection, i64 *max_count, Type *original_type) {
+gb_internal bool check_set_index_data(Operand *o, Type *t, bool indirection, i64 *max_count) {
 	switch (t->kind) {
 	case Type_Basic:
 		if (t->Basic.kind == Basic_string) {
@@ -10187,7 +10668,7 @@ gb_internal bool check_set_index_data(Operand *o, Type *t, bool indirection, i64
 		}
 		o->type = t->EnumeratedArray.elem;
 		return true;
-		
+
 	case Type_Matrix:
 		if (indirection) {
 			o->mode = Addressing_Variable;
@@ -10237,6 +10718,8 @@ gb_internal bool check_set_index_data(Operand *o, Type *t, bool indirection, i64
 			case StructSoa_Dynamic:
 				indirection = o->mode != Addressing_Constant;
 				break;
+			case StructSoa_FixedCapacityDynamic:
+				break;
 			}
 			o->type = t->Struct.soa_elem;
 			if (o->mode == Addressing_SoaVariable || o->mode == Addressing_Variable || indirection) {
@@ -10247,15 +10730,6 @@ gb_internal bool check_set_index_data(Operand *o, Type *t, bool indirection, i64
 			return true;
 		}
 		return false;
-	}
-
-	if (is_type_pointer(original_type) && indirection) {
-		Type *ptr = base_type(original_type);
-		if (ptr->kind == Type_MultiPointer && o->mode == Addressing_SoaVariable) {
-			o->type = ptr->MultiPointer.elem;
-			o->mode = Addressing_Value;
-			return true;
-		}
 	}
 
 	return false;
@@ -10377,12 +10851,7 @@ gb_internal bool check_range(CheckerContext *c, Ast *node, bool is_for_loop, Ope
 			return false;
 		}
 
-		ExactValue inline_for_depth = exact_value_sub(b, a);
-		if (ie->op.kind != Token_RangeHalf) {
-			inline_for_depth = exact_value_increment_one(inline_for_depth);
-		}
-
-		if (inline_for_depth_) *inline_for_depth_ = inline_for_depth;
+		if (inline_for_depth_) *inline_for_depth_ = exact_value_interval_count(ie->op.kind, a, b);
 	} else if (inline_for_depth_ != nullptr) {
 		error(ie->op, "Interval expressions must be constant");
 		return false;
@@ -10406,6 +10875,10 @@ gb_internal bool check_is_operand_compound_lit_constant(CheckerContext *c, Opera
 			add_type_info_type(c, o->type);
 			return true;
 		}
+	}
+	if (field_type != nullptr && o->type != nullptr && !are_types_identical(o->type, field_type) &&
+	    check_is_assignable_to_using_subtype(o->type, field_type) > 0) {
+		return false;
 	}
 
 	Ast *expr = unparen_expr(o->expr);
@@ -10575,18 +11048,18 @@ gb_internal void check_promote_optional_ok(CheckerContext *c, Operand *x, Type *
 
 gb_internal void check_matrix_index_expr(CheckerContext *c, Operand *o, Ast *node, Type *type_hint) {
 	ast_node(ie, MatrixIndexExpr, node);
-	
+
 	check_expr(c, o, ie->expr);
 	node->viral_state_flags |= ie->expr->viral_state_flags;
 	if (o->mode == Addressing_Invalid) {
 		o->expr = node;
 		return;
 	}
-	
+
 	Type *t = base_type(type_deref(o->type));
 	bool is_ptr = is_type_pointer(o->type);
 	bool is_const = o->mode == Addressing_Constant;
-	
+
 	if (t->kind != Type_Matrix) {
 		gbString str = expr_to_string(o->expr);
 		gbString type_str = type_to_string(o->type);
@@ -10607,7 +11080,7 @@ gb_internal void check_matrix_index_expr(CheckerContext *c, Operand *o, Ast *nod
 	} else if (o->mode != Addressing_Variable) {
 		o->mode = Addressing_Value;
 	}
-	
+
 	if (ie->row_index == nullptr) {
 		gbString str = expr_to_string(o->expr);
 		error(o->expr, "Missing row index for '%s'", str);
@@ -10624,10 +11097,10 @@ gb_internal void check_matrix_index_expr(CheckerContext *c, Operand *o, Ast *nod
 		o->expr = node;
 		return;
 	}
-	
+
 	i64 row_count = t->Matrix.row_count;
 	i64 column_count = t->Matrix.column_count;
-	
+
 	i64 row_index = 0;
 	i64 column_index = 0;
 	bool row_ok    = check_index_value(c, o, t, false, ie->row_index, row_count, &row_index, nullptr);
@@ -10776,6 +11249,7 @@ gb_internal ExprKind check_basic_directive_expr(CheckerContext *c, Operand *o, A
 		String file = get_file_path_string(bd->token.pos.file_id);
 		switch (build_context.source_code_location_info) {
 		case SourceCodeLocationInfo_Normal:
+			file = path_prefix_map_apply(file);
 			break;
 		case SourceCodeLocationInfo_Obfuscated:
 			file = obfuscate_string(file, "F");
@@ -10794,6 +11268,7 @@ gb_internal ExprKind check_basic_directive_expr(CheckerContext *c, Operand *o, A
 		String path = dir_from_path(file);
 		switch (build_context.source_code_location_info) {
 		case SourceCodeLocationInfo_Normal:
+			path = path_prefix_map_apply(path);
 			break;
 		case SourceCodeLocationInfo_Obfuscated:
 			path = obfuscate_string(path, "D");
@@ -11096,6 +11571,7 @@ gb_internal ExprKind check_or_else_expr(CheckerContext *c, Operand *o, Ast *node
 	Ast *default_value = oe->y;
 	Operand x = {};
 	Operand y = {};
+	mark_optional_ok_if_type_assertion(arg);
 
 	// NOTE(bill, 2022-08-11): edge case to handle #load(path) or_else default
 	if (is_load_directive_call(arg)) {
@@ -11230,6 +11706,7 @@ gb_internal ExprKind check_or_return_expr(CheckerContext *c, Operand *o, Ast *no
 
 	String name = re->token.string;
 	Operand x = {};
+	mark_optional_ok_if_type_assertion(re->expr);
 	check_multi_expr_with_type_hint(c, &x, re->expr, type_hint);
 	if (x.mode == Addressing_Invalid) {
 		o->mode = Addressing_Value;
@@ -11313,6 +11790,7 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 
 	String name = be->token.string;
 	Operand x = {};
+	mark_optional_ok_if_type_assertion(be->expr);
 	check_multi_expr_with_type_hint(c, &x, be->expr, type_hint);
 	if (x.mode == Addressing_Invalid) {
 		o->mode = Addressing_Value;
@@ -11356,12 +11834,12 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 	case Token_or_break:
 		node->viral_state_flags |= ViralStateFlag_ContainsOrBreak;
 		if ((c->stmt_flags & Stmt_BreakAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops or 'switch' statements", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops or 'switch' statements", LIT(name));
 		}
 		break;
 	case Token_or_continue:
 		if ((c->stmt_flags & Stmt_ContinueAllowed) == 0 && label == nullptr) {
-			error(be->token, "'%.*s' only allowed in non-inline loops", LIT(name));
+			error(be->token, "'%.*s' only allowed in loops", LIT(name));
 		}
 		break;
 	}
@@ -11416,14 +11894,101 @@ gb_internal ExprKind check_or_branch_expr(CheckerContext *c, Operand *o, Ast *no
 }
 
 
+gb_internal void group_promoted_field_values(Ast *node, Type *type) {
+	ast_node(cl, CompoundLit, node);
+	Type *bt = base_type(type);
+	isize elem_count = cl->elems.count;
+	isize field_count = bt->Struct.fields.count;
+
+	auto sels = slice_make<Selection>(temporary_allocator(), elem_count);
+	auto direct = slice_make<bool>(temporary_allocator(), field_count);
+	auto groups = slice_make<Ast *>(temporary_allocator(), field_count);
+	auto group_elems = slice_make<Array<Ast *>>(temporary_allocator(), field_count);
+	gb_zero_size(sels.data, gb_size_of(Selection)*elem_count);
+	gb_zero_size(direct.data, gb_size_of(bool)*field_count);
+	gb_zero_size(groups.data, gb_size_of(Ast *)*field_count);
+	gb_zero_size(group_elems.data, gb_size_of(Array<Ast *>)*field_count);
+
+	bool any_promoted = false;
+	for_array(i, cl->elems) {
+		Ast *elem = cl->elems[i];
+		if (elem->kind != Ast_FieldValue || elem->FieldValue.field->kind != Ast_Ident) {
+			continue;
+		}
+		Ast *ident = elem->FieldValue.field;
+		Selection sel = lookup_field_value(type, ident, false);
+		if (sel.entity == nullptr || sel.indirect || sel.index.count == 0) {
+			continue;
+		}
+		sels[i] = sel;
+		if (sel.index.count == 1) {
+			direct[sel.index[0]] = true;
+		} else {
+			any_promoted = true;
+		}
+	}
+	if (!any_promoted) {
+		return;
+	}
+
+	AstFile *f = node->file();
+	auto elems = array_make<Ast *>(permanent_allocator(), 0, elem_count);
+	for_array(i, cl->elems) {
+		Ast *elem = cl->elems[i];
+		Selection const &sel = sels[i];
+		if (sel.index.count < 2) {
+			array_add(&elems, elem);
+			continue;
+		}
+
+		Ast *ident = elem->FieldValue.field;
+		i32 index = sel.index[0];
+		Entity *field = bt->Struct.fields[index];
+		if (direct[index]) {
+			error(ident, "'%.*s' is part of '%.*s', which this literal already sets", LIT(ident->Ident.token.string), LIT(field->token.string));
+			continue;
+		}
+
+		Type *ft = base_type(field->type);
+		if (ft->kind == Type_Array) {
+			gb_local_persist String const digits[4] = {str_lit("0"), str_lit("1"), str_lit("2"), str_lit("3")};
+			GB_ASSERT(sel.index.count == 2 && 0 <= sel.index[1] && sel.index[1] < 4);
+			Token key = ident->Ident.token;
+			key.kind = Token_Integer;
+			key.string = digits[sel.index[1]];
+			key.flags |= TokenFlag_Synthesized;
+			elem = ast_field_value(f, ast_basic_lit(f, key), elem->FieldValue.value, elem->FieldValue.eq);
+		}
+
+		if (groups[index] == nullptr) {
+			Token token = ident->Ident.token;
+			token.string = field->token.string;
+			token.flags |= TokenFlag_Synthesized;
+			Ast *group_ident = ast_ident(f, token);
+			group_ident->Ident.entity = field;
+
+			Token open = cl->open;
+			open.pos = token.pos;
+			open.flags |= TokenFlag_Synthesized;
+			group_elems[index] = array_make<Ast *>(permanent_allocator(), 0, elem_count);
+			groups[index] = ast_compound_lit(f, nullptr, group_elems[index], open, cl->close);
+			array_add(&elems, ast_field_value(f, group_ident, groups[index], elem->FieldValue.eq));
+		}
+		array_add(&group_elems[index], elem);
+	}
+	for_array(index, groups) {
+		if (groups[index] != nullptr) {
+			groups[index]->CompoundLit.elems = slice_from_array(group_elems[index]);
+		}
+	}
+	cl->elems = slice_from_array(elems);
+}
+
 gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<Ast *> const &elems, Operand *o, Type *type, bool &is_constant) {
 	Type *bt = base_type(type);
 
-	StringSet fields_visited = {};
-	defer (string_set_destroy(&fields_visited));
-
-	StringMap<String> fields_visited_through_raw_union = {};
-	defer (string_map_destroy(&fields_visited_through_raw_union));
+	PtrSet<Entity *> fields_visited = {};
+	defer (ptr_set_destroy(&fields_visited));
 
 	String assignment_str = str_lit("structure literal");
 	if (bt->kind == Type_BitField) {
@@ -11451,106 +12016,26 @@ gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<As
 			continue;
 		}
 		String name = ident->Ident.token.string;
-		auto interned = ident->Ident.interned;
 
-		Selection sel = lookup_field(type, interned, o->mode == Addressing_Type);
-		bool is_unknown = sel.entity == nullptr;
-		if (is_unknown) {
-			gbString s = type_to_string(type);
-			error(ident, "Unknown field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
-			gb_string_free(s);
-			continue;
-		}
-
-		Entity *field = nullptr;
-		if (bt->kind == Type_Struct) {
-			field = bt->Struct.fields[sel.index[0]];
-		} else if (bt->kind == Type_BitField) {
-			field = bt->BitField.fields[sel.index[0]];
-		} else {
-			GB_PANIC("Unknown type");
-		}
-
-
-		add_entity_use(c, ident, field);
-		if (string_set_update(&fields_visited, name)) {
-			if (sel.index.count > 1) {
-				if (String *found = string_map_get(&fields_visited_through_raw_union, sel.entity->token.string)) {
-					error(ident, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(sel.entity->token.string), LIT(*found));
-				} else {
-					error(ident, "Duplicate or reused field '%.*s' in %.*s", LIT(sel.entity->token.string), LIT(assignment_str));
-				}
-			} else {
-				error(ident, "Duplicate field '%.*s' in %.*s", LIT(field->token.string), LIT(assignment_str));
-			}
-			continue;
-		} else if (String *found = string_map_get(&fields_visited_through_raw_union, sel.entity->token.string)) {
-			error(ident, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(sel.entity->token.string), LIT(*found));
-			continue;
-		}
-		if (sel.indirect) {
+		Selection sel = lookup_field_value(type, ident, o->mode == Addressing_Type);
+		if (sel.entity != nullptr && sel.indirect) {
 			error(ident, "Cannot assign to the %d-nested anonymous indirect field '%.*s' in a %.*s", cast(int)sel.index.count-1, LIT(name), LIT(assignment_str));
 			continue;
 		}
-
+		if (sel.entity == nullptr || sel.index.count == 0) {
+			error(ident, "Unknown field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
+			continue;
+		}
 		if (sel.index.count > 1) {
-			GB_ASSERT(bt->kind == Type_Struct);
-
-			if (is_constant) {
-				Type *ft = type;
-				for (i32 index : sel.index) {
-					Type *bt = base_type(ft);
-					switch (bt->kind) {
-					case Type_Struct:
-						if (bt->Struct.is_raw_union) {
-							is_constant = false;
-							break;
-						}
-						ft = bt->Struct.fields[index]->type;
-						break;
-					case Type_Array:
-						ft = bt->Array.elem;
-						break;
-					case Type_BitField:
-						// is_constant = false;
-						ft = bt->BitField.fields[index]->type;
-						break;
-					default:
-						GB_PANIC("invalid type: %s", type_to_string(ft));
-						break;
-					}
-				}
-				if (is_constant && elem_cannot_be_constant(ft)) {
-					is_constant = false;
-				}
-			}
-
-			Type *nested_ft = bt;
-			for (i32 index : sel.index) {
-				Type *bt = base_type(nested_ft);
-				switch (bt->kind) {
-				case Type_Struct:
-					if (bt->Struct.is_raw_union) {
-						for (Entity *re : bt->Struct.fields) {
-							string_map_set(&fields_visited_through_raw_union, re->token.string, sel.entity->token.string);
-						}
-					}
-					nested_ft = bt->Struct.fields[index]->type;
-					break;
-				case Type_Array:
-					nested_ft = bt->Array.elem;
-					break;
-				case Type_BitField:
-					nested_ft = bt->BitField.fields[index]->type;
-					break;
-				default:
-					GB_PANIC("invalid type %s", type_to_string(nested_ft));
-					break;
-				}
-			}
-			field = sel.entity;
+			continue;
 		}
 
+		Entity *field = sel.entity;
+		add_entity_use(c, ident, field);
+		if (ptr_set_update(&fields_visited, field)) {
+			error(ident, "Duplicate field '%.*s' in %.*s", LIT(name), LIT(assignment_str));
+			continue;
+		}
 
 		Operand o = {};
 		check_expr_or_type(c, &o, fv->value, field->type);
@@ -11574,6 +12059,7 @@ gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<As
 			c->bit_field_bit_size = field->Variable.bit_field_bit_size;
 		}
 
+		check_compound_literal_elem_fits(c, &o, field->type, type, "field", assignment_str);
 		check_assignment(c, &o, field->type, assignment_str);
 
 		c->bit_field_bit_size = prev_bit_field_bit_size;
@@ -11589,9 +12075,7 @@ gb_internal void check_compound_literal_field_values(CheckerContext *c, Slice<As
 			if (is_blank_ident(name) || name == "") {
 				continue;
 			}
-			bool found = string_set_exists(&fields_visited, name);
-			String *raw_union = string_map_get(&fields_visited_through_raw_union, name);
-			if (!found && raw_union == nullptr) {
+			if (!ptr_set_exists(&fields_visited, field)) {
 				ptr_set_add(&missing_fields, field);
 			}
 		}
@@ -11742,7 +12226,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 					}
 					is_to_be_determined_array_count = true;
 				}
-			} else {
+			} else if (type_expr->ArrayType.tag == nullptr) {
 				type = alloc_type_slice(check_type(c, type_expr->ArrayType.elem));
 			}
 			if (cl->elems.count > 0) {
@@ -11752,25 +12236,12 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 					String name = tag->BasicDirective.name.string;
 					if (name == "soa") {
 						is_soa = true;
-						if (count == nullptr) {
-							error(node, "#soa slices are not supported for compound literals");
-							return kind;
-						} else if (count->kind == Ast_UnaryExpr &&
-						           count->UnaryExpr.op.kind == Token_Question) {
+						if (count != nullptr &&
+						    count->kind == Ast_UnaryExpr &&
+						    count->UnaryExpr.op.kind == Token_Question) {
 							error(node, "#soa fixed length arrays must specify their length and cannot use ?");
 						}
 					}
-				}
-			}
-		} else if (type_expr->kind == Ast_DynamicArrayType && type_expr->DynamicArrayType.tag != nullptr) {
-			if (cl->elems.count > 0) {
-				Ast *tag = type_expr->DynamicArrayType.tag;
-				GB_ASSERT(tag->kind == Ast_BasicDirective);
-				String name = tag->BasicDirective.name.string;
-				if (name == "soa") {
-					is_soa = true;
-					error(node, "#soa dynamic arrays are not supported for compound literals");
-					return kind;
 				}
 			}
 		}
@@ -11846,6 +12317,9 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 		}
 
 		if (t->Struct.soa_kind == StructSoa_None) {
+			wait_for_record_signal(&t->Struct.fields_wait_signal, &t->Struct.checking_thread);
+			group_promoted_field_values(node, type);
+
 			if (t->Struct.is_raw_union) {
 				if (cl->elems.count > 0) {
 					// NOTE: unions cannot be constant
@@ -11856,7 +12330,11 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 						error(node, "%s ('struct #raw_union') compound literals are only allowed to contain 'field = value' elements", type_str);
 						gb_string_free(type_str);
 					} else {
-						if (cl->elems.count != 1) {
+						if (cl->elems.count != 1 && (cl->open.flags & TokenFlag_Synthesized) != 0) {
+							Ast *first = cl->elems[0]->FieldValue.field;
+							Ast *second = cl->elems[1]->FieldValue.field;
+							error(second, "Field '%.*s' is already initialized due to a previously assigned struct #raw_union field '%.*s'", LIT(ast_token(second).string), LIT(ast_token(first).string));
+						} else if (cl->elems.count != 1) {
 							gbString type_str = type_to_string(type);
 							error(node, "%s ('struct #raw_union') compound literals are only allowed to contain up to 1 'field = value' element, got %td", type_str, cl->elems.count);
 							gb_string_free(type_str);
@@ -11868,7 +12346,6 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				break;
 			}
 
-			wait_for_record_signal(&t->Struct.fields_wait_signal, &t->Struct.checking_thread);
 			isize field_count = t->Struct.fields.count;
 			isize min_field_count = t->Struct.fields.count;
 			for (isize i = min_field_count-1; i >= 0; i--) {
@@ -11915,6 +12392,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 						is_constant = false;
 
 						TypeTuple *tt = &o.type->Tuple;
+						bool tuple_fits = true;
 						isize jj = 0;
 						for (Entity *src_field : tt->variables) {
 							Operand src_o = o;
@@ -11924,6 +12402,9 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 								continue ;
 							field = t->Struct.fields[index + (jj++)];
 
+							if (tuple_fits) {
+								tuple_fits = check_compound_literal_elem_fits(c, &src_o, field->type, type, "field", str_lit("structure literal"));
+							}
 							check_assignment(c, &src_o, field->type, str_lit("structure literal"));
 						}
 
@@ -11940,6 +12421,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 							is_constant = check_is_operand_compound_lit_constant(c, &o, field->type);
 						}
 
+						check_compound_literal_elem_fits(c, &o, field->type, type, "field", str_lit("structure literal"));
 						check_assignment(c, &o, field->type, str_lit("structure literal"));
 
 						handled_elem_count += 1;
@@ -11961,8 +12443,16 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 			}
 
 			break;
-		} else if (t->Struct.soa_kind != StructSoa_Fixed) {
-			error(node, "#soa slices and dynamic arrays are not supported for compound literals");
+		} else if (t->Struct.soa_kind == StructSoa_Dynamic) {
+			// NOTE(bill): An #soa dynamic array is built up at run time, and a literal is a fixed set of elements.
+			// A fixed set is an #soa slice or #soa array, and `append` adds one to a dynamic array.
+			ERROR_BLOCK();
+			gbString type_str = type_to_string(type);
+			gbString elem_str = type_to_string(t->Struct.soa_elem);
+			error(node, "'%s' cannot be a compound literal: an #soa dynamic array is built up at run time", type_str);
+			error_line("\tSuggestion: Write a fixed set of elements as '#soa[]%s{...}' or '#soa[N]%s{...}', and 'append' it, e.g. 'append(&d, #soa[]%s{...})'\n", elem_str, elem_str, elem_str);
+			gb_string_free(elem_str);
+			gb_string_free(type_str);
 			break;
 		}
 		/*fallthrough*/
@@ -11978,11 +12468,16 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 		String context_name = {};
 		i64 max_type_count = -1;
 		if (t->kind == Type_Struct) {
-			GB_ASSERT(t->Struct.soa_kind == StructSoa_Fixed);
 			elem_type = t->Struct.soa_elem;
 			context_name = str_lit("#soa array literal");
-			if (!is_to_be_determined_array_count) {
+			if (t->Struct.soa_kind == StructSoa_Slice) {
+				context_name = str_lit("#soa slice literal");
+			} else if (!is_to_be_determined_array_count) {
 				max_type_count = t->Struct.soa_count;
+			}
+			if (t->Struct.soa_kind == StructSoa_FixedCapacityDynamic) {
+				context_name = str_lit("#soa fixed capacity dynamic array literal");
+				is_constant = false;
 			}
 		} else if (t->kind == Type_Slice) {
 			elem_type = t->Slice.elem;
@@ -12095,6 +12590,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 
 					Operand operand = {};
 					check_expr_with_type_hint(c, &operand, fv->value, elem_type);
+					check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 					check_assignment(c, &operand, elem_type, context_name);
 
 					if (is_constant) {
@@ -12129,6 +12625,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 
 					Operand operand = {};
 					check_expr_with_type_hint(c, &operand, fv->value, elem_type);
+					check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 					check_assignment(c, &operand, elem_type, context_name);
 
 					if (is_constant) {
@@ -12162,9 +12659,13 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				if (is_type_tuple(operand.type)) {
 					is_constant = false;
 					TypeTuple *tt = &operand.type->Tuple;
+					bool tuple_fits = true;
 					for_array(jj, tt->variables) {
 						Operand oo = operand;
 						oo.type = tt->variables[jj]->type;
+						if (tuple_fits) {
+							tuple_fits = check_compound_literal_elem_fits(c, &oo, elem_type, type, "element", context_name);
+						}
 						check_assignment(c, &oo, elem_type, context_name);
 					}
 
@@ -12173,6 +12674,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 						error(e, "Expansion reaches index %lld which goes out of bounds (>= %lld) for %.*s", cast(long long)max, cast(long long)max_type_count, LIT(context_name));
 					}
 				} else {
+					check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 					check_assignment(c, &operand, elem_type, context_name);
 
 					if (is_constant) {
@@ -12200,6 +12702,17 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				} else if (max > SIMD_ELEMENT_COUNT_MAX) {
 					error(node, "#simd support a maximum element count of %d, got %lld", SIMD_ELEMENT_COUNT_MAX, cast(long long)max);
 				}
+			}
+		} else if (t->kind == Type_Struct && t->Struct.soa_kind == StructSoa_FixedCapacityDynamic) {
+			if (max > t->Struct.soa_count) {
+				error(node, "Expected a maximum of %lld values for this #soa fixed capacity dynamic array, got %lld",
+				      cast(long long)t->Struct.soa_count,
+				      cast(long long)max);
+			}
+		} else if (t->kind == Type_Struct && t->Struct.soa_kind == StructSoa_Slice) {
+			// NOTE(bill): An #soa slice literal is a slice of an #soa array of its elements, as a slice literal is of an array.
+			if (max > 0) {
+				cl->soa_backing = make_soa_struct_fixed(c, nullptr, nullptr, elem_type, max, nullptr);
 			}
 		} else if (t->kind == Type_Struct) {
 			GB_ASSERT(t->Struct.soa_kind == StructSoa_Fixed);
@@ -12364,6 +12877,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 
 					Operand operand = {};
 					check_expr_with_type_hint(c, &operand, fv->value, elem_type);
+					check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 					check_assignment(c, &operand, elem_type, context_name);
 
 					if (is_constant) {
@@ -12407,6 +12921,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 
 					Operand operand = {};
 					check_expr_with_type_hint(c, &operand, fv->value, elem_type);
+					check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 					check_assignment(c, &operand, elem_type, context_name);
 
 					if (is_constant) {
@@ -12439,6 +12954,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 
 				Operand operand = {};
 				check_expr_with_type_hint(c, &operand, e, elem_type);
+				check_compound_literal_elem_fits(c, &operand, elem_type, type, "element", context_name);
 				check_assignment(c, &operand, elem_type, context_name);
 
 				if (is_constant) {
@@ -12613,6 +13129,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				} else {
 					check_expr_with_type_hint(c, o, fv->field, t->Map.key);
 				}
+				check_compound_literal_elem_fits(c, o, t->Map.key, type, "key", str_lit("map literal"));
 				check_assignment(c, o, t->Map.key, str_lit("map literal"));
 				if (o->mode == Addressing_Invalid) {
 					continue;
@@ -12623,6 +13140,7 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 				} else {
 					check_expr_with_type_hint(c, o, fv->value, t->Map.value);
 				}
+				check_compound_literal_elem_fits(c, o, t->Map.value, type, "value", str_lit("map literal"));
 				check_assignment(c, o, t->Map.value, str_lit("map literal"));
 			}
 		}
@@ -12786,6 +13304,21 @@ gb_internal ExprKind check_compound_literal(CheckerContext *c, Operand *o, Ast *
 	return kind;
 }
 
+// type info for a union type assertion is read only by the panic of the single-value form
+gb_internal void add_type_info_for_union_type_assertion(CheckerContext *c, Ast *node, Type *union_type, Type *variant) {
+	if (node->TypeAssertion.optional_ok || (c->state_flags & StateFlag_no_type_assert) != 0) {
+		return;
+	}
+	if (build_context.no_type_assert) {
+		AstFile *f = node->file();
+		if (f == nullptr || (f->feature_flags & OptInFeatureFlag_ForceTypeAssert) == 0) {
+			return;
+		}
+	}
+	add_type_info_type(c, union_type);
+	add_type_info_type(c, variant);
+}
+
 gb_internal ExprKind check_type_assertion(CheckerContext *c, Operand *o, Ast *node, Type *type_hint) {
 	ExprKind kind = Expr_Expr;
 	ast_node(ta, TypeAssertion, node);
@@ -12836,12 +13369,11 @@ gb_internal ExprKind check_type_assertion(CheckerContext *c, Operand *o, Ast *no
 			for (Type *vt : bsrc->Union.variants) {
 				if (are_types_identical(vt, type_hint)) {
 					allowed = true;
-					add_type_info_type(c, vt);
+					add_type_info_for_union_type_assertion(c, node, o->type, vt);
 					break;
 				}
 			}
 			if (allowed) {
-				add_type_info_type(c, o->type);
 				o->type = type_hint;
 				o->mode = Addressing_OptionalOk;
 				goto end;
@@ -12855,8 +13387,7 @@ gb_internal ExprKind check_type_assertion(CheckerContext *c, Operand *o, Ast *no
 			return kind;
 		}
 
-		add_type_info_type(c, o->type);
-		add_type_info_type(c, bsrc->Union.variants[0]);
+		add_type_info_for_union_type_assertion(c, node, o->type, bsrc->Union.variants[0]);
 
 		o->type = bsrc->Union.variants[0];
 		o->mode = Addressing_OptionalOk;
@@ -12874,6 +13405,19 @@ gb_internal ExprKind check_type_assertion(CheckerContext *c, Operand *o, Ast *no
 			}
 
 			if (!ok) {
+				Type *vt = type_info_variant_shim_type(bsrc, dst);
+				if (vt != nullptr) {
+					gbString type_str = expr_to_string(ta->type);
+					warning(ta->type, "'.(%s)' on 'runtime.Type_Info.variant' is deprecated as it now holds pointers; use '.(^%s)'", type_str, type_str);
+					gb_string_free(type_str);
+
+					add_type_info_for_union_type_assertion(c, node, o->type, vt);
+
+					o->type = t;
+					o->mode = Addressing_OptionalOk;
+					goto end;
+				}
+
 				gbString expr_str = expr_to_string(o->expr);
 				gbString dst_type_str = type_to_string(t);
 				defer (gb_string_free(expr_str));
@@ -12888,8 +13432,7 @@ gb_internal ExprKind check_type_assertion(CheckerContext *c, Operand *o, Ast *no
 				return kind;
 			}
 
-			add_type_info_type(c, o->type);
-			add_type_info_type(c, t);
+			add_type_info_for_union_type_assertion(c, node, o->type, t);
 
 			o->type = t;
 			o->mode = Addressing_OptionalOk;
@@ -13053,11 +13596,6 @@ gb_internal ExprKind check_selector_call_expr(CheckerContext *c, Operand *o, Ast
 					break;
 				}
 			}
-			if (!fail && first_is_field_value) {
-				Token op = {Token_Eq};
-				AstFile *f = first_arg->file();
-				first_arg = ast_field_value(f, ast_ident(f, make_token_ident(first_arg_name)), first_arg, op);
-			}
 		}
 	}
 
@@ -13114,7 +13652,7 @@ gb_internal ExprKind check_index_expr(CheckerContext *c, Operand *o, Ast *node, 
 	}
 
 	i64 max_count = -1;
-	bool valid = check_set_index_data(o, t, is_ptr, &max_count, o->type);
+	bool valid = check_set_index_data(o, t, is_ptr, &max_count);
 
 	if (is_const) {
 		if (is_type_array(t)) {
@@ -13128,6 +13666,8 @@ gb_internal ExprKind check_index_expr(CheckerContext *c, Operand *o, Ast *node, 
 		} else if (is_type_string(t)) {
 			// Okay
 		} else if (is_type_matrix(t)) {
+			// Okay
+		} else if (is_type_soa_struct(t) && t->Struct.soa_kind != StructSoa_Dynamic) {
 			// Okay
 		} else {
 			valid = false;
@@ -13311,6 +13851,8 @@ gb_internal ExprKind check_slice_expr(CheckerContext *c, Operand *o, Ast *node, 
 			valid = true;
 			if (t->Struct.soa_kind == StructSoa_Fixed) {
 				max_count = t->Struct.soa_count;
+			}
+			if (soa_has_inline_fields(t)) {
 				if (o->mode != Addressing_Variable && !is_type_pointer(o->type)) {
 					gbString str = expr_to_string(node);
 					error(node, "Cannot slice #soa array '%s', value is not addressable", str);
@@ -13500,6 +14042,7 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 			o->mode = Addressing_Type;
 			o->type = type;
 		}
+		o->expr = node;
 		return kind;
 	case_end;
 
@@ -13613,6 +14156,9 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 			poly_dep_capture_unreplayable(c);
 			decl = make_decl_info(ctx.scope, ctx.decl);
 			init_decl_info_proc(decl, node);
+			if (c->in_proc_sig) {
+				decl->proc->enclosing_signature = c->curr_proc_sig;
+			}
 			ctx.decl = decl;
 			defer (ctx.decl = ctx.decl->parent);
 
@@ -13636,7 +14182,10 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 			}
 
 			pl->decl = decl;
-			check_procedure_later(ctx.checker, ctx.file, empty_token, decl, type, pl->body, pl->tags);
+			bool declares_polymorphic_params = pl->type->kind == Ast_ProcType && pl->type->ProcType.generic;
+			if (!type->Proc.is_polymorphic || (declares_polymorphic_params && !c->in_proc_sig)) {
+				check_procedure_later(ctx.checker, ctx.file, empty_token, decl, type, pl->body, pl->tags);
+			}
 		}
 		check_close_scope(&ctx);
 
@@ -13800,7 +14349,7 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 	case_ast_node(se, SliceExpr, node);
 		kind = check_slice_expr(c, o, node, type_hint);
 	case_end;
-	
+
 	case_ast_node(mie, MatrixIndexExpr, node);
 		check_matrix_index_expr(c, o, node, type_hint);
 		o->expr = node;
@@ -13874,6 +14423,9 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 	case Ast_RelativeType:
 		o->mode = Addressing_Type;
 		o->type = check_type(c, node);
+		if (o->type == t_invalid) {
+			o->mode = Addressing_Invalid;
+		}
 		break;
 	}
 
@@ -14095,7 +14647,7 @@ gb_internal bool compound_lit_elem_index(Type *type, Ast *elem, isize positional
 		if (fv->field->kind != Ast_Ident) {
 			return false;
 		}
-		Selection sel = lookup_field(type, fv->field->Ident.interned, false);
+		Selection sel = lookup_field_value(type, fv->field, false);
 		if (sel.index.count != 1) {
 			return false;
 		}
@@ -14197,14 +14749,19 @@ gb_internal void match_exact_values_variant(ExactValue *x, ExactValue *y) {
 	match_exact_values(x, y);
 }
 
-gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthand);
+enum ExprStringFlag : u32 {
+	ExprString_Shorthand     = 1u<<0,
+	ExprString_ShortLiterals = 1u<<1,
+};
 
-gb_internal gbString write_struct_fields_to_string(gbString str, Slice<Ast *> const &params) {
+gb_internal gbString write_expr_to_string(gbString str, Ast *node, u32 flags);
+
+gb_internal gbString write_struct_fields_to_string(gbString str, Slice<Ast *> const &params, u32 flags) {
 	for_array(i, params) {
 		if (i > 0) {
 			str = gb_string_appendc(str, ", ");
 		}
-		str = write_expr_to_string(str, params[i], false);
+		str = write_expr_to_string(str, params[i], flags & ExprString_ShortLiterals);
 	}
 	return str;
 }
@@ -14222,8 +14779,34 @@ gb_internal gbString string_append_token(gbString str, Token token) {
 	return str;
 }
 
+gb_internal gbString string_append_short_literal(gbString str, String s) {
+	isize const limit = 36;
+	if (s.len <= limit) {
+		return string_append_string(str, s);
+	}
+	isize head = limit/5;
+	isize tail = s.len - limit/5;
+	while (head > 0 && (s[head] & 0xC0) == 0x80) {
+		head -= 1;
+	}
+	while (tail < s.len && (s[tail] & 0xC0) == 0x80) {
+		tail += 1;
+	}
+	isize omitted = 0;
+	for (isize i = head; i < tail; i += 1) {
+		if ((s[i] & 0xC0) != 0x80) {
+			omitted += 1;
+		}
+	}
+	char quote = cast(char)s[0];
+	str = gb_string_append_length(str, s.text, head);
+	str = gb_string_append_fmt(str, "%c..%td chars..%c", quote, omitted, quote);
+	str = gb_string_append_length(str, s.text+tail, s.len-tail);
+	return str;
+}
 
-gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthand) {
+
+gb_internal gbString write_expr_to_string(gbString str, Ast *node, u32 flags) {
 	if (node == nullptr)
 		return str;
 
@@ -14245,7 +14828,11 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 	case_end;
 
 	case_ast_node(bl, BasicLit, node);
-		str = string_append_token(str, bl->token);
+		if ((flags & ExprString_ShortLiterals) && bl->token.kind == Token_String) {
+			str = string_append_short_literal(str, bl->token.string);
+		} else {
+			str = string_append_token(str, bl->token);
+		}
 	case_end;
 
 	case_ast_node(bd, BasicDirective, node);
@@ -14261,7 +14848,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "proc{");
 		for_array(i, pg->args) {
 			if (i > 0) str = gb_string_appendc(str, ", ");
-			str = write_expr_to_string(str, pg->args[i], shorthand);
+			str = write_expr_to_string(str, pg->args[i], flags);
 		}
 		str = gb_string_append_rune(str, '}');
 	case_end;
@@ -14270,14 +14857,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "asm{");
 		for_array(i, pg->args) {
 			if (i > 0) str = gb_string_appendc(str, ", ");
-			str = write_expr_to_string(str, pg->args[i], shorthand);
+			str = write_expr_to_string(str, pg->args[i], flags);
 		}
 		str = gb_string_append_rune(str, '}');
 	case_end;
 
 
 	case_ast_node(pl, ProcLit, node);
-		str = write_expr_to_string(str, pl->type, shorthand);
+		str = write_expr_to_string(str, pl->type, flags);
 		if (pl->body) {
 			str = gb_string_appendc(str, " {...}");
 		} else {
@@ -14296,14 +14883,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 	case_end;
 
 	case_ast_node(cl, CompoundLit, node);
-		str = write_expr_to_string(str, cl->type, shorthand);
+		str = write_expr_to_string(str, cl->type, flags);
 		str = gb_string_append_rune(str, '{');
-		if (shorthand) {
+		if (flags & ExprString_Shorthand) {
 			str = gb_string_appendc(str, "...");
 		} else {
 			for_array(i, cl->elems) {
 				if (i > 0) str = gb_string_appendc(str, ", ");
-				str = write_expr_to_string(str, cl->elems[i], shorthand);
+				str = write_expr_to_string(str, cl->elems[i], flags);
 			}
 		}
 		str = gb_string_append_rune(str, '}');
@@ -14313,93 +14900,93 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 	case_ast_node(te, TagExpr, node);
 		str = gb_string_append_rune(str, '#');
 		str = string_append_token(str, te->name);
-		str = write_expr_to_string(str, te->expr, shorthand);
+		str = write_expr_to_string(str, te->expr, flags);
 	case_end;
 
 	case_ast_node(ue, UnaryExpr, node);
 		str = string_append_token(str, ue->op);
-		str = write_expr_to_string(str, ue->expr, shorthand);
+		str = write_expr_to_string(str, ue->expr, flags);
 	case_end;
 
 	case_ast_node(de, DerefExpr, node);
-		str = write_expr_to_string(str, de->expr, shorthand);
+		str = write_expr_to_string(str, de->expr, flags);
 		str = gb_string_append_rune(str, '^');
 	case_end;
 
 	case_ast_node(be, BinaryExpr, node);
-		str = write_expr_to_string(str, be->left, shorthand);
+		str = write_expr_to_string(str, be->left, flags);
 		str = gb_string_append_rune(str, ' ');
 		str = string_append_token(str, be->op);
 		str = gb_string_append_rune(str, ' ');
-		str = write_expr_to_string(str, be->right, shorthand);
+		str = write_expr_to_string(str, be->right, flags);
 	case_end;
 
 	case_ast_node(te, TernaryIfExpr, node);
 		TokenPos x = ast_token(te->x).pos;
 		TokenPos cond = ast_token(te->cond).pos;
 		if (x < cond) {
-			str = write_expr_to_string(str, te->x, shorthand);
+			str = write_expr_to_string(str, te->x, flags);
 			str = gb_string_appendc(str, " if ");
-			str = write_expr_to_string(str, te->cond, shorthand);
+			str = write_expr_to_string(str, te->cond, flags);
 			str = gb_string_appendc(str, " else ");
-			str = write_expr_to_string(str, te->y, shorthand);
+			str = write_expr_to_string(str, te->y, flags);
 		} else {
-			str = write_expr_to_string(str, te->cond, shorthand);
+			str = write_expr_to_string(str, te->cond, flags);
 			str = gb_string_appendc(str, " ? ");
-			str = write_expr_to_string(str, te->x, shorthand);
+			str = write_expr_to_string(str, te->x, flags);
 			str = gb_string_appendc(str, " : ");
-			str = write_expr_to_string(str, te->y, shorthand);
+			str = write_expr_to_string(str, te->y, flags);
 		}
 	case_end;
 
 	case_ast_node(te, TernaryWhenExpr, node);
-		str = write_expr_to_string(str, te->x, shorthand);
+		str = write_expr_to_string(str, te->x, flags);
 		str = gb_string_appendc(str, " when ");
-		str = write_expr_to_string(str, te->cond, shorthand);
+		str = write_expr_to_string(str, te->cond, flags);
 		str = gb_string_appendc(str, " else ");
-		str = write_expr_to_string(str, te->y, shorthand);
+		str = write_expr_to_string(str, te->y, flags);
 	case_end;
 
 	case_ast_node(oe, OrElseExpr, node);
-		str = write_expr_to_string(str, oe->x, shorthand);
+		str = write_expr_to_string(str, oe->x, flags);
 		str = gb_string_appendc(str, " or_else ");
-		str = write_expr_to_string(str, oe->y, shorthand);
+		str = write_expr_to_string(str, oe->y, flags);
 	case_end;
 
 	case_ast_node(oe, OrReturnExpr, node);
-		str = write_expr_to_string(str, oe->expr, shorthand);
+		str = write_expr_to_string(str, oe->expr, flags);
 		str = gb_string_appendc(str, " or_return");
 	case_end;
 
 	case_ast_node(oe, OrBranchExpr, node);
-		str = write_expr_to_string(str, oe->expr, shorthand);
+		str = write_expr_to_string(str, oe->expr, flags);
 		str = gb_string_append_rune(str, ' ');
 		str = string_append_token(str, oe->token);
 		if (oe->label) {
 			str = gb_string_append_rune(str, ' ');
-			str = write_expr_to_string(str, oe->label, shorthand);
+			str = write_expr_to_string(str, oe->label, flags);
 		}
 	case_end;
 
 	case_ast_node(pe, ParenExpr, node);
 		str = gb_string_append_rune(str, '(');
-		str = write_expr_to_string(str, pe->expr, shorthand);
+		str = write_expr_to_string(str, pe->expr, flags);
 		str = gb_string_append_rune(str, ')');
 	case_end;
 
 	case_ast_node(se, SelectorExpr, node);
-		str = write_expr_to_string(str, se->expr, shorthand);
+		str = write_expr_to_string(str, se->expr, flags);
 		str = string_append_token(str, se->token);
-		str = write_expr_to_string(str, se->selector, shorthand);
+		str = write_expr_to_string(str, se->selector, flags);
 	case_end;
 
 	case_ast_node(se, ImplicitSelectorExpr, node);
 		str = gb_string_append_rune(str, '.');
-		str = write_expr_to_string(str, se->selector, shorthand);
+		str = write_expr_to_string(str, se->selector, flags);
 	case_end;
 
 	case_ast_node(se, SelectorCallExpr, node);
-		str = write_expr_to_string(str, se->expr, shorthand);
+		str = write_expr_to_string(str, se->expr, flags);
 		str = gb_string_appendc(str, "(");
 		ast_node(ce, CallExpr, se->call);
 		isize start = se->modified_call ? 1 : 0;
@@ -14408,20 +14995,20 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			if (i > start) {
 				str = gb_string_appendc(str, ", ");
 			}
-			str = write_expr_to_string(str, arg, shorthand);
+			str = write_expr_to_string(str, arg, flags);
 		}
 		str = gb_string_appendc(str, ")");
 	case_end;
 
 	case_ast_node(ta, TypeAssertion, node);
-		str = write_expr_to_string(str, ta->expr, shorthand);
+		str = write_expr_to_string(str, ta->expr, flags);
 		if (ta->type != nullptr &&
 		    ta->type->kind == Ast_UnaryExpr &&
 		    ta->type->UnaryExpr.op.kind == Token_Question) {
 			str = gb_string_appendc(str, ".?");
 		} else {
 			str = gb_string_appendc(str, ".(");
-			str = write_expr_to_string(str, ta->type, shorthand);
+			str = write_expr_to_string(str, ta->type, flags);
 			str = gb_string_append_rune(str, ')');
 		}
 	case_end;
@@ -14429,76 +15016,76 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 	case_ast_node(tc, TypeCast, node);
 		str = string_append_token(str, tc->token);
 		str = gb_string_append_rune(str, '(');
-		str = write_expr_to_string(str, tc->type, shorthand);
+		str = write_expr_to_string(str, tc->type, flags);
 		str = gb_string_append_rune(str, ')');
-		str = write_expr_to_string(str, tc->expr, shorthand);
+		str = write_expr_to_string(str, tc->expr, flags);
 	case_end;
 
 	case_ast_node(ac, AutoCast, node);
 		str = string_append_token(str, ac->token);
 		str = gb_string_append_rune(str, ' ');
-		str = write_expr_to_string(str, ac->expr, shorthand);
+		str = write_expr_to_string(str, ac->expr, flags);
 	case_end;
 
 	case_ast_node(ie, IndexExpr, node);
-		str = write_expr_to_string(str, ie->expr, shorthand);
+		str = write_expr_to_string(str, ie->expr, flags);
 		str = gb_string_append_rune(str, '[');
-		str = write_expr_to_string(str, ie->index, shorthand);
+		str = write_expr_to_string(str, ie->index, flags);
 		str = gb_string_append_rune(str, ']');
 	case_end;
 
 	case_ast_node(se, SliceExpr, node);
-		str = write_expr_to_string(str, se->expr, shorthand);
+		str = write_expr_to_string(str, se->expr, flags);
 		str = gb_string_append_rune(str, '[');
-		str = write_expr_to_string(str, se->low, shorthand);
+		str = write_expr_to_string(str, se->low, flags);
 		str = string_append_token(str, se->interval);
-		str = write_expr_to_string(str, se->high, shorthand);
+		str = write_expr_to_string(str, se->high, flags);
 		str = gb_string_append_rune(str, ']');
 	case_end;
 
 	case_ast_node(mie, MatrixIndexExpr, node);
-		str = write_expr_to_string(str, mie->expr, shorthand);
+		str = write_expr_to_string(str, mie->expr, flags);
 		str = gb_string_append_rune(str, '[');
-		str = write_expr_to_string(str, mie->row_index, shorthand);
+		str = write_expr_to_string(str, mie->row_index, flags);
 		str = gb_string_appendc(str, ", ");
-		str = write_expr_to_string(str, mie->column_index, shorthand);
+		str = write_expr_to_string(str, mie->column_index, flags);
 		str = gb_string_append_rune(str, ']');
 	case_end;
-	
+
 	case_ast_node(e, Ellipsis, node);
 		str = gb_string_appendc(str, "..");
-		str = write_expr_to_string(str, e->expr, shorthand);
+		str = write_expr_to_string(str, e->expr, flags);
 	case_end;
 
 	case_ast_node(fv, FieldValue, node);
-		str = write_expr_to_string(str, fv->field, shorthand);
+		str = write_expr_to_string(str, fv->field, flags);
 		str = gb_string_appendc(str, " = ");
-		str = write_expr_to_string(str, fv->value, shorthand);
+		str = write_expr_to_string(str, fv->value, flags);
 	case_end;
 	case_ast_node(fv, EnumFieldValue, node);
-		str = write_expr_to_string(str, fv->name, shorthand);
+		str = write_expr_to_string(str, fv->name, flags);
 		if (fv->value) {
 			str = gb_string_appendc(str, " = ");
-			str = write_expr_to_string(str, fv->value, shorthand);
+			str = write_expr_to_string(str, fv->value, flags);
 		}
 	case_end;
 
 	case_ast_node(ht, HelperType, node);
 		str = gb_string_appendc(str, "#type ");
-		str = write_expr_to_string(str, ht->type, shorthand);
+		str = write_expr_to_string(str, ht->type, flags);
 	case_end;
 
 	case_ast_node(ht, DistinctType, node);
 		str = gb_string_appendc(str, "distinct ");
-		str = write_expr_to_string(str, ht->type, shorthand);
+		str = write_expr_to_string(str, ht->type, flags);
 	case_end;
 
 	case_ast_node(pt, PolyType, node);
 		str = gb_string_append_rune(str, '$');
-		str = write_expr_to_string(str, pt->type, shorthand);
+		str = write_expr_to_string(str, pt->type, flags);
 		if (pt->specialization != nullptr) {
 			str = gb_string_append_rune(str, '/');
-			str = write_expr_to_string(str, pt->specialization, shorthand);
+			str = write_expr_to_string(str, pt->specialization, flags);
 		}
 	case_end;
 
@@ -14507,12 +15094,12 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			str = write_expr_to_string(str, pt->tag, false);
 		}
 		str = gb_string_append_rune(str, '^');
-		str = write_expr_to_string(str, pt->type, shorthand);
+		str = write_expr_to_string(str, pt->type, flags);
 	case_end;
 
 	case_ast_node(pt, MultiPointerType, node);
 		str = gb_string_appendc(str, "[^]");
-		str = write_expr_to_string(str, pt->type, shorthand);
+		str = write_expr_to_string(str, pt->type, flags);
 	case_end;
 
 	case_ast_node(at, ArrayType, node);
@@ -14525,10 +15112,10 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		    at->count->UnaryExpr.op.kind == Token_Question) {
 			str = gb_string_appendc(str, "?");
 		} else {
-			str = write_expr_to_string(str, at->count, shorthand);
+			str = write_expr_to_string(str, at->count, flags);
 		}
 		str = gb_string_append_rune(str, ']');
-		str = write_expr_to_string(str, at->elem, shorthand);
+		str = write_expr_to_string(str, at->elem, flags);
 	case_end;
 
 	case_ast_node(at, FixedCapacityDynamicArrayType, node);
@@ -14538,37 +15125,41 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "[dynamic; ");
 		str = write_expr_to_string(str, at->capacity, false);
 		str = gb_string_append_rune(str, ']');
-		str = write_expr_to_string(str, at->elem, shorthand);
+		str = write_expr_to_string(str, at->elem, flags);
 	case_end;
 	case_ast_node(at, DynamicArrayType, node);
 		if (at->tag) {
 			str = write_expr_to_string(str, at->tag, false);
 		}
 		str = gb_string_appendc(str, "[dynamic]");
-		str = write_expr_to_string(str, at->elem, shorthand);
+		str = write_expr_to_string(str, at->elem, flags);
 	case_end;
 
 	case_ast_node(bs, BitSetType, node);
 		str = gb_string_appendc(str, "bit_set[");
-		str = write_expr_to_string(str, bs->elem, shorthand);
+		str = write_expr_to_string(str, bs->elem, flags);
+		if (bs->underlying) {
+			str = gb_string_appendc(str, "; ");
+			str = write_expr_to_string(str, bs->underlying, flags);
+		}
 		str = gb_string_appendc(str, "]");
 	case_end;
 
 
 	case_ast_node(mt, MapType, node);
 		str = gb_string_appendc(str, "map[");
-		str = write_expr_to_string(str, mt->key, shorthand);
+		str = write_expr_to_string(str, mt->key, flags);
 		str = gb_string_append_rune(str, ']');
-		str = write_expr_to_string(str, mt->value, shorthand);
+		str = write_expr_to_string(str, mt->value, flags);
 	case_end;
-	
+
 	case_ast_node(mt, MatrixType, node);
 		str = gb_string_appendc(str, "matrix[");
-		str = write_expr_to_string(str, mt->row_count, shorthand);
+		str = write_expr_to_string(str, mt->row_count, flags);
 		str = gb_string_appendc(str, ", ");
-		str = write_expr_to_string(str, mt->column_count, shorthand);
+		str = write_expr_to_string(str, mt->column_count, flags);
 		str = gb_string_append_rune(str, ']');
-		str = write_expr_to_string(str, mt->elem, shorthand);
+		str = write_expr_to_string(str, mt->elem, flags);
 	case_end;
 
 
@@ -14594,11 +15185,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		if (f->flags&FieldFlag_subtype) {
 			str = gb_string_appendc(str, "#subtype ");
 		}
+		if (f->flags&FieldFlag_soa_split) {
+			str = gb_string_appendc(str, "#soa_split ");
+		}
 
 		for_array(i, f->names) {
 			Ast *name = f->names[i];
 			if (i > 0) str = gb_string_appendc(str, ", ");
-			str = write_expr_to_string(str, name, shorthand);
+			str = write_expr_to_string(str, name, flags);
 		}
 		if (f->names.count > 0) {
 			if (f->type == nullptr && f->default_value != nullptr) {
@@ -14608,14 +15202,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		}
 		if (f->type != nullptr) {
 			str = gb_string_append_rune(str, ' ');
-			str = write_expr_to_string(str, f->type, shorthand);
+			str = write_expr_to_string(str, f->type, flags);
 		}
 		if (f->default_value != nullptr) {
 			if (f->type != nullptr) {
 				str = gb_string_append_rune(str, ' ');
 			}
 			str = gb_string_appendc(str, "= ");
-			str = write_expr_to_string(str, f->default_value, shorthand);
+			str = write_expr_to_string(str, f->default_value, flags);
 		}
 
 	case_end;
@@ -14641,7 +15235,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		for_array(i, f->list) {
 			if (i > 0) str = gb_string_appendc(str, ", ");
 			if (has_name) {
-				str = write_expr_to_string(str, f->list[i], shorthand);
+				str = write_expr_to_string(str, f->list[i], flags);
 			} else {
 				ast_node(field, Field, f->list[i]);
 
@@ -14666,8 +15260,11 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 				if (field->flags&FieldFlag_subtype) {
 					str = gb_string_appendc(str, "#subtype ");
 				}
+				if (field->flags&FieldFlag_soa_split) {
+					str = gb_string_appendc(str, "#soa_split ");
+				}
 
-				str = write_expr_to_string(str, field->type, shorthand);
+				str = write_expr_to_string(str, field->type, flags);
 			}
 		}
 	case_end;
@@ -14688,7 +15285,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			break;
 		}
 
-		str = write_expr_to_string(str, ce->proc, shorthand);
+		str = write_expr_to_string(str, ce->proc, flags);
 		str = gb_string_appendc(str, "(");
 
 		isize idx0 = cast(isize)ce->was_selector;
@@ -14697,7 +15294,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			if (i > idx0) {
 				str = gb_string_appendc(str, ", ");
 			}
-			str = write_expr_to_string(str, arg, shorthand);
+			str = write_expr_to_string(str, arg, flags);
 		}
 		str = gb_string_appendc(str, ")");
 	case_end;
@@ -14706,13 +15303,13 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "typeid");
 		if (tt->specialization) {
 			str = gb_string_appendc(str, "/");
-			str = write_expr_to_string(str, tt->specialization, shorthand);
+			str = write_expr_to_string(str, tt->specialization, flags);
 		}
 	case_end;
 
 	case_ast_node(pt, ProcType, node);
 		str = gb_string_appendc(str, "proc(");
-		str = write_expr_to_string(str, pt->params, shorthand);
+		str = write_expr_to_string(str, pt->params, flags);
 		str = gb_string_appendc(str, ")");
 		if (pt->results != nullptr) {
 			str = gb_string_appendc(str, " -> ");
@@ -14731,7 +15328,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			if (parens_needed) {
 				str = gb_string_append_rune(str, '(');
 			}
-			str = write_expr_to_string(str, pt->results, shorthand);
+			str = write_expr_to_string(str, pt->results, flags);
 			if (parens_needed) {
 				str = gb_string_append_rune(str, ')');
 			}
@@ -14743,7 +15340,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "struct ");
 		if (st->polymorphic_params) {
 			str = gb_string_append_rune(str, '(');
-			str = write_expr_to_string(str, st->polymorphic_params, shorthand);
+			str = write_expr_to_string(str, st->polymorphic_params, flags);
 			str = gb_string_appendc(str, ") ");
 		}
 		if (st->is_packed)      str = gb_string_appendc(str, "#packed ");
@@ -14752,14 +15349,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		if (st->is_simple)      str = gb_string_appendc(str, "#simple ");
 		if (st->align) {
 			str = gb_string_appendc(str, "#align ");
-			str = write_expr_to_string(str, st->align, shorthand);
+			str = write_expr_to_string(str, st->align, flags);
 			str = gb_string_append_rune(str, ' ');
 		}
 		str = gb_string_append_rune(str, '{');
-		if (shorthand) {
+		if (flags & ExprString_Shorthand) {
 			str = gb_string_appendc(str, "...");
 		} else {
-			str = write_struct_fields_to_string(str, st->fields);
+			str = write_struct_fields_to_string(str, st->fields, flags);
 		}
 		str = gb_string_append_rune(str, '}');
 	case_end;
@@ -14769,7 +15366,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_appendc(str, "union ");
 		if (st->polymorphic_params) {
 			str = gb_string_append_rune(str, '(');
-			str = write_expr_to_string(str, st->polymorphic_params, shorthand);
+			str = write_expr_to_string(str, st->polymorphic_params, flags);
 			str = gb_string_appendc(str, ") ");
 		}
 		switch (st->kind) {
@@ -14778,14 +15375,14 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		}
 		if (st->align) {
 			str = gb_string_appendc(str, "#align ");
-			str = write_expr_to_string(str, st->align, shorthand);
+			str = write_expr_to_string(str, st->align, flags);
 			str = gb_string_append_rune(str, ' ');
 		}
 		str = gb_string_append_rune(str, '{');
-		if (shorthand) {
+		if (flags & ExprString_Shorthand) {
 			str = gb_string_appendc(str, "...");
 		} else {
-			str = write_struct_fields_to_string(str, st->variants);
+			str = write_struct_fields_to_string(str, st->variants, flags);
 		}
 		str = gb_string_append_rune(str, '}');
 	case_end;
@@ -14793,44 +15390,44 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 	case_ast_node(et, EnumType, node);
 		str = gb_string_appendc(str, "enum ");
 		if (et->base_type != nullptr) {
-			str = write_expr_to_string(str, et->base_type, shorthand);
+			str = write_expr_to_string(str, et->base_type, flags);
 			str = gb_string_append_rune(str, ' ');
 		}
 		str = gb_string_append_rune(str, '{');
-		if (shorthand) {
+		if (flags & ExprString_Shorthand) {
 			str = gb_string_appendc(str, "...");
 		} else {
 			for_array(i, et->fields) {
 				if (i > 0) {
 					str = gb_string_appendc(str, ", ");
 				}
-				str = write_expr_to_string(str, et->fields[i], shorthand);
+				str = write_expr_to_string(str, et->fields[i], flags);
 			}
 		}
 		str = gb_string_append_rune(str, '}');
 	case_end;
 
 	case_ast_node(rt, RelativeType, node);
-		str = write_expr_to_string(str, rt->tag, shorthand);
+		str = write_expr_to_string(str, rt->tag, flags);
 		str = gb_string_appendc(str, "" );
-		str = write_expr_to_string(str, rt->type, shorthand);
+		str = write_expr_to_string(str, rt->type, flags);
 	case_end;
 
 
 	case_ast_node(f, BitFieldField, node);
-		str = write_expr_to_string(str, f->name, shorthand);
+		str = write_expr_to_string(str, f->name, flags);
 		str = gb_string_appendc(str, ": ");
-		str = write_expr_to_string(str, f->type, shorthand);
+		str = write_expr_to_string(str, f->type, flags);
 		str = gb_string_appendc(str, " | ");
-		str = write_expr_to_string(str, f->bit_size, shorthand);
+		str = write_expr_to_string(str, f->bit_size, flags);
 	case_end;
 	case_ast_node(bf, BitFieldType, node);
 		str = gb_string_appendc(str, "bit_field ");
-		if (!shorthand) {
-			str = write_expr_to_string(str, bf->backing_type, shorthand);
+		if (!(flags & ExprString_Shorthand)) {
+			str = write_expr_to_string(str, bf->backing_type, flags);
 		}
 		str = gb_string_appendc(str, " {");
-		if (shorthand) {
+		if (flags & ExprString_Shorthand) {
 			str = gb_string_appendc(str, "...");
 		} else {
 			for_array(i, bf->fields) {
@@ -14849,7 +15446,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 			ast_node(pt, ProcType, at->signature);
 
 			str = gb_string_appendc(str, "(");
-			str = write_expr_to_string(str, pt->params, shorthand);
+			str = write_expr_to_string(str, pt->params, flags);
 			str = gb_string_appendc(str, ")");
 			if (pt->results != nullptr) {
 				str = gb_string_appendc(str, " -> ");
@@ -14868,7 +15465,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 				if (parens_needed) {
 					str = gb_string_append_rune(str, '(');
 				}
-				str = write_expr_to_string(str, pt->results, shorthand);
+				str = write_expr_to_string(str, pt->results, flags);
 				if (parens_needed) {
 					str = gb_string_append_rune(str, ')');
 				}
@@ -14882,7 +15479,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 					str = gb_string_appendc(str, ", ");
 				}
 				Ast *spec = at->specs[j];
-				str = write_expr_to_string(str, spec, shorthand);
+				str = write_expr_to_string(str, spec, flags);
 			}
 			str = gb_string_append_rune(str, ']');
 		}
@@ -14892,7 +15489,7 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 				str = gb_string_appendc(str, "; ");
 			}
 			Ast *instr = at->instructions[j];
-			str = write_expr_to_string(str, instr, shorthand);
+			str = write_expr_to_string(str, instr, flags);
 			if (instr->kind == Ast_AsmLabelDecl) {
 				str = gb_string_appendc(str, ":");
 			}
@@ -14907,23 +15504,23 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 
 	case_ast_node(spec, AsmSpec, node);
 		if (spec->name) {
-			str = write_expr_to_string(str, spec->name, shorthand);
+			str = write_expr_to_string(str, spec->name, flags);
 			if (spec->tied_name) {
 				str = gb_string_appendc(str, " -> ");
-				str = write_expr_to_string(str, spec->tied_name, shorthand);
+				str = write_expr_to_string(str, spec->tied_name, flags);
 			}
 		}
 		if (spec->type) {
 			str = gb_string_appendc(str, ": ");
-			str = write_expr_to_string(str, spec->type, shorthand);
+			str = write_expr_to_string(str, spec->type, flags);
 		}
 		if (spec->value) {
 			str = gb_string_appendc(str, " = ");
-			str = write_expr_to_string(str, spec->value, shorthand);
+			str = write_expr_to_string(str, spec->value, flags);
 		}
 		for (Ast *dir : spec->directives) {
 			str = gb_string_appendc(str, " ");
-			str = write_expr_to_string(str, dir, shorthand);
+			str = write_expr_to_string(str, dir, flags);
 		}
 	case_end;
 
@@ -14932,17 +15529,17 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 		str = gb_string_append_length(str, clobber->name.string.text, clobber->name.string.len);
 		if (clobber->value) {
 			str = gb_string_appendc(str, " ");
-			str = write_expr_to_string(str, clobber->value, shorthand);
+			str = write_expr_to_string(str, clobber->value, flags);
 		}
 	case_end;
 
 	case_ast_node(label, AsmLabelDecl, node);
 		str = gb_string_appendc(str, ".");
-		str = write_expr_to_string(str, label->name, shorthand);
+		str = write_expr_to_string(str, label->name, flags);
 	case_end;
 
 	case_ast_node(instr, AsmInstruction, node);
-		str = write_expr_to_string(str, instr->name, shorthand);
+		str = write_expr_to_string(str, instr->name, flags);
 		for_array(j, instr->operands) {
 			if (j == 0) {
 				str = gb_string_appendc(str, " ");
@@ -14950,22 +15547,22 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 				str = gb_string_appendc(str, ", ");
 			}
 			Ast *operand = instr->operands[j];
-			str = write_expr_to_string(str, operand, shorthand);
+			str = write_expr_to_string(str, operand, flags);
 		}
 	case_end;
 
 	case_ast_node(term, AsmMemoryTerm, node);
 		GB_ASSERT(term->operand != nullptr);
-		str = write_expr_to_string(str, term->operand, shorthand);
+		str = write_expr_to_string(str, term->operand, flags);
 		if (term->scale != nullptr) {
 			str = gb_string_append_length(str, term->scale_op.string.text, term->scale_op.string.len);
-			str = write_expr_to_string(str, term->scale, shorthand);
+			str = write_expr_to_string(str, term->scale, flags);
 		}
 	case_end;
 	case_ast_node(op, AsmMemoryOperand, node);
 		str = gb_string_appendc(str, "[");
 		if (op->segment_override != nullptr) {
-			str = write_expr_to_string(str, op->segment_override, shorthand);
+			str = write_expr_to_string(str, op->segment_override, flags);
 			str = gb_string_appendc(str, ":");
 		}
 		for_array(i, op->terms) {
@@ -14977,12 +15574,12 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 				str = gb_string_append_length(str, tok.string.text, tok.string.len);
 				str = gb_string_appendc(str, " ");
 			}
-			str = write_expr_to_string(str, term, shorthand);
+			str = write_expr_to_string(str, term, flags);
 		}
 		str = gb_string_appendc(str, "]");
 		if (op->type != nullptr) {
 			str = gb_string_appendc(str, ":");
-			str = write_expr_to_string(str, op->type, shorthand);
+			str = write_expr_to_string(str, op->type, flags);
 		}
 	case_end;
 	}
@@ -14991,10 +15588,16 @@ gb_internal gbString write_expr_to_string(gbString str, Ast *node, bool shorthan
 }
 
 gb_internal gbString expr_to_string(Ast *expression) {
-	return write_expr_to_string(gb_string_make(heap_allocator(), ""), expression, false);
+	return write_expr_to_string(gb_string_make(heap_allocator(), ""), expression, ExprString_ShortLiterals);
 }
 gb_internal gbString expr_to_string(Ast *expression, gbAllocator allocator) {
-	return write_expr_to_string(gb_string_make(allocator, ""), expression, false);
+	return write_expr_to_string(gb_string_make(allocator, ""), expression, ExprString_ShortLiterals);
+}
+gb_internal gbString expr_to_string_exact(Ast *expression) {
+	return write_expr_to_string(gb_string_make(heap_allocator(), ""), expression, 0);
+}
+gb_internal gbString expr_to_string_exact(Ast *expression, gbAllocator allocator) {
+	return write_expr_to_string(gb_string_make(allocator, ""), expression, 0);
 }
 gb_internal gbString expr_to_string_shorthand(Ast *expression) {
 	return write_expr_to_string(gb_string_make(heap_allocator(), ""), expression, true);

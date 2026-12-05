@@ -4,9 +4,13 @@ package stb_image
 import "core:c"
 
 @(private)
+ANDROID_ABI :: "arm64-v8a" when ODIN_ARCH == .arm64 else "x86_64" when ODIN_ARCH == .amd64 else "armeabi-v7a" when ODIN_ARCH == .arm32 else "x86"
+
+@(private)
 LIB :: (
-	     "../lib/stb_image.lib"      when ODIN_OS == .Windows
-	else "../lib/stb_image.a"        when ODIN_OS == .Linux
+	     "../lib/android/" + ANDROID_ABI + "/stb_image.a" when ODIN_PLATFORM_SUBTARGET == .Android
+	else "../lib/stb_image.lib"      when ODIN_OS == .Windows
+	else "../lib/stb_image.a"        when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD
 	else "../lib/darwin/stb_image.a" when ODIN_OS == .Darwin
 	else "../lib/stb_image_wasm.o"   when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
 	else ""
@@ -14,8 +18,12 @@ LIB :: (
 
 when LIB != "" {
 	when !#exists(LIB) {
-		// The STB libraries are shipped with the compiler on Windows so a Windows specific message should not be needed.
-		#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			#panic("Could not find the compiled STB libraries for Android, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb_android.sh\"` (or `build_stb_android.bat` on Windows) with ODIN_ANDROID_NDK set")
+		} else {
+			// The STB libraries are shipped with the compiler on Windows so a Windows specific message should not be needed.
+			#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		}
 	}
 }
 
@@ -27,6 +35,27 @@ NO_STDIO :: ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
 
 #assert(size_of(c.int) == size_of(b32))
 #assert(size_of(b32) == size_of(c.int))
+
+Type :: enum c.int {
+	Unsupported = 0,
+	Unknown     = Unsupported,
+	JPEG,
+	PNG,
+	GIF,
+	BMP,
+	PSD,
+	PNM,
+	HDR,
+	TGA,
+}
+
+Info_Result :: struct {
+	type:          Type,
+	x, y, comp:    c.int,
+	is_16_bit:     c.int,
+	is_hdr:        c.int,
+	is_iphone_png: c.int,
+}
 
 //
 // load image by filename, open file, or memory buffer
@@ -67,6 +96,9 @@ when !NO_STDIO {
 		// get image dimensions & components without fully decoding
 		info           :: proc(filename: cstring, x, y, comp: ^c.int) -> c.int ---
 		info_from_file :: proc(f: ^c.FILE,        x, y, comp: ^c.int) -> c.int ---
+
+		info2           :: proc(filename: cstring) -> Info_Result ---
+		info2_from_file :: proc(f: ^c.FILE)        -> Info_Result ---
 
 		is_16_bit           :: proc(filename: cstring) -> b32 ---
 		is_16_bit_from_file :: proc(f: ^c.FILE)        -> b32 ---
@@ -117,6 +149,9 @@ foreign stbi {
 	// get image dimensions & components without fully decoding
 	info_from_memory    :: proc(buffer: [^]byte, len: c.int,       x, y, comp: ^c.int) -> c.int ---
 	info_from_callbacks :: proc(clbk: ^Io_Callbacks, user: rawptr, x, y, comp: ^c.int) -> c.int ---
+
+	info2_from_memory    :: proc(buffer: [^]byte, len: c.int)       -> Info_Result ---
+	info2_from_callbacks :: proc(clbk: ^Io_Callbacks, user: rawptr) -> Info_Result ---
 	
 	is_16_bit_from_memory :: proc(buffer: [^]byte, len: c.int) -> c.int ---
 

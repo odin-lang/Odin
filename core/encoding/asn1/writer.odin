@@ -8,7 +8,7 @@ The model is declarative: build a tree of `Value` nodes with the
 constructors below, then turn it into bytes with `encoded_len` + `encode`
 (no allocation, into a caller buffer) or `marshal` (one allocation, owned
 slice). A SEQUENCE/SET simply holds its children, so length is discovered
-by a measure pass rather than back-patched, and `set` can sort its
+by a measure pass rather than back-patched, and `set_of` can sort its
 children (DER SET OF ordering).
 
 Zero-copy, with a lifetime caveat: the constructors BORROW their byte and
@@ -209,7 +209,7 @@ bit_string_wrap :: proc "contextless" (children: []Value) -> Value {
 
 // Builds a UTCTime ("YYMMDDHHMMSSZ", RFC 5280 DER profile). Appropriate for
 // instants in 1950..=2049; the sliding-window century is what the reader
-// (read_utc_time) decodes, so use generalized_time outside that range.
+// (read_utc_time) decodes, so encode and marshal return Invalid_Time outside that range; use generalized_time there.
 utc_time :: proc "contextless" (at: dt.Time) -> Value {
 	return Value{tag = universal(.UTC_Time), form = .Time, _when = at}
 }
@@ -220,18 +220,20 @@ generalized_time :: proc "contextless" (at: dt.Time) -> Value {
 	return Value{tag = universal(.Generalized_Time), form = .Time, _when = at}
 }
 
-// 2050-01-01T00:00:00Z: the RFC 5280 boundary between the two time forms.
-@(private)
-_UNIX_2050 :: i64(2_524_608_000)
-
 // Builds a UTCTime or GeneralizedTime, auto-selecting the form per the RFC
-// 5280 profile: UTCTime for instants in 1950..=2049, GeneralizedTime from
-// 2050 on. (X.509 validity dates are written this way.)
+// 5280 profile: UTCTime for instants in 1950..=2049, GeneralizedTime
+// otherwise. (X.509 validity dates are written this way.)
 time :: proc "contextless" (at: dt.Time) -> Value {
-	if dt.to_unix_seconds(at) < _UNIX_2050 {
+	if _utc_time_holds(at) {
 		return utc_time(at)
 	}
 	return generalized_time(at)
+}
+
+@(private)
+_utc_time_holds :: proc "contextless" (at: dt.Time) -> bool {
+	c, _ := dt.time_to_datetime(at)
+	return 1950 <= c.year && c.year <= 2049
 }
 
 // Builds a primitive [number] IMPLICIT value carrying raw content octets,
@@ -246,21 +248,21 @@ context_explicit :: proc "contextless" (number: u32, children: []Value) -> Value
 	return Value{tag = context_specific(number, true), form = .Constructed, children = children}
 }
 
-// Returns the exact number of bytes encode/marshal will write
-// for `v`, including its identifier and length octets.
+// Returns the number of bytes encode/marshal write for `v`, including its identifier and length
+// octets, or max(int) for a value they reject.
 encoded_len :: proc(v: Value) -> int {
-	if v.form == .Raw {
-		return len(v.content) // already a complete element
-	}
-	clen := _content_len(v)
-	return _tag_len(v.tag) + _length_len(clen) + clen
+	n, _ := _measure(v)
+	return n
 }
 
 // Writes the DER encoding of `v` into `dst` and returns the number
 // of bytes written. `dst` must be at least encoded_len(v) bytes; if it is
 // shorter, nothing is written and Buffer_Too_Small is returned.
+// Returns Invalid_Tag for a tag number above 30, Invalid_Time for a utc_time outside
+// 1950..=2049, and Invalid_Length for a content length over max(u32) or an encoding longer than
+// max(int).
 encode :: proc(v: Value, dst: []byte) -> (n: int, err: Error) {
-	need := encoded_len(v)
+	need := _measure(v) or_return
 	if len(dst) < need {
 		return 0, .Buffer_Too_Small
 	}
@@ -269,8 +271,9 @@ encode :: proc(v: Value, dst: []byte) -> (n: int, err: Error) {
 }
 
 // Encodes `v` into a freshly allocated slice the caller owns.
+// Returns the same errors as encode.
 marshal :: proc(v: Value, allocator := context.allocator) -> (out: []byte, err: Error) {
-	n := encoded_len(v)
+	n := _measure(v) or_return
 	buf, merr := make([]byte, n, allocator)
 	if merr != nil {
 		return nil, .Allocation_Failed
@@ -280,36 +283,50 @@ marshal :: proc(v: Value, allocator := context.allocator) -> (out: []byte, err: 
 }
 
 @(private)
-_content_len :: proc(v: Value) -> int {
+_measure :: proc "contextless" (v: Value) -> (n: int, err: Error) {
+	n = max(int)
+	if v.form == .Raw {
+		return len(v.content), .None // already a complete element
+	}
+	if v.tag.number > 30 {
+		return n, .Invalid_Tag
+	}
+	clen: u64
 	switch v.form {
+	case .Raw:
 	case .Primitive:
-		return len(v.content)
+		clen = u64(len(v.content))
 	case .Integer_Magnitude:
 		start, pad := _int_shape(v.content)
 		if start == len(v.content) {
-			return 1 // zero encodes as a single 0x00 octet
+			clen = 1 // zero encodes as a single 0x00 octet
+		} else {
+			clen = u64(len(v.content) - start) + (pad ? 1 : 0)
 		}
-		return (len(v.content) - start) + (pad ? 1 : 0)
 	case .Bit_String_Octets:
-		return 1 + len(v.content) // leading unused-bits octet (0x00)
-	case .Bit_String_Wrapped:
-		total := 1 // leading unused-bits octet (0x00)
-		for child in v.children {
-			total += encoded_len(child)
+		clen = 1 + u64(len(v.content)) // leading unused-bits octet (0x00)
+	case .Bit_String_Wrapped, .Constructed:
+		if v.form == .Bit_String_Wrapped {
+			clen = 1 // leading unused-bits octet (0x00)
 		}
-		return total
+		for child in v.children {
+			cn := _measure(child) or_return
+			clen += u64(cn)
+			if clen > u64(max(u32)) {
+				return n, .Invalid_Length
+			}
+		}
 	case .Time:
-		return _time_content_len(v.tag)
-	case .Constructed:
-		total := 0
-		for child in v.children {
-			total += encoded_len(child)
+		if v.tag.number == u32(Tag_Number.UTC_Time) && !_utc_time_holds(v._when) {
+			return n, .Invalid_Time
 		}
-		return total
-	case .Raw:
-		return len(v.content) // handled in encoded_len; here for exhaustiveness
+		clen = u64(_time_content_len(v.tag))
 	}
-	return 0
+	total := clen + u64(1 + _length_len(clen))
+	if clen > u64(max(u32)) || total > u64(max(int)) {
+		return n, .Invalid_Length
+	}
+	return int(total), .None
 }
 
 // Writes v's complete encoding so that it ENDS at dst[len(dst)], i.e. into
@@ -351,21 +368,19 @@ _emit :: proc(v: Value, dst: []byte) -> int {
 		copy(dst[end:], v.content)
 		end -= 1
 		dst[end] = 0x00 // unused-bits count: whole octets
-	case .Bit_String_Wrapped:
+	case .Bit_String_Wrapped, .Constructed:
 		for i := len(v.children) - 1; i >= 0; i -= 1 {
 			end -= _emit(v.children[i], dst[:end])
 		}
-		end -= 1
-		dst[end] = 0x00 // unused-bits count: whole octets
+		if v.form == .Bit_String_Wrapped {
+			end -= 1
+			dst[end] = 0x00 // unused-bits count: whole octets
+		}
 	case .Time:
 		tmp: [15]byte // GeneralizedTime is the longest form
 		n := _format_time(tmp[:], v._when, v.tag.number == u32(Tag_Number.Generalized_Time))
 		end -= n
 		copy(dst[end:], tmp[:n])
-	case .Constructed:
-		for i := len(v.children) - 1; i >= 0; i -= 1 {
-			end -= _emit(v.children[i], dst[:end])
-		}
 	}
 	clen := len(dst) - end // content length, read off the cursor, never recomputed
 
@@ -442,7 +457,7 @@ _int_shape :: proc "contextless" (mag: []byte) -> (start: int, pad: bool) {
 // _length_len / _write_length are the inverse of _read_length: definite
 // form, minimal (short form below 128, otherwise the fewest octets).
 @(private)
-_length_len :: proc "contextless" (length: int) -> int {
+_length_len :: proc "contextless" (length: u64) -> int {
 	if length < 0x80 {
 		return 1
 	}
@@ -461,12 +476,7 @@ _write_length :: proc "contextless" (dst: []byte, length: int) -> int {
 		dst[0] = byte(length)
 		return 1
 	}
-	nbytes := 0
-	v := length
-	for v > 0 {
-		v >>= 8
-		nbytes += 1
-	}
+	nbytes := _length_len(u64(length)) - 1
 	dst[0] = 0x80 | byte(nbytes)
 	for i in 0 ..< nbytes {
 		dst[1 + i] = byte(length >> uint(8 * (nbytes - 1 - i)))
@@ -474,16 +484,10 @@ _write_length :: proc "contextless" (dst: []byte, length: int) -> int {
 	return 1 + nbytes
 }
 
-// _tag_len / _tag_byte are the inverse of _read_tag, low-tag-number form
-// only (number <= 30); PKIX never needs high-tag-number identifiers.
-@(private)
-_tag_len :: proc "contextless" (tag: Tag) -> int {
-	return 1
-}
-
+// _tag_byte is the inverse of _read_tag: low-tag-number form only (number <= 30), which is all
+// TLS uses.
 @(private)
 _tag_byte :: proc "contextless" (tag: Tag) -> byte {
-	assert_contextless(tag.number <= 30, "asn1: high-tag-number form is not supported by the writer")
 	b := byte(tag.class) << 6
 	if tag.constructed {
 		b |= 0x20

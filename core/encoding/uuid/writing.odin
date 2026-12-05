@@ -2,17 +2,12 @@ package uuid
 
 import "base:runtime"
 import "core:io"
-import "core:strconv"
-import "core:strings"
 
 /*
 Write a UUID in the 8-4-4-4-12 format.
 
-This procedure performs error checking with every byte written.
-
-If you can guarantee beforehand that your stream has enough space to hold the
-UUID (36 bytes), then it is better to use `unsafe_write` instead as that will
-be faster.
+This procedure keeps writing until all 36 bytes are written, and returns `.Short_Write` if
+the stream stops taking bytes without an error.
 
 Inputs:
 - w: A writable stream.
@@ -21,27 +16,10 @@ Inputs:
 Returns:
 - error: An `io` error, if one occurred, otherwise `nil`.
 */
-write :: proc(w: io.Writer, id: Identifier) -> (error: io.Error) #no_bounds_check {
-	write_octet :: proc(w: io.Writer, octet: u8) -> io.Error #no_bounds_check {
-		high_nibble := octet >> 4
-		low_nibble := octet & 0xF
-
-		io.write_byte(w, strconv.digits[high_nibble]) or_return
-		io.write_byte(w, strconv.digits[low_nibble]) or_return
-		return nil
-	}
-
-	for index in 0 ..< 4 {write_octet(w, id[index]) or_return}
-	io.write_byte(w, '-') or_return
-	for index in 4 ..< 6 {write_octet(w, id[index]) or_return}
-	io.write_byte(w, '-') or_return
-	for index in 6 ..< 8 {write_octet(w, id[index]) or_return}
-	io.write_byte(w, '-') or_return
-	for index in 8 ..< 10 {write_octet(w, id[index]) or_return}
-	io.write_byte(w, '-') or_return
-	for index in 10 ..< 16 {write_octet(w, id[index]) or_return}
-
-	return nil
+write :: proc(w: io.Writer, id: Identifier) -> (error: io.Error) {
+	text := format(id)
+	_, error = io.write_full(w, text[:])
+	return
 }
 
 /*
@@ -53,24 +31,9 @@ Inputs:
 - w: A writable stream.
 - id: The identifier to convert.
 */
-unsafe_write :: proc(w: io.Writer, id: Identifier) #no_bounds_check {
-	write_octet :: proc(w: io.Writer, octet: u8) #no_bounds_check {
-		high_nibble := octet >> 4
-		low_nibble := octet & 0xF
-
-		io.write_byte(w, strconv.digits[high_nibble])
-		io.write_byte(w, strconv.digits[low_nibble])
-	}
-
-	for index in 0 ..< 4 {write_octet(w, id[index])}
-	io.write_byte(w, '-')
-	for index in 4 ..< 6 {write_octet(w, id[index])}
-	io.write_byte(w, '-')
-	for index in 6 ..< 8 {write_octet(w, id[index])}
-	io.write_byte(w, '-')
-	for index in 8 ..< 10 {write_octet(w, id[index])}
-	io.write_byte(w, '-')
-	for index in 10 ..< 16 {write_octet(w, id[index])}
+unsafe_write :: proc(w: io.Writer, id: Identifier) {
+	text := format(id)
+	io.write(w, text[:])
 }
 
 /*
@@ -85,7 +48,7 @@ Inputs:
 
 Returns:
 - str: The allocated and converted string.
-- error: An optional allocator error if one occured, `nil` otherwise.
+- error: An optional allocator error if one occurred, `nil` otherwise.
 */
 to_string_allocated :: proc(
 	id: Identifier,
@@ -96,9 +59,9 @@ to_string_allocated :: proc(
 	error: runtime.Allocator_Error,
 ) #optional_allocator_error {
 	buf := make([]byte, EXPECTED_LENGTH, allocator, loc) or_return
-	builder := strings.builder_from_bytes(buf[:])
-	unsafe_write(strings.to_writer(&builder), id)
-	return strings.to_string(builder), nil
+	text := format(id)
+	copy(buf, text[:])
+	return string(buf), nil
 }
 
 /*
@@ -124,9 +87,9 @@ to_string_buffer :: proc(
 		"The buffer provided is not at least 36 bytes large.",
 		loc,
 	)
-	builder := strings.builder_from_bytes(buffer)
-	unsafe_write(strings.to_writer(&builder), id)
-	return strings.to_string(builder)
+	text := format(id)
+	copy(buffer, text[:])
+	return string(buffer[:EXPECTED_LENGTH])
 }
 
 to_string :: proc {
@@ -134,3 +97,17 @@ to_string :: proc {
 	to_string_buffer,
 }
 
+@(private)
+format :: proc "contextless" (id: Identifier) -> (text: [EXPECTED_LENGTH]u8) {
+	digits := "0123456789abcdef"
+	i := 0
+	for octet, index in id {
+		if index == 4 || index == 6 || index == 8 || index == 10 {
+			text[i] = '-'
+			i += 1
+		}
+		text[i], text[i + 1] = digits[octet >> 4], digits[octet & 0xF]
+		i += 2
+	}
+	return
+}

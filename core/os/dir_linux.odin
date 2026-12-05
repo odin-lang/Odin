@@ -31,6 +31,12 @@ _read_directory_iterator :: proc(it: ^Read_Directory_Iterator) -> (fi: File_Info
 		return -1, ""
 	}
 
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if _is_asset_file(it.f) {
+			return _read_asset_directory_iterator(it)
+		}
+	}
+
 	index = it.index
 	it.index += 1
 
@@ -41,16 +47,26 @@ _read_directory_iterator :: proc(it: ^Read_Directory_Iterator) -> (fi: File_Info
 
 	for entry_fd == -1 {
 		if len(it.impl.dirent_backing) == 0 {
-			it.impl.dirent_backing = make([]u8, 512, file_allocator())
+			backing, backing_err := make([]u8, 512, file_allocator())
+			if backing_err != nil {
+				read_directory_iterator_set_error(it, name(it.f), backing_err)
+				return
+			}
+			it.impl.dirent_backing = backing
 		}
 
 		loop: for {
 			buflen, errno := linux.getdents(linux.Fd(dfd), it.impl.dirent_backing[:])
 			#partial switch errno {
 			case .EINVAL:
-				delete(it.impl.dirent_backing, file_allocator())
 				n := len(it.impl.dirent_backing) * 2
-				it.impl.dirent_backing = make([]u8, n, file_allocator())
+				backing, backing_err := make([]u8, n, file_allocator())
+				if backing_err != nil {
+					read_directory_iterator_set_error(it, name(it.f), backing_err)
+					return
+				}
+				delete(it.impl.dirent_backing, file_allocator())
+				it.impl.dirent_backing = backing
 				continue
 			case .NONE:
 				if buflen == 0 {
@@ -97,6 +113,13 @@ _read_directory_iterator_init :: proc(it: ^Read_Directory_Iterator, f: ^File) {
 		return
 	}
 
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		if _is_asset_file(f) {
+			_init_asset_directory_iterator(it, f)
+			return
+		}
+	}
+
 	stat: linux.Statx
 	errno := linux.statx(linux.Fd(fd(f)), "", {.EMPTY_PATH}, {.TYPE}, &stat)
 	if errno != .NONE {
@@ -116,5 +139,7 @@ _read_directory_iterator_destroy :: proc(it: ^Read_Directory_Iterator) {
 	}
 
 	delete(it.impl.dirent_backing, file_allocator())
+	it.impl.dirent_backing = nil
 	file_info_delete(it.impl.prev_fi, file_allocator())
+	it.impl.prev_fi = {}
 }

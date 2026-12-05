@@ -96,6 +96,13 @@ expect   :: proc(val, expected_val: $T) -> T ---
 likely   :: proc(val: $T) -> T where type_is_boolean(T) ---
 unlikely :: proc(val: $T) -> T where type_is_boolean(T) ---
 
+// For `#unroll(N, tail=...)`: how the elements left over from the groups of N are run
+Unroll_Tail :: enum {
+	Loop     = 0, // A loop of one copy (the default)
+	Unrolled = 1, // Up to N-1 copies, which leave the loop when nothing is left
+	None     = 2, // None may be left over. Leftovers panic like an index out of bounds, or are skipped without bounds checks.
+}
+
 // Linux and Darwin Only
 syscall :: proc(id: uintptr, args: ..uintptr) -> uintptr ---
 // FreeBSD, NetBSD, et cetera
@@ -257,7 +264,11 @@ type_is_superset_of :: proc($Super, $Sub: typeid) -> bool ---
 
 type_field_index_of :: proc($T: typeid, $name: string) -> uintptr ---
 
-type_fixed_capacity_dynamic_array_len_offset :: proc($T: typeid/[dynamic; $N]$E) -> uintptr ---
+// T is `[dynamic; N]E` or `#soa[dynamic; N]E`
+type_fixed_capacity_dynamic_array_len_offset :: proc($T: typeid) -> uintptr ---
+
+// A pointer to a read-only table of the element size of each field of the #soa type T, in order
+type_soa_field_sizes :: proc($T: typeid) -> ^[N]int ---
 
 // "Contiguous" means that the set of enum constants, when sorted, have a difference of either 0 or 1 between consecutive values.
 // This is the exact opposite of "sparse".
@@ -392,6 +403,11 @@ simd_lanes_reverse :: proc(a: #simd[N]T) -> #simd[N]T ---
 
 simd_lanes_rotate_left  :: proc(a: #simd[N]T, $offset: int) -> #simd[N]T ---
 simd_lanes_rotate_right :: proc(a: #simd[N]T, $offset: int) -> #simd[N]T ---
+
+// the rotates with zeroes shifted in, e.g. shift_left(a, 1) == {a[1], a[2], a[3], 0}
+// offset must not be negative. An offset of N or more gives all zeroes.
+simd_lanes_shift_left  :: proc(a: #simd[N]T, $offset: int) -> #simd[N]T ---
+simd_lanes_shift_right :: proc(a: #simd[N]T, $offset: int) -> #simd[N]T ---
 
 // return {b[0], a[1], b[2], a[3], ...}
 simd_odd_even :: proc(a, b: #simd[N]T) -> #simd[N]T ---

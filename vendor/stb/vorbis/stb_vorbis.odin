@@ -4,9 +4,13 @@ package stb_vorbis
 import c "core:c"
 
 @(private)
+ANDROID_ABI :: "arm64-v8a" when ODIN_ARCH == .arm64 else "x86_64" when ODIN_ARCH == .amd64 else "armeabi-v7a" when ODIN_ARCH == .arm32 else "x86"
+
+@(private)
 LIB :: (
-	     "../lib/stb_vorbis.lib"      when ODIN_OS == .Windows
-	else "../lib/stb_vorbis.a"        when ODIN_OS == .Linux
+	     "../lib/android/" + ANDROID_ABI + "/stb_vorbis.a" when ODIN_PLATFORM_SUBTARGET == .Android
+	else "../lib/stb_vorbis.lib"      when ODIN_OS == .Windows
+	else "../lib/stb_vorbis.a"        when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD
 	else "../lib/darwin/stb_vorbis.a" when ODIN_OS == .Darwin
 	else "../lib/stb_vorbis_wasm.o"   when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
 	else ""
@@ -14,7 +18,11 @@ LIB :: (
 
 when LIB != "" {
 	when !#exists(LIB) {
-		#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			#panic("Could not find the compiled STB libraries for Android, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb_android.sh\"` (or `build_stb_android.bat` on Windows) with ODIN_ANDROID_NDK set")
+		} else {
+			#panic("Could not find the compiled STB libraries, they can be compiled by running `\"" + ODIN_ROOT + "vendor/stb/src/build_stb.sh\"`")
+		}
 	}
 }
 
@@ -101,7 +109,11 @@ foreign lib {
 	// otherwise. after a flush_pushdata() call, this may take a while before
 	// it becomes valid again.
 	// NOT WORKING YET after a seek with PULLDATA API
-	get_sample_offset :: proc(f: ^vorbis) -> c.int ---
+	get_sample_offset   :: proc(f: ^vorbis) -> c.int ---
+	get_sample_offset64 :: proc(f: ^vorbis) -> i64 ---
+
+	get_playback_sample_offset   :: proc(f: ^vorbis) -> c.int ---
+	get_playback_sample_offset64 :: proc(f: ^vorbis) -> i64 ---
 
 	// returns the current seek point within the file, or offset from the beginning
 	// of the memory buffer. In pushdata mode it returns 0.
@@ -247,11 +259,15 @@ foreign lib {
 	seek_frame :: proc(f: ^vorbis, sample_number: c.uint) -> c.int ---
 	seek       :: proc(f: ^vorbis, sample_number: c.uint) -> c.int ---
 
+	seek_frame64 :: proc(f: ^vorbis, sample_number: i64) -> c.int ---
+	seek64       :: proc(f: ^vorbis, sample_number: i64) -> c.int ---
+
 	// this function is equivalent to stb_vorbis_seek(f,0)
 	seek_start :: proc(f: ^vorbis) -> c.int ---
 
 	// these functions return the total length of the vorbis stream
-	stream_length_in_samples :: proc(f: ^vorbis) -> c.uint ---
+	stream_length_in_samples   :: proc(f: ^vorbis) -> c.uint ---
+	stream_length_in_samples64 :: proc(f: ^vorbis) -> i64 ---
 	stream_length_in_seconds :: proc(f: ^vorbis) -> f32 ---
 
 	// decode the next frame and return the number of samples. the number of

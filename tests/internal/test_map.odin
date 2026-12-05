@@ -6,7 +6,8 @@ import "base:runtime"
 import "core:math/rand"
 import "core:testing"
 
-ENTRY_COUNTS := []int{11, 101, 1_001, 10_001, 100_001, 1_000_001}
+// Larger maps reach no map code these don't. The largest starts pre-sized with `make_map_cap`; the others grow.
+ENTRY_COUNTS := []int{11, 101, 1_001}
 
 @test
 map_insert_random_key_value :: proc(t: ^testing.T) {
@@ -14,7 +15,7 @@ map_insert_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -62,12 +63,79 @@ map_insert_random_key_value :: proc(t: ^testing.T) {
 }
 
 @test
+map_insert_error :: proc(t: ^testing.T) {
+	m: map[i64]i64
+	defer {
+		m.allocator = context.allocator
+		delete(m)
+	}
+
+	m.allocator = context.allocator
+	for i in i64(0)..<6 {
+		_, err_normal_insert := map_insert(&m, i, i)
+		testing.expectf(t, err_normal_insert == nil, "Unexpected error: '%s'.", err_normal_insert)
+	}
+
+	m.allocator = runtime.nil_allocator()
+	_, err_grow_insert := map_insert(&m, 67, 67)
+	testing.expectf(t, err_grow_insert == .Out_Of_Memory, "Expected error to be '.Out_Of_Memory'. Got '%s'", err_grow_insert)
+}
+
+@test
+map_insert_pointers_after_tombstones :: proc(t: ^testing.T) {
+	KEYS    :: 16
+	MAX_LEN :: 6
+
+	lookup :: proc(m: ^map[int]int, key: int) -> (key_ptr, value_ptr: rawptr) {
+		key := key
+		info := runtime.map_info(map[int]int)
+		raw := (^runtime.Raw_Map)(m)
+		return runtime.__dynamic_map_get_key_and_value(raw, info, info.key_hasher(&key, runtime.map_seed(raw^)), &key)
+	}
+
+	rand.reset(t.seed)
+	for _ in 0..<250 {
+		m: map[int]int
+		defer delete(m)
+
+		base := rand.int_max(1 << 30)
+		for _ in 0..<200 {
+			key := base + rand.int_max(KEYS)
+			if rand.int_max(2) == 0 {
+				delete_key(&m, key)
+				continue
+			}
+			if len(m) == MAX_LEN && key not_in m {
+				continue
+			}
+
+			key_ptr, value_ptr: rawptr
+			switch rand.int_max(3) {
+			case 0:
+				key_ptr, value_ptr, _, _ = map_entry(&m, key)
+			case 1:
+				value_ptr = map_insert(&m, key, 0)
+			case 2:
+				_, value_ptr, _ = map_upsert(&m, key, 0)
+			}
+
+			want_key_ptr, want_value_ptr := lookup(&m, key)
+			if value_ptr != want_value_ptr || (key_ptr != nil && key_ptr != want_key_ptr) {
+				testing.expectf(t, false, "Inserting %v returned key %p, value %p; the entry is at %p, %p", key, key_ptr, value_ptr, want_key_ptr, want_value_ptr)
+				return
+			}
+		}
+		testing.expect_value(t, cap(m), 8)
+	}
+}
+
+@test
 map_update_random_key_value :: proc(t: ^testing.T) {
 	seed_incr := u64(0)
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -134,7 +202,7 @@ map_delete_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]i64
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]i64, entries * 2)
 		}
 		defer delete(m)
@@ -265,7 +333,7 @@ set_insert_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]struct{}
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]struct{}, entries * 2)
 		}
 		defer delete(m)
@@ -316,7 +384,7 @@ set_delete_random_key_value :: proc(t: ^testing.T) {
 	for entries in ENTRY_COUNTS {
 		log.infof("Testing %v entries", entries)
 		m: map[i64]struct{}
-		if entries >= 100_000 {
+		if entries > 1_000 {
 			m = make_map_cap(map[i64]struct{}, entries * 2)
 		}
 		defer delete(m)
@@ -448,4 +516,81 @@ map_utf16_string_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(mc), 2)
 	testing.expect_value(t, mc[c], 1)
 	testing.expect_value(t, mc[d], 2)
+}
+
+// Ranging over `m[key]` took the address of the map value, which is nil for a missing key, and crashed.
+// A missing key iterates over the zero value instead.
+@test
+map_range_over_map_index :: proc(t: ^testing.T) {
+	count :: proc(t: ^testing.T, values: $M/map[$K]$V, key: K) -> (n: int) {
+		for _ in values[key] {
+			n += 1
+		}
+		return
+	}
+
+	{
+		m: map[string]map[string]int
+		defer {
+			for _, inner in m {
+				delete(inner)
+			}
+			delete(m)
+		}
+		testing.expect_value(t, count(t, m, "missing"), 0)
+
+		m["a"] = {}
+		inner := &m["a"]
+		inner["x"] = 1
+		inner["y"] = 2
+		testing.expect_value(t, count(t, m, "a"), 2)
+		testing.expect_value(t, count(t, m, "missing"), 0)
+	}
+	{
+		m: map[string][dynamic]int
+		defer {
+			for _, d in m {
+				delete(d)
+			}
+			delete(m)
+		}
+		testing.expect_value(t, count(t, m, "missing"), 0)
+		m["a"] = {}
+		append(&m["a"], 1, 2, 3)
+		testing.expect_value(t, count(t, m, "a"), 3)
+	}
+	{
+		m: map[string][dynamic; 4]int
+		defer delete(m)
+		testing.expect_value(t, count(t, m, "missing"), 0)
+	}
+	{
+		Axis :: enum { X, Y, Z }
+		m: map[string][Axis]int
+		defer delete(m)
+		testing.expect_value(t, count(t, m, "missing"), 3)
+	}
+	{
+		m: map[string][4]int
+		defer delete(m)
+		testing.expect_value(t, count(t, m, "missing"), 4)
+		for v in m["missing"] {
+			testing.expect_value(t, v, 0)
+		}
+		testing.expect_value(t, "missing" in m, false)
+
+		m["a"] = {1, 2, 3, 4}
+		sum := 0
+		for v in m["a"] {
+			sum += v
+		}
+		testing.expect_value(t, sum, 10)
+	}
+}
+
+@test
+map_reserve_negative :: proc(t: ^testing.T) {
+	m: map[int]int
+	err_reserve := reserve_map(&m, -10)
+	testing.expect_value(t, err_reserve, runtime.Allocator_Error.Invalid_Argument)
 }

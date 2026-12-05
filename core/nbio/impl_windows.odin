@@ -57,6 +57,8 @@ _Event_Loop :: struct {
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
 	completed_oob: Multi_Producer_Single_Consumer,
+	removed_iocp:  int,
+	oob_senders:   int,
 	state: enum {
 		Working,
 		Waking,
@@ -76,6 +78,8 @@ MAX_RW :: mem.Gigabyte
 @(private="package")
 _Operation :: struct {
 	over:    win.OVERLAPPED,
+	// Tagged pointer: bit 0 (`IN_IOCP`) marks whether this operation is currently
+	// pending on `g.iocp`; remaining bits hold either `nil`, `^Operation`, or `REMOVED`.
 	timeout: ^Operation,
 }
 
@@ -101,7 +105,7 @@ _Write :: struct {}
 
 @(private="package")
 _Send :: struct {
-	bufs: Bufs,
+	bufs: Bufs(3),
 }
 
 @(private="package")
@@ -109,8 +113,10 @@ _Recv :: struct {
 	source:     win.SOCKADDR_STORAGE_LH,
 	source_len: win.INT,
 	flags:      win.DWORD,
-	bufs:       Bufs,
+	bufs:       Bufs(1),
 }
+
+#assert(size_of(Send) <= size_of(Recv))
 
 @(private="package")
 _Timeout :: struct {
@@ -166,11 +172,82 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
+	// Drain any in-flight IOCP operations cancelled via `_remove` before
+	// destroying `l.operation_pool` and `l.thread`. Otherwise another thread
+	// dequeuing a late `CancelIoEx` completion from the shared `g.iocp` would
+	// dereference freed `Operation` memory.
+	for l.removed_iocp > 0 {
+		sync.atomic_store_explicit(&l.state, .Sleeping, .Seq_Cst)
+
+		drained := false
+		for {
+			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
+			if op == nil { break }
+			drained = true
+			discard_iocp_op(l, op)
+		}
+		if drained {
+			sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+			continue
+		}
+
+		events: [256]win.OVERLAPPED_ENTRY
+		entries_removed: win.ULONG
+		if !win.GetQueuedCompletionStatusEx(g.iocp, &events[0], len(events), &entries_removed, win.INFINITE, true) {
+			winerr := win.GetLastError()
+			ensure(winerr == win.WAIT_TIMEOUT || winerr == win.WAIT_IO_COMPLETION, "unexpected GetQueuedCompletionStatusEx error during destroy")
+			entries_removed = 0
+		}
+		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+
+		for event in events[:entries_removed] {
+			assert(event.lpOverlapped != nil)
+			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
+			if op.l == l {
+				discard_iocp_op(l, op)
+			} else {
+				route_oob(op)
+			}
+		}
+	}
+
+	// Wait for any other thread routing a completion into `l.completed_oob`
+	// to finish calling `_wake_up(l)` before we close `l.thread` and zero `l`.
+	for sync.atomic_load_explicit(&l.oob_senders, .Acquire) > 0 {
+		win.SwitchToThread()
+	}
+
 	avl.destroy(&l.timeouts)
 	queue.destroy(&l.completed)
 	mpsc_destroy(&l.completed_oob, l.allocator)
 	win.CloseHandle(l.thread)
 	g_unref()
+
+	discard_iocp_op :: proc(l: ^Event_Loop, op: ^Operation) {
+		assert(op_in_iocp(op))
+		op_set_in_iocp(op, false)
+		if op_is_removed(op) {
+			l.removed_iocp -= 1
+		}
+		#partial switch op.type {
+		case .Accept: win.closesocket(win.SOCKET(op.accept.client))
+		case .Dial:   win.closesocket(win.SOCKET(op.dial.socket))
+		case .Recv:   bufs_delete(&op.recv._impl.bufs, op.recv.bufs, l.allocator)
+		case .Send:   bufs_delete(&op.send._impl.bufs, op.send.bufs, l.allocator)
+		}
+	}
+}
+
+route_oob :: proc(op: ^Operation) {
+	op_l := op.l
+	sync.atomic_add_explicit(&op_l.oob_senders, 1, .Relaxed)
+	for !mpsc_enqueue(&op_l.completed_oob, op) {
+		warn("oob queue filled up, QUEUE_SIZE may need increasing")
+		_wake_up(op_l)
+		win.SwitchToThread()
+	}
+	_wake_up(op_l)
+	sync.atomic_sub_explicit(&op_l.oob_senders, 1, .Release)
 }
 
 @(private="package")
@@ -189,18 +266,23 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 	}
 
+	oob_n := 0
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
-		handle_completed(op)
+		oob_n += 1
+		handle_completed(op, from_iocp = true)
 	}
 
 	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
 
 	actual_timeout := compute_timeout(l, timeout, next_timeout)
+	if n > 0 || oob_n > 0 {
+		actual_timeout = 0
+	}
 
 	if actual_timeout > 0 {
-		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
+		sync.atomic_store_explicit(&l.state, .Sleeping, .Seq_Cst)
 
 		// There could be a race condition where we go sleeping at the same time as things get queued
 		// and a wakeup isn't done because the state is not .Sleeping yet.
@@ -211,15 +293,23 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			_exec(op)
 		}
 
+		oob_drained := false
 		for {
 			op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 			if op == nil { break }
-			handle_completed(op)
+			oob_drained = true
+			handle_completed(op, from_iocp = true)
 		}
 
 		// The drains can add timeouts, and `timeout_exec` only puts those in
 		// `l.timeouts` without posting anything
 		actual_timeout = compute_timeout(l, timeout, check_timeouts(l))
+		if oob_drained {
+			actual_timeout = 0
+		}
+		if actual_timeout == 0 {
+			sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
+		}
 	}
 
 	for {
@@ -252,15 +342,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 
 			if op.l == l {
-				handle_completed(op)
+				handle_completed(op, from_iocp = true)
 			} else {
-				op_l := op.l
-				for !mpsc_enqueue(&op_l.completed_oob, op) {
-					warn("oob queue filled up, QUEUE_SIZE may need increasing")
-					_wake_up(op_l)
-					win.SwitchToThread()
-				}
-				_wake_up(op_l)
+				route_oob(op)
 			}
 		}
 
@@ -284,7 +368,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	for {
 		op := (^Operation)(mpsc_dequeue(&l.completed_oob))
 		if op == nil { break }
-		handle_completed(op)
+		handle_completed(op, from_iocp = true)
 	}
 
 	return nil
@@ -318,7 +402,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 			debug("expires after", cexpires)
 
-			removed := op._impl.timeout == (^Operation)(REMOVED)
+			removed := op_is_removed(op)
 			done    := cexpires <= 0
 			if removed {
 				debug("timeout removed!")
@@ -348,10 +432,18 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		return
 	}
 
-	handle_completed :: proc(op: ^Operation) {
+	handle_completed :: proc(op: ^Operation, from_iocp := false) {
 		debug("handling", op.type)
 
-		if op._impl.timeout == (^Operation)(REMOVED) {
+		if from_iocp {
+			assert(op_in_iocp(op))
+			op_set_in_iocp(op, false)
+			if op_is_removed(op) {
+				op.l.removed_iocp -= 1
+			}
+		}
+
+		if op_is_removed(op) {
 			debug(op.type, "was removed")
 
 			// Set an error, and call the internal callback.
@@ -405,7 +497,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 
 		if result == .Pending {
-			assert(op._impl.timeout != (^Operation)(REMOVED))
+			assert(!op_is_removed(op))
+			op_set_in_iocp(op, true)
 			debug(op.type, "pending")
 			return
 		}
@@ -414,16 +507,16 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		cleanup(op)
 
 		maybe_callback :: proc(op: ^Operation) {
-			if op._impl.timeout == (^Operation)(REMOVED) {
+			if op_is_removed(op) {
 				debug(op.type, "done but removed")
 			} else {
 				debug(op.type, "done")
 				op.cb(op)
 
-				if op._impl.timeout != nil {
+				if t := op_timeout(op); t != nil {
 					debug("cancelling timeout of", op.type)
-					op._impl.timeout.timeout._impl.target = nil
-					_remove(op._impl.timeout)
+					t.timeout._impl.target = nil
+					_remove(t)
 				}
 			}
 		}
@@ -463,6 +556,9 @@ _exec :: proc(op: ^Operation) {
 	case .Pending:
 		// no-op, in kernel.
 		debug("exec", op.type, "pending")
+		if op.type != .Timeout {
+			op_set_in_iocp(op, true)
+		}
 	case .Done:
 		debug("exec", op.type, "done immediately")
 		_, err := queue.append(&op.l.completed, op) // Got result, handle it next tick.
@@ -645,7 +741,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 	_normalize_path :: proc(path: string, allocator := context.allocator) -> (fixed: string, allocated: bool) {
 		// An UNC path or relative, just replace slashes.
 		if strings.has_prefix(path, `\\`) || !filepath.is_abs(path) {
-			return strings.replace_all(path, `/`, `\`)
+			return strings.replace_all(path, `/`, `\`, allocator)
 		}
 
 		path_buf, err := make([]byte, len(PREFIX)+len(path)+1, allocator)
@@ -720,15 +816,18 @@ _create_socket :: proc(
 _remove :: proc(target: ^Operation) {
 	debug("remove", target.type)
 
-	if target._impl.timeout == (^Operation)(REMOVED) {
+	if op_is_removed(target) {
 		return
 	}
 
-	if target._impl.timeout != nil {
-		_remove(target._impl.timeout)
+	if t := op_timeout(target); t != nil {
+		_remove(t)
 	}
 
-	target._impl.timeout = (^Operation)(REMOVED)
+	op_set_timeout(target, (^Operation)(REMOVED))
+	if op_in_iocp(target) {
+		target.l.removed_iocp += 1
+	}
 
 	switch target.type {
 	case .Timeout:
@@ -821,7 +920,7 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 }
 
 @(private="package")
-_wake_up :: proc(l: ^Event_Loop) {
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
 	if exchanged {
 		win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)
@@ -837,7 +936,34 @@ _yield :: proc() {
 
 QUEUE_SIZE :: 128
 
-REMOVED :: rawptr(max(uintptr)-1)
+REMOVED :: uintptr(max(uintptr) - 1) // Even (bit 0 == 0), so it coexists with `IN_IOCP`.
+IN_IOCP :: uintptr(1)
+#assert(align_of(Operation) >= 2)
+
+op_timeout :: #force_inline proc(op: ^Operation) -> ^Operation {
+	return (^Operation)(uintptr(op._impl.timeout) &~ IN_IOCP)
+}
+
+op_is_removed :: #force_inline proc(op: ^Operation) -> bool {
+	return uintptr(op._impl.timeout) &~ IN_IOCP == REMOVED
+}
+
+op_in_iocp :: #force_inline proc(op: ^Operation) -> bool {
+	return uintptr(op._impl.timeout) & IN_IOCP != 0
+}
+
+op_set_timeout :: #force_inline proc(op: ^Operation, t: ^Operation) {
+	assert(uintptr(t) & IN_IOCP == 0)
+	op._impl.timeout = (^Operation)(uintptr(t) | (uintptr(op._impl.timeout) & IN_IOCP))
+}
+
+op_set_in_iocp :: #force_inline proc(op: ^Operation, in_iocp: bool) {
+	if in_iocp {
+		op._impl.timeout = (^Operation)(uintptr(op._impl.timeout) | IN_IOCP)
+	} else {
+		op._impl.timeout = (^Operation)(uintptr(op._impl.timeout) &~ IN_IOCP)
+	}
+}
 
 INVALID_HANDLE :: Handle(win.INVALID_HANDLE)
 
@@ -1537,7 +1663,7 @@ sendfile_exec :: proc(op: ^Operation) -> Op_Result {
 	op._impl.over = {} // Can be called multiple times.
 
 	if op.sendfile.nbytes == SEND_ENTIRE_FILE {
-		type, size, stat_err := stat(op.sendfile.file)
+		type, size, _, stat_err := stat(op.sendfile.file)
 		if stat_err != nil {
 			op.sendfile.err = stat_err
 			return .Done
@@ -1600,11 +1726,16 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.sendfile.sent += n
 	if op.sendfile.sent < op.sendfile.nbytes {
+		if op.sendfile.progress_updates && !op_is_removed(op) {
+			op.cb(op)
+		}
+		if op_is_removed(op) {
+			return .Done
+		}
 		switch sendfile_exec(op) {
 		case .Done:
 			return sendfile_callback(op)
 		case .Pending:
-			if op.sendfile.progress_updates { op.cb(op) }
 			return .Pending
 		}
 	}
@@ -1713,7 +1844,7 @@ open_exec :: proc(op: ^Operation) {
 stat_exec :: proc(op: ^Operation) {
 	assert(op.type == .Stat)
 	// No async way of doing this.
-	op.stat.type, op.stat.size, op.stat.err = stat(op.stat.handle)
+	op.stat.type, op.stat.size, op.stat.last_modified, op.stat.err = stat(op.stat.handle)
 }
 
 @(require_results)
@@ -1733,6 +1864,11 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 }
 
 link_timeout :: proc(op: ^Operation, expires: time.Time) {
+	if t := op_timeout(op); t != nil && uintptr(t) != REMOVED {
+		t.timeout._impl.target = nil
+		_remove(t)
+		op_set_timeout(op, nil)
+	}
 	if expires == {} {
 		return
 	}
@@ -1740,7 +1876,7 @@ link_timeout :: proc(op: ^Operation, expires: time.Time) {
 	timeout_op := _prep(op.l, internal_timeout_callback, .Timeout)
 	timeout_op.timeout._impl.expires = expires
 	timeout_op.timeout._impl.target  = op
-	op._impl.timeout = timeout_op
+	op_set_timeout(op, timeout_op)
 
 	node, inserted, alloc_err := avl.find_or_insert(&op.l.timeouts, timeout_op)
 	assert(alloc_err == nil)
@@ -1753,8 +1889,8 @@ internal_timeout_callback :: proc(op: ^Operation) {
 
 	target := op.timeout._impl.target
 	assert(target != nil)
-	assert(target._impl.timeout == op)
-	target._impl.timeout = nil
+	assert(op_timeout(target) == op)
+	op_set_timeout(target, nil)
 
 	#partial switch target.type {
 	case .Poll:
@@ -1782,7 +1918,7 @@ internal_timeout_callback :: proc(op: ^Operation) {
 	}
 }
 
-stat :: proc(handle: Handle) -> (type: File_Type, size: i64, err: FS_Error) {
+stat :: proc(handle: Handle) -> (type: File_Type, size: i64, last_modified: time.Time, err: FS_Error) {
 	info: win.FILE_STANDARD_INFO
 	if !win.GetFileInformationByHandleEx(win.HANDLE(handle), .FileStandardInfo, &info, size_of(info)) {
 		err = FS_Error(win.GetLastError())
@@ -1790,6 +1926,13 @@ stat :: proc(handle: Handle) -> (type: File_Type, size: i64, err: FS_Error) {
 	}
 
 	size = i64(info.EndOfFile)
+
+	basic_info: win.FILE_BASIC_INFO
+	if win.GetFileInformationByHandleEx(win.HANDLE(handle), .FileBasicInfo, &basic_info, size_of(basic_info)) {
+		if basic_info.LastWriteTime > 0 {
+			last_modified = time.Time{_nsec = (i64(basic_info.LastWriteTime) - 116444736000000000) * 100}
+		}
+	}
 
 	if info.Directory {
 		type = .Directory

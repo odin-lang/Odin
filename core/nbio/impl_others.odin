@@ -172,7 +172,7 @@ _exec :: proc(op: ^Operation) {
 	case .Poll:
 		op.poll.result = .Error
 	case .Open:
-		op.open.err = .Unsupported
+		op.open.err = FS_Error.Unsupported
 	case .Stat:
 		op.stat.err = .Unsupported
 	case .None, ._Link_Timeout, ._Remove, ._Splice:
@@ -211,7 +211,8 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 	return nil
 }
 
-_wake_up :: proc(l: ^Event_Loop) {
+@(private="package")
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 }
 
 _yield :: proc() {

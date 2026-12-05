@@ -11,7 +11,7 @@ import "core:reflect"
 import "core:strings"
 import "core:time"
 
-// Tags defined in RFC 7049 that we provide implementations for.
+// Tags defined in RFC 8949 that we provide implementations for.
 
 // UTC time in seconds, unmarshalled into a `core:time` `time.Time` or integer.
 // Use the struct tag `cbor_tag:"1"` or `cbor_tag:"epoch"` to have your `time.Time` field en/decoded as epoch time.
@@ -127,51 +127,42 @@ tags_register_defaults :: proc "contextless" () {
 tag_time_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, v: any) -> (err: Unmarshal_Error) {
 	hdr := _decode_header(d.reader) or_return
 	#partial switch hdr {
-	case .U8, .U16, .U32, .U64, .Neg_U8, .Neg_U16, .Neg_U32, .Neg_U64:
-		switch &dst in v {
-		case time.Time:
-			secs: i64
-			_unmarshal_any_ptr(d, &secs, hdr) or_return
-			dst = time.unix(i64(secs), 0)
-			return
-		case:
-			return _unmarshal_value(d, v, hdr)
-		}
-
 	case .F16, .F32, .F64:
 		switch &dst in v {
 		case time.Time:
 			f: f64
 			_unmarshal_any_ptr(d, &f, hdr) or_return
 			whole, fract := math.modf(f)
-			dst = time.unix(i64(whole), i64(fract * 1e9))
+			if !(abs(whole) < 1 << 64) {
+				return .Bad_Tag_Value
+			}
+			nsecs := i128(whole) * 1e9 + i128(fract * 1e9)
+			if nsecs < i128(min(i64)) || nsecs > i128(max(i64)) {
+				return .Bad_Tag_Value
+			}
+			dst = time.from_nanoseconds(i64(nsecs))
 			return
-		case:
-			return _unmarshal_value(d, v, hdr)
 		}
 
 	case:
-		maj, add := _header_split(hdr)
-		secs: u8
-		#partial switch maj {
-		case .Unsigned:
-			secs = _decode_tiny_u8(add) or_return
-		case .Other:
-			secs = u8(_decode_tiny_simple(add) or_return)
-		case:
+		if maj, _ := _header_split(hdr); maj != .Unsigned && maj != .Negative {
 			return .Bad_Tag_Value
 		}
 
 		switch &dst in v {
 		case time.Time:
-			dst = time.unix(i64(secs), 0)
+			secs: i128
+			_unmarshal_any_ptr(d, &secs, hdr) or_return
+			nsecs := secs * 1e9
+			if nsecs < i128(min(i64)) || nsecs > i128(max(i64)) {
+				return .Bad_Tag_Value
+			}
+			dst = time.from_nanoseconds(i64(nsecs))
 			return
-		case:
-			if _assign_int(v, secs) { return }
 		}
 	}
 
-	return _unsupported(v, hdr)
+	return _unmarshal_value(d, v, hdr, 0)
 }
 
 @(private)
@@ -203,10 +194,13 @@ tag_big_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, tnr: Tag_Number, v
 		defer delete(bytes)
 
 		if err := big.int_from_bytes_big(&dst, bytes); err != nil {
-			return .Bad_Tag_Value
+			return _big_unmarshal_error(err)
 		}
 
 		if tnr ==  TAG_NEGATIVE_BIG_NR {
+			if err := big.int_add_digit(&dst, &dst, 1); err != nil {
+				return _big_unmarshal_error(err)
+			}
 			dst.sign = .Negative
 		}
 
@@ -217,34 +211,76 @@ tag_big_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, tnr: Tag_Number, v
 }
 
 @(private)
+_unmarshal_big_int :: proc(v: any, n: i128) -> (handled: bool, err: Unmarshal_Error) {
+	switch &dst in v {
+	case big.Int:
+		if berr := big.int_set_from_integer(&dst, n); berr != nil {
+			return true, _big_unmarshal_error(berr)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+@(private)
+_big_unmarshal_error :: proc(err: big.Error) -> Unmarshal_Error {
+	#partial switch err {
+	case .Out_Of_Memory, .Invalid_Pointer, .Invalid_Argument, .Mode_Not_Implemented:
+		return runtime.Allocator_Error(u8(err))
+	}
+	return .Bad_Tag_Value
+}
+
+@(private)
 tag_big_marshal :: proc(_: ^Tag_Implementation, e: Encoder, v: any) -> Marshal_Error {
 	switch &vv in v {
 	case big.Int:
-		if !big.int_is_initialized(&vv) {
-			_encode_u8(e.writer, TAG_UNSIGNED_BIG_NR, .Tag) or_return
-			return _encode_u8(e.writer, 0, .Bytes)
+		if .NaN in vv.flags || .Inf in vv.flags {
+			return .Bad_Tag_Value
 		}
 
-		// NOTE: using the panic_allocator because all procedures should only allocate if the Int
-		// is uninitialized (which we checked).
+		if bits, _ := big.count_bits(&vv); bits <= 65 {
+			x, _ := big.int_get(&vv, i128)
+			if u, major := _int_to_uint(x); u <= u128(max(u64)) {
+				return err_conv(_encode_u64(e, u64(u), major))
+			}
+		}
 
-		is_neg, err := big.is_negative(&vv, mem.panic_allocator())
+		is_neg, err := big.is_negative(&vv)
 		assert(err == nil, "should only error if not initialized, which has been checked")
 		
 		tnr: u8 = TAG_NEGATIVE_BIG_NR if is_neg else TAG_UNSIGNED_BIG_NR
 		_encode_u8(e.writer, tnr, .Tag) or_return
 
-		size_in_bytes, berr := big.int_to_bytes_size(&vv, false, mem.panic_allocator())
+		size_in_bytes, berr := big.int_to_bytes_size(&vv, false)
 		assert(berr == nil, "should only error if not initialized, which has been checked")
 		assert(size_in_bytes >= 0)
+
+		borrow_byte := -1
+		if is_neg {
+			lsb, lerr := big.int_count_lsb(&vv)
+			assert(lerr == nil, "should only error if not initialized, which has been checked")
+			borrow_byte = lsb / 8
+
+			top, terr := big.int_bitfield_extract(&vv, (size_in_bytes - 1) * 8, 8)
+			assert(terr == nil, "should only error if not initialized or invalid argument (offset and count), which won't happen")
+			if borrow_byte == size_in_bytes - 1 && top & 255 == 1 {
+				size_in_bytes -= 1
+			}
+		}
 
 		err_conv(_encode_u64(e, u64(size_in_bytes), .Bytes)) or_return
 
 		for offset := (size_in_bytes*8)-8; offset >= 0; offset -= 8 {
-			bits, derr := big.int_bitfield_extract(&vv, offset, 8, mem.panic_allocator())
+			bits, derr := big.int_bitfield_extract(&vv, offset, 8)
 			assert(derr == nil, "should only error if not initialized or invalid argument (offset and count), which won't happen")
 
-			io.write_full(e.writer, {u8(bits & 255)}) or_return
+			b := u8(bits & 255)
+			switch {
+			case offset / 8 == borrow_byte: b -= 1
+			case offset / 8 <  borrow_byte: b  = 255
+			}
+			io.write_full(e.writer, {b}) or_return
 		}
 		return nil
 
@@ -270,17 +306,22 @@ tag_cbor_marshal :: proc(_: ^Tag_Implementation, e: Encoder, v: any) -> Marshal_
 	_encode_u8(e.writer, TAG_CBOR_NR, .Tag) or_return
 	ti := runtime.type_info_base(type_info_of(v.id))
 	#partial switch t in ti.variant {
-	case runtime.Type_Info_String:
-		return marshal_into(e, v)
-	case runtime.Type_Info_Array:
+	case ^runtime.Type_Info_String:
+		a := any{v.data, ti.id}
+		switch s in a {
+		case string:  return err_conv(_encode_bytes(e, transmute([]byte)s))
+		case cstring: return err_conv(_encode_bytes(e, transmute([]byte)string(s)))
+		}
+		return .Bad_Tag_Value
+	case ^runtime.Type_Info_Array:
 		elem_base := reflect.type_info_base(t.elem)
 		if elem_base.id != byte { return .Bad_Tag_Value }
 		return marshal_into(e, v)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Slice:
 		elem_base := reflect.type_info_base(t.elem)
 		if elem_base.id != byte { return .Bad_Tag_Value }
 		return marshal_into(e, v)
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		elem_base := reflect.type_info_base(t.elem)
 		if elem_base.id != byte { return .Bad_Tag_Value }
 		return marshal_into(e, v)
@@ -299,16 +340,24 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 		return .Bad_Tag_Value
 	}
 
-	bytes := string(err_conv(_decode_bytes(d, add, allocator=context.temp_allocator)) or_return)
+	bytes := string(err_conv(_decode_bytes(d, add, major, context.temp_allocator)) or_return)
 	defer delete(bytes, context.temp_allocator)
 
 	#partial switch t in ti.variant {
-	case reflect.Type_Info_String:
-		assert(t.encoding == .UTF_8)
+	case ^reflect.Type_Info_String:
+		if t.encoding != .UTF_8 { return _unsupported(v, hdr) }
 		if t.is_cstring {
-			length  := base64.decoded_len(bytes)
-			builder := strings.builder_make(0, length+1)
-			b64_decode_into(strings.to_stream(&builder), bytes) or_return
+			// Convert this using an auxiliary builder so we get a terminating null character.
+			length, derr := base64.decoded_len(bytes)
+			if derr != nil {
+				err = err_from_b64(derr)
+				return
+			}
+			builder := strings.builder_make(0, length+1) or_return
+			if derr := b64_decode_into(strings.to_stream(&builder), bytes); derr != nil {
+				strings.builder_destroy(&builder)
+				return _builder_err(derr)
+			}
 
 			raw  := (^cstring)(v.data)
 			raw^  = cstring(raw_data(builder.buf))
@@ -319,7 +368,7 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 
 		return
 
-	case reflect.Type_Info_Slice:
+	case ^reflect.Type_Info_Slice:
 		elem_base := reflect.type_info_base(t.elem)
 
 		if elem_base.id != byte { return _unsupported(v, hdr) }
@@ -328,7 +377,7 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 		raw^  = b64_decode(bytes) or_return
 		return
 
-	case reflect.Type_Info_Dynamic_Array:
+	case ^reflect.Type_Info_Dynamic_Array:
 		elem_base := reflect.type_info_base(t.elem)
 
 		if elem_base.id != byte { return _unsupported(v, hdr) }
@@ -342,15 +391,24 @@ tag_base64_unmarshal :: proc(_: ^Tag_Implementation, d: Decoder, _: Tag_Number, 
 		raw.allocator  = context.allocator
 		return
 
-	case reflect.Type_Info_Array:
+	case ^reflect.Type_Info_Array:
 		elem_base := reflect.type_info_base(t.elem)
 
 		if elem_base.id != byte { return _unsupported(v, hdr) }
 
-		if base64.decoded_len(bytes) > t.count { return _unsupported(v, hdr) }
+		decoded_length, derr := base64.decoded_len(bytes)
+		if derr != nil {
+			err = err_from_b64(derr)
+			return
+		}
+		if decoded_length > t.count { return _unsupported(v, hdr) }
 
-		slice := ([^]byte)(v.data)[:len(bytes)]
-		copy(slice, b64_decode(bytes) or_return)
+		slice := ([^]byte)(v.data)[:t.count]
+		// TODO: base64 can decode directly into a byte buffer.
+		decoded := b64_decode(bytes) or_return
+		defer delete(decoded)
+		mem.zero_slice(slice)
+		copy(slice, decoded)
 		return
 	}
 
@@ -372,7 +430,7 @@ tag_base64_marshal :: proc(_: ^Tag_Implementation, e: Encoder, v: any) -> Marsha
 	case [dynamic]byte: bytes = val[:]
 	case:
 		#partial switch t in ti.variant {
-		case runtime.Type_Info_Array:
+		case ^runtime.Type_Info_Array:
 			if t.elem.id != byte { return .Bad_Tag_Value }
 			bytes = ([^]byte)(v.data)[:t.count]
 		case:
@@ -412,5 +470,8 @@ b64_decode :: proc(data: string) -> ([]byte, Unmarshal_Error) {
 
 @(private="file")
 b64_decode_into :: proc(w: io.Writer, data: string) -> Unmarshal_Error {
-	return err_from_b64(base64.decode_into(w, data))
+	if err := base64.decode_into(w, data); err != nil {
+		return err_from_b64(err)
+	}
+	return nil
 }

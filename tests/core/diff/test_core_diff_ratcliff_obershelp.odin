@@ -107,6 +107,9 @@ test_ratcliff_obershelp_matches_reference :: proc(t: ^testing.T) {
 
 @(test)
 test_ratcliff_obershelp_exhaustive :: proc(t: ^testing.T) {
+	when SLIM_TESTS {
+		return
+	}
 	check_exhaustive(t, 2, 7, {algorithm = .Ratcliff_Obershelp})
 	check_exhaustive(t, 3, 5, {algorithm = .Ratcliff_Obershelp})
 }
@@ -176,6 +179,19 @@ test_ratcliff_obershelp_budget :: proc(t: ^testing.T) {
 		differs ||= !slice.equal(unlimited.bits, myers.bits)
 	}
 	testing.expect(t, differs, "without a budget every result was the same, meaning this test shows nothing")
+}
+
+/*
+	The first search costs 20 of the 24 steps and splits at the shared 100..103, the left half runs out of
+	budget, and the right half then starts with none left.
+*/
+@(test)
+test_ratcliff_obershelp_budget_after_split :: proc(t: ^testing.T) {
+	a := []i32{1, 2, 1, 2, 100, 101, 102, 103, 3, 4, 3, 4}
+	b := []i32{2, 1, 2, 1, 100, 101, 102, 103, 4, 3, 4, 3}
+	budgeted := diff_exact(a, b, {algorithm = .Ratcliff_Obershelp, max_cost = 1})
+	defer diff.changes_destroy(budgeted, context.allocator)
+	check_valid(t, a, b, budgeted)
 }
 
 

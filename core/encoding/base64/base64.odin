@@ -9,8 +9,9 @@ By default `encode` emits padding. Encode options can omit it: with
 `{.No_Padding}` the output is the canonical unpadded ("raw") form of
 RFC 4648 section 3.2, and `encoded_len` reports the shorter length.
 
-By default `decode` is lenient, accepting padded and unpadded input and not
-checking the trailing padding bits. Decode options can enable strict
+By default `decode` is lenient: it accepts padded and unpadded input and any
+number of trailing padding characters (`"QQ====="` decodes to `A`), and it
+doesn't check the trailing padding bits. Decode options can enable strict
 (RFC 4648 section 3.5) canonical decoding: `{.Strict}` requires correct
 padding and zero trailing bits, while `{.Strict, .No_Padding}` accepts only
 canonical unpadded input.
@@ -132,6 +133,7 @@ Decode_Error :: enum {
 	Invalid_Character,
 	Invalid_Padding,
 	Non_Canonical,
+	Malformed_Quantum,
 }
 
 // Decode_Option selects optional validation performed by the decode routines.
@@ -165,9 +167,7 @@ encode :: proc(data: []byte, ENC_TBL := ENC_TABLE, allocator := context.allocato
 	}
 
 	out := make([]byte, out_length, allocator) or_return
-	_, ioerr := encode_impl(out, data, ENC_TBL, options)
-	assert(ioerr == nil, "encode should not IO error")
-	assert(len(out) == out_length, "buffer resized, `encoded_len` was wrong")
+	encode_impl(out, data, ENC_TBL, options)
 
 	encoded = transmute(string)(out)
 
@@ -179,30 +179,29 @@ encode_into_buf :: proc(dst, data: []byte, ENC_TBL := ENC_TABLE, options := Enco
 	if out_length == 0 {
 		return
 	}
+	if len(dst) < out_length {
+		return nil, io.Error.Short_Buffer
+	}
 
-	return encode_impl(dst, data, ENC_TBL, options)
+	encode_impl(dst[:out_length], data, ENC_TBL, options)
+	return dst[:out_length], nil
 }
 
 encode_into :: proc(w: io.Writer, data: []byte, ENC_TBL := ENC_TABLE, options := Encode_Options{}) -> io.Error {
-	_, err := encode_impl(w, data, ENC_TBL, options)
-	return err
+	buf: [1024]byte
+	for rest := data; len(rest) > 0; {
+		n := min(len(rest), len(buf) / 4 * 3)
+		encoded, _ := encode_into_buf(buf[:], rest[:n], ENC_TBL, options)
+		io.write_full(w, encoded) or_return
+		rest = rest[n:]
+	}
+	return nil
 }
 
 @(private)
-encode_impl :: proc(dst: $T, data: []byte, ENC_TBL := ENC_TABLE, options := Encode_Options{}) -> ([]byte, io.Error) where T == io.Writer || T == []byte {
+encode_impl :: proc(dst, data: []byte, ENC_TBL: [64]byte, options: Encode_Options) {
 	length := len(data)
-	when T == []byte {
-		out_length := encoded_len(data, options)
-		if len(dst) < out_length {
-			return nil, io.Error.Short_Buffer
-		}
-		buf := dst
-	} else {
-		if length == 0 {
-			return nil, nil
-		}
-		buf: [4]byte
-	}
+	buf := dst
 
 	// c0, c1, c2 are the group's input bytes; -1 marks a missing byte, which
 	// is how a partial (final) group is identified.
@@ -246,42 +245,23 @@ encode_impl :: proc(dst: $T, data: []byte, ENC_TBL := ENC_TABLE, options := Enco
 					buf[3] = c2 == -1 ? PADDING : ENC_TBL[block & 63]
 				}
 			}
-			when T == []byte {
-				buf = buf[write:]
-			}
+			buf = buf[write:]
 		}
-		when T == io.Writer {
-			if _, err := io.write_full(dst, buf[:write]); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	when T == io.Writer {
-		return nil, nil
-	} else {
-		return dst[:out_length], nil
 	}
 }
 
 encoded_len :: proc(data: []byte, options := Encode_Options{}) -> int {
 	length := len(data)
-	if length == 0 {
-		return 0
+	if length > max(int) / 4 * 3 {
+		return max(int)
 	}
 
-	padded := ((4 * length / 3) + 3) &~ 3
-	if .No_Padding not_in options {
-		return padded
-	}
-
+	n := length / 3 * 4
 	switch length % 3 {
-	case 1:
-		return padded - 2
-	case 2:
-		return padded - 1
+	case 1: n += 2 if .No_Padding in options else 4
+	case 2: n += 3 if .No_Padding in options else 4
 	}
-	return padded
+	return n
 }
 
 @(private)
@@ -308,42 +288,53 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 			si -= 1
 			pad += 1
 		}
-		if pad > 2 {
-			return .Invalid_Padding
-		}
 		for j in 0 ..< si {
 			if data[j] == PADDING {
+				// Interior padding, e.g. QQ=Q
 				return .Invalid_Padding
 			}
 		}
 	}
 
+	// `si` is the amount of meaningful data, excluding trailing padding.
+
+	// Number of non-padding characters in the last quantum (e.g. 2 for "QQ==", 3 for "QUI=").
 	rem := si % 4
-	if .No_Padding in options && rem == 1 {
-		return .Invalid_Padding
+	if rem == 1 {
+		// "QUJDQ"  ||  "QUJDQ==="
+		//  -> unsalvageable (this is not just missing padding or non-canonical).
+		return .Malformed_Quantum
 	}
 
 	if .Strict in options {
 		if .No_Padding not_in options {
 			if n % 4 != 0 {
+				// "QQ"  ||  "QUI"
+				//  -> MUST be "QQ=="  ||  "QUI="
 				return .Invalid_Padding
 			}
 
 			switch rem {
 			case 0:
 				if pad != 0 {
+					// "QUJD="  ||  "QUJD=="
+					//  -> MUST be "QUJD"
 					return .Invalid_Padding
 				}
 			case 2:
 				if pad != 2 {
+					// "QQ"  ||  "QQ="
+					//  -> MUST be "QQ=="
 					return .Invalid_Padding
 				}
 			case 3:
 				if pad != 1 {
+					// "QUI"  ||  "QUI=="
+					//  -> MUST be "QUI="
 					return .Invalid_Padding
 				}
 			case:
-				return .Invalid_Padding
+				unreachable()
 			}
 		}
 
@@ -354,6 +345,8 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 				return .Invalid_Character
 			}
 			if (c & 0x0f) != 0 {
+				// In the last quantum, the second encoded character would decode into
+				// non-zero bits in the second decoded byte, which is beyond the decoded range.
 				return .Non_Canonical
 			}
 		case 3:
@@ -362,6 +355,8 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 				return .Invalid_Character
 			}
 			if (c & 0x03) != 0 {
+				// In the last quantum, the third encoded character would decode into
+				// non-zero bits in the third decoded byte, which is beyond the decoded range.
 				return .Non_Canonical
 			}
 		}
@@ -370,72 +365,102 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 	return .None
 }
 
-decode :: proc(data: string, DEC_TBL := DEC_TABLE, dst: []byte = nil, allocator := context.allocator, options := Decode_Options{}) -> (decoded: []byte, err: Error) {
-	if derr := validate_strict_decode(data, DEC_TBL, options); derr != .None {
-		return nil, derr
+@(private)
+Decode_Info :: struct {
+	out_length: int,
+	trimmed_in: string,
+}
+
+@(private)
+decode_analyze :: proc(data: string, DEC_TBL := DEC_TABLE, options: Decode_Options) -> (info: Decode_Info, err: Decode_Error) {
+	err = validate_strict_decode(data, DEC_TBL, options)
+	if err != nil {
+		return
 	}
 
-	out_length := decoded_len(data)
-	if out_length == 0 {
+	// Calculate trimmed input length based on stripped trailing padding.
+	length_in := len(data)
+	for length_in > 0 && data[length_in - 1] == PADDING {
+		length_in -= 1
+	}
+
+	quanta := length_in >> 2
+	rem_in := length_in & 3
+	rem_out: int
+	switch rem_in {
+	case 0:
+	case 1:
+		err = .Malformed_Quantum
+		return
+	case 2: rem_out = 1
+	case 3: rem_out = 2
+	case:   unreachable()
+	}
+
+	info = {
+		out_length = quanta * 3 + rem_out,
+		trimmed_in = data[:length_in],
+	}
+	return
+}
+
+decode :: proc(data: string, DEC_TBL := DEC_TABLE, allocator := context.allocator, options := Decode_Options{}) -> (decoded: []byte, err: Error) {
+	decode_info := decode_analyze(data, DEC_TBL, options) or_return
+
+	if decode_info.out_length == 0 {
 		return nil, nil
 	}
 
 	buf: []byte
-	if buf, err = make([]byte, out_length, allocator); err != nil {
+	if buf, err = make([]byte, decode_info.out_length, allocator); err != nil {
 		return
 	}
 
-	decoded, err = decode_impl(buf, data, DEC_TBL)
+	decoded, err = decode_impl(buf, decode_info.trimmed_in, DEC_TBL)
 	if err != nil {
 		delete(buf, allocator)
 	}
-	assert(err != nil || len(decoded) == out_length, "buffer unexpectedly resized, `decoded_len` was wrong")
 
 	return
 }
 
 decode_into_buf :: proc(dst: []byte, data: string, DEC_TBL := DEC_TABLE, options := Decode_Options{}) -> (decoded: []byte, err: Error) {
-	if derr := validate_strict_decode(data, DEC_TBL, options); derr != .None {
-		return nil, derr
-	}
+	decode_info := decode_analyze(data, DEC_TBL, options) or_return
 
-	out_length := decoded_len(data)
-	if out_length == 0 {
+	if decode_info.out_length == 0 {
 		return
 	}
+	if len(dst) < decode_info.out_length {
+		return nil, io.Error.Short_Buffer
+	}
 
-	return decode_impl(dst, data, DEC_TBL)
+	return decode_impl(dst, decode_info.trimmed_in, DEC_TBL)
 }
 
 decode_into :: proc(w: io.Writer, data: string, DEC_TBL := DEC_TABLE, options := Decode_Options{}) -> Error {
-	if derr := validate_strict_decode(data, DEC_TBL, options); derr != .None {
-		return derr
-	}
+	decode_info := decode_analyze(data, DEC_TBL, options) or_return
 
-	_, err := decode_impl(w, data, DEC_TBL)
-	return err
+	buf: [1024]byte
+	for rest := decode_info.trimmed_in; len(rest) > 0; {
+		n := min(len(rest), len(buf) / 3 * 4)
+		decoded := decode_impl(buf[:], rest[:n], DEC_TBL) or_return
+		io.write_full(w, decoded) or_return
+		rest = rest[n:]
+	}
+	return nil
 }
 
 @(private)
-decode_impl :: proc(dst: $T, data: string, DEC_TBL := DEC_TABLE) -> ([]byte, Error) where T == io.Writer || T == []byte {
-	length := decoded_len(data)
-	when T == []byte {
-		if len(dst) < length {
-			return nil, io.Error.Short_Buffer
-		}
-		off: int
-	} else {
-		if length == 0 {
-			return nil, nil
-		}
-		buf: [3]byte
-	}
+decode_impl :: proc(dst: []byte, data: string, DEC_TBL: [256]i8) -> ([]byte, Decode_Error) {
+	dst_cursor: int
+
+	// Note: decode_analyze handles removing padding.
 
 	c0, c1, c2, c3: int
 	d0, d1, d2, d3: i8
 	b0, b1, b2: int
-	i, j: int
-	for ; j + 3 <= length; i, j = i + 4, j + 3 {
+	i: int
+	for ; i + 4 <= len(data); i += 4 {
 		#no_bounds_check {
 			d0 = DEC_TBL[data[i]]
 			d1 = DEC_TBL[data[i + 1]]
@@ -443,7 +468,17 @@ decode_impl :: proc(dst: $T, data: string, DEC_TBL := DEC_TABLE) -> ([]byte, Err
 			d3 = DEC_TBL[data[i + 3]]
 
 			if intrinsics.unlikely((d0 | d1 | d2 | d3) & ~i8(0x3f) != 0) {
-				return nil, Decode_Error.Invalid_Character
+				// To be consistent with validate_strict_decode, this will return
+				// Invalid_Padding if the input string contains invalid padding
+				// characters, but would otherwise be valid.
+				if (data[i + 0] == PADDING || d0 & ~i8(0x3f) == 0) &&
+				   (data[i + 1] == PADDING || d1 & ~i8(0x3f) == 0) &&
+				   (data[i + 2] == PADDING || d2 & ~i8(0x3f) == 0) &&
+				   (data[i + 3] == PADDING || d3 & ~i8(0x3f) == 0) {
+					return nil, .Invalid_Padding
+				} else {
+					return nil, .Invalid_Character
+				}
 			}
 
 			c0, c1, c2, c3 = int(d0), int(d1), int(d2), int(d3)
@@ -452,37 +487,31 @@ decode_impl :: proc(dst: $T, data: string, DEC_TBL := DEC_TABLE) -> ([]byte, Err
 			b1 = (c1 << 4) | (c2 >> 2)
 			b2 = (c2 << 6) | c3
 
-			when T == []byte {
-				dst[off+0] = byte(b0)
-				dst[off+1] = byte(b1)
-				dst[off+2] = byte(b2)
-				off += 3
-			} else {
-				buf[0] = byte(b0)
-				buf[1] = byte(b1)
-				buf[2] = byte(b2)
-			}
-		}
-
-		when T == io.Writer {
-			if _, err := io.write_full(dst, buf[:]); err != .None {
-				return nil, err
-			}
+			dst[dst_cursor+0] = byte(b0)
+			dst[dst_cursor+1] = byte(b1)
+			dst[dst_cursor+2] = byte(b2)
+			dst_cursor += 3
 		}
 	}
 
-	rest := length - j
-	if rest > 0 {
+	rest_in := len(data) - i
+	if rest_in > 0 {
 		#no_bounds_check {
-			// Note: decoded_len handles removing padding.
-			d0 = DEC_TBL[data[i]]
+			d0 = DEC_TBL[data[i + 0]]
 			d1 = DEC_TBL[data[i + 1]]
-			if d2 = 0; rest == 2 {
-				d2 = DEC_TBL[data[i + 2]]
-			}
+			d2 = DEC_TBL[data[i + 2]] if rest_in >= 3 else 0
 
 			if intrinsics.unlikely((d0 | d1 | d2) & ~i8(0x3f) != 0) {
-				return nil, Decode_Error.Invalid_Character
+				// To be consistent with validate_strict_decode, this will return
+				// Invalid_Padding if the input string contains invalid padding
+				// characters, but would otherwise be valid.
+				if (               (data[i + 0] == PADDING || d0 & ~i8(0x3f) == 0)) &&
+				   (               (data[i + 1] == PADDING || d1 & ~i8(0x3f) == 0)) &&
+				   (rest_in < 3 || (data[i + 2] == PADDING || d2 & ~i8(0x3f) == 0)) {
+					return nil, .Invalid_Padding
+				} else {
+					return nil, .Invalid_Character
+				}
 			}
 
 			c0, c1, c2 = int(d0), int(d1), int(d2)
@@ -490,48 +519,26 @@ decode_impl :: proc(dst: $T, data: string, DEC_TBL := DEC_TABLE) -> ([]byte, Err
 			b0 = (c0 << 2) | (c1 >> 4)
 			b1 = (c1 << 4) | (c2 >> 2)
 
-			when T == []byte {
-				switch rest {
-				case 2:
-					dst[off+1] = byte(b1)
-					fallthrough
-				case 1:
-					dst[off] = byte(b0)
-				}
-			} else {
-				buf[0] = byte(b0)
-				buf[1] = byte(b1)
-			}
-		}
-
-		when T == io.Writer {
-			if _, err := io.write_full(dst, buf[:rest]); err != .None {
-				return nil, err
+			switch rest_in {
+			case 2:
+				dst[dst_cursor + 0] = byte(b0)
+				dst_cursor += 1
+			case 3:
+				dst[dst_cursor + 0] = byte(b0)
+				dst[dst_cursor + 1] = byte(b1)
+				dst_cursor += 2
 			}
 		}
 	}
 
-	when T == io.Writer {
-		return nil, nil
-	} else {
-		return dst[:length], nil
-	}
+	return dst[:dst_cursor], nil
 }
 
-decoded_len :: proc(data: string) -> int {
-	length := len(data)
-	if length == 0 {
-		return 0
-	}
-
-	padding: int
-	if data[length - 1] == PADDING {
-		if length > 1 && data[length - 2] == PADDING {
-			padding = 2
-		} else {
-			padding = 1
-		}
-	}
-
-	return max(0, ((length * 6) >> 3) - padding)
+// The length `decode` returns for `data` with the same table and options.
+// Not every character is checked, so it can succeed where `decode` fails:
+// "!!!!" gives 3.
+decoded_len :: proc(data: string, DEC_TBL := DEC_TABLE, options: Decode_Options = {}) -> (n: int, err: Decode_Error) {
+	info := decode_analyze(data, DEC_TBL, options) or_return
+	n = info.out_length
+	return
 }

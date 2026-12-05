@@ -56,7 +56,7 @@ enum EntityFlag : u64 {
 
 	EntityFlag_ImplicitReference = 1ull<<19, // NOTE(bill): equivalent to `const &` in C++
 
-	EntityFlag_SoaPtrField   = 1ull<<20, // to allow s.x[0] where `s.x` is a pointer rather than a slice
+	EntityFlag_SoaPtrField   = 1ull<<20, // a column of `#soa[]T` or `#soa[dynamic]T`, or the value of a for-in loop over an #soa array
 
 	EntityFlag_ProcBodyChecked = 1ull<<21,
 
@@ -77,13 +77,14 @@ enum EntityFlag : u64 {
 	EntityFlag_Subtype       = 1ull<<32,
 	EntityFlag_Fini          = 1ull<<33,
 	EntityFlag_PolyConstArg  = 1ull<<34, // passed to a `$` parameter, so a local procedure may be called outside its parent
+	EntityFlag_SoaSplit      = 1ull<<35,
 
 	EntityFlag_CustomLinkName = 1ull<<40,
 	EntityFlag_CustomLinkage_Internal = 1ull<<41,
 	EntityFlag_CustomLinkage_Strong   = 1ull<<42,
 	EntityFlag_CustomLinkage_Weak     = 1ull<<43,
 	EntityFlag_CustomLinkage_LinkOnce = 1ull<<44,
-	
+
 	EntityFlag_Require = 1ull<<50,
 	EntityFlag_ByPtr   = 1ull<<51, // enforce parameter is passed by pointer
 
@@ -108,6 +109,7 @@ enum ParameterValueKind {
 	ParameterValue_Location,
 	ParameterValue_Expression,
 	ParameterValue_Value,
+	ParameterValue_Deferred,
 };
 
 struct ParameterValue {
@@ -210,6 +212,7 @@ struct AsmTemplateEntityDecl {
 	i32 view_bits; // the view width in bits, otherwise 0
 
 	bool no_init;
+	bool overwritten; // an input whose register the template writes, lowered as tied to a discarded output
 };
 
 // An Entity is a named "thing" in the language
@@ -502,15 +505,24 @@ gb_internal Entity *alloc_entity_variable(Scope *scope, Token token, Type *type,
 	return entity;
 }
 
+gb_internal Type *soa_using_column_type(Type *parent_type, Type *field_type);
+
 gb_internal Entity *alloc_entity_using_variable(Entity *parent, Token token, Type *type, Ast *using_expr) {
 	GB_ASSERT(parent != nullptr);
 	token.pos = parent->token.pos;
+	Type *column_type = soa_using_column_type(parent->type, type);
+	if (column_type != nullptr) {
+		type = column_type;
+	}
 	Entity *entity = alloc_entity(Entity_Variable, parent->scope, token, type);
 	entity->using_parent = parent;
 	entity->parent_proc_decl.store(parent->parent_proc_decl, std::memory_order_relaxed);
 	entity->using_expr = using_expr;
 	entity->flags |= EntityFlag_Using;
 	entity->flags |= EntityFlag_Used;
+	if (column_type != nullptr) {
+		entity->flags |= EntityFlag_Value;
+	}
 	entity->state = EntityState_Resolved;
 	return entity;
 }

@@ -217,6 +217,7 @@ struct ProcDeclInfo {
 
 	Type *  gen_proc_type; // Precalculated
 	Entity *para_poly_original;
+	Type *  enclosing_signature;
 	std::atomic<struct ProcInfo *> gen_proc_info; // a specialization's body, queued for checking when it is first used
 	struct ProcInfo *proc_info; // its body, once checked
 
@@ -621,6 +622,9 @@ struct Scope {
 
 	DeclInfo *decl_info;
 
+	Futex            pending_using;
+	std::atomic<i32> pending_using_owner;
+
 	std::atomic<u32> flags;
 	union {
 		AstPackage *pkg;
@@ -691,7 +695,7 @@ struct UntypedExprInfo {
 	ExprInfo *info;
 };
 
-typedef PtrMap<Ast *, ExprInfo *> UntypedExprInfoMap; 
+typedef PtrMap<Ast *, ExprInfo *> UntypedExprInfoMap;
 
 enum ObjcMsgKind : u32 {
 	ObjcMsg_normal,
@@ -722,6 +726,8 @@ struct LoadFileCache {
 	BlockingMutex  mutex; // for everything below
 	String         path;
 	gbFileError    file_error;
+	bool           is_dir;
+	bool           outside;
 	String         data;
 	StringMap<u64> hashes;
 };
@@ -808,6 +814,11 @@ struct SemanticWhen {
 	bool         taken;
 };
 
+struct SemanticAttributes {
+	Entity *             entity;
+	Array<Ast *> const * attributes;
+};
+
 // CheckerInfo stores all the symbol information for a type-checked program
 struct CheckerInfo {
 	Checker *checker;
@@ -864,8 +875,9 @@ struct CheckerInfo {
 	PerThreadArray<Entity *> entity_queue;
 
 	// `-export-semantics` related stuff
-	PerThreadArray<SemanticIdent> semantic_ident_queue;
-	PerThreadArray<SemanticWhen>  semantic_when_queue;
+	PerThreadArray<SemanticIdent>      semantic_ident_queue;
+	PerThreadArray<SemanticWhen>       semantic_when_queue;
+	PerThreadArray<SemanticAttributes> semantic_attributes_queue;
 
 	bool                     entities_by_file; // until gathered, see `check_add_entities_from_files`
 	std::atomic<u64>         entities_without_file; // for their `order_in_src`
@@ -1000,7 +1012,6 @@ struct Checker {
 
 gb_global AstPackage *builtin_pkg    = nullptr;
 gb_global AstPackage *intrinsics_pkg = nullptr;
-gb_global AstPackage *config_pkg      = nullptr;
 
 
 // CheckerInfo API
