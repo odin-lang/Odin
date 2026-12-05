@@ -664,6 +664,18 @@ else
 	echo "SUCCESSFUL 1/2"
 	exit 1
 fi
+if [[ $($ODIN check ../test_issue_2123_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Cannot cast") -eq 5 ]]; then
+	echo "SUCCESSFUL 1/2"
+else
+	echo "SUCCESSFUL 0/2"
+	exit 1
+fi
+if [[ $($ODIN check ../test_issue_2123_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Suggestion: a bit_set and its backing integer type") -eq 4 ]]; then
+	echo "SUCCESSFUL 2/2"
+else
+	echo "SUCCESSFUL 1/2"
+	exit 1
+fi
 if [[ $($ODIN check ../test_issue_1942_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Constant declarations are not allowed within a defer statement") -eq 5 ]]; then
 	echo "SUCCESSFUL 1/2"
 else
