@@ -4158,6 +4158,53 @@ enum ProcTypeOverloadKind {
 
 };
 
+gb_internal bool are_overload_param_types_identical(Type *x, Type *y, Array<Type *> *x_generics, Array<Type *> *y_generics) {
+	if (x == nullptr || y == nullptr) {
+		return x == y;
+	}
+	if (x->kind == Type_Generic || y->kind == Type_Generic) {
+		if (x->kind != y->kind) {
+			return false;
+		}
+		isize x_index = -1;
+		isize y_index = -1;
+		for_array(i, *x_generics) {
+			if ((*x_generics)[i] == x) { x_index = i; break; }
+		}
+		for_array(i, *y_generics) {
+			if ((*y_generics)[i] == y) { y_index = i; break; }
+		}
+		if (x_index != y_index) {
+			return false;
+		}
+		if (x_index >= 0) {
+			return true;
+		}
+		array_add(x_generics, x);
+		array_add(y_generics, y);
+		return are_overload_param_types_identical(x->Generic.specialized, y->Generic.specialized, x_generics, y_generics);
+	}
+	if (x->kind != y->kind) {
+		return are_types_identical(x, y);
+	}
+	switch (x->kind) {
+	case Type_Pointer:      return are_overload_param_types_identical(x->Pointer.elem,      y->Pointer.elem,      x_generics, y_generics);
+	case Type_MultiPointer: return are_overload_param_types_identical(x->MultiPointer.elem, y->MultiPointer.elem, x_generics, y_generics);
+	case Type_Slice:        return are_overload_param_types_identical(x->Slice.elem,        y->Slice.elem,        x_generics, y_generics);
+	case Type_DynamicArray: return are_overload_param_types_identical(x->DynamicArray.elem, y->DynamicArray.elem, x_generics, y_generics);
+	case Type_Array:
+		if (x->Array.generic_count != nullptr || y->Array.generic_count != nullptr) {
+			return are_types_identical(x, y);
+		}
+		return x->Array.count == y->Array.count &&
+		       are_overload_param_types_identical(x->Array.elem, y->Array.elem, x_generics, y_generics);
+	case Type_Map:
+		return are_overload_param_types_identical(x->Map.key,   y->Map.key,   x_generics, y_generics) &&
+		       are_overload_param_types_identical(x->Map.value, y->Map.value, x_generics, y_generics);
+	}
+	return are_types_identical(x, y);
+}
+
 gb_internal ProcTypeOverloadKind are_proc_types_overload_safe(Type *x, Type *y) {
 	if (x == nullptr && y == nullptr) return ProcOverload_NotProcedure;
 	if (x == nullptr && y != nullptr) return ProcOverload_NotProcedure;
@@ -4181,6 +4228,11 @@ gb_internal ProcTypeOverloadKind are_proc_types_overload_safe(Type *x, Type *y) 
 		return ProcOverload_ParamCount;
 	}
 
+	auto x_generics = array_make<Type *>(heap_allocator(), 0, 4);
+	auto y_generics = array_make<Type *>(heap_allocator(), 0, 4);
+	defer (array_free(&x_generics));
+	defer (array_free(&y_generics));
+
 	bool constant_differs = false;
 	for (isize i = 0; i < px.param_count; i++) {
 		Entity *ex = px.params->Tuple.variables[i];
@@ -4189,7 +4241,7 @@ gb_internal ProcTypeOverloadKind are_proc_types_overload_safe(Type *x, Type *y) 
 		if ((ex->kind == Entity_TypeName) != (ey->kind == Entity_TypeName)) {
 			return ProcOverload_ParamTypes;
 		}
-		if (!are_types_identical(ex->type, ey->type)) {
+		if (!are_overload_param_types_identical(ex->type, ey->type, &x_generics, &y_generics)) {
 			return ProcOverload_ParamTypes;
 		}
 		if ((ex->kind == Entity_Constant) != (ey->kind == Entity_Constant)) {
@@ -4217,7 +4269,7 @@ gb_internal ProcTypeOverloadKind are_proc_types_overload_safe(Type *x, Type *y) 
 	for (isize i = 0; i < px.result_count; i++) {
 		Entity *ex = px.results->Tuple.variables[i];
 		Entity *ey = py.results->Tuple.variables[i];
-		if (!are_types_identical(ex->type, ey->type)) {
+		if (!are_overload_param_types_identical(ex->type, ey->type, &x_generics, &y_generics)) {
 			return ProcOverload_ResultTypes;
 		}
 	}
