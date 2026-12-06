@@ -14562,15 +14562,21 @@ gb_internal ExprKind check_expr_base(CheckerContext *c, Operand *o, Ast *node, T
 	if (o->type != nullptr) {
 		if (type_hint != nullptr) {
 			Type *elem_type = core_broadcastable_elem_type(type_hint);
+			bool constant_became_value = false;
 			if (is_type_untyped(o->type)) {
 				if (is_type_union(elem_type)) {
 					// NOTE: record it first so convert_to_typed's final update keeps a constant that becomes a value (e.g. broadcast to an array variant)
+					bool was_constant = o->mode == Addressing_Constant;
 					add_untyped(c, node, o->mode, o->type, o->value);
 					convert_to_typed(c, o, elem_type);
+					constant_became_value = was_constant && o->mode == Addressing_Value;
 				}
 			}
 			if (type_conversion_is_variant(elem_type, o->type)) {
 				o->value.variant_type = o->type;
+				if (constant_became_value) {
+					add_type_and_value(c, node, Addressing_Constant, o->type, o->value);
+				}
 			}
 		}
 		if (is_type_untyped(o->type)) {
