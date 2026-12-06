@@ -32,7 +32,7 @@ test_sdl_ttf :: proc(t: ^testing.T) {
 	log.infof("VERSION HarfBuzz %v.%v.%v", harfbuzz[0], harfbuzz[1], harfbuzz[2])
 
 	font := TTF.OpenFont(NOTO_SANS, 24)
-	if !testing.expectf(t, font != nil, "could not open %v, run tests/core/download_assets.py to fetch the test assets: %v", NOTO_SANS, TTF.GetError()) {
+	if !testing.expectf(t, font != nil, "could not open %v, run tests/core/download_assets.sh or .bat to fetch the test assets: %v", NOTO_SANS, TTF.GetError()) {
 		return
 	}
 	defer TTF.CloseFont(font)

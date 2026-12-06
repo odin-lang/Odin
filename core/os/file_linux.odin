@@ -97,7 +97,11 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 		return nil, _get_platform_error(errno)
 	}
 
-	return _new_file(uintptr(fd), name, file_allocator())
+	f, err = _new_file(uintptr(fd), name, file_allocator())
+	if err != nil {
+		linux.close(fd)
+	}
+	return
 }
 
 _new_file :: proc(fd: uintptr, _: string, allocator: runtime.Allocator) -> (f: ^File, err: Error) {
@@ -140,7 +144,12 @@ _open_buffered :: proc(name: string, buffer_size: uint, flags := File_Flags{.Rea
 	f, err = _open(name, flags, perm)
 	if f != nil && err == nil && f.stream.procedure == _file_stream_proc {
 		impl := (^File_Impl)(f.impl)
-		impl.buffer = make([]byte, buffer_size, file_allocator())
+		buffer, buffer_err := make([]byte, buffer_size, file_allocator())
+		if buffer_err != nil {
+			close(f)
+			return nil, buffer_err
+		}
+		impl.buffer = buffer
 		f.stream.procedure = _file_stream_buffered_proc
 	}
 	return
@@ -221,36 +230,63 @@ _read :: proc(f: ^File_Impl, p: []byte) -> (i64, Error) {
 		return 0, nil
 	}
 
-	n, errno := linux.read(f.fd, p[:min(len(p), MAX_RW)])
-	if errno != .NONE {
-		return 0, _get_platform_error(errno)
+	for {
+		n, errno := linux.read(f.fd, p[:min(len(p), MAX_RW)])
+		if errno == .EINTR {
+			continue
+		}
+		if errno != .NONE {
+			return 0, _get_platform_error(errno)
+		}
+		return i64(n), io.Error.EOF if n == 0 else nil
 	}
-	return i64(n), io.Error.EOF if n == 0 else nil
 }
 
-_read_at :: proc(f: ^File_Impl, p: []byte, offset: i64) -> (i64, Error) {
+_read_at :: proc(f: ^File_Impl, p: []byte, offset: i64) -> (nt: i64, err: Error) {
 	if len(p) <= 0 {
 		return 0, nil
 	}
 	if offset < 0 {
 		return 0, .Invalid_Offset
 	}
-	n, errno := linux.pread(f.fd, p[:min(len(p), MAX_RW)], offset)
-	if errno != .NONE {
-		return 0, _get_platform_error(errno)
+
+	p := p
+	offset := offset
+	for len(p) > 0 {
+		n, errno := linux.pread(f.fd, p[:min(len(p), MAX_RW)], offset)
+		if errno == .EINTR {
+			continue
+		}
+		if errno != .NONE {
+			err = _get_platform_error(errno)
+			return
+		}
+		if n == 0 {
+			err = .EOF
+			return
+		}
+
+		p = p[n:]
+		nt += i64(n)
+		offset += i64(n)
 	}
-	if n == 0 {
-		return 0, .EOF
-	}
-	return i64(n), nil
+
+	return
 }
 
 _write :: proc(f: ^File_Impl, p: []byte) -> (nt: i64, err: Error) {
 	p := p
 	for len(p) > 0 {
 		n, errno := linux.write(f.fd, p[:min(len(p), MAX_RW)])
+		if errno == .EINTR {
+			continue
+		}
 		if errno != .NONE {
 			err = _get_platform_error(errno)
+			return
+		}
+		if n == 0 {
+			err = .Short_Write
 			return
 		}
 
@@ -270,8 +306,15 @@ _write_at :: proc(f: ^File_Impl, p: []byte, offset: i64) -> (nt: i64, err: Error
 	offset := offset
 	for len(p) > 0 {
 		n, errno := linux.pwrite(f.fd, p[:min(len(p), MAX_RW)], offset)
+		if errno == .EINTR {
+			continue
+		}
 		if errno != .NONE {
 			err = _get_platform_error(errno)
+			return
+		}
+		if n == 0 {
+			err = .Short_Write
 			return
 		}
 
@@ -346,9 +389,9 @@ _symlink :: proc(old_name, new_name: string) -> Error {
 	return _get_platform_error(linux.symlink(old_name_cstr, new_name_cstr))
 }
 
-_read_link_cstr :: proc(name_cstr: cstring, allocator: runtime.Allocator) -> (string, Error) {
+_read_link_cstr :: proc(name_cstr: cstring, allocator: runtime.Allocator) -> (s: string, err: Error) {
 	bufsz : uint = 256
-	buf := make([]byte, bufsz, allocator)
+	buf := make([]byte, bufsz, allocator) or_return
 	for {
 		sz, errno := linux.readlink(name_cstr, buf[:])
 		if errno != .NONE {
@@ -357,7 +400,7 @@ _read_link_cstr :: proc(name_cstr: cstring, allocator: runtime.Allocator) -> (st
 		} else if sz == int(bufsz) {
 			bufsz *= 2
 			delete(buf, allocator)
-			buf = make([]byte, bufsz, allocator)
+			buf = make([]byte, bufsz, allocator) or_return
 		} else {
 			return string(buf[:sz]), nil
 		}
@@ -451,7 +494,10 @@ _exists :: proc(name: string) -> bool {
 			return err == nil
 		}
 	}
-	name_cstr, _ := clone_to_cstring(name, temp_allocator)
+	name_cstr, name_err := clone_to_cstring(name, temp_allocator)
+	if name_err != nil {
+		return false
+	}
 	return linux.access(name_cstr, linux.F_OK) == .NONE
 }
 
@@ -472,12 +518,18 @@ _read_entire_pseudo_file_cstring :: proc(name: cstring, allocator: runtime.Alloc
 	defer linux.close(fd)
 
 	BUF_SIZE_STEP :: 128
-	contents := make([dynamic]u8, 0, BUF_SIZE_STEP, allocator)
+	contents, make_err := make([dynamic]u8, 0, BUF_SIZE_STEP, allocator)
+	if make_err != nil {
+		return nil, make_err
+	}
 
 	n: int
 	i: int
 	for {
-		resize(&contents, i + BUF_SIZE_STEP)
+		if resize_err := resize(&contents, i + BUF_SIZE_STEP); resize_err != nil {
+			delete(contents)
+			return nil, resize_err
+		}
 		n, errno = linux.read(fd, contents[i:i+BUF_SIZE_STEP])
 		if errno != .NONE {
 			delete(contents)

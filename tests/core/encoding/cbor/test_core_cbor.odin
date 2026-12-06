@@ -125,22 +125,22 @@ test_marshalling :: proc(t: ^testing.T) {
 		testing.expect_value(t, diagnosis, `{
 	"no": null,
 	"mat": [
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		0.0000,
-		1.0000
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0,
+		0.0,
+		0.0,
+		0.0,
+		0.0,
+		1.0
 	],
 	"neg": -69,
 	"nos": undefined,
@@ -148,22 +148,22 @@ test_marshalling :: proc(t: ^testing.T) {
 	"pos": 1212,
 	"str": "Hellope",
 	"vec": [
-		2.0000,
-		2.0000,
-		2.0000,
-		2.0000
+		2.0,
+		2.0,
+		2.0,
+		2.0
 	],
 	"yes": true,
 	"comp": [
-		32.0000,
-		33.0000
+		32.0,
+		33.0
 	],
 	"cstr": "Hellnope",
 	"quat": [
-		17.0000,
-		18.0000,
-		19.0000,
-		16.0000
+		17.0,
+		18.0,
+		19.0,
+		16.0
 	],
 	"child": {
 		"dyn": [
@@ -206,10 +206,10 @@ test_marshalling :: proc(t: ^testing.T) {
 	"biggest": 2(h'0f951a9fd3c158afdff08ab8e0'),
 	"smallie": -18446744073709551616,
 	"my_bytes": h'',
-	"smallest": 3(h'0f951a9fd3c158afdff08ab8e0'),
+	"smallest": 3(h'0f951a9fd3c158afdff08ab8df'),
 	"important": "!",
 	"onetwenty": 12345,
-	"renamed :)": 123123.12500000,
+	"renamed :)": 123123.125,
 	"small_onetwenty": -18446744073709551615
 }`)
 
@@ -330,6 +330,27 @@ test_marshalling_nil_maybe :: proc(t: ^testing.T) {
 	uerr := cbor.unmarshal(string(data), &maybe_dest)
 	testing.expect_value(t, uerr, nil)
 	testing.expect_value(t, maybe_dest, nil)
+}
+
+@(test)
+test_marshalling_zero_maybe :: proc(t: ^testing.T) {
+	// The integer 0 is the header byte 0x00: it is a value, and not a nil.
+	maybe_test: Maybe(int) = 0
+	data, err := cbor.marshal(maybe_test)
+	defer delete(data)
+	testing.expect_value(t, err, nil)
+
+	val, derr := cbor.decode(string(data))
+	testing.expect_value(t, derr, nil)
+
+	diag := cbor.to_diagnostic_format(val)
+	testing.expect_value(t, diag, "0")
+	delete(diag)
+
+	maybe_dest: Maybe(int)
+	uerr := cbor.unmarshal(string(data), &maybe_dest)
+	testing.expect_value(t, uerr, nil)
+	testing.expect_value(t, maybe_dest, 0)
 }
 
 @(test)
@@ -588,15 +609,15 @@ test_decode_floats :: proc(t: ^testing.T) {
 	expect_float(t, "\xf9\x04\x00", f16(0.00006103515625))
 	expect_float(t, "\xf9\xc4\x00", f16(-4.0))
 	expect_float(t, "\xfb\xc0\x10\x66\x66\x66\x66\x66\x66", f64(-4.1))
-	expect_decoding(t, "\xf9\x7c\x00", "+Inf", f16)
+	expect_decoding(t, "\xf9\x7c\x00", "Infinity", f16)
 	expect_decoding(t, "\xf9\x7e\x00", "NaN", f16)
-	expect_decoding(t, "\xf9\xfc\x00", "-Inf", f16)
-	expect_decoding(t, "\xfa\x7f\x80\x00\x00", "+Inf", f32)
+	expect_decoding(t, "\xf9\xfc\x00", "-Infinity", f16)
+	expect_decoding(t, "\xfa\x7f\x80\x00\x00", "Infinity", f32)
 	expect_decoding(t, "\xfa\x7f\xc0\x00\x00", "NaN", f32)
-	expect_decoding(t, "\xfa\xff\x80\x00\x00", "-Inf", f32)
-	expect_decoding(t, "\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00", "+Inf", f64)
+	expect_decoding(t, "\xfa\xff\x80\x00\x00", "-Infinity", f32)
+	expect_decoding(t, "\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00", "Infinity", f64)
 	expect_decoding(t, "\xfb\x7f\xf8\x00\x00\x00\x00\x00\x00", "NaN", f64)
-	expect_decoding(t, "\xfb\xff\xf0\x00\x00\x00\x00\x00\x00", "-Inf", f64)
+	expect_decoding(t, "\xfb\xff\xf0\x00\x00\x00\x00\x00\x00", "-Infinity", f64)
 }
 
 @(test)
@@ -641,7 +662,7 @@ test_decode_strings :: proc(t: ^testing.T) {
 	expect_decoding(t, "\x60", `""`, ^cbor.Text)
 	expect_decoding(t, "\x61\x61", `"a"`, ^cbor.Text)
 	expect_decoding(t, "\x64\x49\x45\x54\x46", `"IETF"`, ^cbor.Text)
-	expect_decoding(t, "\x62\x22\x5c", `""\"`, ^cbor.Text)
+	expect_decoding(t, "\x62\x22\x5c", `"\"\\"`, ^cbor.Text)
 	expect_decoding(t, "\x62\xc3\xbc", `"ü"`, ^cbor.Text)
 	expect_decoding(t, "\x63\xe6\xb0\xb4", `"水"`, ^cbor.Text)
 	expect_decoding(t, "\x64\xf0\x90\x85\x91", `"𐅑"`, ^cbor.Text)
@@ -825,7 +846,7 @@ test_decode_tags :: proc(t: ^testing.T) {
 	expect_tag(t, "\xc3\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00", cbor.TAG_NEGATIVE_BIG_NR, "3(h'010000000000000000')")
 
 	expect_tag(t, "\xc1\x1a\x51\x4b\x67\xb0", cbor.TAG_EPOCH_TIME_NR, "1(1363896240)")
-	expect_tag(t, "\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00", cbor.TAG_EPOCH_TIME_NR, "1(1363896240.5000000000000000)")
+	expect_tag(t, "\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00", cbor.TAG_EPOCH_TIME_NR, "1(1363896240.5)")
 	expect_tag(t, "\xd8\x18\x45\x64\x49\x45\x54\x46", cbor.TAG_CBOR_NR, "24(h'6449455446')")
 }
 
@@ -991,4 +1012,91 @@ test_bit_set_endianness :: proc(t: ^testing.T) {
 	check(t, u64,   "\x1b\x00\x00\x00\x00\x00\x00\x12\x01")
 	check(t, u64le, "\x1b\x00\x00\x00\x00\x00\x00\x12\x01")
 	check(t, u64be, "\x1b\x00\x00\x00\x00\x00\x00\x12\x01")
+}
+
+@(test)
+test_unmarshal_epoch_time_range :: proc(t: ^testing.T) {
+	Case :: struct {
+		data:  string,
+		nsec:  i64,
+		valid: bool,
+	}
+	cases := [?]Case{
+		{"\xc1\x1a\x51\x4b\x67\xb0",                 1363896240 * 1e9,       true},
+		{"\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00", 1363896240 * 1e9 + 5e8, true},
+		{"\xc1\xfb\xc0\x04\x00\x00\x00\x00\x00\x00", -25e8,                  true},
+		{"\xc1\x1b\x00\x00\x00\x02\x25\xc1\x7d\x04", 9223372036 * 1e9,       true},
+		{"\xc1\x3b\x00\x00\x00\x02\x25\xc1\x7d\x03", -9223372036 * 1e9,      true},
+		{"\xc1\x1b\x00\x00\x00\x02\x25\xc1\x7d\x05", 0,                      false},
+		{"\xc1\x3b\x00\x00\x00\x02\x25\xc1\x7d\x04", 0,                      false},
+		{"\xc1\x1b\xff\xff\xff\xff\xff\xff\xff\xff", 0,                      false},
+		{"\xc1\x3b\xff\xff\xff\xff\xff\xff\xff\xff", 0,                      false},
+		{"\xc1\xfb\x7f\xf8\x00\x00\x00\x00\x00\x00", 0,                      false},
+		{"\xc1\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00", 0,                      false},
+		{"\xc1\xfb\xff\xf0\x00\x00\x00\x00\x00\x00", 0,                      false},
+		{"\xc1\xfb\x7e\x37\xe4\x3c\x88\x00\x75\x9c", 0,                      false},
+		{"\xc1\xf9\x7c\x00",                         0,                      false},
+	}
+	for c in cases {
+		v: time.Time
+		err := cbor.unmarshal(c.data, &v)
+		if c.valid {
+			testing.expectf(t, err == nil && v._nsec == c.nsec, "% x: expected %v, got %v (%v)", c.data, c.nsec, v._nsec, err)
+		} else {
+			testing.expectf(t, err == cbor.Decode_Data_Error.Bad_Tag_Value, "% x: expected Bad_Tag_Value, got %v (%v)", c.data, v._nsec, err)
+		}
+	}
+}
+
+@(test)
+test_big_tags :: proc(t: ^testing.T) {
+	expect_big_tag(t, "0", "\x00")
+	expect_big_tag(t, "1", "\x01")
+	expect_big_tag(t, "18446744073709551615", "\x1b\xff\xff\xff\xff\xff\xff\xff\xff")
+	expect_big_tag(t, "18446744073709551616", "\xc2\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00")
+	expect_big_tag(t, "-18446744073709551617", "\xc3\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00")
+	expect_big_tag(t, "-18446744073709551616", "\x3b\xff\xff\xff\xff\xff\xff\xff\xff")
+	expect_big_tag(t, "-1", "\x20")
+	expect_big_tag(t, "-2", "\x21")
+	expect_big_tag(t, "-255", "\x38\xfe")
+	expect_big_tag(t, "-256", "\x38\xff")
+	expect_big_tag(t, "-257", "\x39\x01\x00")
+	expect_big_tag(t, "-512", "\x39\x01\xff")
+	expect_big_tag(t, "-65536", "\x39\xff\xff")
+	expect_big_tag(t, "-16777216", "\x3a\x00\xff\xff\xff")
+}
+
+@(test)
+test_big_tag_non_finite :: proc(t: ^testing.T) {
+	v: big.Int
+	defer big.destroy(&v)
+
+	for kind in 0..<3 {
+		switch kind {
+		case 0: big.nan(&v)
+		case 1: big.inf(&v)
+		case:   big.minus_inf(&v)
+		}
+		data, err := cbor.marshal(v)
+		defer delete(data)
+		e, ok := err.(cbor.Encode_Data_Error)
+		testing.expect(t, ok)
+		testing.expect_value(t, e, cbor.Encode_Data_Error.Bad_Tag_Value)
+	}
+}
+
+expect_big_tag :: proc(t: ^testing.T, value: string, encoded: string, loc := #caller_location) {
+	v, back: big.Int
+	defer big.destroy(&v, &back)
+	testing.expect_value(t, big.atoi(&v, value), nil, loc)
+
+	data, err := cbor.marshal(v)
+	defer delete(data)
+	testing.expect_value(t, err, nil, loc)
+	testing.expect_value(t, fmt.tprint(data), fmt.tprint(transmute([]byte)encoded), loc)
+
+	uerr := cbor.unmarshal(encoded, &back)
+	testing.expect_value(t, uerr, nil, loc)
+	s, _ := big.itoa(&back, 10, false, context.temp_allocator)
+	testing.expect_value(t, s, value, loc)
 }

@@ -49,6 +49,32 @@ image_return_single_channel :: proc(t: ^testing.T) {
 }
 
 @(test)
+image_pixels_to_image :: proc(t: ^testing.T) {
+	rgb: [6][3]u8
+	img, ok := image.pixels_to_image(rgb[:], 3, 2)
+	testing.expect(t, ok)
+	testing.expect_value(t, img.width, 3)
+	testing.expect_value(t, img.height, 2)
+	testing.expect_value(t, img.channels, 3)
+	testing.expect_value(t, img.depth, 8)
+	testing.expect_value(t, len(img.pixels), 18)
+
+	ga16: [6][2]u16
+	img, ok = image.pixels_to_image(ga16[:], 2, 3)
+	testing.expect(t, ok)
+	testing.expect_value(t, img.channels, 2)
+	testing.expect_value(t, img.depth, 16)
+	testing.expect_value(t, len(img.pixels), 24)
+
+	_, ok = image.pixels_to_image(rgb[:], 4, 2)
+	testing.expect(t, !ok)
+	_, ok = image.pixels_to_image(rgb[:], -2, -3)
+	testing.expect(t, !ok)
+	_, ok = image.pixels_to_image(rgb[:0], 1 << (8 * size_of(int) - 2), 4)
+	testing.expect(t, !ok)
+}
+
+@(test)
 image_to_pixel_views :: proc(t: ^testing.T) {
 	for depth in ([?]int{8, 16}) {
 		for channels in 1..=4 {

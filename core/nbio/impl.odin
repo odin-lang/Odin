@@ -70,9 +70,9 @@ _release_thread_event_loop :: proc() {
 	if l.refs > 0 {
 		l.refs -= 1
 		if l.refs == 0 {
+			_destroy(l)
 			mpsc_destroy(&l.queue, l.allocator)
 			pool.destroy(&l.operation_pool)
-			_destroy(l)
 			l^ = {}
 		}
 	}
@@ -99,6 +99,12 @@ _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	return __tick(l, timeout)
 }
 
+recycle :: #force_inline proc(op: ^Operation) {
+	if !op.detached {
+		pool.put(&op.l.operation_pool, op)
+	}
+}
+
 _listen_tcp :: proc(
 	l: ^Event_Loop,
 	endpoint: Endpoint,
@@ -112,7 +118,15 @@ _listen_tcp :: proc(
 	socket = create_tcp_socket(family, l, loc) or_return
 	defer if err != nil { close(socket, l=l) }
 
-	net.set_option(socket, .Reuse_Address, true)
+	when ODIN_OS == .Windows {
+		// On Windows, SO_REUSEADDR lets a second socket bind to a port that is already
+		// being listened on, which would allow another process to hijack the endpoint.
+		// Use SO_EXCLUSIVEADDRUSE instead, matching core:net's listen_tcp.
+		_ = net.set_option(socket, .Exclusive_Addr_Use, true)
+	} else {
+		// Allow immediate rebinding after a crash while the old socket is in TIME_WAIT.
+		_ = net.set_option(socket, .Reuse_Address, true)
+	}
 
 	bind(socket, endpoint) or_return
 
@@ -168,6 +182,8 @@ _read_entire_file :: proc(l: ^Event_Loop, path: string, user_data: rawptr, cb: R
 		cb(user_data, op.read.buf, {})
 	}
 }
+
+_BACKEND_CONFIG :: #config(ODIN_NBIO_BACKEND, "auto")
 
 NBIO_DEBUG :: #config(NBIO_DEBUG, false)
 
@@ -250,16 +266,16 @@ We need to copy the input buffers twice, once for a stable copy returned to the 
 and one for the working copy that we mutate with `all` set.
 */
 
-Bufs :: struct {
-	backing: [1][]byte,
+Bufs :: struct($N: int) {
+	backing: [N][]byte,
 	working: struct #raw_union {
-		small: [1][]byte,
+		small: [N][]byte,
 		big:   [][]byte,
 	},
 }
 
-bufs_init :: proc(bufs: ^Bufs, orig: ^[][]byte, allocator: runtime.Allocator) -> runtime.Allocator_Error {
-	if len(orig) > 1 {
+bufs_init :: proc(bufs: ^Bufs($N), orig: ^[][]byte, allocator: runtime.Allocator) -> runtime.Allocator_Error {
+	if len(orig) > N {
 		backing := make([][]byte, len(orig)*2, allocator) or_return
 		bufs.working.big = backing[len(orig):]
 		copy(bufs.working.big, orig^)
@@ -268,46 +284,44 @@ bufs_init :: proc(bufs: ^Bufs, orig: ^[][]byte, allocator: runtime.Allocator) ->
 		return nil
 	}
 
-	bufs.backing = {orig[0]}
-	orig^ = bufs.backing[:]
+	copy(bufs.backing[:], orig^)
+	orig^ = bufs.backing[:len(orig)]
 	return nil
 }
 
-bufs_delete :: proc(bufs: ^Bufs, orig: [][]byte, allocator: runtime.Allocator) {
-	if len(orig) > 1 {
+bufs_delete :: proc(bufs: ^Bufs($N), orig: [][]byte, allocator: runtime.Allocator) {
+	if len(orig) > N && raw_data(bufs.working.big) != nil {
 		backing := raw_data(orig)[:len(orig)*2]
 		delete(backing, allocator)
 	}
 }
 
 @(require_results)
-bufs_to_process :: proc(bufs: ^Bufs, orig: [][]byte, processed: int) -> (working: [][]byte, total: int) {
-	if len(orig) > 1 {
+bufs_to_process :: proc(bufs: ^Bufs($N), orig: [][]byte, processed: int) -> (working: [][]byte, total: int) {
+	if len(orig) > N {
 		// Reset to length and contents of backing, so a previous modification is removed.
 		(^runtime.Raw_Slice)(&bufs.working.big).len = len(orig)
 		copy(bufs.working.big, orig)
 		working = bufs.working.big
 	} else {
-		bufs.working.small = {orig[0]}
-		working = bufs.working.small[:]
+		copy(bufs.working.small[:], orig)
+		working = bufs.working.small[:len(orig)]
 	}
 
-	working        = slice.advance_slices(working, processed)
-	working, total = constraint_bufs_to_max_rw(working)
-	return
+	return advance_and_constrain_bufs(working, processed)
 }
 
 @(require_results)
-constraint_bufs_to_max_rw :: proc(bufs: [][]byte) -> (constrained: [][]byte, total: int) {
-	for buf in bufs {
+advance_and_constrain_bufs :: proc(bufs: [][]byte, processed: int) -> (constrained: [][]byte, total: int) {
+	constrained = slice.advance_slices(bufs, processed)
+	for buf in constrained {
 		total += len(buf)
 	}
 
-	constrained = bufs
 	for n := total; n > MAX_RW; {
 		last := &constrained[len(constrained)-1]
 		take := min(len(last), n-MAX_RW)
-		last^ = last[:take]
+		last^ = last[:len(last)-take]
 		if len(last) == 0 {
 			constrained = constrained[:len(constrained)-1]
 		}

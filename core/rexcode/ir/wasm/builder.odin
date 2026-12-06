@@ -94,7 +94,10 @@ opbuf :: proc(b: ^Builder, ops: ..Operand) -> []Operand {
 
 // Append an operation with the given operands, allocating their backing.
 emit :: proc(b: ^Builder, opcode: Opcode, operands: ..Operand) {
-	append(&b.ops, operation(opcode, opbuf(b, ..operands)))
+	buf := opbuf(b, ..operands)
+	if _, err := append(&b.ops, operation(opcode, buf)); err != nil {
+		delete(buf, b.alloc)
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -119,9 +122,9 @@ emit_call_indirect :: proc(b: ^Builder, typeidx: u32, tableidx: u32 = 0) {
 	emit(b, .CALL_INDIRECT, op_typeidx(typeidx), op_table(tableidx))
 }
 
-emit_block :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .BLOCK, op_blocktype(bt)) }
-emit_loop  :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .LOOP,  op_blocktype(bt)) }
-emit_if    :: proc(b: ^Builder, bt: Block_Type = .EMPTY) { emit(b, .IF,    op_blocktype(bt)) }
+emit_block :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .BLOCK, op_blocktype(bt)) }
+emit_loop  :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .LOOP,  op_blocktype(bt)) }
+emit_if    :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .IF,    op_blocktype(bt)) }
 emit_else  :: proc(b: ^Builder) { emit(b, .ELSE) }
 emit_end   :: proc(b: ^Builder) { emit(b, .END) }
 
@@ -135,7 +138,9 @@ emit_br_table :: proc(b: ^Builder, targets: []u32, default_depth: u32) {
 	for t, i in targets {
 		buf[i+1] = op_labelidx(t)
 	}
-	append(&b.ops, operation(.BR_TABLE, buf))
+	if _, err := append(&b.ops, operation(.BR_TABLE, buf)); err != nil {
+		delete(buf, b.alloc)
+	}
 }
 
 emit_return      :: proc(b: ^Builder) { emit(b, .RETURN) }

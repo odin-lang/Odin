@@ -20,7 +20,7 @@ NO_LEGACY_SYSCALLS :: ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 || ODIN_PLATF
 	Available since Linux 1.0.
 	Before Linux 3.14, this operation is not atomic (i.e. not thread safe).
 */
-read :: proc "contextless" (fd: Fd, buf: []u8) -> (int, Errno) {
+read :: proc "contextless" (fd: Fd, buf: []u8) -> (bytes_read: int, err: Errno) {
 	ret := syscall(SYS_read, fd, raw_data(buf), len(buf))
 	return errno_unwrap(ret, int)
 }
@@ -37,7 +37,7 @@ read :: proc "contextless" (fd: Fd, buf: []u8) -> (int, Errno) {
 	Available since Linux 1.0
 	Before Linux 3.14 this operation is not atomic (i.e. not thread safe)
 */
-write :: proc "contextless" (fd: Fd, buf: []u8) -> (int, Errno) {
+write :: proc "contextless" (fd: Fd, buf: []u8) -> (bytes_written: int, err: Errno) {
 	ret := syscall(SYS_write, fd, raw_data(buf), len(buf))
 	return errno_unwrap(ret, int)
 }
@@ -220,10 +220,14 @@ rt_sigreturn :: proc "c" () -> ! {
 rt_sigaction :: proc "contextless" (sig: Signal, sigaction: ^Sig_Action, old_sigaction: ^Sig_Action) -> Errno {
 	// NOTE(jason): It appears that the restorer is required for i386 and amd64
 	when ODIN_ARCH == .i386 || ODIN_ARCH == .amd64 {
-		sigaction.flags += {.RESTORER}
+		if sigaction != nil {
+			sigaction.flags += {.RESTORER}
+		}
 	}
-	if sigaction != nil && sigaction.restorer == nil && .RESTORER in sigaction.flags {
-		sigaction.restorer = rt_sigreturn
+	when ODIN_ARCH != .riscv64 {
+		if sigaction != nil && sigaction.restorer == nil && .RESTORER in sigaction.flags {
+			sigaction.restorer = rt_sigreturn
+		}
 	}
 	ret := syscall(SYS_rt_sigaction, sig, sigaction, old_sigaction, size_of(Sig_Set))
 	return Errno(-ret)
@@ -422,16 +426,21 @@ dup :: proc "contextless" (fd: Fd) -> (Fd, Errno) {
 */
 dup2 :: proc "contextless" (old: Fd, new: Fd) -> (Fd, Errno) {
 	when NO_LEGACY_SYSCALLS {
-		ret := syscall(SYS_dup3, old, new, 0)
-
 		// Differences between dup2 and dup3 are:
 		//   - dup3 takes a flags argument
 		//   - dup2 does not return EINVAL
-		fd, errno := errno_unwrap(ret, Fd)
-		if errno == .EINVAL {
-			errno = .NONE
+		//   - if old == new dup3 returns EINVAL, dup2 returns new if it is a valid file descriptor
+		if old == new {
+			_, err := fcntl(new, F_GETFD)
+			if err == nil {
+				return new, .NONE
+			} else {
+				default_fd: Fd
+				return default_fd, .EBADF
+			}
 		}
-		return fd, errno
+		ret := syscall(SYS_dup3, old, new, 0)
+		return errno_unwrap(ret, Fd)
 	} else {
 		ret := syscall(SYS_dup2, old, new)
 		return errno_unwrap(ret, Fd)
@@ -742,33 +751,33 @@ where
 	intrinsics.type_is_multi_pointer(T)
 {
 	val_data := val
-	val_size := size_of(T)
+	val_size := u32(size_of(intrinsics.type_elem_type(T)))
 	ret := syscall(SYS_getsockopt, sock, level, opt, val_data, cast(rawptr) &val_size)
-	return val_size, Errno(-ret)
+	return int(val_size), Errno(-ret)
 }
 
-getsockopt_sock :: proc "contextless" (sock: Fd, level: Socket_API_Level_Sock, opt: Socket_Option, val: ^$T) -> (int, Errno)
+getsockopt_sock :: proc "contextless" (sock: Fd, level: Socket_API_Level_Sock, opt: Socket_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, opt, val)
 }
 
-getsockopt_tcp :: proc "contextless" (sock: Fd, level: Socket_API_Level_TCP, opt: Socket_TCP_Option, val: ^$T) -> (int, Errno)
+getsockopt_tcp :: proc "contextless" (sock: Fd, level: Socket_API_Level_TCP, opt: Socket_TCP_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, Socket_Option(opt), val)
 }
 
-getsockopt_udp :: proc "contextless" (sock: Fd, level: Socket_API_Level_UDP, opt: Socket_UDP_Option, val: ^$T) -> (int, Errno)
+getsockopt_udp :: proc "contextless" (sock: Fd, level: Socket_API_Level_UDP, opt: Socket_UDP_Option, val: $T) -> (int, Errno)
 where
 	intrinsics.type_is_pointer(T) ||
 	intrinsics.type_is_multi_pointer(T)
 {
-	return getsockopt_base(sock, cast(int) level, cast(int) opt, val)
+	return getsockopt_base(sock, cast(int) level, Socket_Option(opt), val)
 }
 
 /*
@@ -3086,7 +3095,7 @@ utimensat :: proc "contextless" (dirfd: Fd, name: cstring, utimes: [^]Time_Spec,
 	Available since Linux 2.6.
 */
 epoll_pwait :: proc(epfd: Fd, events: [^]EPoll_Event, count: i32, timeout: i32, sigmask: ^Sig_Set) -> (i32, Errno) {
-	ret := syscall(SYS_epoll_pwait, epfd, events, count, timeout, sigmask)
+	ret := syscall(SYS_epoll_pwait, epfd, events, count, timeout, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
 	return errno_unwrap(ret, i32)
 }
 
@@ -3485,10 +3494,24 @@ faccessat2 :: proc "contextless" (dirfd: Fd, name: cstring, mode: Mode = F_OK, f
 
 /*
 	Wait for an I/O event on an epoll file descriptor.
-	Available since Linux 2.6.
+	Available since Linux 5.11.
 */
 epoll_pwait2 :: proc(epfd: Fd, events: [^]EPoll_Event, count: i32, timeout: ^Time_Spec, sigmask: ^Sig_Set) -> (i32, Errno) {
-	ret := syscall(SYS_epoll_pwait2, epfd, events, count, timeout, sigmask)
+	when size_of(int) == 8 {
+		ret := syscall(SYS_epoll_pwait2, epfd, events, count, timeout, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
+	} else {
+		Kernel_Time_Spec :: struct {
+			sec:  i64,
+			nsec: i64,
+		}
+		kts: Kernel_Time_Spec
+		kts_ptr: ^Kernel_Time_Spec
+		if timeout != nil {
+			kts = {i64(timeout.time_sec), i64(timeout.time_nsec)}
+			kts_ptr = &kts
+		}
+		ret := syscall(SYS_epoll_pwait2, epfd, events, count, kts_ptr, sigmask, size_of(Sig_Set) if sigmask != nil else 0)
+	}
 	return errno_unwrap(ret, i32)
 }
 

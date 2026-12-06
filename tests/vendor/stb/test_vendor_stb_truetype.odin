@@ -9,7 +9,7 @@ NOTO_SANS :: ODIN_ROOT + "tests/core/assets/Fonts/NotoSans-Regular.ttf"
 
 load_noto_sans :: proc(t: ^testing.T, info: ^stbtt.fontinfo) -> (ok: bool) {
 	data, err := os.read_entire_file(NOTO_SANS, context.temp_allocator)
-	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.py to fetch the test assets", NOTO_SANS) {
+	if !testing.expectf(t, err == nil, "could not read %v, run tests/core/download_assets.sh or .bat to fetch the test assets", NOTO_SANS) {
 		return
 	}
 	testing.expect_value(t, stbtt.GetNumberOfFonts(raw_data(data)), 1)
@@ -100,4 +100,22 @@ test_truetype_bitmap :: proc(t: ^testing.T) {
 			break
 		}
 	}
+}
+
+@(test)
+test_truetype_default_name_and_width_scale :: proc(t: ^testing.T) {
+	info: stbtt.fontinfo
+	if !load_noto_sans(t, &info) { return }
+
+	name: [128]u8
+	n := stbtt.GetFontNameDefault(&info, raw_data(name[:]), len(name))
+	testing.expect(t, n > 0 && int(n) < len(name), "the default name fits and is not empty")
+	log.infof("default name: %v", string(name[:max(n, 0)]))
+
+	position, thickness: i32
+	testing.expect(t, bool(stbtt.GetFontUnderlineMetrics(&info, &position, &thickness)), "Noto Sans has a post table")
+	testing.expect(t, thickness > 0, "the underline has a thickness")
+
+	scale := stbtt.ScaleForPixelWidth(&info, 32)
+	testing.expect(t, scale > 0, "a positive scale")
 }

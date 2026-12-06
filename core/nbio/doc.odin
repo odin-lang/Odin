@@ -193,6 +193,20 @@ the end of the current tick, because an operation is freed after it's callback
 is called. Thus you can set user data after an execution is queued, or call
 `remove`, removing subtle "race" conditions and simplifying control flow.
 
+**Backends**:
+
+On Linux, `nbio` defaults to `"auto"` mode: it prefers `io_uring` and automatically falls back to
+`epoll` (logging a single process-wide warning) if `io_uring` is unavailable or blocked by the
+kernel/sandbox (e.g. older kernels, Docker/Kubernetes seccomp profiles, or Android).
+
+You can override backend selection at compile time with `-define:ODIN_NBIO_BACKEND=<name>`:
+- Linux: `"auto"` (default), `"io_uring"` (strict, no fallback), or `"epoll"`
+- macOS / BSDs: `"auto"` (default) or `"kqueue"`
+- Windows: `"auto"` (default) or `"iocp"`
+
+Use `backend()` to query which `Backend` is active on an event loop at runtime.
+
+
 **Why does the design of this package use callbacks?**
 
 Callbacks are the simplest interface an event loop can reasonably expose: "Run

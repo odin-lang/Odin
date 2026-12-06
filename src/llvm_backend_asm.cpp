@@ -20,6 +20,8 @@ struct lbAsmGenerate {
 
 	PtrSet<Entity *>      lane_written;
 
+	PtrMap<Entity *, i32> symbol_numbers; // the operand number of each procedure named in the body
+
 	enum WriteOperandFlags : u32 {
 		WriteOperandFlag_PrintPrefixes  = 1<<0,
 		WriteOperandFlag_IsScale        = 1<<1,
@@ -47,6 +49,7 @@ struct lbAsmGenerate {
 		this->asm_string  = gb_string_make_reserve(heap_allocator(), 256);
 		this->constraints = gb_string_make_reserve(heap_allocator(), 64);
 		map_init(&this->label_numbers);
+		map_init(&this->symbol_numbers);
 
 		// Pre-scan the body: any `dst[i]` operand written by INS marks its base
 		// entity as lane-written.
@@ -71,7 +74,35 @@ struct lbAsmGenerate {
 		gb_string_free(this->constraints);
 		map_destroy(&this->label_numbers);
 		map_destroy(&this->label_def_pos);
+		map_destroy(&this->symbol_numbers);
 		ptr_set_destroy(&this->lane_written);
+	}
+
+	Entity *procedure_of_operand(Ast *op) {
+		if (op == nullptr || (op->kind != Ast_Ident && op->kind != Ast_SelectorExpr)) {
+			return nullptr;
+		}
+		Entity *e = entity_of_node(op);
+		if (e == nullptr || e->kind != Entity_Procedure) {
+			return nullptr;
+		}
+		return e;
+	}
+
+	// A procedure named in the body is a symbol operand, so a call to it is direct
+	bool write_procedure_operand(Ast *op) {
+		Entity *e = this->procedure_of_operand(op);
+		if (e == nullptr) {
+			return false;
+		}
+		i32 *n = map_get(&this->symbol_numbers, e);
+		GB_ASSERT(n != nullptr);
+		this->write_symbol_operand(*n);
+		return true;
+	}
+
+	virtual void write_symbol_operand(i32 n) {
+		asm_string = gb_string_append_fmt(asm_string, "$%d", n);
 	}
 
 	void write_cstr(char const *cstr) { asm_string = gb_string_appendc      (asm_string, cstr);                                }
@@ -118,6 +149,25 @@ struct lbAsmGenerate {
 		return nullptr;
 	}
 
+	// The constant displacement of a memory operand: its folded constants plus its $ immediate parameters
+	i64 memory_displacement(AstAsmMemoryOperand *mem_op) {
+		i64 disp = mem_op->classify.has_disp_const ? mem_op->classify.disp_total : 0;
+		for (Ast *term : mem_op->terms) {
+			if (term->kind != Ast_AsmMemoryTerm || term->AsmMemoryTerm.scale != nullptr) {
+				continue;
+			}
+			Entity *e = entity_of_node(term->AsmMemoryTerm.operand);
+			if (e == nullptr || e->kind != Entity_Variable || entity_op(e)->kind != AsmTemplateEntityDecl_Immediate) {
+				continue;
+			}
+			LLVMValueRef v = (*this->curr_args)[entity_op(e)->param_index].value;
+			GB_ASSERT_MSG(LLVMIsAConstantInt(v), "asm: displacement immediate '%.*s' is not a constant", LIT(e->token.string));
+			i64 value = LLVMConstIntGetSExtValue(v);
+			disp += term->AsmMemoryTerm.op.kind == Token_Sub ? -value : value;
+		}
+		return disp;
+	}
+
 
 
 	// LLVM type of a returned register output, taken from the proc signature's results.
@@ -140,6 +190,9 @@ struct lbAsmGenerate {
 	}
 	void raw(char const *s) {
 		this->constraints = gb_string_appendc(this->constraints, s);
+	}
+	virtual String clobber_register_spelling(String reg) {
+		return reg;
 	}
 	void clobber(char const *start, String mid, char const *end) {
 		this->constraints = gb_string_appendc      (this->constraints, start);
@@ -211,7 +264,7 @@ struct lbAsmGenerate {
 			bool is_output        = e.param_group == AsmTemplateEntityDeclParamGroup_Output;
 			bool is_alloc_scratch = e.param_group == AsmTemplateEntityDeclParamGroup_Scratch
 			                     && e.kind == AsmTemplateEntityDecl_Register;
-			bool is_overwritten   = e.param_group == AsmTemplateEntityDeclParamGroup_Input && e.pin_overwritten;
+			bool is_overwritten   = e.param_group == AsmTemplateEntityDeclParamGroup_Input && e.overwritten;
 			if (!is_output && !is_alloc_scratch && !is_overwritten) {
 				continue;
 			}
@@ -280,7 +333,7 @@ struct lbAsmGenerate {
 				GB_ASSERT(n >= 0);
 				constraints = gb_string_append_fmt(constraints, "%d", n);
 				add_input_value(&param_types, &call_args, v.value);
-			} else if (e.pin_overwritten) {
+			} else if (e.overwritten) {
 				GB_ASSERT(tie_op[i] >= 0);
 				constraints = gb_string_append_fmt(constraints, "%d", tie_op[i]);
 				add_input_value(&param_types, &call_args, v.value);
@@ -326,6 +379,25 @@ struct lbAsmGenerate {
 			op_number[i] = next_op++;
 		}
 
+		// Procedures named in the body
+		for (Ast *node : tmpl_node->instructions) {
+			if (node->kind != Ast_AsmInstruction) {
+				continue;
+			}
+			for (Ast *op : node->AsmInstruction.operands) {
+				Entity *e = this->procedure_of_operand(op);
+				if (e == nullptr || map_get(&this->symbol_numbers, e) != nullptr) {
+					continue;
+				}
+				sep();
+				raw("s");
+				lbValue v = lb_find_procedure_value_from_entity(m, e);
+				GB_ASSERT(v.value != nullptr);
+				add_input_value(&param_types, &call_args, v.value);
+				map_set(&this->symbol_numbers, e, next_op++);
+			}
+		}
+
 		// AArch64 uses numeric local labels for internal branches; resolve each label's
 		// definition position up front so references can pick f/b correctly.
 		this->prescan_label_positions();
@@ -349,8 +421,9 @@ struct lbAsmGenerate {
 				bool indirect = this->is_indirect_control_transfer(instr); // call/jmp with reg|mem target slot
 
 				isize n = instr->operands.count;
+				bool reverse_instr = reverse && !this->keeps_operand_order(instr);
 				for (isize k = 0; k < n; k += 1) {
-					isize j = reverse ? (n-1-k) : k;
+					isize j = reverse_instr ? (n-1-k) : k;
 					if (k > 0) { write_cstr(", "); }
 					u32 f = op_flags;
 					if (indirect) f |= WriteOperandFlag_IndirectBranch;
@@ -455,7 +528,7 @@ struct lbAsmGenerate {
 				continue;
 			}
 			sep();
-			clobber("~{", reg, "}");
+			clobber("~{", this->clobber_register_spelling(reg), "}");
 			string_set_update(&emitted_reg_clobbers, reg);
 		}
 
@@ -596,6 +669,10 @@ struct lbAsmGenerate {
 		return;
 	}
 
+	virtual bool keeps_operand_order(AstAsmInstruction *instr) {
+		return false;
+	}
+
 };
 
 struct lbAsmGenerate_amd64 : lbAsmGenerate {
@@ -603,8 +680,23 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 		return true;
 	}
 
+	bool keeps_operand_order(AstAsmInstruction *instr) override {
+		return instr->mnemonic == Asm_amd64::M_ENTER || instr->mnemonic == Asm_amd64::M_BOUND;
+	}
+
 	u32 default_operand_write_flags() override {
 		return WriteOperandFlag_DEFAULT;
+	}
+
+	String clobber_register_spelling(String reg) override {
+		if (!asm_amd64_is_mode_32()) {
+			return reg;
+		}
+		auto r = g_asm_amd64.register_lookup(reg);
+		if (Asm_amd64::REG_RAX <= r && r <= Asm_amd64::REG_RDI) {
+			return Asm_amd64::register_strings[r - Asm_amd64::REG_RAX + Asm_amd64::REG_EAX];
+		}
+		return reg;
 	}
 
 	void emit_flags_clobber() override {
@@ -788,9 +880,17 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 		write_cstr(")");
 	}
 
+	void write_symbol_operand(i32 n) override {
+		// NOTE(bill): P prints a symbol as the target of a call, e.g. `foo` or `foo@PLT`, rather than an immediate
+		asm_string = gb_string_append_fmt(asm_string, "${%d:P}", n);
+	}
+
 	void write_operand(Slice<i32> const &op_number, Ast *op, u32 flags) override {
 		if (op->tav.mode == Addressing_Constant) {
 			this->write_constant_operand(op, flags);
+			return;
+		}
+		if (this->write_procedure_operand(op)) {
 			return;
 		}
 
@@ -830,6 +930,9 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 				if (flags & WriteOperandFlag_MemoryDisp) {
 					GB_ASSERT(ed->kind == AsmTemplateEntityDecl_Immediate);
 					asm_string = gb_string_append_fmt(asm_string, "${%d:c}", idx);
+				} else if (this->curr_instr != nullptr && this->widens_integer_register(this->curr_instr) &&
+				           ed->kind == AsmTemplateEntityDecl_Register && type_size_of(e->type) < 4) {
+					asm_string = gb_string_append_fmt(asm_string, "${%d:k}", idx);
 				} else {
 					asm_string = gb_string_append_fmt(asm_string, "$%d", idx);
 				}
@@ -846,12 +949,30 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 		case_end;
 		case_ast_node(reg, AsmRegister, op);
 			write_cstr("%");
-			write_string(reg->name.string);
+			String name = reg->name.string;
+			if (this->curr_instr != nullptr && this->widens_integer_register(this->curr_instr)) {
+				name = gpr32_spelling(name);
+			}
+			write_string(name);
 		case_end;
 		default:
 			GB_PANIC("TODO(bill): write_operand for '%s'", expr_to_string(op));
 			break;
 		}
+	}
+
+	static String gpr32_spelling(String reg) {
+		u16 code = Asm_amd64::register_codes[g_asm_amd64.register_lookup(reg)];
+		switch (code & 0xFF00) {
+		case Asm_amd64::REG_CLASS_GPR8:
+		case Asm_amd64::REG_CLASS_GPR16:
+			for (i32 r = 0; r < Asm_amd64::REG_COUNT; r++) {
+				if (Asm_amd64::register_codes[r] == (Asm_amd64::REG_CLASS_GPR32 | (code & 0xFF))) {
+					return Asm_amd64::register_strings[r];
+				}
+			}
+		}
+		return reg;
 	}
 
 	String flag_output_cc_suffix(String const &pin_flag) override {
@@ -863,85 +984,158 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 		return {};
 	}
 
-	char size_suffix_for_operand(Ast *op) {
-		if (op->kind != Ast_AsmMemoryOperand) {
-			return 0;
+	Asm_amd64::Encoding const *matched_form(AstAsmInstruction *instr) {
+		if (instr->mnemonic == 0) {
+			return nullptr;
 		}
-		AstAsmMemoryOperand *mem_op = &op->AsmMemoryOperand;
-		if (mem_op->type == nullptr) {
-			return 0;
+		auto forms = g_asm_amd64.encoding_forms(instr->mnemonic);
+		if (instr->valid_form_index < 0 || instr->valid_form_index >= forms.count) {
+			return nullptr;
 		}
-		Type *ptr = mem_op->type->tav.type;
-		if (ptr == nullptr) {
-			return 0;
+		return &forms[instr->valid_form_index];
+	}
+
+	bool operand_is_register(Ast *op) {
+		if (op->tav.mode == Addressing_Constant) {
+			return false;
 		}
-		Type *access = type_deref(ptr);
-		i64 sz = type_size_of(base_type(access));
-		switch (sz) {
-		case 1: return 'b';
-		case 2: return 'w';
-		case 4: return 'l';
-		case 8: return 'q';
+		if (op->kind == Ast_AsmRegister) {
+			return true;
+		}
+		if (op->kind != Ast_Ident) {
+			return false;
+		}
+		Entity *e = entity_of_node(op);
+		return e != nullptr && e->kind == Entity_Variable && entity_op(e)->kind == AsmTemplateEntityDecl_Register;
+	}
+
+	bool widens_integer_register(AstAsmInstruction *instr) {
+		switch (instr->mnemonic) {
+		case Asm_amd64::M_PINSRB: case Asm_amd64::M_PINSRW: case Asm_amd64::M_PEXTRB: case Asm_amd64::M_PEXTRW:
+		case Asm_amd64::M_VPINSRB: case Asm_amd64::M_VPINSRW: case Asm_amd64::M_VPEXTRB: case Asm_amd64::M_VPEXTRW:
+			return true;
+		}
+		return false;
+	}
+
+	static char width_suffix(i32 width) {
+		switch (width) {
+		case 8:  return 'b';
+		case 16: return 'w';
+		case 32: return 'l';
+		case 64: return 'q';
+		}
+		return 0;
+	}
+
+	static char x87_memory_suffix(Asm_amd64::Encoding const &form, bool integer) {
+		for (auto ot : form.ops) {
+			switch (ot) {
+			case Asm_amd64::OP_M16: return integer ? 's' : 0;
+			case Asm_amd64::OP_M32: return integer ? 'l' : 's';
+			case Asm_amd64::OP_M64: return integer ? 'q' : 'l';
+			case Asm_amd64::OP_M80: return integer ? 0 : 't';
+			}
 		}
 		return 0;
 	}
 
 	String instruction_att_mnemonic(AstAsmInstruction *instr) {
-		bool sign_extend;
+		auto const *form = this->matched_form(instr);
+		if (form == nullptr) {
+			return {};
+		}
+
+		bool bare = form->explicit_count() == 0;
+		bool st_dest = form->ops[0] == Asm_amd64::OP_STI;
 		switch (instr->mnemonic) {
+		case Asm_amd64::M_PUSHF: return str_lit("pushfw");
+		case Asm_amd64::M_POPF:  return str_lit("popfw");
+		case Asm_amd64::M_IRET:  return str_lit("iretw");
+		case Asm_amd64::M_IRETD: return str_lit("iretl");
+		case Asm_amd64::M_STOS:  return str_lit("stosb");
+		case Asm_amd64::M_LODS:  return str_lit("lodsb");
+		case Asm_amd64::M_SCAS:  return str_lit("scasb");
+		case Asm_amd64::M_MOVS:  return str_lit("movsb");
+		case Asm_amd64::M_CMPS:  return str_lit("cmpsb");
+		case Asm_amd64::M_STOSD: return str_lit("stosl");
+		case Asm_amd64::M_LODSD: return str_lit("lodsl");
+		case Asm_amd64::M_SCASD: return str_lit("scasl");
+		case Asm_amd64::M_MOVSD: return bare ? str_lit("movsl") : String{};
+		case Asm_amd64::M_CMPSD: return bare ? str_lit("cmpsl") : String{};
+		case Asm_amd64::M_FSUBP:  return str_lit("fsubrp");
+		case Asm_amd64::M_FSUBRP: return str_lit("fsubp");
+		case Asm_amd64::M_FDIVP:  return str_lit("fdivrp");
+		case Asm_amd64::M_FDIVRP: return str_lit("fdivp");
+		case Asm_amd64::M_FSUB:   return st_dest ? str_lit("fsubr") : String{};
+		case Asm_amd64::M_FSUBR:  return st_dest ? str_lit("fsub")  : String{};
+		case Asm_amd64::M_FDIV:   return st_dest ? str_lit("fdivr") : String{};
+		case Asm_amd64::M_FDIVR:  return st_dest ? str_lit("fdiv")  : String{};
 		case Asm_amd64::M_MOVSX:
 		case Asm_amd64::M_MOVSXD:
-			sign_extend = true;
-			break;
 		case Asm_amd64::M_MOVZX:
-			sign_extend = false;
 			break;
 		default:
 			return {};
 		}
 
-		auto forms = g_asm_amd64.encoding_forms(instr->mnemonic);
-		if (0 <= instr->valid_form_index && instr->valid_form_index < forms.count) {
-			auto const &form = forms[instr->valid_form_index];
+		bool sign_extend = instr->mnemonic != Asm_amd64::M_MOVZX;
+		i32 dst = g_asm_amd64.operand_type_bit_width(form->ops[0]);
+		i32 src = g_asm_amd64.operand_type_bit_width(form->ops[1]);
 
-			i32 dst = g_asm_amd64.operand_type_bit_width(form.ops[0]);
-			i32 src = g_asm_amd64.operand_type_bit_width(form.ops[1]);
-
-			if (sign_extend) {
-				if (src ==  8 && dst == 16) { return str_lit("movsbw"); }
-				if (src ==  8 && dst == 32) { return str_lit("movsbl"); }
-				if (src ==  8 && dst == 64) { return str_lit("movsbq"); }
-				if (src == 16 && dst == 32) { return str_lit("movswl"); }
-				if (src == 16 && dst == 64) { return str_lit("movswq"); }
-				if (src == 32 && dst == 64) { return str_lit("movslq"); }
-			} else {
-				if (src ==  8 && dst == 16) { return str_lit("movzbw"); }
-				if (src ==  8 && dst == 32) { return str_lit("movzbl"); }
-				if (src ==  8 && dst == 64) { return str_lit("movzbq"); }
-				if (src == 16 && dst == 32) { return str_lit("movzwl"); }
-				if (src == 16 && dst == 64) { return str_lit("movzwq"); }
-			}
+		if (sign_extend) {
+			if (src ==  8 && dst == 16) { return str_lit("movsbw"); }
+			if (src ==  8 && dst == 32) { return str_lit("movsbl"); }
+			if (src ==  8 && dst == 64) { return str_lit("movsbq"); }
+			if (src == 16 && dst == 32) { return str_lit("movswl"); }
+			if (src == 16 && dst == 64) { return str_lit("movswq"); }
+			if (src == 32 && dst == 64) { return str_lit("movslq"); }
+		} else {
+			if (src ==  8 && dst == 16) { return str_lit("movzbw"); }
+			if (src ==  8 && dst == 32) { return str_lit("movzbl"); }
+			if (src ==  8 && dst == 64) { return str_lit("movzbq"); }
+			if (src == 16 && dst == 32) { return str_lit("movzwl"); }
+			if (src == 16 && dst == 64) { return str_lit("movzwq"); }
 		}
 		return {};
 	}
 
 	char instruction_size_suffix(AstAsmInstruction *instr) {
-		for (Ast *operand : instr->operands) {
-			char s = this->size_suffix_for_operand(operand);
-			if (s != 0) {
-				return s;
-			}
-		}
 		if (instr->mnemonic == 0) {
 			// Ignore bare prefix lines
 			return 0;
 		}
-		GB_ASSERT(instr->valid_form_index >= 0);
+		auto const *matched = this->matched_form(instr);
+		GB_ASSERT(matched != nullptr);
+
+		switch (instr->mnemonic) {
+		case Asm_amd64::M_FADD: case Asm_amd64::M_FSUB: case Asm_amd64::M_FSUBR:
+		case Asm_amd64::M_FMUL: case Asm_amd64::M_FDIV: case Asm_amd64::M_FDIVR:
+		case Asm_amd64::M_FCOM: case Asm_amd64::M_FCOMP:
+		case Asm_amd64::M_FLD:  case Asm_amd64::M_FST:  case Asm_amd64::M_FSTP:
+			return x87_memory_suffix(*matched, false);
+
+		case Asm_amd64::M_FIADD: case Asm_amd64::M_FISUB: case Asm_amd64::M_FISUBR:
+		case Asm_amd64::M_FIMUL: case Asm_amd64::M_FIDIV: case Asm_amd64::M_FIDIVR:
+		case Asm_amd64::M_FICOM: case Asm_amd64::M_FICOMP:
+		case Asm_amd64::M_FILD:  case Asm_amd64::M_FIST:  case Asm_amd64::M_FISTP: case Asm_amd64::M_FISTTP:
+			return x87_memory_suffix(*matched, true);
+
+		case Asm_amd64::M_CRC32:
+		case Asm_amd64::M_CVTSI2SS: case Asm_amd64::M_CVTSI2SD:
+		case Asm_amd64::M_VCVTSI2SS: case Asm_amd64::M_VCVTSI2SD:
+			for (auto raw_ot : matched->ops) {
+				auto ot = asm_amd64_mode_slot(*matched, raw_ot);
+				if (g_asm_amd64.kind_from_operand_type(ot) == AsmOperand_Register_Or_Memory &&
+				    g_asm_amd64.operand_type_reg_class(ot) == AsmRegClass_Integer) {
+					return width_suffix(g_asm_amd64.operand_type_bit_width(ot));
+				}
+			}
+			return 0;
 
 		// NOTE(bill): The descriptor-table ops (lgdt/lidt/sgdt/sidt) take an m16:32 / m16:64 pseudo-descriptor.
 		// Its size can't be carried by the memory operand and it isn't a 1/2/4/8-byte scalar,
 		// so LLVM's AT&T assembler requires an explicit mnemonic suffix to pick the form: 'q' in 64-bit mode ('l' in 32-bit).
-		switch (instr->mnemonic) {
 		case Asm_amd64::M_LGDT:
 		case Asm_amd64::M_LIDT:
 		case Asm_amd64::M_SGDT:
@@ -950,42 +1144,40 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 				return 'l';
 			}
 			return 'q';
-		}
 
-
-		auto forms = g_asm_amd64.encoding_forms(instr->mnemonic);
-		if (forms.count <= 1) {
-			return 0;
-		}
-		auto const &form = forms[instr->valid_form_index];
-
-		// NOTE(bill): If every operand is implicit, write_implicit_operands prints
-		// the registers (out %al, %dx), which carry the size themselves, so no mnemonic suffix.
-		// Only a form with a printed-but-sizeless operand (an immediate port, as in `outb $123`) needs the suffix.
-		{
-			bool all_implicit = true;
-			bool any = false;
-			for (auto ot : form.ops) {
-				if (ot == g_asm_amd64.OP_NONE) {
-					break;
-				}
-				any = true;
-				if (!g_asm_amd64.operand_type_is_implicit(ot)) {
-					all_implicit = false;
-					break;
+		case Asm_amd64::M_VCVTPD2PS: case Asm_amd64::M_VCVTPD2DQ: case Asm_amd64::M_VCVTTPD2DQ:
+			for (isize i = 0; i < instr->operands.count; i++) {
+				if (instr->operands[i]->kind == Ast_AsmMemoryOperand) {
+					auto ot = matched->ops[g_asm_amd64.form_explicit_slot(*matched, cast(int)i)];
+					return g_asm_amd64.operand_type_bit_width(ot) == 256 ? 'y' : 'x';
 				}
 			}
-			if (any && all_implicit) {
+			return 0;
+		}
+
+		if (g_asm_amd64.encoding_forms(instr->mnemonic).count <= 1) {
+			return 0;
+		}
+		for (Ast *operand : instr->operands) {
+			if (this->operand_is_register(operand)) {
 				return 0;
 			}
 		}
 
+		// NOTE(bill): If every operand is implicit, write_implicit_operands prints
+		// the registers (out %al, %dx), which carry the size themselves, so no mnemonic suffix.
+		// Only a form with a printed-but-sizeless operand (an immediate port, as in `outb $123`) needs the suffix.
+		if (this->form_is_all_implicit(instr)) {
+			return 0;
+		}
+
 		i32 explicit_width = 0;
 		i32 implicit_width = 0;
-		for (auto ot : form.ops) {
-			if (ot == g_asm_amd64.OP_NONE) {
+		for (auto raw_ot : matched->ops) {
+			if (raw_ot == g_asm_amd64.OP_NONE) {
 				break;
 			}
+			auto ot = asm_amd64_mode_slot(*matched, raw_ot);
 
 			AsmRegClass cls = g_asm_amd64.operand_type_reg_class(ot);
 			if (cls == AsmRegClass_Vector || cls == AsmRegClass_Mask) {
@@ -1013,28 +1205,16 @@ struct lbAsmGenerate_amd64 : lbAsmGenerate {
 			}
 		}
 
-		i32 width = explicit_width != 0 ? explicit_width : implicit_width;
-
-		switch (width) {
-		case 8:  return 'b';
-		case 16: return 'w';
-		case 32: return 'l';
-		case 64: return 'q';
-		}
-		return 0;
+		return width_suffix(explicit_width != 0 ? explicit_width : implicit_width);
 	}
 
 	bool form_is_all_implicit(AstAsmInstruction *instr) {
-		if (instr->mnemonic == 0 || instr->valid_form_index < 0) {
+		auto const *form = this->matched_form(instr);
+		if (form == nullptr) {
 			return false;
 		}
-		auto forms = g_asm_amd64.encoding_forms(instr->mnemonic);
-		if (instr->valid_form_index >= forms.count) {
-			return false;
-		}
-		auto const &form = forms[instr->valid_form_index];
 		bool any = false;
-		for (auto ot : form.ops) {
+		for (auto ot : form->ops) {
 			if (ot == g_asm_amd64.OP_NONE) break;
 			any = true;
 			if (!g_asm_amd64.operand_type_is_implicit(ot)) return false;
@@ -1125,6 +1305,9 @@ struct lbAsmGenerate_riscv64 : lbAsmGenerate {
 			this->write_constant_operand(op, flags);
 			return;
 		}
+		if (this->write_procedure_operand(op)) {
+			return;
+		}
 		if (flags & WriteOperandFlag_Negate) {
 			flags &= ~WriteOperandFlag_Negate;
 			write_cstr("-");
@@ -1163,14 +1346,17 @@ struct lbAsmGenerate_riscv64 : lbAsmGenerate {
 		GB_ASSERT_MSG(mem_op->classify.index == nullptr && mem_op->classify.scale == nullptr, "asm: RISC-V memory operands have no index/scale");
 
 		auto const &cl = mem_op->classify;
+		i64 disp = this->memory_displacement(mem_op);
 		if (cl.label != nullptr) {
 			this->write_operand(op_number, cl.label, flags&~WriteOperandFlag_PrintPrefixes);
-		} else if (cl.has_disp_const && (cl.disp_total != 0 || cl.base == nullptr)) {
-			write_i64(cl.disp_total);
+		} else if (disp != 0 || cl.base == nullptr) {
+			write_i64(disp);
 		}
 		write_cstr("(");
 		if (cl.base != nullptr) {
 			this->write_operand(op_number, cl.base, flags&~WriteOperandFlag_PrintPrefixes);
+		} else {
+			write_cstr("zero"); // x0 always reads zero: `16(zero)` is the absolute address 16
 		}
 		write_cstr(")");
 	}
@@ -1426,6 +1612,9 @@ struct lbAsmGenerate_arm64 : lbAsmGenerate {
 				return;
 			}
 			this->write_constant_operand(op, flags);
+			return;
+		}
+		if (this->write_procedure_operand(op)) {
 			return;
 		}
 
@@ -1774,6 +1963,7 @@ struct lbAsmGenerate_arm64 : lbAsmGenerate {
 		              "asm: ARM64 memory scale requires an index register");
 
 		auto const &cl = mem_op->classify;
+		i64 disp = this->memory_displacement(mem_op);
 		write_cstr("[");
 		if (cl.base != nullptr) {
 			this->write_operand(op_number, cl.base, flags&~WriteOperandFlag_PrintPrefixes);
@@ -1798,10 +1988,18 @@ struct lbAsmGenerate_arm64 : lbAsmGenerate {
 					asm_string = gb_string_append_fmt(asm_string, ", lsl #%lld", cast(long long)shift);
 				}
 			}
-		} else if (cl.has_disp_const && cl.disp_total != 0) {
-			asm_string = gb_string_append_fmt(asm_string, ", #%lld", cast(long long)cl.disp_total);
+		} else if (mem_op->kind == AsmMemoryOperand_Pre || (mem_op->kind == AsmMemoryOperand_Default && disp != 0)) {
+			asm_string = gb_string_append_fmt(asm_string, ", #%lld", cast(long long)disp);
 		}
 		write_cstr("]");
+		switch (mem_op->kind) {
+		case AsmMemoryOperand_Pre: // [x1, #8]!
+			write_cstr("!");
+			break;
+		case AsmMemoryOperand_Post: // [x1], #8
+			asm_string = gb_string_append_fmt(asm_string, ", #%lld", cast(long long)disp);
+			break;
+		}
 	}
 
 	// A flag output '= %flags.<n|z|c|v>' lowers to '=@cc<cond>', where the condition
@@ -1832,7 +2030,7 @@ gb_internal lbValue lb_emit_asm_template_call(lbProcedure *p, Entity *entity, Ar
 	lbAsmGenerate_arm64   generator_arm64 = {};
 	lbAsmGenerate_riscv64 generator_riscv64 = {};
 	lbAsmGenerate *generator = nullptr;
-	if (build_context.metrics.arch == TargetArch_amd64) {
+	if (build_context.metrics.arch == TargetArch_amd64 || build_context.metrics.arch == TargetArch_i386) {
 		generator = &generator_amd64;
 	} else if (build_context.metrics.arch == TargetArch_arm64) {
 		generator = &generator_arm64;
@@ -1844,5 +2042,11 @@ gb_internal lbValue lb_emit_asm_template_call(lbProcedure *p, Entity *entity, Ar
 	GB_ASSERT(generator != nullptr);
 	generator->init(entity);
 	defer (generator->destroy());
-	return generator->emit_call(p, args);
+
+	lbValue result = generator->emit_call(p, args);
+	if (base_type(entity->type)->Proc.diverging) {
+		// NOTE(bill): the checker requires every path through a diverging template to end without returning
+		LLVMBuildUnreachable(p->builder);
+	}
+	return result;
 }

@@ -182,14 +182,14 @@ parse_file :: proc(p: ^Parser, file: ^ast.File) -> bool {
 		error(p, t.pos, "Expected a package declaration at the start of the file")
 		return false
 	}
-	
+
 	p.file.pkg_token = expect_token(p, .Package)
-	
+
 	if ippt, ok := invalid_pre_package_token.?; ok {
 		error(p, ippt.pos, "Expected only comments or lines starting with '#+' before the package declaration")
 		return false
 	}
-	
+
 	pkg_name := expect_token_after(p, .Ident, "package")
 	if pkg_name.kind == .Ident && is_blank_ident(pkg_name.text) {
 		error(p, pkg_name.pos, "invalid package name '_'")
@@ -333,6 +333,8 @@ consume_comment_group :: proc(p: ^Parser, n: int) -> (comments: ^ast.Comment_Gro
 		comments = ast.new(ast.Comment_Group, list[0].pos, end_pos(list[len(list)-1]))
 		comments.list = list[:]
 		append(&p.file.comments, comments)
+	} else {
+		delete(list)
 	}
 
 	return
@@ -572,7 +574,7 @@ is_semicolon_optional_for_node :: proc(p: ^Parser, node: ^ast.Node) -> bool {
 		return true
 
 	case ^ast.If_Stmt, ^ast.When_Stmt,
-	     ^ast.For_Stmt, ^ast.Range_Stmt, ^ast.Inline_Range_Stmt,
+	     ^ast.For_Stmt, ^ast.Range_Stmt,
 	     ^ast.Switch_Stmt, ^ast.Type_Switch_Stmt:
 		return true
 
@@ -911,7 +913,7 @@ parse_if_stmt :: proc(p: ^Parser) -> ^ast.If_Stmt {
 			else_stmt = ast.new(ast.Bad_Stmt, p.curr_tok.pos, end_pos(p.curr_tok))
 		}
 	}
-	
+
 	end: tokenizer.Pos
 	if body != nil {
 		end = body.end
@@ -1039,17 +1041,20 @@ parse_for_stmt :: proc(p: ^Parser) -> ^ast.Stmt {
 	if is_range {
 		assign_stmt := cond.derived.(^ast.Assign_Stmt)
 		vals := assign_stmt.lhs[:]
+		in_pos := assign_stmt.op.pos
 
 		rhs: ^ast.Expr
 		if len(assign_stmt.rhs) > 0 {
 			rhs = assign_stmt.rhs[0]
 		}
+		delete(assign_stmt.rhs)
+		free(assign_stmt)
 
 		range_stmt := ast.new(ast.Range_Stmt, tok.pos, body)
 		range_stmt.for_pos = tok.pos
 		range_stmt.init = init
 		range_stmt.vals = vals
-		range_stmt.in_pos = assign_stmt.op.pos
+		range_stmt.in_pos = in_pos
 		range_stmt.expr = rhs
 		range_stmt.body = body
 		return range_stmt
@@ -1359,11 +1364,7 @@ parse_foreign_decl :: proc(p: ^Parser) -> ^ast.Decl {
 }
 
 
-parse_unrolled_for_loop :: proc(p: ^Parser, inline_tok: tokenizer.Token) -> ^ast.Stmt {
-	val0, val1: ^ast.Expr
-	in_tok: tokenizer.Token
-	expr: ^ast.Expr
-	body: ^ast.Stmt
+parse_unrolled_for_loop :: proc(p: ^Parser, unroll_tok: tokenizer.Token) -> ^ast.Stmt {
 	args: [dynamic]^ast.Expr
 
 	if allow_token(p, .Open_Paren) {
@@ -1402,58 +1403,25 @@ parse_unrolled_for_loop :: proc(p: ^Parser, inline_tok: tokenizer.Token) -> ^ast
 		_ = expect_token_after(p, .Close_Paren, "#unroll")
 	}
 
-	for_tok := expect_token(p, .For)
+	if p.curr_tok.kind != .For {
+		expect_token(p, .For)
+		return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.curr_tok))
+	}
 
-	bad_stmt := false
-
-	if p.curr_tok.kind != .In {
-		idents := parse_ident_list(p, false)
-		switch len(idents) {
-		case 1:
-			val0 = idents[0]
-		case 2:
-			val0, val1 = idents[0], idents[1]
-		case:
-			error(p, for_tok.pos, "expected either 1 or 2 identifiers")
-			bad_stmt = true
+	loop := parse_for_stmt(p)
+	#partial switch s in loop.derived_stmt {
+	case ^ast.Range_Stmt:
+		s.unroll      = true
+		s.unroll_args = args[:]
+	case ^ast.For_Stmt:
+		if len(args) == 0 {
+			error(p, unroll_tok.pos, "#unroll without a count can only be applied to a 'for in' statement")
+			return ast.new(ast.Bad_Stmt, unroll_tok.pos, end_pos(p.prev_tok))
 		}
+		s.unroll_args = args[:]
 	}
-
-	in_tok = expect_token(p, .In)
-
-	prev_allow_range := p.allow_range
-	prev_level := p.expr_level
-	p.allow_range = true
-	p.expr_level = -1
-
-	expr = parse_expr(p, false)
-
-	p.expr_level = prev_level
-	p.allow_range = prev_allow_range
-
-	if allow_token(p, .Do) {
-		body = convert_stmt_to_body(p, parse_stmt(p))
-		if for_tok.pos.line != body.pos.line {
-			error(p, body.pos, "the body of a 'do' must be on the same line as the 'for' token")
-		}
-	} else {
-		body = parse_block_stmt(p, false, for_tok.pos)
-	}
-
-	if bad_stmt {
-		return ast.new(ast.Bad_Stmt, inline_tok.pos, end_pos(p.prev_tok))
-	}
-
-	range_stmt := ast.new(ast.Inline_Range_Stmt, inline_tok.pos, body)
-	range_stmt.unroll_pos = inline_tok.pos
-	range_stmt.args = args[:]
-	range_stmt.for_pos = for_tok.pos
-	range_stmt.val0 = val0
-	range_stmt.val1 = val1
-	range_stmt.in_pos = in_tok.pos
-	range_stmt.expr = expr
-	range_stmt.body = body
-	return range_stmt
+	loop.pos = unroll_tok.pos
+	return loop
 }
 
 parse_stmt :: proc(p: ^Parser) -> ^ast.Stmt {
@@ -1629,7 +1597,7 @@ parse_stmt :: proc(p: ^Parser) -> ^ast.Stmt {
 		case "reverse":
 			stmt := parse_stmt(p)
 
-			if range, is_range := stmt.derived.(^ast.Range_Stmt); is_range {
+			if range, is_range := stmt.derived.(^ast.Range_Stmt); is_range && !range.unroll {
 				if range.reverse {
 					error(p, range.pos, "#reverse already applied to a 'for in' statement")
 				}
@@ -2304,7 +2272,7 @@ parse_proc_tags :: proc(p: ^Parser) -> (tags: ast.Proc_Tags) {
 	}
 
 	if .Bounds_Check in tags && .No_Bounds_Check in tags {
-		p.err(p.curr_tok.pos, "#bounds_check and #no_bounds_check applied to the same procedure type")
+		error(p, p.curr_tok.pos, "#bounds_check and #no_bounds_check applied to the same procedure type")
 	}
 
 	return
@@ -3102,7 +3070,7 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 		bst.underlying = underlying
 		bst.close = close.pos
 		return bst
-		
+
 	case .Matrix:
 		tok := expect_token(p, .Matrix)
 		expect_token(p, .Open_Bracket)
@@ -3118,7 +3086,7 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 		mt.column_count = column_count
 		mt.elem = elem
 		return mt
-	
+
 	case .Bit_Field:
 		tok := expect_token(p, .Bit_Field)
 
@@ -3690,7 +3658,7 @@ parse_unary_expr :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 	     .Mul_Mul:
 		op := advance_token(p)
 		expr := parse_unary_expr(p, lhs)
-		
+
 		ue := ast.new(ast.Unary_Expr, op.pos, expr)
 		ue.op   = op
 		ue.expr = expr
@@ -3737,16 +3705,6 @@ parse_binary_expr :: proc(p: ^Parser, lhs: bool, prec_in: int) -> ^ast.Expr {
 			op_prec := token_precedence(p, op.kind)
 			if op_prec != prec {
 				break loop
-			}
-
-			#partial switch op.kind {
-			case .If, .When:
-				if p.prev_tok.pos.line < op.pos.line {
-					// NOTE(bill): Check to see if the `if` or `when` is on the same line of the `lhs` condition
-					if p.expr_level <= 0 {
-						break loop
-					}
-				}
 			}
 
 			expect_operator(p)
@@ -3888,6 +3846,7 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 		if .Label in flags && len(lhs) == 1 {
 			is_partial := false
 			is_reverse := false
+			is_unroll  := false
 
 			partial_token: tokenizer.Token
 			if p.curr_tok.kind == .Hash {
@@ -3902,10 +3861,13 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 					partial_token = expect_token(p, .Hash)
 					expect_token(p, .Ident)
 					is_reverse = true
+				} else if name.kind == .Ident && name.text == "unroll" {
+					is_unroll = true
 				}
 			}
 
-			#partial switch p.curr_tok.kind {
+			// `parse_stmt` takes `#unroll(...) for` whole, with its arguments
+			#partial switch is_unroll ? tokenizer.Token_Kind.For : p.curr_tok.kind {
 			case .Open_Brace, .If, .For, .Switch:
 				label := lhs[0]
 				stmt := parse_stmt(p)
@@ -3917,7 +3879,7 @@ parse_simple_stmt :: proc(p: ^Parser, flags: Stmt_Allow_Flags) -> ^ast.Stmt {
 					case ^ast.For_Stmt:         n.label = label
 					case ^ast.Switch_Stmt:      n.label = label
 					case ^ast.Type_Switch_Stmt: n.label = label
-					case ^ast.Range_Stmt:	    n.label = label
+					case ^ast.Range_Stmt:       n.label = label
 					}
 
 					if is_partial {
@@ -4087,10 +4049,23 @@ parse_asm_operand :: proc(p: ^Parser, allow_memory_operand: bool) -> ^ast.Expr {
 		label := ast.new(ast.Asm_Label, token.pos, name)
 		label.token = token
 		label.name  = name.name
+		free(name)
 		return label
 
 	case .Ident:
 		operand = parse_ident(p)
+		if p.curr_tok.kind == .Period {
+			// an entity from another package, e.g. `call libc.strlen`
+			tok   := expect_token(p, .Period)
+			field := parse_ident(p)
+
+			sel := ast.new(ast.Selector_Expr, operand.pos, field)
+			sel.expr  = operand
+			sel.op    = tok
+			sel.field = field
+
+			operand = sel
+		}
 
 	case .Mod:
 		operand = parse_asm_register(p)
@@ -4291,8 +4266,13 @@ parse_asm_instruction :: proc(p: ^Parser) -> ^ast.Stmt {
 	}
 
 	make_instruction :: proc(p: ^Parser) -> ^ast.Stmt {
+		is_keyword := p.curr_tok.kind != .Ident
 		name := parse_asm_ident(p)
-		operands := parse_asm_operands(p)
+
+		operands: []^ast.Expr
+		if !is_keyword || p.curr_tok.pos.line == p.prev_tok.pos.line {
+			operands = parse_asm_operands(p)
+		}
 		instruction := ast.new(ast.Asm_Instruction, name.pos, end_pos(p.prev_tok))
 		instruction.name = name
 		instruction.operands = operands
@@ -4315,6 +4295,7 @@ parse_asm_instruction :: proc(p: ^Parser) -> ^ast.Stmt {
 		label := ast.new(ast.Asm_Label, token.pos, name)
 		label.token = token
 		label.name  = name.name
+		free(name)
 
 		label_decl := ast.new(ast.Asm_Label_Decl, token.pos, end_pos(colon))
 		label_decl.label = label
