@@ -70,6 +70,40 @@ test_process_signal :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.signal,    9)
 }
 
+// `process_exec` waits without a timeout. Waiting with one takes a different path on Linux.
+@(test)
+test_process_wait_timeout_exit_code_and_signal :: proc(t: ^testing.T) {
+	Case :: struct {
+		script:    string,
+		exit_code: int,
+		signal:    int,
+		success:   bool,
+	}
+	cases := []Case{
+		{"exit 0",          0, 0, true},
+		{"exit 4",          4, 0, false},
+		{"kill -s KILL $$", 9, 9, false},
+	}
+
+	for c in cases {
+		p, err := os.process_start({command = {"sh", "-c", c.script}})
+		if err == .Unsupported {
+			log.warn("process_start unsupported")
+			return
+		}
+		if !testing.expect_value(t, err, nil) {
+			continue
+		}
+
+		state, wait_err := os.process_wait(p, 10 * time.Second)
+		testing.expect_value(t, wait_err, nil)
+		testing.expectf(t, state.exited, "%q: expected the process to have exited", c.script)
+		testing.expectf(t, state.exit_code == c.exit_code, "%q: expected exit_code %d, got %d", c.script, c.exit_code, state.exit_code)
+		testing.expectf(t, state.signal == c.signal, "%q: expected signal %d, got %d", c.script, c.signal, state.signal)
+		testing.expectf(t, state.success == c.success, "%q: expected success %v, got %v", c.script, c.success, state.success)
+	}
+}
+
 @(private="file")
 ignore_signal :: proc "c" (_: posix.Signal) {}
 
