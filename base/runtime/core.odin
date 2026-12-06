@@ -726,8 +726,9 @@ ALL_ODIN_OS_TYPES :: Odin_OS_Types{
 	Odin_Platform_Subtarget_Type :: enum int {
 		Default,
 		iPhone,
-		iPhoneSimulator
+		iPhoneSimulator,
 		Android,
+		Playdate,
 	}
 */
 Odin_Platform_Subtarget_Type :: type_of(ODIN_PLATFORM_SUBTARGET)
