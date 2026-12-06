@@ -49,19 +49,29 @@ imm_value_class :: #force_inline proc "contextless" (v: i64) -> u8 {
 }
 
 // Per-operand shape code: kind in bits 5-7, class/size/value-class in bits 0-4.
-// ok = false means the operand can't be coded cleanly (a non-standard memory
-// size); the caller then skips the cache and scans.
+// Registers that match implicit operand slots (CL, DX, ST0, XMM0) and immediates
+// that select distinct encodings (1 for ONE_IMPL, or label immediates for ABS64)
+// receive distinct codes so they cannot alias generic forms in MATCH_CACHE.
+// ok = false means the operand can't be coded cleanly (a segment register or
+// non-standard memory size); the caller then skips the cache and scans.
 @(private, require_results)
 op_match_code :: #force_inline proc "contextless" (op: ^Operand) -> (code: u8, ok: bool) {
 	switch op.kind {
 	case .NONE:
 		return 0, true
 	case .REGISTER:
+		cls := reg_class(op.reg)
 		// Segment registers can select the encoding by their specific value
 		// (push fs = 0F A0 vs push gs = 0F A8), which a class-only key can't
 		// distinguish -- mark such instructions non-cacheable so the scan runs.
-		if reg_class(op.reg) == REG_SEG { return 0, false }
-		return (1 << 5) | u8((reg_class(op.reg) >> 8) & 0x1F), true
+		if cls == REG_SEG { return 0, false }
+		switch op.reg {
+		case CL:   return (1 << 5) | 16, true
+		case DX:   return (1 << 5) | 17, true
+		case ST0:  return (1 << 5) | 18, true
+		case XMM0: return (1 << 5) | 19, true
+		}
+		return (1 << 5) | u8((cls >> 8) & 0x1F), true
 	case .MEMORY:
 		switch op.size {
 		case 1:  return (2 << 5) | 1, true
@@ -75,6 +85,12 @@ op_match_code :: #force_inline proc "contextless" (op: ^Operand) -> (code: u8, o
 		}
 		return 0, false
 	case .IMMEDIATE:
+		if op.flags.imm_is_label {
+			return (3 << 5) | 6, true
+		}
+		if op.immediate == 1 {
+			return (3 << 5) | 5, true
+		}
 		return (3 << 5) | imm_value_class(op.immediate), true
 	case .RELATIVE:
 		c: u8 = 0
@@ -91,8 +107,10 @@ op_match_code :: #force_inline proc "contextless" (op: ^Operand) -> (code: u8, o
 // any operand can't be coded -> the caller skips the cache for this instruction.
 @(private, require_results)
 match_key :: #force_inline proc "contextless" (inst: ^Instruction) -> (key: u64, ok: bool) {
+	if inst.operand_count > 4 { return 0, false }
 	key = u64(u16(inst.mnemonic))
-	for i in 0 ..< 4 {
+	for i in 0 ..< int(inst.operand_count) {
+		if inst.ops[i].kind == .NONE { return 0, false }
 		c, code_ok := op_match_code(&inst.ops[i])
 		if !code_ok { return 0, false }
 		key |= u64(c) << uint(16 + i*8)

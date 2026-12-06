@@ -181,6 +181,35 @@ run_narrow_width_encoding_tests :: proc() {
 	expect_encoding("rdseed ax",  x86.inst_r(.RDSEED, x86.AX),  {0x66, 0x0F, 0xC7, 0xF8})
 	expect_encoding("rdseed eax", x86.inst_r(.RDSEED, x86.EAX), {0x0F, 0xC7, 0xF8})
 
+	expect_encoding("mov word [rax], 0x1234",  x86.inst_m_i(.MOV,  x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {0x66, 0xC7, 0x00, 0x34, 0x12})
+	expect_encoding("cmp word [rax], 0",       x86.inst_m_i(.CMP,  x86.mem_base_disp(x86.RAX, 0), 2, 0, 1),      {0x66, 0x81, 0x38, 0x00, 0x00})
+	expect_encoding("cmp word [rax], 0x1234",  x86.inst_m_i(.CMP,  x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {0x66, 0x81, 0x38, 0x34, 0x12})
+	expect_encoding("add word [rax], 5",       x86.inst_m_i(.ADD,  x86.mem_base_disp(x86.RAX, 0), 2, 5, 1),      {0x66, 0x81, 0x00, 0x05, 0x00})
+	expect_encoding("sub word [rax], 0x1234",  x86.inst_m_i(.SUB,  x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {0x66, 0x81, 0x28, 0x34, 0x12})
+	expect_encoding("test word [rax], 0x1234", x86.inst_m_i(.TEST, x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {0x66, 0xF7, 0x00, 0x34, 0x12})
+	expect_encoding("inc word [rax]",          x86.inst_m(.INC,    x86.mem_base_disp(x86.RAX, 0), 2),            {0x66, 0xFF, 0x00})
+	expect_encoding("neg word [rax]",          x86.inst_m(.NEG,    x86.mem_base_disp(x86.RAX, 0), 2),            {0x66, 0xF7, 0x18})
+	expect_encoding("shl word [rax], 1",       x86.inst_m_i(.SHL,  x86.mem_base_disp(x86.RAX, 0), 2, 1, 1),      {0x66, 0xD1, 0x20})
+	expect_encoding("shl word [rax], 3",       x86.inst_m_i(.SHL,  x86.mem_base_disp(x86.RAX, 0), 2, 3, 1),      {0x66, 0xC1, 0x20, 0x03})
+	expect_encoding("shl word [rax], cl",      x86.inst_m_r(.SHL,  x86.mem_base_disp(x86.RAX, 0), 2, x86.CL),    {0x66, 0xD3, 0x20})
+	expect_encoding("bt word [rax], 3",        x86.inst_m_i(.BT,   x86.mem_base_disp(x86.RAX, 0), 2, 3, 1),      {0x66, 0x0F, 0xBA, 0x20, 0x03})
+	expect_encoding("push word [rax]",         x86.inst_m(.PUSH,   x86.mem_base_disp(x86.RAX, 0), 2),            {0x66, 0xFF, 0x30})
+	expect_encoding("pop word [rax]",          x86.inst_m(.POP,    x86.mem_base_disp(x86.RAX, 0), 2),            {0x66, 0x8F, 0x00})
+	expect_encoding("crc32 eax, word [rbx]",   x86.inst_r_m(.CRC32, x86.EAX, x86.mem_base_disp(x86.RBX, 0), 2),  {0x66, 0xF2, 0x0F, 0x38, 0xF1, 0x03})
+	expect_encoding("add ax_impl, 0x1234",     x86.inst_i(.ADD, 0x1234, 2),                                      {0x66, 0x05, 0x34, 0x12})
+	expect_encoding("cmp ax_impl, 0x1234",     x86.inst_i(.CMP, 0x1234, 2),                                      {0x66, 0x3D, 0x34, 0x12})
+	expect_encoding("push 0x1234",             x86.inst_i(.PUSH, 0x1234, 2),                                     {0x66, 0x68, 0x34, 0x12})
+	expect_encoding("mov word [rax], ds",      x86.inst_m_r(.MOV, x86.mem_base_disp(x86.RAX, 0), 2, x86.DS),     {0x8C, 0x18})
+	expect_encoding("mov ds, word [rax]",      x86.inst_r_m(.MOV, x86.DS, x86.mem_base_disp(x86.RAX, 0), 2),     {0x8E, 0x18})
+	expect_encoding("mov ax, ds",              x86.inst_r_r(.MOV, x86.AX, x86.DS),                               {0x66, 0x8C, 0xD8})
+	expect_encoding("sldt word [rax]",         x86.inst_m(.SLDT, x86.mem_base_disp(x86.RAX, 0), 2),              {0x0F, 0x00, 0x00})
+	expect_encoding("sldt ax",                 x86.inst_r(.SLDT, x86.AX),                                        {0x66, 0x0F, 0x00, 0xC0})
+	expect_encoding("lldt word [rax]",         x86.inst_m(.LLDT, x86.mem_base_disp(x86.RAX, 0), 2),              {0x0F, 0x00, 0x10})
+	expect_encoding("lldt ax",                 x86.inst_r(.LLDT, x86.AX),                                        {0x0F, 0x00, 0xD0})
+	expect_encoding("fild word [rax]",         x86.inst_m(.FILD, x86.mem_base_disp(x86.RAX, 0), 2),              {0xDF, 0x00})
+	expect_encoding("fiadd word [rax]",        x86.inst_m(.FIADD, x86.mem_base_disp(x86.RAX, 0), 2),             {0xDE, 0x00})
+	expect_encoding("ret 8",                   x86.inst_i(.RET, 8, 2),                                           {0xC2, 0x08, 0x00})
+
 	failed := g_stats.failed - before
 	if failed == 0 {
 		fmt.printf("%s[PASS]%s narrow-width encodings (all byte-exact vs llvm-mc)\n", GREEN, RESET)
@@ -294,6 +323,20 @@ run_narrow_width_roundtrip_tests :: proc() {
 		{"rdrand rax", x86.inst_r(.RDRAND, x86.RAX), {}},
 		{"rdseed ax",  x86.inst_r(.RDSEED, x86.AX),  {}},
 		{"rdseed eax", x86.inst_r(.RDSEED, x86.EAX), {}},
+
+		{"mov word [rax], 0x1234",  x86.inst_m_i(.MOV,   x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {}},
+		{"cmp word [rax], 0",       x86.inst_m_i(.CMP,   x86.mem_base_disp(x86.RAX, 0), 2, 0, 1),      {}},
+		{"cmp word [rax], 0x1234",  x86.inst_m_i(.CMP,   x86.mem_base_disp(x86.RAX, 0), 2, 0x1234, 2), {}},
+		{"inc word [rax]",          x86.inst_m(.INC,     x86.mem_base_disp(x86.RAX, 0), 2),            {}},
+		{"shl word [rax], 1",       x86.inst_m_i(.SHL,   x86.mem_base_disp(x86.RAX, 0), 2, 1, 1),      {}},
+		{"shl word [rax], 3",       x86.inst_m_i(.SHL,   x86.mem_base_disp(x86.RAX, 0), 2, 3, 1),      {}},
+		{"crc32 eax, word [rbx]",   x86.inst_r_m(.CRC32, x86.EAX, x86.mem_base_disp(x86.RBX, 0), 2),   {}},
+		{"add ax_impl, 0x1234",     x86.inst_i(.ADD, 0x1234, 2),                                       {}},
+		{"push 0x1234",             x86.inst_i(.PUSH, 0x1234, 2),                                      {}},
+		{"mov word [rax], ds",      x86.inst_m_r(.MOV, x86.mem_base_disp(x86.RAX, 0), 2, x86.DS),      {}},
+		{"sldt word [rax]",         x86.inst_m(.SLDT, x86.mem_base_disp(x86.RAX, 0), 2),               {}},
+		{"lldt word [rax]",         x86.inst_m(.LLDT, x86.mem_base_disp(x86.RAX, 0), 2),               {}},
+		{"fild word [rax]",         x86.inst_m(.FILD, x86.mem_base_disp(x86.RAX, 0), 2),               {}},
 	}
 	for c in cases { expect_roundtrip(c.name, c.inst) }
 
@@ -304,6 +347,85 @@ run_narrow_width_roundtrip_tests :: proc() {
 	expect_roundtrip("enter 8,0", enter)
 	if g_stats.failed == before {
 		fmt.printf("%s[PASS]%s narrow-width round-trips (encode->decode->encode stable)\n", GREEN, RESET)
+	}
+}
+
+@(private="file")
+expect_encode_fails :: proc(name: string, inst: x86.Instruction) {
+	code:   [16]u8
+	relocs: [dynamic]x86.Relocation
+	errs:   [dynamic]x86.Error
+	defer delete(relocs)
+	defer delete(errs)
+
+	insts := []x86.Instruction{inst}
+	_, ok := x86.encode(insts, nil, code[:], &relocs, &errs)
+	if ok {
+		fmt.printf("%s[FAIL]%s %s - expected encode failure, succeeded\n", RED, RESET, name)
+		g_stats.failed += 1
+		return
+	}
+	g_stats.passed += 1
+}
+
+run_match_cache_regression_tests :: proc() {
+	before := g_stats.failed
+
+	expect_encoding("shr r8, 1",   x86.inst_r_i(.SHR, x86.R8, 1, 1),   {0x49, 0xD1, 0xE8})
+	expect_encoding("shr r8, 32",  x86.inst_r_i(.SHR, x86.R8, 32, 1),  {0x49, 0xC1, 0xE8, 0x20})
+	expect_encoding("shr r8, 1 b", x86.inst_r_i(.SHR, x86.R8, 1, 1),   {0x49, 0xD1, 0xE8})
+	expect_encoding("shl rax, 1",  x86.inst_r_i(.SHL, x86.RAX, 1, 1),  {0x48, 0xD1, 0xE0})
+	expect_encoding("shl rax, 3",  x86.inst_r_i(.SHL, x86.RAX, 3, 1),  {0x48, 0xC1, 0xE0, 0x03})
+	expect_encoding("rol eax, 1",  x86.inst_r_i(.ROL, x86.EAX, 1, 1),  {0xD1, 0xC0})
+	expect_encoding("rol eax, 7",  x86.inst_r_i(.ROL, x86.EAX, 7, 1),  {0xC1, 0xC0, 0x07})
+
+	expect_encoding("shl rax, cl", x86.inst_r_r(.SHL, x86.RAX, x86.CL), {0x48, 0xD3, 0xE0})
+	expect_encode_fails("shl rax, bl", x86.inst_r_r(.SHL, x86.RAX, x86.BL))
+	expect_encoding("pblendvb xmm1, xmm2, xmm0", x86.inst_r_r_r(.PBLENDVB, x86.XMM1, x86.XMM2, x86.XMM0), {0x66, 0x0F, 0x38, 0x10, 0xCA})
+	expect_encode_fails("pblendvb xmm1, xmm2, xmm3", x86.inst_r_r_r(.PBLENDVB, x86.XMM1, x86.XMM2, x86.XMM3))
+
+	expect_encoding("mov qword [rax], 0", x86.inst_m_i(.MOV, x86.mem_base_disp(x86.RAX, 0), 8, 0, 4), {0x48, 0xC7, 0x00, 0x00, 0x00, 0x00, 0x00})
+	{
+		inst := x86.Instruction{mnemonic = .MOV, operand_count = 2}
+		inst.ops[0] = x86.Operand{kind = .MEMORY, mem = x86.mem_base_disp(x86.RAX, 0), size = 8}
+		inst.ops[1] = x86.Operand{kind = .IMMEDIATE, immediate = 0, size = 8, flags = {imm_is_label = true}}
+		expect_encode_fails("mov qword [rax], label(0)", inst)
+	}
+	expect_encoding("add rax, 0", x86.inst_r_i(.ADD, x86.RAX, 0, 1), {0x48, 0x81, 0xC0, 0x00, 0x00, 0x00, 0x00})
+	{
+		inst := x86.Instruction{mnemonic = .ADD, operand_count = 2}
+		inst.ops[0] = x86.Operand{kind = .REGISTER, reg = x86.RAX}
+		inst.ops[1] = x86.Operand{kind = .IMMEDIATE, immediate = 0, size = 8, flags = {imm_is_label = true}}
+		expect_encode_fails("add rax, label(0)", inst)
+	}
+	{
+		code:   [16]u8
+		relocs: [dynamic]x86.Relocation
+		errs:   [dynamic]x86.Error
+		defer delete(relocs)
+		defer delete(errs)
+		inst := x86.Instruction{mnemonic = .MOV, operand_count = 2}
+		inst.ops[0] = x86.Operand{kind = .REGISTER, reg = x86.RAX}
+		inst.ops[1] = x86.Operand{kind = .IMMEDIATE, immediate = 0, size = 8, flags = {imm_is_label = true}}
+		insts := []x86.Instruction{inst}
+		n, ok := x86.encode(insts, nil, code[:], &relocs, &errs)
+		want := []u8{0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+		if !ok || !bytes_equal(code[:n], want) || len(relocs) != 1 || relocs[0].type != .ABS64 {
+			fmt.printf("%s[FAIL]%s mov rax, label(0) - got [%s] relocs=%d\n", RED, RESET, hexs(code[:n]), len(relocs))
+			g_stats.failed += 1
+		} else {
+			g_stats.passed += 1
+		}
+	}
+	{
+		inst := x86.Instruction{mnemonic = .SHR, operand_count = 2}
+		inst.ops[0] = x86.Operand{kind = .REGISTER, reg = x86.RAX}
+		inst.ops[1] = x86.Operand{kind = .IMMEDIATE, immediate = 1, size = 8, flags = {imm_is_label = true}}
+		expect_encode_fails("shr rax, label(1)", inst)
+	}
+
+	if g_stats.failed == before {
+		fmt.printf("%s[PASS]%s match-cache regressions (ONE_IMPL, implicit regs, imm_is_label)\n", GREEN, RESET)
 	}
 }
 
