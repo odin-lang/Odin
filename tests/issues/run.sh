@@ -884,6 +884,7 @@ fi
 
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -microarch:native
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -debug -microarch:native
+$ODIN test ../test_issue_8199 $COMMON
 
 $ODIN test ../test_issue_fast_isel_lowering $COMMON -o:none
 
