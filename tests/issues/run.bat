@@ -147,6 +147,7 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_objc_deferred_import" -no-entry-point -target:darwin_arm64 %COMMON% 2>&1 | find /c "cannot be used as a deferred_out procedure" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_7980" -target:darwin_arm64 %COMMON% 2>&1 | find /c "Error:" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_2135_errors" -target:darwin_arm64 %COMMON% 2>&1 | find /c "Error: 'objc_send' expected a" | findstr /x "3" || exit /b
+%ODIN% check "..\test_issue_7867" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "4" || exit /b
 
 @rem #########################################################################################################
 
