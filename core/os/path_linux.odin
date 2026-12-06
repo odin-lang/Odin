@@ -5,6 +5,7 @@ import "base:runtime"
 
 import "core:strconv"
 import "core:sys/linux"
+import "core:strings"
 
 _Path_Separator        :: '/'
 _Path_Separator_String :: "/"
@@ -23,61 +24,65 @@ _mkdir :: proc(path: string, perm: Permissions) -> Error {
 }
 
 _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
-	mkdirat :: proc(dfd: linux.Fd, path: []u8, perm: Permissions, has_created: ^bool) -> Error {
-		i: int
-		for ; i < len(path) - 1 && path[i] != '/'; i += 1 {}
-		if i == 0 {
-			return _get_platform_error(linux.close(dfd))
-		}
-		path[i] = 0
-		new_dfd, errno := linux.openat(dfd, cstring(&path[0]), _OPENDIR_FLAGS)
-		#partial switch errno {
-		case .ENOENT:
-			if errno = linux.mkdirat(dfd, cstring(&path[0]), transmute(linux.Mode)transmute(u32)perm); errno != .NONE {
-				linux.close(dfd)
-				return _get_platform_error(errno)
-			}
-			has_created^ = true
-			if new_dfd, errno = linux.openat(dfd, cstring(&path[0]), _OPENDIR_FLAGS); errno != .NONE {
-				linux.close(dfd)
-				return _get_platform_error(errno)
-			}
-			fallthrough
-		case .NONE:
-			if errno = linux.close(dfd); errno != .NONE {
-				linux.close(new_dfd)
-				return _get_platform_error(errno)
-			}
-			// skip consecutive '/'
-			for i += 1; i < len(path) && path[i] == '/'; i += 1 {}
-			return mkdirat(new_dfd, path[i:], perm, has_created)
-		}
-		linux.close(dfd)
-		return _get_platform_error(errno)
+	if path == "" {
+		return .Invalid_Path
 	}
+
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	// need something we can edit, and use to generate cstrings
-	path_bytes := make([]u8, len(path) + 1, temp_allocator) or_return
-
-	// zero terminate the byte slice to make it a valid cstring
-	copy(path_bytes, path)
-	path_bytes[len(path)] = 0
-
-	dfd: linux.Fd
-	errno: linux.Errno
-	if path_bytes[0] == '/' {
-		dfd, errno = linux.open("/", _OPENDIR_FLAGS)
-		path_bytes = path_bytes[1:]
-	} else {
-		dfd, errno = linux.open(".", _OPENDIR_FLAGS)
+	clean_path := clean_path(path, temp_allocator) or_return
+	if exists(clean_path) {
+		return .Exist
 	}
+
+	root_dir: cstring
+	if clean_path[0] == '/' {
+		root_dir = "/"
+		clean_path = clean_path[1:]
+	} else {
+		root_dir = "."
+	}
+
+	root_dfd, errno := linux.open(root_dir, _OPENDIR_FLAGS)
 	if errno != .NONE {
 		return _get_platform_error(errno)
 	}
 
-	has_created: bool
-	mkdirat(dfd, path_bytes, perm, &has_created) or_return
-	return nil if has_created else .Exist
+	mode := transmute(linux.Mode)transmute(u32)perm
+	return mkdirat_all(root_dfd, clean_path, mode)
+
+	mkdirat_all :: proc(parent_dfd: linux.Fd, path: string, mode: linux.Mode) -> (err: Error) {
+		path := path
+		parent_dfd := parent_dfd
+
+		defer if err != nil {
+			linux.close(parent_dfd)
+		}
+
+		if dir, ok := strings.split_iterator(&path, _Path_Separator_String); ok {
+			temp_allocator := TEMP_ALLOCATOR_GUARD({})
+			dir_cstr := clone_to_cstring(dir, temp_allocator) or_return
+
+			errno := linux.mkdirat(parent_dfd, dir_cstr, mode)
+			if errno != .NONE && errno != .EEXIST {
+				return _get_platform_error(errno)
+			}
+
+			cur_dfd: linux.Fd
+			cur_dfd, errno = linux.openat(parent_dfd, dir_cstr, _OPENDIR_FLAGS)
+			if errno != .NONE {
+				return _get_platform_error(errno)
+			}
+			// close before recursion to not exhaust the available descriptor count!
+			// *must* mark the descriptor as invalid to not accidentaly double close
+			// on error unwind from recursed call.
+			linux.close(parent_dfd)
+			parent_dfd = linux.Fd(-1)
+			return mkdirat_all(cur_dfd, path, mode)
+		}
+
+		linux.close(parent_dfd)
+		return nil
+	}
 }
 
 _Remove_All_Dir :: linux.Fd
