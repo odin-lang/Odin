@@ -600,6 +600,7 @@ enum ScopeFlag : u32 {
 	ScopeFlag_Init    = 1<<5,
 	ScopeFlag_Proc    = 1<<6,
 	ScopeFlag_Type    = 1<<7,
+	ScopeFlag_ProcSignature = 1<<8, // set on a procedure's scope whilst its signature is checked
 
 	ScopeFlag_HasBeenImported = 1<<10, // This is only applicable to file scopes
 	ScopeFlag_ReadOnly        = 1<<11, // file, package and universe scopes once every global is declared: read without locking
