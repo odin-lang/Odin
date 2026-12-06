@@ -115,7 +115,6 @@ when TRACKING_MEMORY && FAIL_ON_BAD_MEMORY {
 		t: T,
 		allocator_index: int,
 		stopped: bool,
-		temp_allocator: ^runtime.Default_Temp_Allocator,
 		tracking_allocator: ^mem.Tracking_Allocator,
 	}
 } else {
@@ -124,14 +123,12 @@ when TRACKING_MEMORY && FAIL_ON_BAD_MEMORY {
 		t: T,
 		allocator_index: int,
 		stopped: bool,
-		temp_allocator: ^runtime.Default_Temp_Allocator,
 	}
 }
 
 Task_Allocator :: struct {
 	stack:   mem.Rollback_Stack,
 	tracker: mem.Tracking_Allocator,
-	temp:    runtime.Default_Temp_Allocator,
 }
 
 new_task_allocator :: proc() -> ^Task_Allocator {
@@ -151,7 +148,6 @@ destroy_task_allocator :: proc(ta: ^Task_Allocator) {
 		mem.tracking_allocator_destroy(&ta.tracker)
 	}
 	mem.rollback_stack_destroy(&ta.stack)
-	runtime.default_temp_allocator_destroy(&ta.temp)
 	free(ta)
 }
 
@@ -320,7 +316,6 @@ run_test_task :: proc(task: thread.Task) {
 	}
 	rand.reset(data.t.seed)
 
-	context.temp_allocator = runtime.default_temp_allocator(data.temp_allocator)
 	free_all(context.temp_allocator)
 
 	data.it.p(&data.t)
@@ -795,7 +790,6 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 			data.allocator_index = task_index
 
 			#no_bounds_check ta := task_allocators[task_index]
-			data.temp_allocator = &ta.temp
 			when TRACKING_MEMORY && FAIL_ON_BAD_MEMORY {
 				data.tracking_allocator = &ta.tracker
 			}
@@ -923,7 +917,6 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 			}
 
 			#no_bounds_check ta := task_allocators[data.allocator_index]
-			data.temp_allocator = &ta.temp
 			when TRACKING_MEMORY && FAIL_ON_BAD_MEMORY {
 				data.tracking_allocator = &ta.tracker
 			}

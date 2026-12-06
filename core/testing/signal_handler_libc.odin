@@ -76,6 +76,8 @@ Unless you terminated the tests yourself, this could be a dire bug and should be
 		abort_with_advisory(sig, advisory_a, advisory_b)
 	}
 
+	_test_thread_ignore_cancel()
+
 	if sync.mutex_guard(&stop_test_gate) {
 		intrinsics.atomic_store(&stop_test_index, local_test_index)
 		intrinsics.atomic_store(&stop_test_signal, cast(libc.sig_atomic_t)sig)
@@ -104,13 +106,11 @@ Unless you terminated the tests yourself, this could be a dire bug and should be
 		intrinsics.atomic_store(&stop_test_passed, cast(libc.sig_atomic_t)passed)
 		intrinsics.atomic_store(&stop_test_alert, 1)
 
-		for {
-			// Idle until this thread is terminated by the runner,
-			// otherwise we may continue to generate signals.
-			intrinsics.cpu_relax()
-
-			_test_thread_cancel()
-		}
+		// Park this thread for the rest of the run rather than let the runner
+		// cancel it: we may otherwise continue to generate signals, and a
+		// cancelled thread's stack and thread-local memory would be lost
+		// rather than leaked on purpose, which LeakSanitizer reports.
+		_test_thread_park()
 	}
 }
 
