@@ -193,6 +193,56 @@ gb_internal void override_entity_in_scope(Entity *original_entity, Entity *new_e
 	gb_memmove(cast(u8 *)original_entity + offset, cast(u8 *)new_entity + offset, size);
 }
 
+gb_internal bool entity_declares_polymorphic_record(Entity *e) {
+	DeclInfo *d = decl_info_of_entity(e);
+	Ast *init = d != nullptr ? unparen_expr(d->init_expr) : nullptr;
+	if (init != nullptr && init->kind == Ast_StructType) {
+		return init->StructType.polymorphic_params != nullptr;
+	}
+	if (init != nullptr && init->kind == Ast_UnionType) {
+		return init->UnionType.polymorphic_params != nullptr;
+	}
+	return false;
+}
+
+gb_internal bool call_always_yields_type(Entity *callee) {
+	if (callee->kind == Entity_TypeName) {
+		return entity_declares_polymorphic_record(callee);
+	}
+	if (callee->kind != Entity_Builtin) {
+		return false;
+	}
+	switch (callee->Builtin.id) {
+	case BuiltinProc_type_of:
+	case BuiltinProc_soa_struct:
+	case BuiltinProc_type_base_type:
+	case BuiltinProc_type_core_type:
+	case BuiltinProc_type_elem_type:
+	case BuiltinProc_type_convert_variants_to_pointers:
+	case BuiltinProc_type_integer_to_unsigned:
+	case BuiltinProc_type_integer_to_signed:
+	case BuiltinProc_type_merge:
+	case BuiltinProc_type_field_type:
+	case BuiltinProc_type_union_tag_type:
+	case BuiltinProc_type_bit_set_elem_type:
+	case BuiltinProc_type_bit_set_underlying_type:
+	case BuiltinProc_type_bit_set_backing_type:
+	case BuiltinProc_type_variant_type_of:
+	case BuiltinProc_type_proc_parameter_type:
+	case BuiltinProc_type_proc_return_type:
+		return true;
+	}
+	return false;
+}
+
+gb_internal void alias_polymorphic_record(Entity *e, Entity *record) {
+	DeclInfo *decl = decl_info_of_entity(e);
+	if (decl != nullptr && decl->attributes.count > 0) {
+		error(decl->attributes[0], "Constant alias declarations cannot have attributes");
+	}
+	override_entity_in_scope(e, record);
+}
+
 gb_internal bool check_override_as_type_due_to_aliasing(CheckerContext *ctx, Entity *e, Entity *entity, Ast *init, Type *named_type) {
 	if (entity != nullptr && entity->kind == Entity_TypeName) {
 		// @TypeAliasingProblem
@@ -517,6 +567,16 @@ gb_internal void check_blank_decl_attributes(Entity *e, DeclInfo *d, AttributeCo
 gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr, Type *def) {
 	GB_ASSERT(e->type == nullptr);
 
+	Ast *alias = unparen_expr(init_expr);
+	if (alias != nullptr && (alias->kind == Ast_Ident || alias->kind == Ast_SelectorExpr)) {
+		Entity *record = check_entity_from_ident_or_selector(ctx, alias, false);
+		if (record != nullptr && record != e && record->kind == Entity_TypeName && entity_declares_polymorphic_record(record)) {
+			check_entity_decl(ctx, record, nullptr, nullptr);
+			alias_polymorphic_record(e, record);
+			return;
+		}
+	}
+
 	DeclInfo *decl = decl_info_of_entity(e);
 
 	bool is_distinct = is_type_distinct(init_expr);
@@ -720,6 +780,17 @@ gb_internal void check_const_decl(CheckerContext *ctx, Entity *e, Ast *type_expr
 		if (check_override_as_type_due_to_aliasing(ctx, e, entity, init, named_type)) {
 			return;
 		}
+		if (init->kind == Ast_CallExpr && e->type == nullptr) {
+			Entity *callee = check_entity_from_ident_or_selector(ctx, init->CallExpr.proc, false);
+			if (callee != nullptr && callee->kind == Entity_Constant) {
+				check_entity_decl(ctx, callee, nullptr, nullptr);
+			}
+			if (callee != nullptr && call_always_yields_type(callee)) {
+				e->kind = Entity_TypeName;
+				check_type_decl(ctx, e, init, named_type);
+				return;
+			}
+		}
 		entity = nullptr;
 		if (init->kind == Ast_Ident) {
 			entity = check_ident(ctx, &operand, init, nullptr, e->type, true);
@@ -743,14 +814,7 @@ gb_internal void check_const_decl(CheckerContext *ctx, Entity *e, Ast *type_expr
 
 			if (entity != nullptr && entity->type != nullptr &&
 			    is_type_polymorphic_record_unspecialized(entity->type)) {
-				DeclInfo *decl = decl_info_of_entity(e);
-				if (decl != nullptr) {
-					if (decl->attributes.count > 0) {
-						error(decl->attributes[0], "Constant alias declarations cannot have attributes");
-					}
-				}
-
-				override_entity_in_scope(e, entity);
+				alias_polymorphic_record(e, entity);
 				return;
 			}
 			check_type_decl(ctx, e, ctx->decl->init_expr, named_type);
