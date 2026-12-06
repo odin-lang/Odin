@@ -3761,8 +3761,6 @@ main :: proc() {
 		log_section("Compare/CMOV/SET")
 		run_compare_tests()
 		log_section("Narrow-width operand size (MOVSX/MOVZX, CBW/CWD, string ops)")
-		run_narrow_width_encoding_tests()
-		run_narrow_width_roundtrip_tests()
 		run_narrow_width_exec_tests()
 
 		log_header("SSE INSTRUCTION TESTS")
@@ -3783,6 +3781,11 @@ main :: proc() {
 
 	log_header("DECODE-ONLY TESTS")
 	run_decode_only_tests()
+
+	log_header("NARROW-WIDTH & MATCH-CACHE TESTS")
+	run_narrow_width_encoding_tests()
+	run_narrow_width_roundtrip_tests()
+	run_match_cache_regression_tests()
 
 	log_header("LABEL_MAP TESTS")
 	run_label_map_tests()
