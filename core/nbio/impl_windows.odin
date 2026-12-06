@@ -19,6 +19,16 @@ import win "core:sys/windows"
 @(private="package")
 _FULLY_SUPPORTED :: true
 
+#assert(
+	_BACKEND_CONFIG == "auto" || _BACKEND_CONFIG == "iocp",
+	"unsupported ODIN_NBIO_BACKEND for this platform (expected \"auto\" or \"iocp\")",
+)
+
+@(private="package")
+_backend :: proc(l: ^Event_Loop) -> Backend {
+	return .IOCP
+}
+
 // Poll is driven by AFD, the socket driver underneath winsock.
 // `WSAEventSelect` is edge triggered (`FD_WRITE` is only recorded again after a
 // send fails with WOULDBLOCK) and neither `select` nor `WSAPoll` reports send
@@ -467,7 +477,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			if result == .Done {
 				maybe_callback(op)
 				bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-				cleanup(op)
+				recycle(op)
 				return
 			}
 		case .Write:
@@ -477,7 +487,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			if result == .Done {
 				maybe_callback(op)
 				bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-				cleanup(op)
+				recycle(op)
 				return
 			}
 		case .Send_File:
@@ -504,7 +514,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 
 		maybe_callback(op)
-		cleanup(op)
+		recycle(op)
 
 		maybe_callback :: proc(op: ^Operation) {
 			if op_is_removed(op) {
@@ -518,12 +528,6 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 					t.timeout._impl.target = nil
 					_remove(t)
 				}
-			}
-		}
-
-		cleanup :: proc(op: ^Operation) {
-			if !op.detached {
-				pool.put(&op.l.operation_pool, op)
 			}
 		}
 	}
@@ -732,6 +736,9 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 		// This shouldn't fail, we just created this file, with correct flags.
 		assert(association_err == nil)
 		return
+	case .ALREADY_EXISTS:
+		err = .Exists
+		return
 	case:
 		err = FS_Error(syserr)
 		return
@@ -833,9 +840,7 @@ _remove :: proc(target: ^Operation) {
 	case .Timeout:
 		if avl.remove_value(&target.l.timeouts, target) {
 			debug("removed timeout directly")
-			if !target.detached {
-				pool.put(&target.l.operation_pool, target)
-			}
+			recycle(target)
 		} else {
 			debug("timeout is in completed queue, will be picked up there")
 		}
@@ -1130,15 +1135,11 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 		&received,
 		&op._impl.over,
 	) {
-		if is_pending(op._impl.over) || (op._impl.over.Internal == nil && is_incomplete(win.System_Error(win.GetLastError()))) {
-			link_timeout(op, op.accept.expires)
-			return .Pending
-		} else if op._impl.over.Internal == nil {
-			op.accept.err = net._accept_error()
-		} else {
+		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
 			link_timeout(op, op.accept.expires)
 			return .Pending
 		}
+		op.accept.err = net._accept_error()
 	}
 
 	return .Done
@@ -1235,15 +1236,11 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		&transferred,
 		&op._impl.over,
 	) {
-		if is_pending(op._impl.over) || (op._impl.over.Internal == nil && is_incomplete(win.System_Error(win.GetLastError()))) {
-			link_timeout(op, op.dial.expires)
-			return .Pending
-		} else if op._impl.over.Internal == nil {
-			op.dial.err = net._dial_error()
-		} else {
+		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
 			link_timeout(op, op.dial.expires)
 			return .Pending
 		}
+		op.dial.err = net._dial_error()
 	}
 
 	return .Done
@@ -1307,7 +1304,6 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 			// only suppresses the completion packet on success, so one is still queued for
 			// this. Returning `.Done` here would complete the operation a second time, on an
 			// Operation that has already been recycled into the pool.
-			link_timeout(op, op.read.expires)
 			return .Pending
 		}
 	}
@@ -1384,7 +1380,6 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 			op.write.err = FS_Error(err)
 		} else {
-			link_timeout(op, op.write.expires)
 			return .Pending
 		}
 	}
@@ -1471,17 +1466,13 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	if status == win.SOCKET_ERROR {
-		if is_pending(op._impl.over) || (op._impl.over.Internal == nil && is_incomplete(win.System_Error(win.GetLastError()))) {
+		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
 			link_timeout(op, op.recv.expires)
 			return .Pending
-		} else if op._impl.over.Internal == nil {
-			switch _ in op.recv.socket {
-			case TCP_Socket: op.recv.err = net._tcp_recv_error()
-			case UDP_Socket: op.recv.err = net._udp_recv_error()
-			}
-		} else {
-			link_timeout(op, op.recv.expires)
-			return .Pending
+		}
+		switch _ in op.recv.socket {
+		case TCP_Socket: op.recv.err = net._tcp_recv_error()
+		case UDP_Socket: op.recv.err = net._udp_recv_error()
 		}
 	}
 
@@ -1592,17 +1583,13 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	if status == win.SOCKET_ERROR {
-		if is_pending(op._impl.over) || (op._impl.over.Internal == nil && is_incomplete(win.System_Error(win.GetLastError()))) {
+		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
 			link_timeout(op, op.send.expires)
 			return .Pending
-		} else if op._impl.over.Internal == nil {
-			switch _ in op.send.socket {
-			case TCP_Socket: op.send.err = net._tcp_send_error()
-			case UDP_Socket: op.send.err = net._udp_send_error()
-			}
-		} else {
-			link_timeout(op, op.send.expires)
-			return .Pending
+		}
+		switch _ in op.send.socket {
+		case TCP_Socket: op.send.err = net._tcp_send_error()
+		case UDP_Socket: op.send.err = net._udp_send_error()
 		}
 	}
 
@@ -1687,15 +1674,11 @@ sendfile_exec :: proc(op: ^Operation) -> Op_Result {
 		nil,
 		0,
 	) {
-		if is_pending(op._impl.over) || (op._impl.over.Internal == nil && is_incomplete(win.System_Error(win.GetLastError()))) {
-			link_timeout(op, op.sendfile.expires)
-			return .Pending
-		} else if op._impl.over.Internal == nil {
-			op.sendfile.err = net._tcp_send_error()
-		} else {
+		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
 			link_timeout(op, op.sendfile.expires)
 			return .Pending
 		}
+		op.sendfile.err = net._tcp_send_error()
 	}
 
 	return .Done

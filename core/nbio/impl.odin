@@ -99,6 +99,12 @@ _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	return __tick(l, timeout)
 }
 
+recycle :: #force_inline proc(op: ^Operation) {
+	if !op.detached {
+		pool.put(&op.l.operation_pool, op)
+	}
+}
+
 _listen_tcp :: proc(
 	l: ^Event_Loop,
 	endpoint: Endpoint,
@@ -176,6 +182,8 @@ _read_entire_file :: proc(l: ^Event_Loop, path: string, user_data: rawptr, cb: R
 		cb(user_data, op.read.buf, {})
 	}
 }
+
+_BACKEND_CONFIG :: #config(ODIN_NBIO_BACKEND, "auto")
 
 NBIO_DEBUG :: #config(NBIO_DEBUG, false)
 
@@ -300,18 +308,16 @@ bufs_to_process :: proc(bufs: ^Bufs($N), orig: [][]byte, processed: int) -> (wor
 		working = bufs.working.small[:len(orig)]
 	}
 
-	working        = slice.advance_slices(working, processed)
-	working, total = constraint_bufs_to_max_rw(working)
-	return
+	return advance_and_constrain_bufs(working, processed)
 }
 
 @(require_results)
-constraint_bufs_to_max_rw :: proc(bufs: [][]byte) -> (constrained: [][]byte, total: int) {
-	for buf in bufs {
+advance_and_constrain_bufs :: proc(bufs: [][]byte, processed: int) -> (constrained: [][]byte, total: int) {
+	constrained = slice.advance_slices(bufs, processed)
+	for buf in constrained {
 		total += len(buf)
 	}
 
-	constrained = bufs
 	for n := total; n > MAX_RW; {
 		last := &constrained[len(constrained)-1]
 		take := min(len(last), n-MAX_RW)
