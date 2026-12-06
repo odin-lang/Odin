@@ -687,6 +687,18 @@ else
 	echo "SUCCESSFUL 1/2"
 	exit 1
 fi
+if [[ $($ODIN check ../test_issue_2221_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "cannot be applied to a '#load' without an explicit type") -eq 3 ]]; then
+	echo "SUCCESSFUL 1/2"
+else
+	echo "SUCCESSFUL 0/2"
+	exit 1
+fi
+if [[ $($ODIN check ../test_issue_2221_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Suggestion: '#load(") -eq 3 ]]; then
+	echo "SUCCESSFUL 2/2"
+else
+	echo "SUCCESSFUL 1/2"
+	exit 1
+fi
 if [[ $($ODIN check ../test_issue_1942_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Constant declarations are not allowed within a defer statement") -eq 5 ]]; then
 	echo "SUCCESSFUL 1/2"
 else

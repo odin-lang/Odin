@@ -166,6 +166,7 @@ gb_internal bool is_load_directive_call(Ast *call) {
 	return name == "load";
 }
 gb_internal LoadDirectiveResult check_load_directive(CheckerContext *c, Operand *operand, Ast *call, Type *type_hint, bool err_on_not_found);
+gb_internal bool is_valid_type_for_load(Type *type);
 
 gb_internal void check_did_you_mean_print(DidYouMeanAnswers *d, char const *prefix = "") {
 	int limit = build_context.did_you_mean_limit;
@@ -14332,6 +14333,19 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 			return kind;
 		}
 		Type *type = o->type;
+		Ast *load = unparen_expr(tc->expr);
+		if (is_load_directive_call(load) && load->CallExpr.args.count == 1 && is_valid_type_for_load(type)) {
+			gbString path     = expr_to_string(load->CallExpr.args[0]);
+			gbString type_str = type_to_string(type);
+			ERROR_BLOCK();
+			error(node, "'%.*s' cannot be applied to a '#load' without an explicit type, as the '#load' would load the file as the target type", LIT(tc->token.string));
+			error_line("\tSuggestion: '#load(%s, %s)' loads the file as '%s'\n", path, type_str, type_str);
+			gb_string_free(type_str);
+			gb_string_free(path);
+			o->mode = Addressing_Invalid;
+			o->expr = node;
+			return kind;
+		}
 		check_expr_base(c, o, tc->expr, type);
 		node->viral_state_flags |= tc->expr->viral_state_flags;
 
