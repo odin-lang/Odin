@@ -91,6 +91,121 @@ struct AsmOperandConstraint {
 #include "asm_tables_riscv.cpp"
 #include "asm_tables_arm64.cpp"
 
+gb_internal bool asm_amd64_is_mode_32(void) {
+	return build_context.metrics.arch == TargetArch_i386;
+}
+
+gb_internal bool asm_amd64_form_default_64(Asm_amd64::Encoding const &form) {
+	return ((form.flags>>10u)&1) != 0;
+}
+
+gb_internal Asm_amd64::OperandType asm_amd64_mode_slot(Asm_amd64::Encoding const &form, Asm_amd64::OperandType slot) {
+	if (asm_amd64_is_mode_32() && asm_amd64_form_default_64(form)) {
+		switch (slot) {
+		case Asm_amd64::OP_R64:  return Asm_amd64::OP_R32;
+		case Asm_amd64::OP_RM64: return Asm_amd64::OP_RM32;
+		}
+	}
+	return slot;
+}
+
+gb_internal bool asm_amd64_form_exists_in_mode(Asm_amd64::Encoding const &form) {
+	bool force_rex_w  = ((form.flags>>11u)&1) != 0;
+	bool mode_32_only = ((form.flags>>17u)&1) != 0;
+	u32  addr_size    = (form.flags>>18u)&3;
+	if (!asm_amd64_is_mode_32()) {
+		switch (form.mnemonic) {
+		case Asm_amd64::M_PUSHFD:
+		case Asm_amd64::M_POPFD:
+		case Asm_amd64::M_INTO:
+		case Asm_amd64::M_ARPL:
+		case Asm_amd64::M_BOUND:
+			return false;
+		case Asm_amd64::M_INVPCID:
+			if (form.ops[0] == Asm_amd64::OP_R32) {
+				return false;
+			}
+			break;
+		}
+		return !mode_32_only;
+	}
+	if (force_rex_w || addr_size == 3) {
+		return false;
+	}
+	switch (form.mnemonic) {
+	case Asm_amd64::M_PUSHFQ:
+	case Asm_amd64::M_POPFQ:
+	case Asm_amd64::M_RDFSBASE:
+	case Asm_amd64::M_RDGSBASE:
+	case Asm_amd64::M_WRFSBASE:
+	case Asm_amd64::M_WRGSBASE:
+	case Asm_amd64::M_SWAPGS:
+	case Asm_amd64::M_RMPUPDATE:
+	case Asm_amd64::M_RMPADJUST:
+	case Asm_amd64::M_PSMASH:
+		return false;
+	}
+	for (Asm_amd64::OperandType slot : form.ops) {
+		switch (asm_amd64_mode_slot(form, slot)) {
+		case Asm_amd64::OP_R64:
+		case Asm_amd64::OP_RM64:
+		case Asm_amd64::OP_IMM64:
+		case Asm_amd64::OP_RAX_IMPL:
+		case Asm_amd64::OP_MOFFS64:
+		case Asm_amd64::OP_PTR16_64:
+		case Asm_amd64::OP_M16_64:
+			return false;
+		}
+	}
+	return true;
+}
+
+template <typename AsmCtx>
+gb_internal char const *asm_reg_bit_spelling(AsmCtx *asm_ctx, u16 bit) {
+	return asm_ctx->clobber_reg_bit_name(bit);
+}
+gb_internal char const *asm_reg_bit_spelling(Asm_amd64 *asm_ctx, u16 bit) {
+	if (asm_amd64_is_mode_32()) {
+		switch (bit) {
+		case Asm_amd64::ClobberReg_RAX: return "eax";
+		case Asm_amd64::ClobberReg_RBX: return "ebx";
+		case Asm_amd64::ClobberReg_RCX: return "ecx";
+		case Asm_amd64::ClobberReg_RDX: return "edx";
+		case Asm_amd64::ClobberReg_RSI: return "esi";
+		case Asm_amd64::ClobberReg_RDI: return "edi";
+		case Asm_amd64::ClobberReg_RSP: return "esp";
+		case Asm_amd64::ClobberReg_RBP: return "ebp";
+		}
+	}
+	return asm_ctx->clobber_reg_bit_name(bit);
+}
+
+gb_internal bool asm_amd64_register_exists_in_mode(Asm_amd64::Register r) {
+	if (!asm_amd64_is_mode_32()) {
+		return true;
+	}
+	if (r == Asm_amd64::REG_RIP) {
+		return false;
+	}
+	u16 code = Asm_amd64::register_codes[r];
+	u16 num  = code & 0xFF;
+	switch (code & 0xFF00) {
+	case Asm_amd64::REG_CLASS_GPR64:
+		return false;
+	case Asm_amd64::REG_CLASS_GPR32:
+	case Asm_amd64::REG_CLASS_GPR16:
+	case Asm_amd64::REG_CLASS_XMM:
+	case Asm_amd64::REG_CLASS_YMM:
+	case Asm_amd64::REG_CLASS_ZMM:
+		return num < 8;
+	case Asm_amd64::REG_CLASS_GPR8:
+		return num < 4;
+	case Asm_amd64::REG_CLASS_CR:
+		return num != 8;
+	}
+	return true;
+}
+
 void init_asm_tables(i64 word_size_bytes) {
 	g_asm_amd64.init(word_size_bytes*8);
 	g_asm_riscv.init(word_size_bytes*8);

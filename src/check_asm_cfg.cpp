@@ -32,6 +32,7 @@ template <typename AsmCtx>
 gb_internal u16 asm_stack_pointer_bit(AsmCtx *asm_ctx) {
 	switch (build_context.metrics.arch) {
 	case TargetArch_amd64:
+	case TargetArch_i386:
 		return asm_ctx->clobber_bit_for_reg_name(str_lit("rsp"));
 	case TargetArch_arm64:
 	case TargetArch_riscv64:
@@ -69,8 +70,10 @@ struct AsmInstructionFacts {
 	bool is_call;
 	bool calls_out; // a call to code outside of the template, rather than to one of its labels
 
-	// NOTE(bill): a call, return, or jump out of the template hands every register to code which may read it
+	// NOTE(Jeroen): a call, return, jump out of the template, or software interrupt hands every
+	// register to code which may read it
 	bool reads_every_register;
+	bool is_software_interrupt;
 
 	Entity *branch_target;
 };
@@ -311,7 +314,7 @@ gb_internal bool check_asm_cfg_block_leaves(AsmCfg *cfg, i32 bi) {
 template <typename AsmCtx>
 gb_internal void check_asm_cfg_report_undef_reg(AsmCtx *asm_ctx, AsmCfg *cfg, Entity *tmpl_entity,
                                                 AstAsmInstruction *instr, String name, u16 bit) {
-	char const *rname = asm_ctx->clobber_reg_bit_name(bit);
+	char const *rname = asm_reg_bit_spelling(asm_ctx, bit);
 	char const *reads = "implicitly reads";
 	String      owner = {};
 	char const *role  = nullptr;
@@ -612,7 +615,7 @@ gb_internal void check_asm_cfg_analyse(AsmCtx *asm_ctx, AsmCfg *cfg, Entity *ent
 					error(instr->name,
 					      "'%.*s' reads %s at %u-bit width but only its low %u bits are defined on all paths here; "
 					      "write the full register first (e.g. zero-extend, or a full-width or 32-bit-zeroing write)",
-					      LIT(f->name), asm_ctx->clobber_reg_bit_name(bit), cast(unsigned)rw, cast(unsigned)run.widths.e[w_idx]);
+					      LIT(f->name), asm_reg_bit_spelling(asm_ctx, bit), cast(unsigned)rw, cast(unsigned)run.widths.e[w_idx]);
 				}
 
 				for (Entity *pe : f->read_params) {
@@ -797,11 +800,11 @@ gb_internal void check_asm_cfg_liveness(AsmCtx *asm_ctx, AsmCfg *cfg, Entity *en
 					warning(f->node->name,
 					        "'%.*s' writes output register %%%s, but that value is overwritten before the template returns; "
 					        "the output's final value does not come from this instruction",
-					        LIT(f->name), asm_ctx->clobber_reg_bit_name(bit));
+					        LIT(f->name), asm_reg_bit_spelling(asm_ctx, bit));
 				} else {
 					warning(f->node->name,
 					        "'%.*s' writes %%%s but its value is never read before being overwritten or the template ends",
-					        LIT(f->name), asm_ctx->clobber_reg_bit_name(bit));
+					        LIT(f->name), asm_reg_bit_spelling(asm_ctx, bit));
 				}
 			}
 			live = asm_cfg_live_before(cfg, f, live, REG_TOP);

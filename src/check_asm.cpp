@@ -24,6 +24,30 @@ gb_internal bool check_asm_target_supports_label_memory_operand(void) {
 	return false;
 }
 
+template <typename AsmCtx>
+gb_internal bool asm_form_exists_in_mode(AsmCtx *asm_ctx, typename AsmCtx::Encoding const &form) {
+	return true;
+}
+gb_internal bool asm_form_exists_in_mode(Asm_amd64 *asm_ctx, Asm_amd64::Encoding const &form) {
+	return asm_amd64_form_exists_in_mode(form);
+}
+
+template <typename AsmCtx>
+gb_internal typename AsmCtx::OperandType asm_mode_slot(AsmCtx *asm_ctx, typename AsmCtx::Encoding const &form, typename AsmCtx::OperandType slot) {
+	return slot;
+}
+gb_internal Asm_amd64::OperandType asm_mode_slot(Asm_amd64 *asm_ctx, Asm_amd64::Encoding const &form, Asm_amd64::OperandType slot) {
+	return asm_amd64_mode_slot(form, slot);
+}
+
+template <typename AsmCtx>
+gb_internal bool asm_register_exists_in_mode(AsmCtx *asm_ctx, u16 r) {
+	return true;
+}
+gb_internal bool asm_register_exists_in_mode(Asm_amd64 *asm_ctx, u16 r) {
+	return asm_amd64_register_exists_in_mode(cast(Asm_amd64::Register)r);
+}
+
 gb_internal AsmRegClass check_asm_reg_class_from_type(Type *type) {
 	if (is_type_integer(type)) {
 		return AsmRegClass_Integer;
@@ -51,6 +75,12 @@ gb_internal bool is_valid_asm_parameter_type(Type *type) {
 }
 
 gb_internal bool check_asm_parameter_type(Ast *node, Type *type) {
+	if (build_context.metrics.arch == TargetArch_i386 && check_asm_reg_class_from_type(type) == AsmRegClass_Integer && type_size_of(type) > 4) {
+		gbString s = type_to_string(type);
+		error(node, "Invalid type for an asm template on i386. Integer operands must be at most 32 bits, got '%s'", s);
+		gb_string_free(s);
+		return false;
+	}
 	if (is_valid_asm_parameter_type(type)) {
 		return true;
 	}
@@ -174,7 +204,7 @@ struct AsmBodyRefs {
 	PtrSet<Entity *> entities;
 	u16              bits;
 	StringSet        families;
-	bool             calls_out; // the callee may take any register as an argument
+	bool             calls_out; // the callee or interrupt handler may take any register as an argument
 };
 
 // Reads Ident.entity, which check_asm_instruction_operand populates during operand checking.
@@ -240,7 +270,7 @@ gb_internal void asm_body_refs_init(AsmCtx *asm_ctx, AsmBodyRefs *refs, AstAsmTe
 		// NOTE(bill): an implicit read (e.g. CQO reads RAX, CPUID reads EAX/ECX) uses the register too
 		if (AsmInstructionFacts *facts = node->AsmInstruction.facts) {
 			refs->bits      |= facts->read_regs;
-			refs->calls_out |= facts->calls_out;
+			refs->calls_out |= facts->calls_out || facts->is_software_interrupt;
 		}
 	}
 }
@@ -692,6 +722,39 @@ gb_internal void asm_normalize_register_names(AsmCtx *asm_ctx, StringSet *set) {
 gb_internal bool asm_instruction_is_call(Asm_amd64 *asm_ctx, u16 mnemonic, Asm_amd64::Clobber const &clobber, u16 produced) {
 	return mnemonic == Asm_amd64::M_CALL;
 }
+gb_internal bool asm_instruction_is_software_interrupt(Asm_amd64 *asm_ctx, u16 mnemonic) {
+	return mnemonic == Asm_amd64::M_INT || mnemonic == Asm_amd64::M_INT3 || mnemonic == Asm_amd64::M_INTO;
+}
+gb_internal bool asm_instruction_is_software_interrupt(Asm_arm64 *asm_ctx, u16 mnemonic) {
+	return false;
+}
+gb_internal bool asm_instruction_is_software_interrupt(Asm_riscv *asm_ctx, u16 mnemonic) {
+	return false;
+}
+gb_internal bool asm_mnemonic_llvm_cannot_assemble(Asm_amd64 *asm_ctx, u16 mnemonic) {
+	return mnemonic == Asm_amd64::M_UD0 || mnemonic == Asm_amd64::M_MCOMMIT;
+}
+gb_internal bool asm_mnemonic_llvm_cannot_assemble(Asm_arm64 *asm_ctx, u16 mnemonic) {
+	return false;
+}
+gb_internal bool asm_mnemonic_llvm_cannot_assemble(Asm_riscv *asm_ctx, u16 mnemonic) {
+	return false;
+}
+gb_internal bool asm_memory_size_needs_operand_type(Asm_amd64 *asm_ctx) {
+	return true;
+}
+gb_internal bool asm_memory_size_needs_operand_type(Asm_arm64 *asm_ctx) {
+	return false;
+}
+gb_internal bool asm_memory_size_needs_operand_type(Asm_riscv *asm_ctx) {
+	return false;
+}
+
+template <typename AsmCtx>
+gb_internal i32 asm_memory_slot_size_key(AsmCtx *asm_ctx, typename AsmCtx::OperandType slot) {
+	i32 width = asm_ctx->operand_type_bit_width(slot);
+	return width != 0 ? width : -1 - cast(i32)slot;
+}
 gb_internal bool asm_instruction_is_call(Asm_arm64 *asm_ctx, u16 mnemonic, Asm_arm64::Clobber const &clobber, u16 produced) {
 	// bl, blr, and their authenticated forms write the link register
 	return clobber.has_control() && (cast(u32)clobber.implicit_wr & Asm_arm64::ClobberReg_LR) != 0;
@@ -976,7 +1039,7 @@ gb_internal bool check_asm_addr_register(Operand const *operand, AsmAddrRole rol
 		return false;
 	}
 	if (role == AsmAddr_Index && reg_name.len != 0) {
-		if (build_context.metrics.arch == TargetArch_amd64) {
+		if (build_context.metrics.arch == TargetArch_amd64 || build_context.metrics.arch == TargetArch_i386) {
 			// TODO(bill): This is a complete bodge for AMD64, and I need to see if regnalize this further
 			// rsp/esp cannot be encoded as an index register.
 			if (reg_name == "rsp" || reg_name == "esp") {
@@ -1399,6 +1462,10 @@ gb_internal bool check_register(AsmCtx *asm_ctx, Operand *operand, AstAsmRegiste
 	}
 
 	auto r = asm_ctx->register_lookup(name);
+	if (r && !asm_register_exists_in_mode(asm_ctx, cast(u16)r)) {
+		error(asm_reg->name, "Register %%%.*s does not exist on this target", LIT(name));
+		return false;
+	}
 	if (r) {
 		operand->mode = Addressing_Value;
 
@@ -1711,7 +1778,7 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 			raw_slot = asm_form_operand_slot(asm_ctx, form, user_index);
 		}
 		if (0 <= raw_slot && raw_slot < cast(int)gb_count_of(form.ops)) {
-			return form.ops[raw_slot];
+			return asm_mode_slot(asm_ctx, form, form.ops[raw_slot]);
 		}
 		return asm_ctx->OP_NONE;
 	};
@@ -1845,7 +1912,7 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 					if ((bits & bit) == 0) {
 						continue;
 					}
-					char const *rname = asm_ctx->clobber_reg_bit_name(bit);
+					char const *rname = asm_reg_bit_spelling(asm_ctx, bit);
 					if (count++ > 0) {
 						s = gb_string_appendc(s, ", ");
 					}
@@ -2035,19 +2102,20 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 	int   best_dist  = I32_MAX; // secondary: prefer smaller width distance
 	int   best_pref  = -1;      // tertiary: prefer wider slots (r64 over r32)
 
-	for_array(form_index, forms) {
-		auto &form = forms[form_index];
-
+	auto score_form = [&](typename AsmCtx::Encoding const &form, int *score_, int *width_dist_, int *width_pref_) -> bool {
+		if (!asm_form_exists_in_mode(asm_ctx, form)) {
+			return false;
+		}
 		if (is_pseudo && cast(int)form.explicit_count() < target_explicit_count) {
-			continue;
+			return false;
 		} else if (operands.count != asm_form_operand_count(asm_ctx, form)) {
-			continue;
+			return false;
 		}
 		if (asm_form_is_accumulator_short_form(asm_ctx, form)) {
-			continue;
+			return false;
 		}
 		if (!implicit_operands_match_pins(form)) {
-			continue;
+			return false;
 		}
 
 		int score      = 0;
@@ -2090,6 +2158,20 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 			}
 		}
 
+		*score_      = score;
+		*width_dist_ = width_dist;
+		*width_pref_ = width_pref;
+		return true;
+	};
+
+	for_array(form_index, forms) {
+		int score      = 0;
+		int width_dist = 0;
+		int width_pref = 0;
+		if (!score_form(forms[form_index], &score, &width_dist, &width_pref)) {
+			continue;
+		}
+
 		if (score == operands.count * 2) {
 			matched = true;
 			valid_form_index = form_index;
@@ -2127,6 +2209,30 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 	}
 
 	if (matched) {
+		if (asm_mnemonic_llvm_cannot_assemble(asm_ctx, cast(u16)mnemonic)) {
+			error(instr->name, "'%.*s' is not supported in an 'asm' template, as LLVM's assembler does not accept it", LIT(name));
+		}
+		for (isize i = 0; asm_memory_size_needs_operand_type(asm_ctx) && i < operands.count; i++) {
+			if (determine_asm_operand_kind(&operands[i]) != AsmOperand_Memory || !are_types_identical(operands[i].type, t_rawptr)) {
+				continue;
+			}
+			Ast *mem = unparen_expr(operands[i].expr);
+			if (mem != nullptr && mem->kind == Ast_AsmMemoryOperand && mem->AsmMemoryOperand.type != nullptr) {
+				continue;
+			}
+			i32 chosen = asm_memory_slot_size_key(asm_ctx, operand_slot_type(forms[valid_form_index], cast(int)i));
+			for (isize other = valid_form_index+1; other < forms.count; other++) {
+				int score = 0, width_dist = 0, width_pref = 0;
+				if (score_form(forms[other], &score, &width_dist, &width_pref) && score == operands.count * 2 &&
+				    asm_memory_slot_size_key(asm_ctx, operand_slot_type(forms[other], cast(int)i)) != chosen) {
+					error(operands[i].expr,
+					      "The memory operand of '%.*s' has no size, and '%.*s' can access memory of more than one size here; "
+					      "give it a type, e.g. '[p]:u32'", LIT(name), LIT(name));
+					break;
+				}
+			}
+		}
+
 		if (previous_prefix > 0) {
 			bool requires_memory_dest = false;
 			if (asm_ctx->prefix_kind_okay(previous_prefix, forms[valid_form_index], &requires_memory_dest)) {
@@ -2308,6 +2414,11 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 		facts->gen_regs   = produced | pinned_param_writes;
 		facts->gen_flags  = cast(u16)clobber.flags_wr_call();
 		facts->read_flags = cast(u16)clobber.flags_rd_call();
+		bool is_software_interrupt = asm_instruction_is_software_interrupt(asm_ctx, cast(u16)mnemonic);
+		facts->is_software_interrupt = is_software_interrupt;
+		if (is_software_interrupt) {
+			facts->gen_flags = cast(u16)~cast(u16)0;
+		}
 
 		// NOTE(bill): mnemonics such as `xor r, r` / `sub r, r` act as zeroing the destination
 		// independent of its prior value: the read is architecturally dead, so it must not count as a use.
@@ -2454,9 +2565,11 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 			facts->is_control  = control;
 			facts->is_terminal = halt || (control && !conditional);
 
-			// NOTE(bill): e.g. ret, or a jump through a register or parameter, rather than to one of the template's labels
+			// NOTE(Jeroen): e.g. ret, or a jump through a register or parameter, rather than to
+			// one of the template's labels; a software interrupt hands its registers to the
+			// handler as well
 			bool to_label = check_asm_instr_targets_internal_label(instr);
-			facts->reads_every_register = control && !conditional && !halt && !to_label;
+			facts->reads_every_register = (control && !conditional && !halt && !to_label) || is_software_interrupt;
 		}
 		if (asm_instruction_is_call(asm_ctx, mnemonic, clobber, produced)) {
 			check_asm_call_facts(asm_ctx, tmpl_entity, facts, operands);
@@ -3885,7 +3998,8 @@ gb_internal void check_asm_template_body(AsmCtx *asm_ctx, CheckerContext *ctx, E
 				continue;
 			}
 			// Used if its identifier is referenced, or for a pinned one, if its register is
-			// touched in the body or the body calls out (the callee may take it as an argument).
+			// touched in the body, or the body calls out or raises a software interrupt
+			// (the callee or handler may take it as an argument).
 			if (ptr_set_exists(&refs.entities, ed.entity)) {
 				continue;
 			}
@@ -3990,6 +4104,7 @@ gb_internal void check_asm_template_from_entity(CheckerContext *c, Entity *e, De
 	}
 	switch (build_context.metrics.arch) {
 	case TargetArch_amd64:
+	case TargetArch_i386:
 	case TargetArch_riscv64:
 	case TargetArch_arm64:
 		check_asm_template_body_later(c, e);
@@ -4015,7 +4130,7 @@ gb_internal void check_asm_template_body_from_entity(CheckerContext *c, Entity *
 	ctx.scope = d->scope;
 	ctx.decl  = d;
 
-	if (build_context.metrics.arch == TargetArch_amd64) {
+	if (build_context.metrics.arch == TargetArch_amd64 || build_context.metrics.arch == TargetArch_i386) {
 		check_asm_template_body(&g_asm_amd64, &ctx, e, d);
 	} else if (build_context.metrics.arch == TargetArch_riscv64) {
 		check_asm_template_body(&g_asm_riscv, &ctx, e, d);
