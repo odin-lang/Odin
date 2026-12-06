@@ -2028,6 +2028,9 @@ gb_internal void check_proc_group_decl(CheckerContext *ctx, Entity *pg_entity, D
 				error(arg, "Expected a procedure, got %s", s);
 				continue;
 			}
+		} else if (e->kind == Entity_Builtin) {
+			error(arg, "Built-in procedures cannot be used in procedure groups");
+			continue;
 		} else if (e->kind != Entity_Procedure) {
 			error(arg, "Expected a procedure entity");
 			continue;
