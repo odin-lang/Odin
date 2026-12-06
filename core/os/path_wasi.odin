@@ -47,7 +47,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			internal_mkdir_all(dir) or_return
 		}
 
-		err := _mkdir(path, Permissions_Default)
+		err := _mkdir(path, Permissions_Default_Directory)
 		if err == .Exist { err = nil }
 		return err
 	}
