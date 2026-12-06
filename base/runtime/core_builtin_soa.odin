@@ -808,24 +808,26 @@ _reserve_soa :: #force_no_inline proc(array: ^$T/#soa[dynamic]$E, capacity: int,
 		) or_return
 		new_data = raw_data(new_bytes)
 	}
-	old_columns := new_data if in_place else old_data
 	footer.cap = capacity
 
 	// NOTE(bill): In place, columns moving up are moved from the last one, then columns moving down from the first one.
 	// No column is then overwritten before it moves.
-	for k in 0..<2*FIELD_COUNT {
-		up := k < FIELD_COUNT
-		i  := FIELD_COUNT-1-k if up else k-FIELD_COUNT
-		if (new_offsets[i] >= old_offsets[i]) != up {
-			continue
+	when FIELD_COUNT != 0 {
+		old_columns := new_data if in_place else old_data
+		for k in 0..<2*FIELD_COUNT {
+			up := k < FIELD_COUNT
+			i  := FIELD_COUNT-1-k if up else k-FIELD_COUNT
+			if (new_offsets[i] >= old_offsets[i]) != up {
+				continue
+			}
+			size   := sizes[i]
+			column := &new_data[new_offsets[i]]
+			mem_copy(column, &old_columns[old_offsets[i]], size*old_cap)
+			if zero_memory && in_place {
+				mem_zero(&new_data[new_offsets[i] + size*old_cap], size*(capacity - old_cap))
+			}
+			columns[i] = column
 		}
-		size   := sizes[i]
-		column := &new_data[new_offsets[i]]
-		mem_copy(column, &old_columns[old_offsets[i]], size*old_cap)
-		if zero_memory && in_place {
-			mem_zero(&new_data[new_offsets[i] + size*old_cap], size*(capacity - old_cap))
-		}
-		columns[i] = column
 	}
 
 	if old_data != nil && !in_place {
@@ -1134,10 +1136,8 @@ delete_soa :: proc{
 
 @builtin
 clear_soa_dynamic_array :: proc(array: ^$T/#soa[dynamic]$E) {
-	field_count :: len(intrinsics.type_soa_field_sizes(T)^)
-	when field_count != 0 {
-		footer := raw_soa_footer(array)
-		footer.len = 0
+	if array != nil {
+		raw_soa_footer(array).len = 0
 	}
 }
 
