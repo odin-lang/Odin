@@ -2736,14 +2736,23 @@ gb_internal bool init_build_paths(String init_filename) {
 		}
 	}
 
+	if (build_context.no_crt) {
+		switch (build_context.metrics.os) {
+		case TargetOs_openbsd:
+			gb_printf_err("-no-crt is not supported on OpenBSD, because it only allows system calls made through libc\n");
+			return false;
+		case TargetOs_freebsd:
+		case TargetOs_netbsd:
+			gb_printf_err("-no-crt is not supported on %s, because it has no stable system call interface outside libc\n", build_context.metrics.os == TargetOs_freebsd ? "FreeBSD" : "NetBSD");
+			return false;
+		}
+	}
+
 	bool no_crt_checks_failed = false;
 	if (build_context.no_crt && !build_context.ODIN_DEFAULT_TO_NIL_ALLOCATOR && !build_context.ODIN_DEFAULT_TO_PANIC_ALLOCATOR) {
 		switch (build_context.metrics.os) {
 		case TargetOs_linux:
 		case TargetOs_darwin:
-		case TargetOs_freebsd:
-		case TargetOs_openbsd:
-		case TargetOs_netbsd:
 			gb_printf_err("-no-crt on Unix systems requires either -default-to-nil-allocator or -default-to-panic-allocator to also be present, because the default allocator requires CRT\n");
 			no_crt_checks_failed = true;
 		}
@@ -2754,9 +2763,6 @@ gb_internal bool init_build_paths(String init_filename) {
 		case TargetOs_windows:
 		case TargetOs_linux:
 		case TargetOs_darwin:
-		case TargetOs_freebsd:
-		case TargetOs_openbsd:
-		case TargetOs_netbsd:
 			gb_printf_err("-no-crt requires the -no-thread-local flag to also be present, because the TLS is inaccessible without CRT\n");
 			no_crt_checks_failed = true;
 		}
