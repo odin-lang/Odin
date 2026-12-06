@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:mem"
 import "core:nbio"
 import "core:net"
+import "core:os"
 import "core:testing"
 import "core:time"
 import "core:log"
@@ -1154,5 +1155,271 @@ callback_submitted_op_waits_for_next_tick :: proc(t: ^testing.T) {
 		nbio.close(server_client)
 		nbio.close(sock)
 		ev(t, nbio.run(), nil)
+	}
+}
+
+@(test)
+udp_zero_byte_send_recv :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		server, serr := nbio.create_udp_socket(.IP4)
+		ev(t, serr, nil)
+		ev(t, nbio.bind(server, {net.IP4_Loopback, 0}), nil)
+		server_ep, seperr := nbio.bound_endpoint(server)
+		ev(t, seperr, nil)
+
+		client, cerr := nbio.create_udp_socket(.IP4)
+		ev(t, cerr, nil)
+
+		recv_buf: [1]byte
+		recv_done := false
+		nbio.recv_poly2(server, {recv_buf[:]}, t, &recv_done, proc(op: ^nbio.Operation, t: ^testing.T, done: ^bool) {
+			ev(t, op.recv.err, nil)
+			ev(t, op.recv.received, 0)
+			done^ = true
+			nbio.close(op.recv.socket.(net.UDP_Socket))
+		}, timeout = 2 * time.Second)
+
+		send_done := false
+		nbio.send_poly2(client, {{}}, t, &send_done, proc(op: ^nbio.Operation, t: ^testing.T, done: ^bool) {
+			ev(t, op.send.err, nil)
+			ev(t, op.send.sent, 0)
+			done^ = true
+			nbio.close(op.send.socket.(net.UDP_Socket))
+		}, endpoint = server_ep)
+
+		ev(t, nbio.run(), nil)
+		e(t, send_done)
+		e(t, recv_done)
+	}
+}
+
+@(test)
+queued_send_all_preserves_order :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		if nbio.backend() != .EPoll {
+			return
+		}
+
+		CHUNK :: 1 * mem.Megabyte
+		prefill_chunk, merr0 := make([]byte, CHUNK)
+		ev(t, merr0, nil)
+		defer delete(prefill_chunk)
+		mem.set(raw_data(prefill_chunk), 0xAA, len(prefill_chunk))
+
+		buf1, merr1 := make([]byte, 2 * mem.Megabyte)
+		ev(t, merr1, nil)
+		defer delete(buf1)
+		mem.set(raw_data(buf1), 0x11, len(buf1))
+
+		buf2, merr2 := make([]byte, 2 * mem.Megabyte)
+		ev(t, merr2, nil)
+		defer delete(buf2)
+		mem.set(raw_data(buf2), 0x22, len(buf2))
+
+		sock, ep := open_next_available_local_port(t)
+
+		server_client: net.TCP_Socket
+		client_sock: net.TCP_Socket
+		nbio.accept_poly2(sock, t, &server_client, proc(op: ^nbio.Operation, t: ^testing.T, sc: ^net.TCP_Socket) {
+			ev(t, op.accept.err, nil)
+			sc^ = op.accept.client
+		})
+		nbio.dial_poly2(ep, t, &client_sock, proc(op: ^nbio.Operation, t: ^testing.T, cs: ^net.TCP_Socket) {
+			ev(t, op.dial.err, nil)
+			cs^ = op.dial.socket
+		})
+		ev(t, nbio.run(), nil)
+
+		net.set_blocking(client_sock, false)
+		prefill_total := 0
+		for _ in 0 ..< 1024 {
+			sent, serr := net.send(client_sock, prefill_chunk)
+			prefill_total += sent
+			if serr == .Would_Block {
+				break
+			}
+			ev(t, serr, nil)
+		}
+
+		State :: struct {
+			prefill_total: int,
+			part1_len:     int,
+			part2_len:     int,
+			received:      int,
+			order_ok:      bool,
+			sends_done:    int,
+			recv_done:     bool,
+			recv_chunk:    [65536]byte,
+		}
+		state := State{
+			prefill_total = prefill_total,
+			part1_len     = len(buf1),
+			part2_len     = len(buf2),
+			order_ok      = true,
+		}
+
+		nbio.send_poly2(client_sock, {buf1}, t, &state, proc(op: ^nbio.Operation, t: ^testing.T, s: ^State) {
+			ev(t, op.send.err, nil)
+			ev(t, op.send.sent, s.part1_len)
+			s.sends_done += 1
+		}, all = true)
+		nbio.send_poly2(client_sock, {buf2}, t, &state, proc(op: ^nbio.Operation, t: ^testing.T, s: ^State) {
+			ev(t, op.send.err, nil)
+			ev(t, op.send.sent, s.part2_len)
+			s.sends_done += 1
+		}, all = true)
+
+		on_recv :: proc(op: ^nbio.Operation, t: ^testing.T, s: ^State) {
+			ev(t, op.recv.err, nil)
+			if op.recv.received == 0 {
+				s.recv_done = true
+				return
+			}
+			for i in 0 ..< op.recv.received {
+				pos := s.received + i
+				expected: byte
+				if pos < s.prefill_total {
+					expected = 0xAA
+				} else if pos < s.prefill_total + s.part1_len {
+					expected = 0x11
+				} else {
+					expected = 0x22
+				}
+				if s.recv_chunk[i] != expected {
+					s.order_ok = false
+					break
+				}
+			}
+			s.received += op.recv.received
+			if s.received >= s.prefill_total + s.part1_len + s.part2_len {
+				s.recv_done = true
+				return
+			}
+			nbio.recv_poly2(op.recv.socket, {s.recv_chunk[:]}, t, s, on_recv)
+		}
+		nbio.recv_poly2(server_client, {state.recv_chunk[:]}, t, &state, on_recv)
+
+		ev(t, nbio.run(), nil)
+		ev(t, state.sends_done, 2)
+		e(t, state.recv_done)
+		ev(t, state.received, state.prefill_total + state.part1_len + state.part2_len)
+		e(t, state.order_ok)
+
+		nbio.close(client_sock)
+		nbio.close(server_client)
+		nbio.close(sock)
+		ev(t, nbio.run(), nil)
+	}
+}
+
+@(test)
+close_with_pending_op_and_fd_reuse :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		if nbio.backend() != .EPoll {
+			return
+		}
+
+		sock1, _ := open_next_available_local_port(t)
+		old_accept_errored := false
+		nbio.accept_poly2(sock1, t, &old_accept_errored, proc(op: ^nbio.Operation, t: ^testing.T, errored: ^bool) {
+			e(t, op.accept.err != nil)
+			errored^ = true
+		})
+		ev(t, nbio.tick(0), nil)
+
+		// Close without removing the pending accept; epoll must fail it and forget the fd.
+		nbio.close_poly(sock1, t, proc(op: ^nbio.Operation, t: ^testing.T) {
+			ev(t, op.close.err, nil)
+		})
+		ev(t, nbio.run(), nil)
+		e(t, old_accept_errored)
+
+		// Re-open a fresh listener (typically reusing the same fd) and verify accept + dial work.
+		sock2, ep2 := open_next_available_local_port(t)
+		accepted := false
+		dialed := false
+		nbio.accept_poly2(sock2, t, &accepted, proc(op: ^nbio.Operation, t: ^testing.T, accepted: ^bool) {
+			ev(t, op.accept.err, nil)
+			accepted^ = true
+			nbio.close(op.accept.client)
+			nbio.close(op.accept.socket)
+		})
+		nbio.dial_poly2(ep2, t, &dialed, proc(op: ^nbio.Operation, t: ^testing.T, dialed: ^bool) {
+			ev(t, op.dial.err, nil)
+			dialed^ = true
+			nbio.close(op.dial.socket)
+		})
+		ev(t, nbio.run(), nil)
+		e(t, accepted)
+		e(t, dialed)
+	}
+}
+
+@(test)
+remove_sendfile_while_blocked :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		FILENAME :: "test_nbio_remove_sendfile_blocked"
+		chunk, merr := make([]byte, 1 * mem.Megabyte)
+		ev(t, merr, nil)
+		defer delete(chunk)
+
+		fh, oerr := nbio.open_sync(FILENAME, mode = {.Read, .Write, .Create, .Trunc})
+		ev(t, oerr, nil)
+		defer os.remove(FILENAME)
+
+		nbio.write_poly(fh, 0, chunk, t, proc(op: ^nbio.Operation, t: ^testing.T) {
+			ev(t, op.write.err, nil)
+			ev(t, op.write.written, len(op.write.buf))
+		}, all = true)
+		ev(t, nbio.run(), nil)
+
+		sock, ep := open_next_available_local_port(t)
+		server_client: net.TCP_Socket
+		client_sock: net.TCP_Socket
+		nbio.accept_poly2(sock, t, &server_client, proc(op: ^nbio.Operation, t: ^testing.T, sc: ^net.TCP_Socket) {
+			ev(t, op.accept.err, nil)
+			sc^ = op.accept.client
+		})
+		nbio.dial_poly2(ep, t, &client_sock, proc(op: ^nbio.Operation, t: ^testing.T, cs: ^net.TCP_Socket) {
+			ev(t, op.dial.err, nil)
+			cs^ = op.dial.socket
+		})
+		ev(t, nbio.run(), nil)
+
+		net.set_blocking(client_sock, false)
+		for _ in 0 ..< 16 {
+			for _ in 0 ..< 1024 {
+				_, serr := net.send(client_sock, chunk)
+				if serr == .Would_Block {
+					break
+				}
+			}
+			time.sleep(2 * time.Millisecond)
+			if _, serr := net.send(client_sock, chunk); serr == .Would_Block {
+				break
+			}
+		}
+
+		bad := false
+		sf := nbio.sendfile_poly(client_sock, fh, &bad, proc(_: ^nbio.Operation, bad: ^bool) {
+			bad^ = true
+		})
+		ev(t, nbio.tick(0), nil)
+		nbio.remove(sf)
+
+		nbio.close(client_sock)
+		nbio.close(server_client)
+		nbio.close(sock)
+		nbio.close(fh)
+		ev(t, nbio.run(), nil)
+		e(t, !bad)
 	}
 }

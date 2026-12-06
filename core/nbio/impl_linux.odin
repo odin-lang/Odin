@@ -44,7 +44,8 @@ _Accept :: struct {
 _Close :: struct {}
 
 _Dial :: struct {
-	sockaddr: linux.Sock_Addr_Any,
+	sockaddr:   linux.Sock_Addr_Any,
+	has_socket: bool,
 }
 
 _Read :: struct {
@@ -107,6 +108,7 @@ _Send_File :: struct {
 	pipe:   Handle,
 
 	splice: ^Operation,
+	child:  ^Operation,
 }
 
 _Splice :: struct {
@@ -175,58 +177,42 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> General_Error {
 	}
 }
 
-_destroy :: proc(l: ^Event_Loop) {
+@(private="file")
+is_uring :: #force_inline proc(l: ^Event_Loop) -> bool {
 	when _BACKEND_CONFIG == "io_uring" {
-		uring_destroy(l)
+		return true
 	} else when _BACKEND_CONFIG == "epoll" {
-		epoll_destroy(l)
+		return false
 	} else {
-		if intrinsics.expect(l.backend == .IO_Uring, true) {
-			uring_destroy(l)
-		} else {
-			epoll_destroy(l)
-		}
+		return intrinsics.expect(l.backend == .IO_Uring, true)
+	}
+}
+
+_destroy :: proc(l: ^Event_Loop) {
+	if is_uring(l) {
+		uring_destroy(l)
+	} else {
+		epoll_destroy(l)
 	}
 }
 
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
-	when _BACKEND_CONFIG == "io_uring" {
-		return uring_tick(l, timeout)
-	} else when _BACKEND_CONFIG == "epoll" {
-		return epoll_tick(l, timeout)
-	} else {
-		if intrinsics.expect(l.backend == .IO_Uring, true) {
-			return uring_tick(l, timeout)
-		}
-		return epoll_tick(l, timeout)
-	}
+	return uring_tick(l, timeout) if is_uring(l) else epoll_tick(l, timeout)
 }
 
 _exec :: proc(op: ^Operation) {
-	when _BACKEND_CONFIG == "io_uring" {
+	if is_uring(op.l) {
 		uring_exec(op)
-	} else when _BACKEND_CONFIG == "epoll" {
-		epoll_exec(op)
 	} else {
-		if intrinsics.expect(op.l.backend == .IO_Uring, true) {
-			uring_exec(op)
-		} else {
-			epoll_exec(op)
-		}
+		epoll_exec(op)
 	}
 }
 
 _remove :: proc(target: ^Operation) {
-	when _BACKEND_CONFIG == "io_uring" {
+	if is_uring(target.l) {
 		uring_remove(target)
-	} else when _BACKEND_CONFIG == "epoll" {
-		epoll_remove(target)
 	} else {
-		if intrinsics.expect(target.l.backend == .IO_Uring, true) {
-			uring_remove(target)
-		} else {
-			epoll_remove(target)
-		}
+		epoll_remove(target)
 	}
 }
 
@@ -404,4 +390,26 @@ ns_to_time_spec :: proc(nsec: i64) -> linux.Time_Spec {
 		time_sec  = uint(nsec / NANOSECONDS_PER_SECOND),
 		time_nsec = uint(nsec % NANOSECONDS_PER_SECOND),
 	}
+}
+
+@(require_results)
+file_type_from_mode :: proc(mode: linux.Mode) -> File_Type {
+	switch mode & linux.S_IFMT {
+	case linux.S_IFBLK, linux.S_IFCHR:   return .Device
+	case linux.S_IFDIR:                  return .Directory
+	case linux.S_IFIFO, linux.S_IFSOCK:  return .Pipe_Or_Socket
+	case linux.S_IFLNK:                  return .Symlink
+	case linux.S_IFREG:                  return .Regular
+	}
+	return .Undetermined
+}
+
+@(require_results)
+closable_to_fd :: proc(subject: Closable) -> (linux.Fd, bool) {
+	switch closable in subject {
+	case Handle:     return linux.Fd(closable), true
+	case TCP_Socket: return linux.Fd(closable), true
+	case UDP_Socket: return linux.Fd(closable), true
+	}
+	return -1, false
 }

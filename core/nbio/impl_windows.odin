@@ -477,7 +477,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			if result == .Done {
 				maybe_callback(op)
 				bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-				cleanup(op)
+				recycle(op)
 				return
 			}
 		case .Write:
@@ -487,7 +487,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			if result == .Done {
 				maybe_callback(op)
 				bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-				cleanup(op)
+				recycle(op)
 				return
 			}
 		case .Send_File:
@@ -514,7 +514,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		}
 
 		maybe_callback(op)
-		cleanup(op)
+		recycle(op)
 
 		maybe_callback :: proc(op: ^Operation) {
 			if op_is_removed(op) {
@@ -528,12 +528,6 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 					t.timeout._impl.target = nil
 					_remove(t)
 				}
-			}
-		}
-
-		cleanup :: proc(op: ^Operation) {
-			if !op.detached {
-				pool.put(&op.l.operation_pool, op)
 			}
 		}
 	}
@@ -846,9 +840,7 @@ _remove :: proc(target: ^Operation) {
 	case .Timeout:
 		if avl.remove_value(&target.l.timeouts, target) {
 			debug("removed timeout directly")
-			if !target.detached {
-				pool.put(&target.l.operation_pool, target)
-			}
+			recycle(target)
 		} else {
 			debug("timeout is in completed queue, will be picked up there")
 		}
@@ -1312,7 +1304,6 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 			// only suppresses the completion packet on success, so one is still queued for
 			// this. Returning `.Done` here would complete the operation a second time, on an
 			// Operation that has already been recycled into the pool.
-			link_timeout(op, op.read.expires)
 			return .Pending
 		}
 	}
@@ -1389,7 +1380,6 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 			op.write.err = FS_Error(err)
 		} else {
-			link_timeout(op, op.write.expires)
 			return .Pending
 		}
 	}

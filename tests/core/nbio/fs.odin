@@ -189,3 +189,30 @@ read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
 		e(t, stat_err_ok)
 	}
 }
+
+@(test)
+open_with_ephemeral_path :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		path_buf: [512]byte
+		src := #file
+		e(t, len(src) <= len(path_buf))
+		copy(path_buf[:], src)
+
+		opened := false
+		nbio.open_poly2(string(path_buf[:len(src)]), t, &opened, proc(op: ^nbio.Operation, t: ^testing.T, opened: ^bool) {
+			ev(t, op.open.err, nil)
+			opened^ = true
+			nbio.close(op.open.handle)
+		})
+
+		// Overwrite the caller-owned path buffer before the loop ticks.
+		for i in 0 ..< len(src) {
+			path_buf[i] = 'X'
+		}
+
+		ev(t, nbio.run(), nil)
+		e(t, opened)
+	}
+}

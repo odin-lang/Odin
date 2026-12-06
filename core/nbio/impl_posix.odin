@@ -171,7 +171,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	ts_backing: posix.timespec
 	ts_pointer: ^posix.timespec // nil means forever.
-	if completed_n == 0 && queue.len(l.completed) == 0 && len(l.submitted) > 0 {
+	if completed_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && pool.num_outstanding(&l.operation_pool) > 0 {
 		if timeout >= 0 {
 			debug("timeout", timeout)
 			ts_backing = {tv_sec=posix.time_t(timeout/time.Second), tv_nsec=c.long(timeout%time.Second)}
@@ -219,7 +219,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				assert(new_events >= 0)
 				return buf[:new_events], nil
 			case .EINTR:
-				warn("kevent interrupted")
+				debug("kevent interrupted")
 			case:
 				warn("kevent error")
 				warn(string(posix.strerror(err)))
@@ -399,7 +399,7 @@ _exec :: proc(op: ^Operation) {
 	case .Send:
 		result = send_exec(op)
 	case .Send_File:
-		result = sendfile_exec(op)
+		result = sendfile_exec(op, allow_progress_cb = false)
 	case .Read:
 		result = read_exec(op)
 	case .Write:
@@ -575,6 +575,7 @@ Operation_Flag :: enum {
 	EOF,
 	Error,
 	Non_Seekable,
+	Owns_Fd,
 }
 Operation_Flags :: bit_set[Operation_Flag]
 
@@ -611,7 +612,7 @@ handle_completed :: proc(op: ^Operation) {
 		}
 		return
 	case .Send_File:
-		result = sendfile_exec(op)
+		result = sendfile_exec(op, allow_progress_cb = true)
 	case .Read:
 		result = read_exec(op)
 	case .Write:
@@ -642,19 +643,11 @@ handle_completed :: proc(op: ^Operation) {
 		}
 	}
 
-	bufs_destroy :: proc(bufs: [][]byte, allocator: mem.Allocator) {
-		if len(bufs) > 1 {
-			delete(bufs, allocator)
-		}
-	} 
-
 	cleanup :: proc(op: ^Operation) {
 		if .Has_Timeout in op._impl.flags {
 			remove_link_timeout(op)
 		}
-		if !op.detached {
-			pool.put(&op.l.operation_pool, op)
-		}
+		recycle(op)
 	}
 }
 
@@ -662,7 +655,8 @@ handle_completed :: proc(op: ^Operation) {
 accept_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Accept)
 
-	defer if op.accept.err != nil && op.accept.client > 0 {
+	defer if op.accept.err != nil && .Owns_Fd in op._impl.flags {
+		op._impl.flags -= {.Owns_Fd}
 		posix.close(posix.FD(op.accept.client))
 	}
 
@@ -681,6 +675,7 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 
 		return .Done
 	}
+	op._impl.flags += {.Owns_Fd}
 
 	if err := net.set_blocking(op.accept.client, false); err != nil {
 		op.accept.err = posix_accept_error()
@@ -693,7 +688,8 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 dial_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Dial)
 
-	defer if op.dial.err != nil && op.dial.socket > 0 {
+	defer if op.dial.err != nil && .Owns_Fd in op._impl.flags {
+		op._impl.flags -= {.Owns_Fd}
 		posix.close(posix.FD(op.dial.socket))
 	}
 
@@ -701,7 +697,7 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 		return .Done
 	}
 
-	if op.dial.socket > 0 {
+	if .Owns_Fd in op._impl.flags {
 		// We have already called connect, retrieve potential error number only.
 		err: posix.Errno
 		size := posix.socklen_t(size_of(err))
@@ -726,6 +722,7 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	op.dial.socket = osocket.(TCP_Socket)
+	op._impl.flags += {.Owns_Fd}
 
 	sockaddr := endpoint_to_sockaddr(op.dial.endpoint)
 	if posix.connect(posix.FD(op.dial.socket), (^posix.sockaddr)(&sockaddr), posix.socklen_t(sockaddr.ss_len)) != .OK {
@@ -928,7 +925,7 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 }
 
 @(require_results)
-sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
+sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Result) {
 	assert(op.type == .Send_File)
 
 	defer if result == .Done && op.sendfile._impl.mapping != nil {
@@ -942,12 +939,12 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 
 	when ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD {
 		// Doesn't have `sendfile`, emulate it with `mmap` + normal `send`.
-		return sendfile_exec_emulated(op)
+		return sendfile_exec_emulated(op, allow_progress_cb)
 	} else {
-		return sendfile_exec_native(op)
+		return sendfile_exec_native(op, allow_progress_cb)
 
 		@(require_results)
-		sendfile_exec_native :: proc(op: ^Operation) -> Op_Result {
+		sendfile_exec_native :: proc(op: ^Operation, allow_progress_cb: bool) -> Op_Result {
 			nbytes := op.sendfile.nbytes
 			assert(nbytes != 0)
 			if nbytes == SEND_ENTIRE_FILE {
@@ -988,7 +985,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 					if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent >= op.sendfile.nbytes {
 						return .Done
 					}
-					if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+					if allow_progress_cb && op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 						op.cb(op)
 					}
 					if .Removed in op._impl.flags {
@@ -1012,7 +1009,7 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 	}
 
 	@(require_results)
-	sendfile_exec_emulated :: proc(op: ^Operation) -> Op_Result {
+	sendfile_exec_emulated :: proc(op: ^Operation, allow_progress_cb: bool) -> Op_Result {
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			stat: posix.stat_t
 			if posix.fstat(op.sendfile.file, &stat) != .OK {
@@ -1056,13 +1053,13 @@ sendfile_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		op.sendfile.sent += n
 
 		if op.sendfile.sent < op.sendfile.nbytes {
-			if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+			if allow_progress_cb && op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 				op.cb(op)
 			}
 			if .Removed in op._impl.flags {
 				return .Done
 			}
-			return sendfile_exec_emulated(op)
+			return sendfile_exec_emulated(op, allow_progress_cb)
 		}
 
 		return .Done
@@ -1193,7 +1190,8 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 open_exec :: proc(op: ^Operation) {
 	assert(op.type == .Open)
 
-	if op.open.err != nil && op.open.handle > 0 {
+	if op.open.err != nil && .Owns_Fd in op._impl.flags {
+		op._impl.flags -= {.Owns_Fd}
 		posix.close(op.open.handle)
 		return
 	}
@@ -1203,6 +1201,9 @@ open_exec :: proc(op: ^Operation) {
 	}
 
 	op.open.handle, op.open.err = _open_sync(op.l, op.open.path, op.open.dir, op.open.mode, op.open.perm)
+	if op.open.err == nil {
+		op._impl.flags += {.Owns_Fd}
+	}
 }
 
 stat_exec :: proc(op: ^Operation) {
@@ -1420,6 +1421,8 @@ timeout_and_delete :: proc(target: ^Operation) {
 			}
 		}
 
+		target._impl.next = nil
+		target._impl.prev = nil
 	} else if .For_Kernel in target._impl.flags {
 		debug("adding delete event")
 

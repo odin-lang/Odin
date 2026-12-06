@@ -116,7 +116,7 @@ uring_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 	}
 
 	set_up_wake_up :: proc(l: ^Event_Loop) -> General_Error {
-		wakefd, wakefd_err := linux.eventfd(0, {.SEMAPHORE, .CLOEXEC, .NONBLOCK})
+		wakefd, wakefd_err := linux.eventfd(0, {.CLOEXEC, .NONBLOCK})
 		if wakefd_err != nil {
 			return General_Error(wakefd_err)
 		}
@@ -181,9 +181,7 @@ uring_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			} else if completed._impl.uring.removal != (^Operation)(REMOVED) {
 				completed._impl.uring.removal._remove.target = nil
 			}
-			if !completed.detached {
-				pool.put(&l.operation_pool, completed)
-			}
+			recycle(completed)
 		}
 
 		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
@@ -241,6 +239,10 @@ uring_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	_flush_submissions :: proc(l: ^Event_Loop, timeout: time.Duration) -> linux.Errno {
+		if timeout == 0 && uring.sq_ready(&l.uring.ring) == 0 && !uring.cq_ring_needs_flush(&l.uring.ring) {
+			return nil
+		}
+
 		for {
 			ts: linux.Time_Spec
 			ts.time_nsec = uint(timeout)
@@ -248,7 +250,7 @@ uring_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			#partial switch err {
 			case .NONE, .ETIME:
 			case .EINTR:
-				warn("uring interrupted")
+				debug("uring interrupted")
 				continue
 			case .ENOMEM:
 				// It's full, wait for at least one operation to complete and try again.
@@ -273,21 +275,13 @@ uring_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 			if unqueued._impl.uring.removal != nil {
 				debug(unqueued.type, "was removed and has not been on the ring yet")
-				if unqueued._impl.uring.removal != (^Operation)(REMOVED) {
-					// Set the removal target to nil to indicate we've already done it.
-					unqueued._impl.uring.removal._remove.target = nil
-				}
-				if !unqueued.detached {
-					pool.put(&l.operation_pool, unqueued)
-				}
+				handle_completed(unqueued, -i32(linux.Errno.ECANCELED))
 				continue
 			} else if unqueued.type == ._Remove {
 				if unqueued._remove.target == nil {
 					// If the removal was set to nil by the branch above, we don't need to do anything.
 					debug("removal target was nil, skipping remove")
-					if !unqueued.detached {
-						pool.put(&l.operation_pool, unqueued)
-					}
+					recycle(unqueued)
 					continue
 				} else {
 					debug("removal was added to ring later")
@@ -339,6 +333,24 @@ uring_remove :: proc(target: ^Operation) {
 		return
 	}
 
+	// If `sendfile` is waiting on its helper `stat` or `poll` op, `target` itself is not in the
+	// ring; cancel the child op and tear down `target` directly instead of spinning on ENOENT.
+	if target.type == .Send_File && target.sendfile._impl.child != nil {
+		target._impl.uring.removal = (^Operation)(REMOVED)
+		child := target.sendfile._impl.child
+		target.sendfile._impl.child = nil
+		uring_remove(child)
+		sendfile_cleanup(target)
+		recycle(target)
+		return
+	}
+
+	// If the op is in `completed` or `unqueued` (not submitted to the ring), no cancel SQE is needed.
+	if target._impl.uring.sqe == nil {
+		target._impl.uring.removal = (^Operation)(REMOVED)
+		return
+	}
+
 	op := _prep(target.l, proc(_: ^Operation) {}, ._Remove)
 	op._remove.target = target
 
@@ -373,13 +385,13 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 		if !send_callback(op, res) { return }
 		maybe_callback(op)
 		bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-		cleanup(op)
+		recycle(op)
 		return
 	case .Recv:
 		if !recv_callback(op, res) { return }
 		maybe_callback(op)
 		bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-		cleanup(op)
+		recycle(op)
 		return
 	case .Open:
 		open_callback(op, res)
@@ -400,7 +412,7 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 	}
 
 	maybe_callback(op)
-	cleanup(op)
+	recycle(op)
 
 	maybe_callback :: proc(op: ^Operation) {
 		if op._impl.uring.removal == nil {
@@ -412,12 +424,6 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 			debug("done but has removal pending", op.type)
 			// If the remove callback sees their target is nil, they know it is done already.
 			op._impl.uring.removal._remove.target = nil
-		}
-	}
-
-	cleanup :: proc(op: ^Operation) {
-		if !op.detached {
-			pool.put(&op.l.operation_pool, op)
 		}
 	}
 }
@@ -549,7 +555,7 @@ accept_callback :: proc(op: ^Operation, res: i32) {
 
 dial_exec :: proc(op: ^Operation) {
 	assert(op.type == .Dial)
-	if op.dial.socket == {} {
+	if !op.dial._impl.has_socket {
 		if op.dial.endpoint.port == 0 {
 			op.dial.err = .Port_Required
 			pok, _ := queue.push_back(&op.l.uring.completed, op)
@@ -566,6 +572,7 @@ dial_exec :: proc(op: ^Operation) {
 		}
 
 		op.dial.socket = sock.(TCP_Socket)
+		op.dial._impl.has_socket = true
 		op.dial._impl.sockaddr = endpoint_to_sockaddr(linux.Sock_Addr_Any, op.dial.endpoint)
 	}
 
@@ -627,12 +634,8 @@ timeout_callback :: proc(op: ^Operation, res: i32) {
 close_exec :: proc(op: ^Operation) {
 	assert(op.type == .Close)
 
-	fd: linux.Fd
-	switch closable in op.close.subject {
-	case Handle:     fd = linux.Fd(closable)
-	case TCP_Socket: fd = linux.Fd(closable)
-	case UDP_Socket: fd = linux.Fd(closable)
-	case:
+	fd, ok := closable_to_fd(op.close.subject)
+	if !ok {
 		op.close.err = .Invalid_Argument
 		pok, _ := queue.push_back(&op.l.uring.completed, op)
 		ensure(pok, "completed queue allocation failure")
@@ -999,7 +1002,8 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			debug("sendfile SEND_ENTIRE_FILE, doing stat")
 
-			stat_poly(op.sendfile.file, op, proc(stat_op: ^Operation, sendfile_op: ^Operation) {
+			op.sendfile._impl.child = stat_poly(op.sendfile.file, op, proc(stat_op: ^Operation, sendfile_op: ^Operation) {
+				sendfile_op.sendfile._impl.child = nil
 				if stat_op.stat.err != nil {
 					sendfile_op.sendfile.err = stat_op.stat.err
 				} else if stat_op.stat.type != .Regular {
@@ -1140,11 +1144,27 @@ splice_callback :: proc(op: ^Operation, res: i32) -> bool {
 	}
 
 	sendfile_op.sendfile._impl.splice = nil
-	assert(op._splice.pipe > 0)
+	assert(op._splice.pipe >= 0)
 	close(op._splice.pipe)
 
 	debug("sendfile helper splice completely done")
 	return true
+}
+
+sendfile_cleanup :: proc(op: ^Operation) {
+	if op.sendfile._impl.len > 0 {
+		close(op.sendfile._impl.pipe)
+		op.sendfile._impl.len = 0
+	}
+	if splice_op := op.sendfile._impl.splice; splice_op != nil {
+		assert(splice_op.type == ._Splice)
+		op.sendfile._impl.splice = nil
+		splice_op._splice.sendfile = nil
+		if !splice_op._splice.in_flight {
+			close(splice_op._splice.pipe)
+			recycle(splice_op)
+		}
+	}
 }
 
 @(require_results)
@@ -1155,6 +1175,9 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 		errno := linux.Errno(-res)
 		#partial switch errno {
 		case .EAGAIN:
+			if op._impl.uring.removal != nil {
+				break
+			}
 			// Splice B (from pipe to socket) would block. We are waiting on the remote to read more
 			// of our buffer before we can send more to it.
 			// We use a poll to find out when this is.
@@ -1163,6 +1186,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 
 			poll_op := prep_poll(op.sendfile.socket, .Send, proc(poll_op: ^Operation) {
 				sendfile_op := (^Operation)(poll_op.user_data[0])
+				sendfile_op.sendfile._impl.child = nil
 				#partial switch poll_op.poll.result {
 				case .Ready:
 					// Do not enqueue a splice right away, we know there is at least one splice call worth of data in the kernel buffer.
@@ -1180,6 +1204,8 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 			})
 			poll_op.user_data[0] = op
 			poll_op.poll.expires = op.sendfile.expires
+			op._impl.uring.sqe = nil
+			op.sendfile._impl.child = poll_op
 			exec(poll_op)
 			return false
 
@@ -1204,20 +1230,7 @@ sendfile_callback :: proc(op: ^Operation, res: i32) -> bool {
 		}
 	}
 
-	if op.sendfile._impl.pipe > 0 {
-		close(op.sendfile._impl.pipe)
-	}
-	if splice_op := op.sendfile._impl.splice; splice_op != nil {
-		assert(splice_op.type == ._Splice)
-		op.sendfile._impl.splice = nil
-		splice_op._splice.sendfile = nil
-		if !splice_op._splice.in_flight {
-			close(splice_op._splice.pipe)
-			if !splice_op.detached {
-				pool.put(&op.l.operation_pool, splice_op)
-			}
-		}
-	}
+	sendfile_cleanup(op)
 
 	debug("sendfile done")
 	return true
@@ -1228,13 +1241,16 @@ open_exec :: proc(op: ^Operation) {
 
 	sys_flags := open_flags_from_mode(op.open.mode)
 
-	cpath, err := strings.clone_to_cstring(op.open.path, op.l.allocator)
-	if err != nil {
-		op.open.err = .Allocation_Failed
-		queue.push_back(&op.l.uring.completed, op)
-		return
+	if op.open._impl.cpath == nil {
+		cpath, err := strings.clone_to_cstring(op.open.path, op.l.allocator)
+		if err != nil {
+			op.open.err = .Allocation_Failed
+			pok, _ := queue.push_back(&op.l.uring.completed, op)
+			ensure(pok, "completed queue allocation failure")
+			return
+		}
+		op.open._impl.cpath = cpath
 	}
-	op.open._impl.cpath = cpath
 
 	enqueue(op, uring.openat(
 		&op.l.uring.ring,
@@ -1283,17 +1299,7 @@ stat_callback :: proc(op: ^Operation, res: i32) {
 		return
 	}
 
-	type := File_Type.Regular
-	switch op.stat._impl.buf.mode & linux.S_IFMT {
-	case linux.S_IFBLK, linux.S_IFCHR: type = .Device
-	case linux.S_IFDIR:                type = .Directory
-	case linux.S_IFIFO:                type = .Pipe_Or_Socket
-	case linux.S_IFLNK:                type = .Symlink
-	case linux.S_IFREG:                type = .Regular
-	case linux.S_IFSOCK:               type = .Pipe_Or_Socket
-	}
-
-	op.stat.type = type
+	op.stat.type = file_type_from_mode(op.stat._impl.buf.mode)
 	op.stat.size = i64(op.stat._impl.buf.size)
 	op.stat.last_modified = time.unix(op.stat._impl.buf.mtime.sec, i64(op.stat._impl.buf.mtime.nsec))
 }

@@ -8,7 +8,6 @@
 package nbio
 
 import "core:container/avl"
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:slice"
@@ -32,7 +31,7 @@ _Event_Loop :: struct {
 
 _Handle :: uintptr
 
-_CWD :: Handle(-100)
+_CWD :: ~Handle(99)
 
 MAX_RW :: mem.Gigabyte
 
@@ -47,11 +46,11 @@ _Close :: struct {}
 _Dial :: struct {}
 
 _Recv :: struct {
-	small_bufs: [1][]byte,
+	bufs: Bufs(1),
 }
 
 _Send :: struct {
-	small_bufs: [1][]byte,
+	bufs: Bufs(1),
 }
 
 _Read :: struct {}
@@ -108,13 +107,17 @@ _destroy :: proc(l: ^Event_Loop) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	l.now = time.now()
 
-	for op in queue.pop_front_safe(&l.completed) {
+	n := queue.len(l.completed)
+	for _ in 0 ..< n {
+		op := queue.pop_front(&l.completed)
 		if !op._impl.removed {
 			op.cb(op)
 		}
-		if !op.detached {
-			pool.put(&l.operation_pool, op)
+		#partial switch op.type {
+		case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
+		case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 		}
+		recycle(op)
 	}
 
 	iter := avl.iterator(&l.timeouts, .Forward)
@@ -126,9 +129,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		if done {
 			op.cb(op)
 			avl.remove_node(&l.timeouts, node)
-			if !op.detached {
-				pool.put(&l.operation_pool, op)
-			}
+			recycle(op)
 			continue
 		}
 
@@ -200,9 +201,7 @@ _remove :: proc(target: ^Operation) {
 	#partial switch target.type {
 	case .Timeout:
 		avl.remove_value(&target.l.timeouts, target)
-		if !target.detached {
-			pool.put(&target.l.operation_pool, target)
-		}
+		recycle(target)
 	case:
 		target._impl.removed = true
 	}

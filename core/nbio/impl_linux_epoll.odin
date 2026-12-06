@@ -32,7 +32,7 @@ Epoll_Operation :: struct {
 }
 
 Epoll_Op_Flag :: enum u32 {
-	In_Completed,
+	Owns_Fd,
 	In_Readers,
 	In_Writers,
 	Has_Timeout,
@@ -59,6 +59,9 @@ Op_Result :: enum {
 
 @(private="package")
 epoll_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
+	// Zero union storage in case a failed `uring_init` partially populated `l.uring`.
+	l.epoll = {}
+
 	epfd, eerr := linux.epoll_create1({.FDCLOEXEC})
 	if eerr != nil {
 		err = General_Error(eerr)
@@ -100,14 +103,14 @@ epoll_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 @(private="package")
 epoll_destroy :: proc(l: ^Event_Loop) {
 	for op in queue.pop_front_safe(&l.epoll.completed) {
-		cleanup_op_resources(op)
+		cleanup_op_resources(op, destroy = true)
 	}
 	for _, state in l.epoll.fds {
 		for op := state.readers.head; op != nil; op = op._impl.epoll.next {
-			cleanup_op_resources(op)
+			cleanup_op_resources(op, destroy = true)
 		}
 		for op := state.writers.head; op != nil; op = op._impl.epoll.next {
-			cleanup_op_resources(op)
+			cleanup_op_resources(op, destroy = true)
 		}
 	}
 
@@ -128,7 +131,6 @@ epoll_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		l.now = time.now()
 		for _ in 0 ..< completed_n {
 			op := queue.pop_front(&l.epoll.completed)
-			op._impl.epoll.flags -= {.In_Completed}
 
 			if .Removed in op._impl.epoll.flags {
 				cleanup_op_resources(op)
@@ -137,7 +139,6 @@ epoll_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			}
 
 			#partial switch op.type {
-			case .Open:  open_exec(op)
 			case .Stat:  stat_exec(op)
 			case .Close: close_exec(op)
 			}
@@ -235,9 +236,12 @@ epoll_exec :: proc(op: ^Operation) {
 	case .Send_File: result = sendfile_exec(op, allow_progress_cb = false)
 	case .Read:      result = read_exec(op)
 	case .Write:     result = write_exec(op)
-	case .Poll:      result = poll_exec(op)
+	case .Poll:      result = .Pending
 	case .Timeout:   result = timeout_exec(op)
-	case .Open, .Stat, .Close:
+	case .Open:
+		open_exec(op)
+		result = .Done
+	case .Stat, .Close:
 		// Executed in completed drain on the next tick so immediate remove() skips the syscall.
 		result = .Done
 	case .None, ._Link_Timeout, ._Remove, ._Splice:
@@ -246,11 +250,15 @@ epoll_exec :: proc(op: ^Operation) {
 
 	if result == .Done {
 		push_completed(op.l, op)
+	} else if op.type != .Timeout {
+		fd, is_write, expires, ok := op_watch_info(op)
+		assert(ok)
+		watch_fd(op.l, fd, is_write, op)
+		arm_timeout(op.l, op, expires)
 	}
 }
 
 push_completed :: proc(l: ^Event_Loop, op: ^Operation) {
-	op._impl.epoll.flags += {.In_Completed}
 	_, qerr := queue.push_back(&l.epoll.completed, op)
 	ensure(qerr == nil, "completed queue allocation failure")
 }
@@ -265,7 +273,7 @@ epoll_remove :: proc(target: ^Operation) {
 	}
 
 	target._impl.epoll.flags += {.Removed}
-	disarm_timeout(target.l, target)
+	was_armed := disarm_timeout(target.l, target)
 
 	if .In_Readers in target._impl.epoll.flags || .In_Writers in target._impl.epoll.flags {
 		unwatch_op(target.l, target)
@@ -274,12 +282,12 @@ epoll_remove :: proc(target: ^Operation) {
 		return
 	}
 
-	if target.type == .Timeout && .In_Completed not_in target._impl.epoll.flags {
+	if target.type == .Timeout && was_armed {
 		recycle(target)
 		return
 	}
 
-	// If .In_Completed or currently executing, cleanup and recycling happen when the consumer finishes.
+	// If in completed queue or currently executing, cleanup and recycling happen when the consumer finishes.
 }
 
 epoll_timeouts_cmp :: #force_inline proc(a, b: ^Operation) -> slice.Ordering {
@@ -307,7 +315,7 @@ epoll_wait_timeout :: proc(l: ^Event_Loop, events: []linux.EPoll_Event, timeout:
 			ts_ptr = &ts
 		}
 		n, err := linux.epoll_pwait2(l.epoll.epfd, raw_data(events), i32(len(events)), ts_ptr, nil)
-		if err != .ENOSYS && err != .EPERM {
+		if err != .ENOSYS && err != .EPERM && err != .EACCES {
 			return n, err
 		}
 		l.epoll.use_epoll_wait = true
@@ -317,10 +325,22 @@ epoll_wait_timeout :: proc(l: ^Event_Loop, events: []linux.EPoll_Event, timeout:
 	if timeout == 0 {
 		timeout_ms = 0
 	} else if timeout > 0 {
-		ms := (i64(timeout) + i64(time.Millisecond) - 1) / i64(time.Millisecond)
+		ms := (i64(timeout) - 1) / i64(time.Millisecond) + 1
 		timeout_ms = i32(min(ms, i64(max(i32))))
 	}
 	return linux.epoll_wait(l.epoll.epfd, raw_data(events), i32(len(events)), timeout_ms)
+}
+
+op_list_push_front :: proc(list: ^Epoll_Op_List, op: ^Operation) {
+	assert(op._impl.epoll.next == nil)
+	assert(op._impl.epoll.prev == nil)
+	op._impl.epoll.next = list.head
+	if list.head != nil {
+		list.head._impl.epoll.prev = op
+	} else {
+		list.tail = op
+	}
+	list.head = op
 }
 
 op_list_push_back :: proc(list: ^Epoll_Op_List, op: ^Operation) {
@@ -358,37 +378,42 @@ mark_dirty :: proc(l: ^Event_Loop, fd: linux.Fd, state: ^Epoll_Fd_State) {
 	}
 }
 
-watch_fd :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool, op: ^Operation) {
+watch_fd :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool, op: ^Operation, push_front := false) {
 	_, state, _, err := map_entry(&l.epoll.fds, fd)
 	ensure(err == nil, "fds map allocation failure")
 
 	op._impl.epoll.gen = l.epoll.gen
-	if is_write {
-		op_list_push_back(&state.writers, op)
-		op._impl.epoll.flags += {.In_Writers}
+	list := &state.writers if is_write else &state.readers
+	if push_front {
+		op_list_push_front(list, op)
 	} else {
-		op_list_push_back(&state.readers, op)
-		op._impl.epoll.flags += {.In_Readers}
+		op_list_push_back(list, op)
 	}
+	op._impl.epoll.flags += {.In_Writers} if is_write else {.In_Readers}
 
-	mark_dirty(l, fd, state)
+	flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
+	if flag not_in state.registered {
+		mark_dirty(l, fd, state)
+	}
 }
 
 unwatch_op :: proc(l: ^Event_Loop, op: ^Operation) {
-	fd, ok := op_fd(op)
+	fd, _, _, ok := op_watch_info(op)
 	assert(ok)
 	state := &l.epoll.fds[fd]
 	assert(state != nil)
 
-	if .In_Readers in op._impl.epoll.flags {
-		op_list_remove(&state.readers, op)
-		op._impl.epoll.flags -= {.In_Readers}
-	} else if .In_Writers in op._impl.epoll.flags {
-		op_list_remove(&state.writers, op)
-		op._impl.epoll.flags -= {.In_Writers}
-	}
+	is_write := .In_Writers in op._impl.epoll.flags
+	list := &state.writers if is_write else &state.readers
+	op_list_remove(list, op)
+	op._impl.epoll.flags -= {.In_Readers, .In_Writers}
 
-	mark_dirty(l, fd, state)
+	if list.head == nil {
+		flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
+		if flag in state.registered {
+			mark_dirty(l, fd, state)
+		}
+	}
 }
 
 forget_fd :: proc(l: ^Event_Loop, fd: linux.Fd) {
@@ -398,11 +423,12 @@ forget_fd :: proc(l: ^Event_Loop, fd: linux.Fd) {
 	}
 	if state.registered != {} {
 		_ = linux.epoll_ctl(l.epoll.epfd, .DEL, fd, nil)
-		state.registered = {}
 	}
-	if state.readers.head == nil && state.writers.head == nil {
-		delete_key(&l.epoll.fds, fd)
-	}
+	readers := state.readers.head
+	writers := state.writers.head
+	delete_key(&l.epoll.fds, fd)
+	fail_fd_ops(l, readers, .EBADF)
+	fail_fd_ops(l, writers, .EBADF)
 }
 
 close_fd :: proc(l: ^Event_Loop, fd: linux.Fd) -> linux.Errno {
@@ -410,9 +436,14 @@ close_fd :: proc(l: ^Event_Loop, fd: linux.Fd) -> linux.Errno {
 	return linux.close(fd)
 }
 
-close_dial_socket :: proc(op: ^Operation) {
-	if op.dial.socket > 0 {
-		_ = close_fd(op.l, linux.Fd(op.dial.socket))
+close_dial_socket :: proc(op: ^Operation, destroy := false) {
+	if .Owns_Fd in op._impl.epoll.flags {
+		op._impl.epoll.flags -= {.Owns_Fd}
+		if destroy {
+			_ = linux.close(linux.Fd(op.dial.socket))
+		} else {
+			_ = close_fd(op.l, linux.Fd(op.dial.socket))
+		}
 		op.dial.socket = 0
 	}
 }
@@ -493,7 +524,7 @@ fail_fd_ops :: proc(l: ^Event_Loop, head: ^Operation, errno: linux.Errno) {
 }
 
 handle_fd_ready :: proc(l: ^Event_Loop, fd: linux.Fd, events: linux.EPoll_Event_Set) {
-	if events & {.IN, .ERR, .HUP, .RDHUP} != {} {
+	if events & {.IN, .ERR, .HUP} != {} {
 		run_ready_list(l, fd, is_write = false)
 	}
 	if events & {.OUT, .ERR, .HUP} != {} {
@@ -510,13 +541,19 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 		}
 		list := &state.writers if is_write else &state.readers
 		op := list.head
-		if op == nil || op._impl.epoll.gen == l.epoll.gen {
+		if op == nil {
+			flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
+			if flag in state.registered {
+				mark_dirty(l, fd, state)
+			}
+			break
+		}
+		if op._impl.epoll.gen == l.epoll.gen {
 			break
 		}
 
 		op_list_remove(list, op)
 		op._impl.epoll.flags -= {.In_Readers, .In_Writers}
-		mark_dirty(l, fd, state)
 
 		result: Op_Result
 		#partial switch op.type {
@@ -534,14 +571,17 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 			unreachable()
 		}
 
-		if result == .Done || .Removed in op._impl.epoll.flags {
-			disarm_timeout(l, op)
-			if .Removed in op._impl.epoll.flags {
-				cleanup_op_resources(op)
-				recycle(op)
-			} else {
-				finish_op(op)
-			}
+		if result == .Pending && .Removed not_in op._impl.epoll.flags {
+			watch_fd(l, fd, is_write, op, push_front = true)
+			break
+		}
+
+		disarm_timeout(l, op)
+		if .Removed in op._impl.epoll.flags {
+			cleanup_op_resources(op)
+			recycle(op)
+		} else {
+			finish_op(op)
 		}
 	}
 }
@@ -557,11 +597,13 @@ arm_timeout :: proc(l: ^Event_Loop, op: ^Operation, expires: time.Time) {
 	assert(inserted)
 }
 
-disarm_timeout :: proc(l: ^Event_Loop, op: ^Operation) {
+disarm_timeout :: proc(l: ^Event_Loop, op: ^Operation) -> bool {
 	if .Has_Timeout in op._impl.epoll.flags {
 		avl.remove_value(&l.epoll.timeouts, op)
 		op._impl.epoll.flags -= {.Has_Timeout}
+		return true
 	}
+	return false
 }
 
 check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
@@ -600,7 +642,7 @@ finish_op :: proc(op: ^Operation) {
 	recycle(op)
 }
 
-cleanup_op_resources :: proc(op: ^Operation) {
+cleanup_op_resources :: proc(op: ^Operation, destroy := false) {
 	#partial switch op.type {
 	case .Send:
 		bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
@@ -608,34 +650,43 @@ cleanup_op_resources :: proc(op: ^Operation) {
 		bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 	case .Dial:
 		if op.dial.err == nil {
-			close_dial_socket(op)
+			close_dial_socket(op, destroy)
 		}
 	case .Accept:
-		if op.accept.client > 0 && op.accept.err == nil {
-			_ = close_fd(op.l, linux.Fd(op.accept.client))
+		if .Owns_Fd in op._impl.epoll.flags && op.accept.err == nil {
+			op._impl.epoll.flags -= {.Owns_Fd}
+			if destroy {
+				_ = linux.close(linux.Fd(op.accept.client))
+			} else {
+				_ = close_fd(op.l, linux.Fd(op.accept.client))
+			}
 			op.accept.client = 0
+		}
+	case .Open:
+		if .Owns_Fd in op._impl.epoll.flags && op.open.err == nil {
+			op._impl.epoll.flags -= {.Owns_Fd}
+			if destroy {
+				_ = linux.close(op.open.handle)
+			} else {
+				_ = close_fd(op.l, op.open.handle)
+			}
+			op.open.handle = 0
 		}
 	}
 }
 
-recycle :: proc(op: ^Operation) {
-	if !op.detached {
-		pool.put(&op.l.operation_pool, op)
-	}
-}
-
-op_fd :: proc(op: ^Operation) -> (linux.Fd, bool) {
+op_watch_info :: proc(op: ^Operation) -> (fd: linux.Fd, is_write: bool, expires: time.Time, ok: bool) {
 	#partial switch op.type {
-	case .Accept:    return linux.Fd(op.accept.socket), true
-	case .Dial:      return linux.Fd(op.dial.socket), true
-	case .Read:      return op.read.handle, true
-	case .Write:     return op.write.handle, true
-	case .Recv:      return linux.Fd(net.any_socket_to_socket(op.recv.socket)), true
-	case .Send:      return linux.Fd(net.any_socket_to_socket(op.send.socket)), true
-	case .Send_File: return linux.Fd(op.sendfile.socket), true
-	case .Poll:      return linux.Fd(net.any_socket_to_socket(op.poll.socket)), true
+	case .Accept:    return linux.Fd(op.accept.socket), false, op.accept.expires, true
+	case .Dial:      return linux.Fd(op.dial.socket), true, op.dial.expires, true
+	case .Read:      return op.read.handle, false, op.read.expires, true
+	case .Write:     return op.write.handle, true, op.write.expires, true
+	case .Recv:      return linux.Fd(net.any_socket_to_socket(op.recv.socket)), false, op.recv.expires, true
+	case .Send:      return linux.Fd(net.any_socket_to_socket(op.send.socket)), true, op.send.expires, true
+	case .Send_File: return linux.Fd(op.sendfile.socket), true, op.sendfile.expires, true
+	case .Poll:      return linux.Fd(net.any_socket_to_socket(op.poll.socket)), op.poll.event == .Send, op.poll.expires, true
 	}
-	return -1, false
+	return -1, false, {}, false
 }
 
 set_op_timeout :: proc(op: ^Operation) {
@@ -708,16 +759,15 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, linux.Fd(op.accept.socket), false, op)
-			arm_timeout(op.l, op, op.accept.expires)
 			return .Pending
 		}
 		if err != nil {
-			op.accept.err = net._accept_error(err)
+			set_op_errno(op, err)
 			return .Done
 		}
 
 		op.accept.client = TCP_Socket(client)
+		op._impl.epoll.flags += {.Owns_Fd}
 		op.accept.client_endpoint = sockaddr_to_endpoint(&sockaddr)
 		return .Done
 	}
@@ -727,7 +777,7 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 dial_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Dial)
 
-	if op.dial.socket > 0 {
+	if .Owns_Fd in op._impl.epoll.flags {
 		// Connect completed asynchronously; check SO_ERROR.
 		so_err: linux.Errno
 		_, gerr := linux.getsockopt(linux.Fd(op.dial.socket), linux.SOL_SOCKET, .ERROR, &so_err)
@@ -735,8 +785,7 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 			so_err = gerr
 		}
 		if so_err != nil {
-			op.dial.err = net._dial_error(so_err)
-			close_dial_socket(op)
+			set_op_errno(op, so_err)
 		}
 		return .Done
 	}
@@ -752,17 +801,15 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 		return .Done
 	}
 	op.dial.socket = sock.(TCP_Socket)
+	op._impl.epoll.flags += {.Owns_Fd}
 
 	sockaddr := endpoint_to_sockaddr(linux.Sock_Addr_Any, op.dial.endpoint)
 	err := linux.connect(linux.Fd(op.dial.socket), &sockaddr)
 	if err == .EINPROGRESS || err == .EINTR {
-		watch_fd(op.l, linux.Fd(op.dial.socket), true, op)
-		arm_timeout(op.l, op, op.dial.expires)
 		return .Pending
 	}
 	if err != nil {
-		op.dial.err = net._dial_error(err)
-		close_dial_socket(op)
+		set_op_errno(op, err)
 	}
 	return .Done
 }
@@ -777,16 +824,12 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 
 	for {
 		bufs, total := bufs_to_process(&op.send._impl.bufs, op.send.bufs, op.send.sent)
-		if total == 0 {
-			return .Done
-		}
 
 		n: int
 		err: linux.Errno
-		fd: linux.Fd
 		switch sock in op.send.socket {
 		case TCP_Socket:
-			fd = linux.Fd(sock)
+			fd := linux.Fd(sock)
 			if len(bufs) == 1 {
 				n, err = linux.send(fd, bufs[0], {.NOSIGNAL})
 			} else {
@@ -794,7 +837,7 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 				n, err = linux.sendmsg(fd, &msg, {.NOSIGNAL})
 			}
 		case UDP_Socket:
-			fd = linux.Fd(sock)
+			fd := linux.Fd(sock)
 			endpoint := endpoint_to_sockaddr(Sock_Addr_Ip, op.send.endpoint)
 			msg := linux.Msg_Hdr{
 				iov     = transmute([]linux.IO_Vec)bufs,
@@ -808,20 +851,15 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, fd, true, op)
-			arm_timeout(op.l, op, op.send.expires)
 			return .Pending
 		}
 		if err != nil {
-			switch _ in op.send.socket {
-			case TCP_Socket: op.send.err = net._tcp_send_error(err)
-			case UDP_Socket: op.send.err = net._udp_send_error(err)
-			}
+			set_op_errno(op, err)
 			return .Done
 		}
 
 		op.send.sent += n
-		if op.send.all && n < total {
+		if op.send.all && n > 0 && n < total {
 			continue
 		}
 		return .Done
@@ -840,17 +878,13 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 
 	for {
 		bufs, total := bufs_to_process(&op.recv._impl.bufs, op.recv.bufs, op.recv.received)
-		if total == 0 {
-			return .Done
-		}
 
 		n: int
 		err: linux.Errno
 		addr_out: Sock_Addr_Ip
-		fd: linux.Fd
 		switch sock in op.recv.socket {
 		case TCP_Socket:
-			fd = linux.Fd(sock)
+			fd := linux.Fd(sock)
 			if len(bufs) == 1 {
 				n, err = linux.recv(fd, bufs[0], {.NOSIGNAL})
 			} else {
@@ -858,7 +892,7 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 				n, err = linux.recvmsg(fd, &msg, {.NOSIGNAL})
 			}
 		case UDP_Socket:
-			fd = linux.Fd(sock)
+			fd := linux.Fd(sock)
 			msg := linux.Msg_Hdr{
 				iov     = transmute([]linux.IO_Vec)bufs,
 				name    = &addr_out,
@@ -871,16 +905,10 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, fd, false, op)
-			arm_timeout(op.l, op, op.recv.expires)
 			return .Pending
 		}
 		if err != nil {
-			if is_tcp {
-				op.recv.err = net._tcp_recv_error(err)
-			} else {
-				op.recv.err = net._udp_recv_error(err)
-			}
+			set_op_errno(op, err)
 			return .Done
 		}
 
@@ -933,12 +961,10 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, linux.Fd(op.sendfile.socket), true, op)
-			arm_timeout(op.l, op, op.sendfile.expires)
 			return .Pending
 		}
 		if err != nil {
-			op.sendfile.err = net._tcp_send_error(err)
+			set_op_errno(op, err)
 			return .Done
 		}
 		if n == 0 {
@@ -982,12 +1008,10 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, op.read.handle, false, op)
-			arm_timeout(op.l, op, op.read.expires)
 			return .Pending
 		}
 		if err != nil {
-			op.read.err = FS_Error(err)
+			set_op_errno(op, err)
 			return .Done
 		}
 		if n == 0 {
@@ -1029,12 +1053,10 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 			continue
 		}
 		if err == .EAGAIN {
-			watch_fd(op.l, op.write.handle, true, op)
-			arm_timeout(op.l, op, op.write.expires)
 			return .Pending
 		}
 		if err != nil {
-			op.write.err = FS_Error(err)
+			set_op_errno(op, err)
 			return .Done
 		}
 
@@ -1044,16 +1066,6 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 		}
 		return .Done
 	}
-}
-
-@(require_results)
-poll_exec :: proc(op: ^Operation) -> Op_Result {
-	assert(op.type == .Poll)
-
-	fd := linux.Fd(net.any_socket_to_socket(op.poll.socket))
-	watch_fd(op.l, fd, op.poll.event == .Send, op)
-	arm_timeout(op.l, op, op.poll.expires)
-	return .Pending
 }
 
 @(require_results)
@@ -1071,6 +1083,9 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 open_exec :: proc(op: ^Operation) {
 	assert(op.type == .Open)
 	op.open.handle, op.open.err = _open_sync(op.l, op.open.path, op.open.dir, op.open.mode, op.open.perm)
+	if op.open.err == nil {
+		op._impl.epoll.flags += {.Owns_Fd}
+	}
 }
 
 stat_exec :: proc(op: ^Operation) {
@@ -1082,15 +1097,7 @@ stat_exec :: proc(op: ^Operation) {
 		return
 	}
 
-	op.stat.type = .Undetermined
-	switch st.mode & linux.S_IFMT {
-	case linux.S_IFBLK, linux.S_IFCHR: op.stat.type = .Device
-	case linux.S_IFDIR:                op.stat.type = .Directory
-	case linux.S_IFIFO, linux.S_IFSOCK: op.stat.type = .Pipe_Or_Socket
-	case linux.S_IFLNK:                op.stat.type = .Symlink
-	case linux.S_IFREG:                op.stat.type = .Regular
-	}
-
+	op.stat.type = file_type_from_mode(st.mode)
 	op.stat.size = i64(st.size)
 	op.stat.last_modified = time.unix(i64(st.mtime.time_sec), i64(st.mtime.time_nsec))
 }
@@ -1098,12 +1105,8 @@ stat_exec :: proc(op: ^Operation) {
 close_exec :: proc(op: ^Operation) {
 	assert(op.type == .Close)
 
-	fd: linux.Fd
-	switch closable in op.close.subject {
-	case Handle:     fd = linux.Fd(closable)
-	case TCP_Socket: fd = linux.Fd(closable)
-	case UDP_Socket: fd = linux.Fd(closable)
-	case:
+	fd, ok := closable_to_fd(op.close.subject)
+	if !ok {
 		op.close.err = .Invalid_Argument
 		return
 	}
