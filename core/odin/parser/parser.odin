@@ -3707,16 +3707,6 @@ parse_binary_expr :: proc(p: ^Parser, lhs: bool, prec_in: int) -> ^ast.Expr {
 				break loop
 			}
 
-			#partial switch op.kind {
-			case .If, .When:
-				if p.prev_tok.pos.line < op.pos.line {
-					// NOTE(bill): Check to see if the `if` or `when` is on the same line of the `lhs` condition
-					if p.expr_level <= 0 {
-						break loop
-					}
-				}
-			}
-
 			expect_operator(p)
 
 			#partial switch op.kind {

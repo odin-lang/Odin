@@ -627,6 +627,56 @@ test_parse_ternary_if_statements_with_comment :: proc(t: ^testing.T) {
 }
 
 @test
+test_parse_ternary_after_line_continuation :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+my_func :: proc(cond: bool) -> int {
+	a := 1 \
+		if cond else 2
+	b := 3 \
+		when ODIN_DEBUG else 4
+	c := a
+	if c > 0 {
+		c = b
+	}
+	return c
+}
+		`,
+	}
+
+	p := parser.default_parser()
+
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		message := fmt.tprintf(format, ..args)
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, message)
+	}
+
+	p.warn = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		message := fmt.tprintf(format, ..args)
+		log.warnf("%s(%d:%d): %s", pos.file, pos.line, pos.column, message)
+	}
+
+	ok := parser.parse_file(&p, &file)
+	testing.expect(t, ok, "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+
+	proc_lit := file.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Proc_Lit)
+	body := proc_lit.body.derived.(^ast.Block_Stmt)
+	testing.expect_value(t, len(body.stmts), 5)
+	_, a_ternary := body.stmts[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Ternary_If_Expr)
+	_, b_ternary := body.stmts[1].derived.(^ast.Value_Decl).values[0].derived.(^ast.Ternary_When_Expr)
+	_, if_stmt   := body.stmts[3].derived.(^ast.If_Stmt)
+	testing.expect(t, a_ternary, "`if` after a line continuation should continue the ternary")
+	testing.expect(t, b_ternary, "`when` after a line continuation should continue the ternary")
+	testing.expect(t, if_stmt, "`if` on the line after an expression should start an if statement")
+}
+
+@test
 test_parse_multiline_triple_quoted_string :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
