@@ -4289,18 +4289,6 @@ gb_internal Ast *parse_binary_expr(AstFile *f, bool lhs, i32 prec_in) {
 			// NOTE(bill): This will also catch operators that are not valid "binary" operators
 			break;
 		}
-		Token prev = f->prev_token;
-		switch (op.kind) {
-		case Token_if:
-		case Token_when:
-			if (prev.pos.line < op.pos.line) {
-				// NOTE(bill): Check to see if the `if` or `when` is on the same line of the `lhs` condition
-				if (f->expr_level <= 0) {
-					goto loop_end;
-				}
-			}
-			break;
-		}
 		expect_operator(f); // NOTE(bill): error checks too
 
 		f->nesting_depth += 1;
@@ -4347,7 +4335,6 @@ gb_internal Ast *parse_binary_expr(AstFile *f, bool lhs, i32 prec_in) {
 
 		lhs = false;
 	}
-	loop_end:;
 	f->nesting_peak = gb_max(outer_peak, chain_peak);
 	return expr;
 }
