@@ -2995,6 +2995,19 @@ gb_internal bool lb_llvm_simd_bulk_op_unary(lbProcedure *p, lbValue arg, LLVMVal
 	}
 }
 
+gb_internal bool lb_proc_target_feature_is_enabled(lbProcedure *p, String const &feature) {
+	if (check_target_feature_is_enabled(feature, nullptr)) {
+		return true;
+	}
+	Type *pt = base_type(p->type);
+	if (pt == nullptr || pt->kind != Type_Proc) {
+		return false;
+	}
+	String const &enabled = pt->Proc.enable_target_feature;
+	String plus_feature = concatenate_strings(temporary_allocator(), str_lit("+"), feature);
+	return check_single_target_feature_is_valid(enabled, feature) || check_single_target_feature_is_valid(enabled, plus_feature);
+}
+
 
 gb_internal lbValue lb_build_builtin_simd_proc(lbProcedure *p, Ast *expr, TypeAndValue const &tv, BuiltinProcId builtin_id) {
 	ast_node(ce, CallExpr, expr);
@@ -3634,30 +3647,14 @@ gb_internal lbValue lb_build_builtin_simd_proc(lbProcedure *p, Ast *expr, TypeAn
 				if (build_context.metrics.arch == TargetArch_amd64 || build_context.metrics.arch == TargetArch_i386) {
 					// x86/x86-64 feature checking
 					if (count == 16) {
-						// SSE/SSSE3 for 128-bit vectors
-						if (!check_target_feature_is_enabled(str_lit("ssse3"), nullptr)) {
-							features_enabled = false;
-						}
+						features_enabled = lb_proc_target_feature_is_enabled(p, str_lit("ssse3"));
 					} else if (count == 32) {
-						// AVX2 requires ssse3 + avx2 features
-						if (!check_target_feature_is_enabled(str_lit("ssse3"), nullptr) ||
-							!check_target_feature_is_enabled(str_lit("avx2"), nullptr)) {
-							features_enabled = false;
-						}
+						features_enabled = lb_proc_target_feature_is_enabled(p, str_lit("avx2"));
 					} else if (count == 64) {
-						// AVX512 requires ssse3 + avx2 + avx512f + avx512bw features
-						if (!check_target_feature_is_enabled(str_lit("ssse3"), nullptr) ||
-							!check_target_feature_is_enabled(str_lit("avx2"), nullptr) ||
-							!check_target_feature_is_enabled(str_lit("avx512f"), nullptr) ||
-							!check_target_feature_is_enabled(str_lit("avx512bw"), nullptr)) {
-							features_enabled = false;
-						}
+						features_enabled = lb_proc_target_feature_is_enabled(p, str_lit("avx512bw"));
 					}
 				} else if (build_context.metrics.arch == TargetArch_arm64 || build_context.metrics.arch == TargetArch_arm32) {
-					// ARM/ARM64 feature checking - NEON is required for all table/swizzle ops
-					if (!check_target_feature_is_enabled(str_lit("neon"), nullptr)) {
-						features_enabled = false;
-					}
+					features_enabled = lb_proc_target_feature_is_enabled(p, str_lit("neon"));
 				}
 
 				if (features_enabled) {
@@ -3748,6 +3745,33 @@ gb_internal lbValue lb_build_builtin_simd_proc(lbProcedure *p, Ast *expr, TypeAn
 							for (i64 k = 0; k < lane;     k++) concat[acc_size + k] = LLVMConstInt(i32_type, cast(unsigned)(acc_size+k), false);
 							acc = LLVMBuildShuffleVector(p->builder, acc, rhs, LLVMConstVector(concat, cast(unsigned)new_size), "");
 							acc_size = new_size;
+						}
+						res.value = acc;
+					} else if ((build_context.metrics.arch == TargetArch_amd64 || build_context.metrics.arch == TargetArch_i386) && count > 16) {
+						// pshufb only looks within each 16-byte lane, so look every index up in each 16-byte
+						// chunk of the table copied to all lanes, and keep the chunk that bits 4 and up name
+						LLVMTypeRef i8_type  = LLVMInt8TypeInContext(p->module->ctx);
+						LLVMTypeRef i32_type = LLVMInt32TypeInContext(p->module->ctx);
+						LLVMTypeRef vec_type = LLVMTypeOf(indices);
+						i64 chunk_count = count / 16;
+
+						LLVMValueRef chunk_bits = LLVMBuildAnd(p->builder, indices, llvm_splat_int(count, i8_type, (chunk_count-1) << 4), "");
+
+						LLVMValueRef mask[64];
+						LLVMValueRef acc = nullptr;
+						for (i64 c = 0; c < chunk_count; c++) {
+							for (i64 j = 0; j < count; j++) {
+								mask[j] = LLVMConstInt(i32_type, cast(unsigned)(c*16 + j%16), false);
+							}
+							LLVMValueRef chunk = LLVMBuildShuffleVector(p->builder, src, LLVMGetUndef(vec_type), LLVMConstVector(mask, cast(unsigned)count), "");
+							LLVMValueRef args[2] = { chunk, indices };
+							LLVMValueRef looked_up = lb_call_intrinsic(p, intrinsic_name, args, gb_count_of(args), nullptr, 0);
+							if (acc == nullptr) {
+								acc = looked_up;
+							} else {
+								LLVMValueRef in_chunk = LLVMBuildICmp(p->builder, LLVMIntEQ, chunk_bits, llvm_splat_int(count, i8_type, c << 4), "");
+								acc = LLVMBuildSelect(p->builder, in_chunk, looked_up, acc, "");
+							}
 						}
 						res.value = acc;
 					} else {
