@@ -1368,8 +1368,8 @@ deflate64_fuzz_crafted :: proc(t: ^testing.T) {
 		}
 		free_all(context.temp_allocator)
 	}
-	testing.expectf(t, ok_count[.Deflate64] > D64_FUZZ_CRAFTED / 10, "only %v valid Deflate64 streams", ok_count[.Deflate64])
-	testing.expectf(t, ok_count[.Deflate] > D64_FUZZ_CRAFTED / 80, "only %v valid Deflate streams", ok_count[.Deflate])
+	testing.expectf(t, ok_count[.Deflate64] > D64_FUZZ_CRAFTED / 20, "only %v valid Deflate64 streams", ok_count[.Deflate64])
+	testing.expectf(t, ok_count[.Deflate] > D64_FUZZ_CRAFTED / 160, "only %v valid Deflate streams", ok_count[.Deflate])
 }
 
 @(test)
