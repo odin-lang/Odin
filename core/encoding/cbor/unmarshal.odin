@@ -748,7 +748,12 @@ _unmarshal_union :: proc(d: Decoder, v: any, ti: ^reflect.Type_Info, hdr: Header
 }
 
 _assign_int :: proc(val: any, i: $T, fits_only := false) -> bool {
-	v := reflect.any_core(val)
+	v: any
+	if _, is_bit_set := type_info_of(val.id).variant.(^runtime.Type_Info_Bit_Set); is_bit_set {
+		v = val
+	} else {
+		v = reflect.any_core(val)
+	}
 	ti := type_info_of(v.id)
 	n := i128(i)
 
