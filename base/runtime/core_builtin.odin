@@ -1716,9 +1716,9 @@ _resize_dynamic_array :: #force_no_inline proc(#no_alias a: ^Raw_Dynamic_Array, 
 	return nil
 }
 
-// `resize_dynamic_array` will try to resize memory of a passed dynamic array or map to the requested element count (setting the `len`, and possibly `cap`).
+// `resize_dynamic_array` sets the `len` of a passed dynamic array to `length` (at least 0), and its `cap` to `length` when it is smaller.
 //
-// When a memory resize allocation is required, the memory will be asked to be zeroed (i.e. it calls `mem_resize`).
+// New elements are zeroed, whether they reuse existing capacity or come from a resize allocation (i.e. it calls `mem_resize`).
 //
 // Note: Prefer the procedure group `resize`
 @builtin
@@ -1726,9 +1726,9 @@ resize_dynamic_array :: proc(#no_alias array: ^$T/[dynamic]$E, #any_int length: 
 	return _resize_dynamic_array((^Raw_Dynamic_Array)(array), size_of(E), align_of(E), length, true, loc=loc)
 }
 
-// `non_zero_resize_dynamic_array` will try to resize memory of a passed dynamic array or map to the requested element count (setting the `len`, and possibly `cap`).
+// `non_zero_resize_dynamic_array` sets the `len` of a passed dynamic array to `length` (at least 0), and its `cap` to `length` when it is smaller.
 //
-// When a memory resize allocation is required, the memory will be asked to not be zeroed (i.e. it calls `non_zero_mem_resize`).
+// New elements are not zeroed, whether they reuse existing capacity or come from a resize allocation (i.e. it calls `non_zero_mem_resize`).
 //
 // Note: Prefer the procedure group `non_zero_resize`
 @builtin
@@ -1738,7 +1738,9 @@ non_zero_resize_dynamic_array :: proc(#no_alias array: ^$T/[dynamic]$E, #any_int
 
 
 
-// `resize_fixed_capacity_dynamic_array` will try to resize memory of a passed fixed capacity dynamic array or map to the requested element count (setting the `len`, and possibly `cap`).
+// `resize_fixed_capacity_dynamic_array` sets the `len` of a passed fixed capacity dynamic array to `length`, clamped to `[0, N]`, and zeroes any new elements.
+//
+// Returns false only if `array` is nil.
 //
 // Note: Prefer the procedure group `resize`
 @builtin
@@ -1759,9 +1761,11 @@ resize_fixed_capacity_dynamic_array :: proc "contextless" (array: ^$T/[dynamic; 
 	return true
 }
 
-// `non_zero_resize_fixed_capacity_dynamic_array` will try to resize memory of a passed fixed capacity dynamic array or map to the requested element count (setting the `len`, and possibly `cap`).
+// `non_zero_resize_fixed_capacity_dynamic_array` sets the `len` of a passed fixed capacity dynamic array to `length`, clamped to `[0, N]`, without zeroing new elements.
 //
-// Note: Prefer the procedure group `resize`
+// Returns false only if `array` is nil.
+//
+// Note: Prefer the procedure group `non_zero_resize`
 @builtin
 non_zero_resize_fixed_capacity_dynamic_array :: proc "contextless" (array: ^$T/[dynamic; $N]$E, #any_int length: int) -> bool {
 	if array == nil {
