@@ -198,6 +198,7 @@ flags always require two dashes. Boolean short flags may be bundled as in `-abc`
 A short option that takes a value consumes the rest of the same argument,
 including any leading `=`, or the next argument if nothing follows it.
 For example, `-ofile` sets output to `file` and `-o=file` sets it to `=file`.
+A lone `-` is a positional argument unless an option consumes it as its value.
 
 Do note that map flags are not currently supported in this parsing style.
 

@@ -87,7 +87,7 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 ) {
 	arg := arg
 
-	if strings.has_prefix(arg, "-") {
+	if len(arg) > 1 && strings.has_prefix(arg, "-") {
 		// -short or --flag
 		arg = arg[1:]
 		is_short := true

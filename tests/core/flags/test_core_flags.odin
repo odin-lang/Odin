@@ -1361,6 +1361,46 @@ test_unix_positional :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_unix_lone_dash :: proc(t: ^testing.T) {
+	Options :: struct {
+		first:  string `args:"pos=0"`,
+		second: string `args:"pos=1"`,
+		output: string `args:"short=o"`,
+	}
+
+	{
+		opts: Options
+		result := flags.parse(&opts, {"-"}, .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, opts.first, "-")
+	}
+
+	{
+		opts: Options
+		result := flags.parse(&opts, {"hellope"}, .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, opts.first, "hellope")
+		testing.expect_value(t, opts.second, "")
+	}
+
+	{
+		opts: Options
+		result := flags.parse(&opts, {"hellope", "-"}, .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, opts.first, "hellope")
+		testing.expect_value(t, opts.second, "-")
+	}
+
+	{
+		opts: Options
+		result := flags.parse(&opts, {"-o", "-", "input"}, .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, opts.output, "-")
+		testing.expect_value(t, opts.first, "input")
+	}
+}
+
+@(test)
 test_unix_positional_with_manifold :: proc(t: ^testing.T) {
 	S :: struct {
 		overflow: [dynamic]int,
