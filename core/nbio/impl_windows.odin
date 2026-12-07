@@ -1080,8 +1080,9 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 accept_callback :: proc(op: ^Operation) {
 	assert(op.type == .Accept)
 
-	defer if op.accept.err != nil {
+	defer if op.accept.err != nil && op.accept.client != 0 {
 		win.closesocket(win.SOCKET(op.accept.client))
+		op.accept.client = 0
 	}
 
 	if op.accept.err != nil {
@@ -1149,7 +1150,6 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 	res      := win.bind(win.SOCKET(op.dial.socket), &sockaddr, size_of(sockaddr))
 	if res < 0 {
 		op.dial.err = net._bind_error()
-		win.closesocket(win.SOCKET(op.dial.socket))
 		return .Done
 	}
 
@@ -1181,8 +1181,9 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 dial_callback :: proc(op: ^Operation) {
 	assert(op.type == .Dial)
 
-	defer if op.dial.err != nil {
+	defer if op.dial.err != nil && op.dial.socket != 0 {
 		win.closesocket(win.SOCKET(op.dial.socket))
+		op.dial.socket = 0
 	}
 
 	if op.dial.err != nil {
