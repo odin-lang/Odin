@@ -1144,22 +1144,26 @@ test_unix_short_bundle :: proc(t: ^testing.T) {
 		output: string `args:"short=o"`,
 	}
 
-	{
+	boolean_bundles := [?][]string {
+		{ "-abc" },
+		{ "-a", "-b", "-c" },
+	}
+	for args in boolean_bundles {
 		s: S
-		args := [?]string { "-abc" }
-
-		result := flags.parse(&s, args[:], .Unix)
+		result := flags.parse(&s, args, .Unix)
 		testing.expect_value(t, result, nil)
 		testing.expect_value(t, s.alpha, true)
 		testing.expect_value(t, s.beta, true)
 		testing.expect_value(t, s.charlie, true)
 	}
 
-	{
+	bundles_with_value := [?][]string {
+		{ "-abo", "file.txt" },
+		{ "-a", "-b", "-o", "file.txt" },
+	}
+	for args in bundles_with_value {
 		s: S
-		args := [?]string { "-abo", "file.txt" }
-
-		result := flags.parse(&s, args[:], .Unix)
+		result := flags.parse(&s, args, .Unix)
 		testing.expect_value(t, result, nil)
 		testing.expect_value(t, s.alpha, true)
 		testing.expect_value(t, s.beta, true)
