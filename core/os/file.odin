@@ -67,6 +67,10 @@ File_Flag :: enum {
 	Trunc,
 	Sparse,
 	Inheritable,
+	// Opens the handle in non-blocking mode.
+	// **Note(windows)**: Opens the handle with `FILE_FLAG_OVERLAPPED` for use with asynchronous
+	// I/O APIs such as `core:nbio`. Synchronous `os.read`/`os.write` calls are not supported on
+	// overlapped handles and will fail with `.Invalid_Parameter`.
 	Non_Blocking,
 	Unbuffered_IO,
 }
