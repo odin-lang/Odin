@@ -183,13 +183,14 @@ any_core :: proc(v: any) -> any {
 //     quaternion64  -> f16
 //     quaternion128 -> f32
 //     quaternion256 -> f64
-//     ^T         -> T
-//     [^]T       -> T
-//     #soa^T     -> T
-//     [N]T       -> T
-//     []T        -> T
-//     [dynamic]T -> T
-//     #simd[N]T  -> T
+//     ^T            -> T
+//     [^]T          -> T
+//     #soa^T        -> T
+//     [N]T          -> T
+//     []T           -> T
+//     [dynamic]T    -> T
+//     #simd[N]T     -> T
+//     matrix[M, N]T -> T
 @(require_results)
 typeid_elem :: proc(id: typeid) -> typeid {
 	ti := type_info_of(id)
@@ -219,6 +220,7 @@ typeid_elem :: proc(id: typeid) -> typeid {
 	case ^Type_Info_Dynamic_Array:    return v.elem.id
 	case ^Type_Info_Simd_Vector:      return v.elem.id
 	case ^Type_Info_Fixed_Capacity_Dynamic_Array: return v.elem.id
+	case ^Type_Info_Matrix:           return v.elem.id
 	}
 	return id
 }
