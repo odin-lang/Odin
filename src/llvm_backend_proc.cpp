@@ -374,6 +374,8 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 
 	if (pt->Proc.calling_convention == ProcCC_Naked) {
 		lb_add_attribute_to_proc(m, p->value, "naked");
+		// Its 'ret' would return from the caller if it were inlined
+		lb_add_attribute_to_proc(m, p->value, "noinline");
 	}
 
 	if (!entity->Procedure.is_foreign && build_context.disable_red_zone) {
@@ -382,7 +384,10 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 
 	switch (p->inlining) {
 	case ProcInlining_inline:
-		lb_add_attribute_to_proc(m, p->value, "alwaysinline");
+		// 'alwaysinline' is incompatible with the 'noinline' of a naked procedure
+		if (pt->Proc.calling_convention != ProcCC_Naked) {
+			lb_add_attribute_to_proc(m, p->value, "alwaysinline");
+		}
 		break;
 	case ProcInlining_no_inline:
 		lb_add_attribute_to_proc(m, p->value, "noinline");
@@ -2461,7 +2466,10 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 		case ProcInlining_none:
 			break;
 		case ProcInlining_inline:
-			LLVMAddCallSiteAttribute(ret, LLVMAttributeIndex_FunctionIndex, lb_create_enum_attribute(p->module->ctx, "alwaysinline"));
+			// A call site 'alwaysinline' would override the 'noinline' of a naked procedure
+			if (!(is_type_proc(value.type) && base_type(value.type)->Proc.calling_convention == ProcCC_Naked)) {
+				LLVMAddCallSiteAttribute(ret, LLVMAttributeIndex_FunctionIndex, lb_create_enum_attribute(p->module->ctx, "alwaysinline"));
+			}
 			break;
 		case ProcInlining_no_inline:
 			LLVMAddCallSiteAttribute(ret, LLVMAttributeIndex_FunctionIndex, lb_create_enum_attribute(p->module->ctx, "noinline"));
