@@ -168,6 +168,11 @@ make_soa :: proc{
 }
 
 
+// `resize_soa` sets the `len` of a passed #soa dynamic array to `length` (at least 0), and its `cap` to `length` when it is smaller.
+//
+// New elements are zeroed, whether they reuse existing capacity or come from a new allocation (i.e. it calls `reserve_soa`).
+//
+// Note: Prefer the procedure group `resize`
 @builtin
 resize_soa :: proc(#no_alias array: ^$T/#soa[dynamic]$E, #any_int length: int, loc := #caller_location) -> Allocator_Error {
 	if array == nil {
@@ -193,6 +198,13 @@ resize_soa :: proc(#no_alias array: ^$T/#soa[dynamic]$E, #any_int length: int, l
 	return nil
 }
 
+// `non_zero_resize_soa` sets the `len` of a passed #soa dynamic array to `length`, and its `cap` to `length` when it is smaller.
+//
+// New elements are not zeroed, whether they reuse existing capacity or come from a new allocation (i.e. it calls `non_zero_reserve_soa`).
+//
+// Returns `.Invalid_Argument` if `length` is negative.
+//
+// Note: Prefer the procedure group `non_zero_resize`
 @builtin
 non_zero_resize_soa :: proc(#no_alias array: ^$T/#soa[dynamic]$E, #any_int length: int, loc := #caller_location) -> Allocator_Error {
 	if array == nil {
