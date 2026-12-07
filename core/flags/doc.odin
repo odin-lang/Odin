@@ -190,13 +190,14 @@ at parse time.
 	--flag argument
 	--flag argument (manifold-argument)
 	-f
-	-f=argument
+	-fargument
 	-f argument
 
 Single-dash flags must be declared with the `short=C` struct subtag. Long
-flags always require two dashes. Boolean short flags may be bundled. A short
-flag that takes a value must be last in the bundle. (for e.g. -a -b -c can be
-set via -abc)
+flags always require two dashes. Boolean short flags may be bundled as in `-abc`.
+A short option that takes a value consumes the rest of the same argument,
+including any leading `=`, or the next argument if nothing follows it.
+For example, `-ofile` sets output to `file` and `-o=file` sets it to `=file`.
 
 Do note that map flags are not currently supported in this parsing style.
 

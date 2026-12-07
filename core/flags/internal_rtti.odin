@@ -628,8 +628,8 @@ get_field_by_name :: proc(model: ^$T, name: string) -> (result: reflect.Struct_F
 }
 
 // Get a struct field by its `short` subtag.
-get_field_by_short :: proc(model: ^$T, name: string) -> (result: reflect.Struct_Field, index: int, ok: bool) {
-	for field, i in reflect.struct_fields_zipped(T) {
+get_field_by_short :: proc(data_type: typeid, name: string) -> (result: reflect.Struct_Field, index: int, ok: bool) {
+	for field, i in reflect.struct_fields_zipped(data_type) {
 		short := get_field_short(field) or_continue
 		if short == name {
 			return field, i, true

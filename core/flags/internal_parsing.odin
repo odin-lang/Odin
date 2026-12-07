@@ -3,6 +3,7 @@ package flags
 
 import "core:container/bit_array"
 @require import "core:fmt"
+import "core:reflect"
 import "core:strconv"
 import "core:strings"
 
@@ -115,15 +116,14 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 				// --flag=option
 				flag = arg[:i]
 				arg = arg[1 + i:]
-				flag = resolve_unix_flag_name(model, flag, is_short) or_return
 				error = set_option(model, parser, flag, arg)
 				return
 			}
 		}
 
 		// --flag option, potentially
-		current_flag = resolve_unix_flag_name(model, arg, is_short) or_return
-		future_args = set_unix_flag(model, parser, current_flag, false) or_return
+		current_flag = arg
+		future_args = set_unix_flag(model, parser, current_flag) or_return
 
 	} else {
 		// positional
@@ -140,52 +140,33 @@ parse_unix_short_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 	current_flag: string,
 	error: Error,
 ) {
-	shorts := arg
-	option: string
-	has_option: bool
+	for i in 0 ..< len(arg) {
+		short := arg[i:i + 1]
+		if short == RESERVED_HELP_FLAG_SHORT {
+			return 0, short, Help_Request{}
+		}
 
-	if equals := strings.index_byte(arg, '='); equals >= 0 {
-		shorts = arg[:equals]
-		option = arg[equals + 1:]
-		has_option = true
-	}
+		field, _, ok := get_field_by_short(T, short)
+		if !ok {
+			return 0, "", Parse_Error {
+				.Missing_Flag,
+				fmt.tprintf("Unable to find any short flag named `%s`.", short),
+			}
+		}
 
-	if len(shorts) == 0 {
-		current_flag = resolve_unix_flag_name(model, shorts, true) or_return
-		return
-	}
-
-	for i in 0 ..< len(shorts) {
-		#no_bounds_check short := shorts[i:i + 1]
-		is_last := i == len(shorts) - 1
-		current_flag = resolve_unix_flag_name(model, short, true) or_return
-
-		if is_last && has_option {
-			error = set_option(model, parser, current_flag, option)
+		current_flag = get_field_name(field)
+		rest := arg[i + 1:]
+		if len(rest) > 0 && !reflect.is_boolean(field.type) {
+			error = set_option(model, parser, current_flag, rest)
 			return
 		}
 
-		future_args = set_unix_flag(model, parser, current_flag, !is_last) or_return
+		future_args = set_unix_flag(model, parser, current_flag) or_return
+		if len(rest) == 0 {
+			return
+		}
 	}
-
-	return
-}
-
-// Resolve a declared single-dash short name to the field's canonical long name.
-// Double-dash names are already canonical and pass through unchanged.
-resolve_unix_flag_name :: proc(model: ^$T, name: string, is_short: bool) -> (resolved_name: string, error: Error) {
-	if !is_short || name == RESERVED_HELP_FLAG_SHORT {
-		return name, nil
-	}
-
-	if field, _, ok := get_field_by_short(model, name); ok {
-		return get_field_name(field), nil
-	}
-
-	return "", Parse_Error {
-		.Missing_Flag,
-		fmt.tprintf("Unable to find any short flag named `%s`.", name),
-	}
+	return 0, "", Parse_Error{.Missing_Flag, "No short flag was given."}
 }
 
 // Parse a number of requirements specifier.
