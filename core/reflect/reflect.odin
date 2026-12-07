@@ -130,15 +130,19 @@ type_info_base :: runtime.type_info_base
 
 // type_info_core returns the core-type of a `^Type_Info` stripping the `distinct`ness from the first level AND/OR
 // returns the backing integer type of an enum or bit_set `^Type_Info`.
-// This is also aliased as `type_info_base_without_enum`
+// This is also aliased as `type_info_base_without_enum` and `type_info_base_without_bit_set`
 type_info_core :: runtime.type_info_core 
 
 
 // type_info_base_without_enum returns the core-type of a `^Type_Info` stripping the `distinct`ness from the first level AND/OR
 // returns the backing integer type of an enum or bit_set `^Type_Info`.
-// This is also aliased as `type_info_core`
+// This is also aliased as `type_info_core` and `type_info_base_without_bit_set`
 type_info_base_without_enum :: type_info_core
 
+// type_info_base_without_bit_set returns the core-type of a `^Type_Info` stripping the `distinct`ness from the first level AND/OR
+// returns the backing type of an enum or bit_set `^Type_Info`.
+// This is also aliased as `type_info_core` and `type_info_base_without_enum`
+type_info_base_without_bit_set :: type_info_core
 
 when !ODIN_NO_RTTI {
 	// typeid_base returns the base-type of a `typeid` stripping the `distinct`ness from the first level
@@ -191,6 +195,8 @@ any_core :: proc(v: any) -> any {
 //     [dynamic]T    -> T
 //     #simd[N]T     -> T
 //     matrix[M, N]T -> T
+//     bit_set[E]    -> E
+//     bit_set[E; T] -> E
 @(require_results)
 typeid_elem :: proc(id: typeid) -> typeid {
 	ti := type_info_of(id)
@@ -221,6 +227,7 @@ typeid_elem :: proc(id: typeid) -> typeid {
 	case ^Type_Info_Simd_Vector:      return v.elem.id
 	case ^Type_Info_Fixed_Capacity_Dynamic_Array: return v.elem.id
 	case ^Type_Info_Matrix:           return v.elem.id
+	case ^Type_Info_Bit_Set:          return v.elem.id
 	}
 	return id
 }

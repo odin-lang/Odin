@@ -821,6 +821,7 @@ type_info_core :: proc "contextless" (info: ^Type_Info) -> ^Type_Info {
 		case ^Type_Info_Named:     base = i.base
 		case ^Type_Info_Enum:      base = i.base
 		case ^Type_Info_Bit_Field: base = i.backing_type
+		case ^Type_Info_Bit_Set:   base = i.underlying
 		case: break loop
 		}
 	}
