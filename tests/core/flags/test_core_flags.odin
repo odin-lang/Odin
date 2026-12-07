@@ -1100,11 +1100,20 @@ test_unix_short :: proc(t: ^testing.T) {
 
 	{
 		s: S
-		args := [?]string { "-o=equals" }
+		args := [?]string { "-oequals" }
 
 		result := flags.parse(&s, args[:], .Unix)
 		testing.expect_value(t, result, nil)
 		testing.expect_value(t, s.output, "equals")
+	}
+
+	{
+		s: S
+		args := [?]string { "-o=equals" }
+
+		result := flags.parse(&s, args[:], .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, s.output, "=equals")
 	}
 
 	{
@@ -1118,15 +1127,11 @@ test_unix_short :: proc(t: ^testing.T) {
 
 	{
 		s: S
-		args := [?]string { "-output", "single-dash-long" }
+		args := [?]string { "-output" }
 
 		result := flags.parse(&s, args[:], .Unix)
-		err, ok := result.(flags.Parse_Error)
-		testing.expectf(t, ok, "unexpected result: %v", result)
-		if ok {
-			testing.expect_value(t, err.reason, flags.Parse_Error_Reason.No_Value)
-		}
-		testing.expect_value(t, s.output, "")
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, s.output, "utput")
 	}
 }
 
@@ -1163,7 +1168,7 @@ test_unix_short_bundle :: proc(t: ^testing.T) {
 
 	{
 		s: S
-		args := [?]string { "-abo=attached.txt" }
+		args := [?]string { "-aboattached.txt" }
 
 		result := flags.parse(&s, args[:], .Unix)
 		testing.expect_value(t, result, nil)
@@ -1174,17 +1179,13 @@ test_unix_short_bundle :: proc(t: ^testing.T) {
 
 	{
 		s: S
-		args := [?]string { "-aob", "file.txt" }
+		args := [?]string { "-aob" }
 
 		result := flags.parse(&s, args[:], .Unix)
-		err, ok := result.(flags.Parse_Error)
-		testing.expectf(t, ok, "unexpected result: %v", result)
-		if ok {
-			testing.expect_value(t, err.reason, flags.Parse_Error_Reason.No_Value)
-		}
+		testing.expect_value(t, result, nil)
 		testing.expect_value(t, s.alpha, true)
 		testing.expect_value(t, s.beta, false)
-		testing.expect_value(t, s.output, "")
+		testing.expect_value(t, s.output, "b")
 	}
 }
 
