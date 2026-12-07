@@ -4210,7 +4210,9 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 
 
 	if (dst->kind == Type_Array && src->kind == Type_Array) {
-		if (dst->Array.count == src->Array.count) {
+		// NOTE: matches lb_emit_conv, a shallower array is broadcast below rather than converted element by element
+		if (dst->Array.count == src->Array.count &&
+		    type_array_depth(dst) == type_array_depth(src)) {
 			if (are_types_identical(dst->Array.elem, src->Array.elem)) {
 				return true;
 			}
