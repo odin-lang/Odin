@@ -42,6 +42,7 @@ Event_Loop :: struct {
 	// Queue that is used to queue operations from another thread to be executed on this thread.
 	queue: Multi_Producer_Single_Consumer,
 
+	timers:         Timers,
 	operation_pool: pool.Pool(Operation),
 }
 
@@ -58,7 +59,8 @@ Operation :: struct {
 	type:            Operation_Type,
 	using specifics: Specifics,
 
-	_impl:   _Operation `fmt:"-"`,
+	_impl:        _Operation `fmt:"-"`,
+	_timer_index: u32        `fmt:"-"`,
 	using _: struct #raw_union {
 		_pool_link: ^Operation,
 		l:          ^Event_Loop,
@@ -79,9 +81,8 @@ Specifics :: struct #raw_union {
 	open:     Open      `raw_union_tag:"type=.Open"`,
 	stat:     Stat      `raw_union_tag:"type=.Stat"`,
 
-	_remove:       _Remove       `raw_union_tag:"type=._Remove"`,
-	_link_timeout: _Link_Timeout `raw_union_tag:"type=._Link_Timeout"`,
-	_splice:       _Splice       `raw_union_tag:"type=._Splice"`,
+	_remove: _Remove `raw_union_tag:"type=._Remove"`,
+	_splice: _Splice `raw_union_tag:"type=._Splice"`,
 }
 
 Operation_Type :: enum i32 {
@@ -99,7 +100,6 @@ Operation_Type :: enum i32 {
 	Open,
 	Stat,
 
-	_Link_Timeout,
 	_Remove,
 	_Splice,
 }

@@ -30,12 +30,9 @@ _Event_Loop :: struct {
 	// kqueue does not permit multiple {ident, filter} pairs in the kqueue.
 	// We have to keep record of what we currently have in the kqueue, and if we get an operation
 	// that would be the same (ident, filter) pair we need to bundle the operations under one kevent.
-	submitted: map[Queue_Identifier]^Operation,
+	submitted: map[Queue_Identifier]Submitted_Entry,
 	// Holds all events we want to flush. Flushing is done each tick at which point this is emptied.
-	pending:   [dynamic; QUEUE_SIZE]kq.KEvent,
-	// Holds what should be in `pending` but didn't fit.
-	// When `pending`is flushed these are moved to `pending`.
-	overflow:  queue.Queue(kq.KEvent),
+	pending:   [dynamic]kq.KEvent,
 	// Contains all operations that were immediately completed in `exec`.
 	// These ops did not block so can call back next tick.
 	completed: queue.Queue(^Operation),
@@ -110,26 +107,28 @@ _Splice :: struct {}
 _Remove :: struct {}
 
 @(private="package")
-_Link_Timeout :: struct {}
-
-@(private="package")
 _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error) {
-	l.submitted.allocator = allocator
-	l.overflow.data.allocator = allocator
-	l.completed.data.allocator = allocator
-
 	kqueue, err := kq.kqueue()
 	if err != nil {
 		return General_Error(posix.errno())
 	}
 
+	l.submitted.allocator = allocator
+	l.pending.allocator = allocator
+	l.completed.data.allocator = allocator
 	l.kqueue = kqueue
 
-	append(&l.pending, kq.KEvent{
+	if aerr := reserve(&l.pending, QUEUE_SIZE); aerr != nil {
+		posix.close(l.kqueue)
+		return .Allocation_Failed
+	}
+
+	_, aerr := append(&l.pending, kq.KEvent{
 		ident  = IDENT_WAKE_UP,
 		filter = .User,
 		flags  = {.Add, .Enable, .Clear},
 	})
+	ensure(aerr == nil, "allocation failure")
 	__tick(l, 0) // Tick to enqueue wake up, allowing wake ups before the user's first tick.
 
 	return nil
@@ -138,7 +137,7 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
 	delete(l.submitted)
-	queue.destroy(&l.overflow)
+	delete(l.pending)
 	queue.destroy(&l.completed)
 	posix.close(l.kqueue)
 }
@@ -149,15 +148,18 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	completed_n := queue.len(l.completed)
 	if completed_n > 0 {
-		l.now = time.now()
 		debug("processing", completed_n, "already completed")
 
 		for _ in 0 ..< completed_n {
 			op := queue.pop_front(&l.completed)
 			handle_completed(op)
 		}
+	}
 
-		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
+	expired_n := check_timeouts(l)
+
+	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 && len(l.pending) == 0 {
+		return nil
 	}
 
 	if NBIO_DEBUG {
@@ -169,31 +171,42 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		}
 	}
 
+	wait_timeout: time.Duration
+	if completed_n == 0 && expired_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && pool.num_outstanding(&l.operation_pool) > 0 {
+		wait_timeout = timers_next_timeout(l, timeout)
+	}
+
+	wait_end: time.Time
+	if wait_timeout > 0 {
+		wait_end = time.time_add(l.now, wait_timeout)
+	}
+
 	ts_backing: posix.timespec
 	ts_pointer: ^posix.timespec // nil means forever.
-	if completed_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && pool.num_outstanding(&l.operation_pool) > 0 {
-		if timeout >= 0 {
-			debug("timeout", timeout)
-			ts_backing = {tv_sec=posix.time_t(timeout/time.Second), tv_nsec=c.long(timeout%time.Second)}
-			ts_pointer = &ts_backing
-		} else {
-			debug("timeout forever")
-		}
-	} else {
-		debug("timeout 0, there is completed work pending")
+	if wait_timeout >= 0 {
+		debug("timeout", wait_timeout)
+		ts_backing = {tv_sec=posix.time_t(wait_timeout/time.Second), tv_nsec=c.long(wait_timeout%time.Second)}
 		ts_pointer = &ts_backing
+	} else {
+		debug("timeout forever")
 	}
 
 	for {
 		results_buf: [128]kq.KEvent
-		results := kevent(l, results_buf[:], ts_pointer) or_return
+		results := kevent(l, results_buf[:], ts_pointer, wait_timeout > 0, wait_end) or_return
 
-		clear(&l.pending)
-		for overflow in queue.pop_front_safe(&l.overflow) {
-			(append(&l.pending, overflow) != 0) or_break
+		for ev in l.pending {
+			if .Add in ev.flags {
+				if entry, ok := &l.submitted[{ ident = ev.ident, filter = ev.filter }]; ok {
+					entry.in_kernel = true
+				}
+			}
 		}
+		clear(&l.pending)
 
-		l.now = time.now()
+		if wait_timeout != 0 {
+			l.now = time.now()
+		}
 
 		handle_results(l, results)
 
@@ -204,14 +217,18 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		debug("more events ready than our results buffer handles, getting more")
 
 		// No timeout for the next call.
+		wait_timeout = 0
 		ts_backing = {}
 		ts_pointer = &ts_backing
 	}
 
+	check_timeouts(l)
 
 	return nil
 
-	kevent :: proc(l: ^Event_Loop, buf: []kq.KEvent, ts: ^posix.timespec) -> ([]kq.KEvent, General_Error) {
+	kevent :: proc(l: ^Event_Loop, buf: []kq.KEvent, ts: ^posix.timespec, has_deadline: bool, wait_end: time.Time) -> ([]kq.KEvent, General_Error) {
+		ts := ts
+		ts_local: posix.timespec
 		for {
 			new_events, err := kq.kevent(l.kqueue, l.pending[:], buf, ts)
 			#partial switch err {
@@ -220,6 +237,14 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				return buf[:new_events], nil
 			case .EINTR:
 				debug("kevent interrupted")
+				if mpsc_count(&l.queue) > 0 {
+					ts_local = {}
+					ts = &ts_local
+				} else if has_deadline {
+					rem := max(time.Duration(0), time.diff(time.now(), wait_end))
+					ts_local = {tv_sec=posix.time_t(rem/time.Second), tv_nsec=c.long(rem%time.Second)}
+					ts = &ts_local
+				}
 			case:
 				warn("kevent error")
 				warn(string(posix.strerror(err)))
@@ -228,9 +253,17 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		}
 	}
 
-	is_internal_timeout :: proc(filter: kq.Filter, op: ^Operation) -> bool {
-		// A `.Timeout` that `.Has_Timeout` is a `remove()`'d timeout.
-		return filter == .Timer && (op.type != .Timeout || .Has_Timeout in op._impl.flags) 
+	check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
+		for op in timers_pop_expired(l) {
+			expired += 1
+			if op.type == .Timeout {
+				handle_completed(op)
+				continue
+			}
+			timeout_and_delete(op)
+			handle_completed(op)
+		}
+		return
 	}
 
 	handle_results :: proc(l: ^Event_Loop, results: []kq.KEvent) {
@@ -261,12 +294,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			assert(op != nil)
 			assert(op.type != .None)
 
-			if is_internal_timeout(event.filter, op) {
-				continue
-			}
-
 			_, del := delete_key(&l.submitted, Queue_Identifier{ ident = event.ident, filter = event.filter })
-			assert(del != nil)
+			assert(del.head != nil)
 
 			for next := op; next != nil; next = next._impl.next {
 				assert(.For_Kernel in next._impl.flags)
@@ -274,38 +303,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			}
 		}
 
-		// If we get a timeout and an actual result, ignore the timeout.
-		// We have to do this after the previous loop so we know if the target op of a timeout was also completed.
-		// We have to do this before the next loop so we handle timeouts before their target ops. Otherwise the target could already be done.
-		for &event in results {
-			if .Delete in event.flags {
-				continue
-			}
-
-			if event.filter == .User && event.ident == IDENT_WAKE_UP {
-				continue
-			}
-
-			op := cast(^Operation)event.udata
-			if is_internal_timeout(event.filter, op) {
-				// If the actual event has also been returned this tick, we need to ignore the timeout to not get a uaf.
-				if .For_Kernel not_in op._impl.flags {
-					assert(.Has_Timeout in op._impl.flags)
-					op._impl.flags -= {.Has_Timeout}
-
-					event.filter = kq.Filter(FILTER_IGNORE)
-					debug(op.type, "timed out but was also completed this tick, ignoring timeout")
-				}
-
-			}
-		}
-
 		for event in results {
-			if event.filter == kq.Filter(FILTER_IGNORE) {
-				// Previous loop told us to ignore.
-				continue
-			}
-
 			if event.filter == .User && event.ident == IDENT_WAKE_UP {
 				debug("woken up")
 				continue
@@ -325,22 +323,6 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			op := cast(^Operation)event.udata
 			assert(op != nil)
 			assert(op.type != .None)
-
-			// Timeout result that is a non-timeout op, meaning the operation timed out.
-			// Because of the previous loop we are sure that the target op is not also in this tick's results.
-			if is_internal_timeout(event.filter, op) {
-				debug("got timeout for", op.type)
-
-				assert(.Error not_in event.flags)
-
-				assert(.Has_Timeout in op._impl.flags)
-				op._impl.flags -= {.Has_Timeout}
-
-				// Remove the actual operation.
-				timeout_and_delete(op)
-				handle_completed(op)
-				continue
-			}
 
 			// Weird loop, but we need to get the next ptr before handle_completed(curr), curr is freed in handle_completed.
 			for curr, next := op, op._impl.next; curr != nil; curr, next = next, next == nil ? nil : next._impl.next {
@@ -411,7 +393,7 @@ _exec :: proc(op: ^Operation) {
 		open_exec(op)
 	case .Stat:
 		stat_exec(op)
-	case .None, ._Link_Timeout, ._Remove, ._Splice:
+	case .None, ._Remove, ._Splice:
 		fallthrough
 	case:
 		unreachable()
@@ -440,8 +422,27 @@ _remove :: proc(target: ^Operation) {
 		return
 	}
 
-	target._impl.flags += {.Removed, .Has_Timeout}
-	link_timeout(target, target.l.now)
+	target._impl.flags += {.Removed}
+	was_armed := timers_remove(target.l, target)
+
+	if .For_Kernel in target._impl.flags {
+		unlink_submitted(target)
+		cleanup_op_resources(target)
+		if !target.detached {
+			pool.put(&target.l.operation_pool, target)
+		}
+		return
+	}
+
+	if target.type == .Timeout && was_armed {
+		if !target.detached {
+			pool.put(&target.l.operation_pool, target)
+		}
+		return
+	}
+
+	// If in `l.completed` or in the active `handle_results` chain, cleanup and recycling
+	// happen when `handle_completed` visits `target`.
 }
 
 @(private="package")
@@ -558,8 +559,6 @@ _yield :: proc() {
 // Max operations that can be enqueued per tick.
 QUEUE_SIZE :: #config(ODIN_NBIO_QUEUE_SIZE, 256)
 
-FILTER_IGNORE :: kq.Filter(max(kq._Filter_Backing))
-
 IDENT_WAKE_UP :: 69
 
 Op_Result :: enum {
@@ -570,7 +569,6 @@ Op_Result :: enum {
 Operation_Flag :: enum {
 	Done,
 	Removed,
-	Has_Timeout,
 	For_Kernel,
 	EOF,
 	Error,
@@ -588,8 +586,23 @@ Queue_Identifier :: struct {
 	ident:  uintptr,
 }
 
+Submitted_Entry :: struct {
+	head:      ^Operation,
+	in_kernel: bool,
+}
+
 handle_completed :: proc(op: ^Operation) {
 	debug("handling", op.type)
+
+	if .Removed in op._impl.flags {
+		debug("done but removed", op.type)
+		timers_remove(op.l, op)
+		cleanup_op_resources(op)
+		if !op.detached {
+			pool.put(&op.l.operation_pool, op)
+		}
+		return
+	}
 
 	result: Op_Result
 	#partial switch op.type {
@@ -599,6 +612,7 @@ handle_completed :: proc(op: ^Operation) {
 		result = dial_exec(op)
 	case .Send:
 		if send_exec(op) == .Done {
+			timers_remove(op.l, op)
 			maybe_callback(op)
 			bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
 			cleanup(op)
@@ -606,6 +620,7 @@ handle_completed :: proc(op: ^Operation) {
 		return
 	case .Recv:
 		if recv_exec(op) == .Done {
+			timers_remove(op.l, op)
 			maybe_callback(op)
 			bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 			cleanup(op)
@@ -630,6 +645,7 @@ handle_completed :: proc(op: ^Operation) {
 	}
 
 	if result == .Done {
+		timers_remove(op.l, op)
 		maybe_callback(op)
 		cleanup(op)
 	}
@@ -644,10 +660,39 @@ handle_completed :: proc(op: ^Operation) {
 	}
 
 	cleanup :: proc(op: ^Operation) {
-		if .Has_Timeout in op._impl.flags {
-			remove_link_timeout(op)
-		}
 		recycle(op)
+	}
+}
+
+cleanup_op_resources :: proc(op: ^Operation) {
+	#partial switch op.type {
+	case .Send:
+		bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
+	case .Recv:
+		bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
+	case .Dial:
+		if .Owns_Fd in op._impl.flags && op.dial.err == nil {
+			op._impl.flags -= {.Owns_Fd}
+			posix.close(posix.FD(op.dial.socket))
+			op.dial.socket = 0
+		}
+	case .Accept:
+		if .Owns_Fd in op._impl.flags && op.accept.err == nil {
+			op._impl.flags -= {.Owns_Fd}
+			posix.close(posix.FD(op.accept.client))
+			op.accept.client = 0
+		}
+	case .Open:
+		if .Owns_Fd in op._impl.flags && op.open.err == nil {
+			op._impl.flags -= {.Owns_Fd}
+			posix.close(op.open.handle)
+			op.open.handle = 0
+		}
+	case .Send_File:
+		if op.sendfile._impl.mapping != nil {
+			posix.munmap(raw_data(op.sendfile._impl.mapping), len(op.sendfile._impl.mapping))
+			op.sendfile._impl.mapping = nil
+		}
 	}
 }
 
@@ -669,7 +714,7 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 		if op.accept.err == .Would_Block {
 			op.accept.err = nil
 			add_pending(op, .Read, uintptr(op.accept.socket))
-			link_timeout(op, op.accept.expires)
+			timers_add(op.l, op, op.accept.expires)
 			return .Pending
 		}
 
@@ -728,7 +773,7 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 	if posix.connect(posix.FD(op.dial.socket), (^posix.sockaddr)(&sockaddr), posix.socklen_t(sockaddr.ss_len)) != .OK {
 		if posix.errno() == .EINPROGRESS {
 			add_pending(op, .Write, uintptr(op.dial.socket))
-			link_timeout(op, op.dial.expires)
+			timers_add(op.l, op, op.dial.expires)
 			return .Pending
 		}
 
@@ -772,7 +817,7 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	add_pending(op, filter, uintptr(net.any_socket_to_socket(op.poll.socket)))
-	link_timeout(op, op.poll.expires)
+	timers_add(op.l, op, op.poll.expires)
 	return .Pending
 }
 
@@ -813,7 +858,7 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 
 			add_pending(op, .Write, uintptr(sock))
-			link_timeout(op, op.send.expires)
+			timers_add(op.l, op, op.send.expires)
 			return .Pending
 		}
 
@@ -874,7 +919,7 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 
 			add_pending(op, .Read, uintptr(sock))
-			link_timeout(op, op.recv.expires)
+			timers_add(op.l, op, op.recv.expires)
 			return .Pending
 		}
 
@@ -992,7 +1037,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 						return .Done
 					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
-					link_timeout(op, op.sendfile.expires)
+					timers_add(op.l, op, op.sendfile.expires)
 					return .Pending
 				}
 
@@ -1043,7 +1088,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 			if op.sendfile.err == .Would_Block {
 				op.sendfile.err = nil
 				add_pending(op, .Write, uintptr(op.sendfile.socket))
-				link_timeout(op, op.sendfile.expires)
+				timers_add(op.l, op, op.sendfile.expires)
 				return .Pending
 			}
 
@@ -1095,7 +1140,7 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 
 			add_pending(op, .Read, uintptr(op.read.handle))
-			link_timeout(op, op.read.expires)
+			timers_add(op.l, op, op.read.expires)
 			return .Pending
 		}
 
@@ -1146,7 +1191,7 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 			}
 
 			add_pending(op, .Write, uintptr(op.write.handle))
-			link_timeout(op, op.write.expires)
+			timers_add(op.l, op, op.write.expires)
 			return .Pending
 		}
 
@@ -1164,27 +1209,7 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 }
 
 timeout_exec :: proc(op: ^Operation) -> Op_Result {
-	assert(op.type == .Timeout)
-
-	if op.timeout.duration <= 0 {
-		return .Done
-	}
-
-	op.l.submitted[Queue_Identifier{ ident = uintptr(op), filter = .Timer }] = op
-
-	op._impl.flags += {.For_Kernel}
-
-	append_pending(op.l, kq.KEvent {
-		ident  = uintptr(op),
-		filter = .Timer,
-		flags  = {.Add, .Enable, .One_Shot},
-		fflags = {
-			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute},
-		},
-		data  = op.l.now._nsec + i64(op.timeout.duration),
-		udata = op,
-	})
-	return .Pending
+	return .Pending if timers_arm_timeout_op(op) else .Done
 }
 
 open_exec :: proc(op: ^Operation) {
@@ -1243,7 +1268,7 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 	_, val, just_inserted, err := map_entry(&op.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
 	ensure(err == nil, "allocation failure")
 	if just_inserted {
-		val^ = op
+		val^ = { head = op }
 
 		append_pending(op.l, kq.KEvent {
 			filter = filter,
@@ -1254,7 +1279,7 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 	} else {
 		debug("already have this operation on the kqueue, bundling it")
 
-		last := val^
+		last := val.head
 		for last._impl.next != nil {
 			last = last._impl.next
 		}
@@ -1264,122 +1289,38 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 }
 
 append_pending :: #force_inline proc(l: ^Event_Loop, ev: kq.KEvent) {
-	if append(&l.pending, ev) == 0 {
-		warn("queue is full, adding to overflow, should QUEUE_SIZE be increased?")
-		_, err := queue.append(&l.overflow, ev)
-		ensure(err == nil, "allocation failure")
-	}
+	_, err := append(&l.pending, ev)
+	ensure(err == nil, "allocation failure")
 }
 
-link_timeout :: proc(op: ^Operation, expires: time.Time) {
-	if expires == {} {
-		return
-	}
-
-	debug(op.type, "times out at", expires)
-
-	op._impl.flags += {.Has_Timeout}
-
-	append_pending(op.l, kq.KEvent {
-		ident  = uintptr(op),
-		filter = .Timer,
-		flags  = {.Add, .Enable, .One_Shot},
-		fflags = {
-			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute},
-		},
-		data  = expires._nsec,
-		udata = op,
-	})
-}
-
-remove_link_timeout :: proc(op: ^Operation) {
-	debug("removing timeout of", op.type)
-	assert(.Has_Timeout in op._impl.flags)
-
-	append_pending(op.l, kq.KEvent {
-		ident  = uintptr(op),
-		filter = .Timer,
-		flags  = {.Delete, .Disable, .One_Shot},
-	})
-}
-
-timeout_and_delete :: proc(target: ^Operation) {
-	filter: kq.Filter
-	ident: uintptr
-	switch target.type {
-	case .Accept:
-		target.accept.err = .Timeout
-		filter = .Read
-		ident = uintptr(target.accept.socket)
-	case .Dial:
-		target.dial.err = Dial_Error.Timeout
-		filter = .Write
-		ident = uintptr(target.dial.socket)
-	case .Read:
-		target.read.err = .Timeout
-		filter = .Read
-		ident = uintptr(target.read.handle)
-	case .Write:
-		target.write.err = .Timeout
-		filter = .Write
-		ident = uintptr(target.write.handle)
-	case .Recv:
-		switch sock in target.recv.socket {
-		case TCP_Socket:
-			target.recv.err = TCP_Recv_Error.Timeout
-			ident = uintptr(sock)
-		case UDP_Socket:
-			target.recv.err = UDP_Recv_Error.Timeout
-			ident = uintptr(sock)
-		}
-		filter = .Read
-	case .Send:
-		switch sock in target.send.socket {
-		case TCP_Socket:
-			target.send.err = TCP_Send_Error.Timeout
-			ident = uintptr(sock)
-		case UDP_Socket:
-			target.send.err = UDP_Send_Error.Timeout
-			ident = uintptr(sock)
-		}
-		filter = .Write
-	case .Send_File:
-		target.sendfile.err = TCP_Send_Error.Timeout
-		filter = .Write
-		ident = uintptr(target.sendfile.socket)
+op_kq_ident_filter :: proc(target: ^Operation) -> (ident: uintptr, filter: kq.Filter, ok: bool) {
+	#partial switch target.type {
+	case .Accept:    return uintptr(target.accept.socket), .Read, true
+	case .Dial:      return uintptr(target.dial.socket), .Write, true
+	case .Read:      return uintptr(target.read.handle), .Read, true
+	case .Write:     return uintptr(target.write.handle), .Write, true
+	case .Recv:      return uintptr(net.any_socket_to_socket(target.recv.socket)), .Read, true
+	case .Send:      return uintptr(net.any_socket_to_socket(target.send.socket)), .Write, true
+	case .Send_File: return uintptr(target.sendfile.socket), .Write, true
 	case .Poll:
-		target.poll.result = .Timeout
 		ident = uintptr(net.any_socket_to_socket(target.poll.socket))
-
 		switch target.poll.event {
-		case .Receive: filter = .Read
-		case .Send:    filter = .Write
+		case .Receive: return ident, .Read, true
+		case .Send:    return ident, .Write, true
 		}
+	}
+	return 0, .Read, false
+}
 
-	case .Timeout:
-		ident  = uintptr(target)
-		filter = .Timer
-
-	case .Close:
-		target.close.err = .Timeout
-		return
-
-	case .Open:
-		target.open.err = FS_Error.Timeout
-		return
-
-	case .Stat:
-		target.stat.err = .Timeout
-		return
-
-	case .None, ._Link_Timeout, ._Remove, ._Splice:
+unlink_submitted :: proc(target: ^Operation) {
+	ident, filter, ok := op_kq_ident_filter(target)
+	if !ok {
 		return
 	}
 
-	// If there are other ops linked to this kevent, don't remove it.
+	// If there are other ops linked to this kevent, pull target out of the list instead of deleting.
 	if target._impl.next != nil || target._impl.prev != nil {
 		debug("removing target by pulling it out of the linked list, other ops depend on the kevent")
-		assert(filter != .Timer)
 
 		if target._impl.next != nil {
 			target._impl.next._impl.prev = target._impl.prev
@@ -1392,51 +1333,66 @@ timeout_and_delete :: proc(target: ^Operation) {
 
 			_, vp, _, err := map_entry(&target.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
 			ensure(err == nil, "allocation failure")
-			assert(vp^ == target)
-			vp^ = target._impl.next
+			assert(vp.head == target)
+			vp.head = target._impl.next
 
-			ev := kq.KEvent{
-				filter = filter,
-				ident  = ident,
-				flags  = {.Add, .Enable, .One_Shot},
-				udata  = target._impl.next,
+			updated := false
+			for i := len(target.l.pending) - 1; i >= 0; i -= 1 {
+				if target.l.pending[i].ident == ident && target.l.pending[i].filter == filter {
+					if .Add in target.l.pending[i].flags {
+						target.l.pending[i].udata = target._impl.next
+						updated = true
+					}
+					break
+				}
 			}
-			if append(&target.l.pending, ev) == 0 {
-				warn("just removed the head operation of a list of multiple, and the queue is full, have to force this update through inefficiently")
-				// This has to happen the next time we submit or we could have udata pointing wrong.
-				// Very inefficient but probably never hit.
 
-				// Makes kevent return a receipt for our addition, so we don't take any new events from it.
-				// This forces .Error to be added and data being 0 means it's added.
-				ev.flags += {.Receipt}
-
-				timeout: posix.timespec
-				n, err := kq.kevent(target.l.kqueue, ([^]kq.KEvent)(&ev)[:1], ([^]kq.KEvent)(&ev)[:1], &timeout)
-				assert(n   == 1)
-				assert(err == nil)
-
-				// The receipt flag makes this occur on the event.
-				assert(.Error in ev.flags)
-				assert(ev.data == 0)
+			if !updated {
+				append_pending(target.l, kq.KEvent{
+					filter = filter,
+					ident  = ident,
+					flags  = {.Add, .Enable, .One_Shot},
+					udata  = target._impl.next,
+				})
 			}
 		}
 
 		target._impl.next = nil
 		target._impl.prev = nil
+		target._impl.flags -= {.For_Kernel}
 	} else if .For_Kernel in target._impl.flags {
 		debug("adding delete event")
 
-		_, dval := delete_key(&target.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
-		assert(dval != nil)
+		_, entry := delete_key(&target.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
+		assert(entry.head == target)
+		target._impl.flags -= {.For_Kernel}
 
-		append_pending(target.l, kq.KEvent{
-			ident  = ident,
-			filter = filter,
-			flags  = {.Delete, .Disable, .One_Shot},
-		})
+		// Strip any unflushed .Add for this (ident, filter) so we never submit a stale udata.
+		for i := len(target.l.pending) - 1; i >= 0; i -= 1 {
+			ev := target.l.pending[i]
+			if ev.ident == ident && ev.filter == filter {
+				if .Add in ev.flags {
+					ordered_remove(&target.l.pending, i)
+				}
+				break
+			}
+		}
+
+		if entry.in_kernel {
+			append_pending(target.l, kq.KEvent{
+				ident  = ident,
+				filter = filter,
+				flags  = {.Delete, .Disable, .One_Shot},
+			})
+		}
 	} else {
 		debug("remove without delete event, because target is not in kernel")
 	}
+}
+
+timeout_and_delete :: proc(target: ^Operation) {
+	timers_set_op_timeout(target)
+	unlink_submitted(target)
 }
 
 @(require_results)

@@ -3,13 +3,11 @@ package nbio
 
 import "base:intrinsics"
 
-import "core:container/avl"
 import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:net"
 import "core:path/filepath"
-import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -63,7 +61,6 @@ afd_device_name := [?]u16{'\\','D','e','v','i','c','e','\\','A','f','d','\\','E'
 
 @(private="package")
 _Event_Loop :: struct {
-	timeouts:      avl.Tree(^Operation),
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
 	completed_oob: Multi_Producer_Single_Consumer,
@@ -85,12 +82,17 @@ _CWD :: ~_Handle(99)
 @(private="package")
 MAX_RW :: mem.Gigabyte
 
+Operation_Flag :: enum u8 {
+	In_IOCP,
+	Removed,
+	Timed_Out,
+}
+Operation_Flags :: bit_set[Operation_Flag; u8]
+
 @(private="package")
 _Operation :: struct {
-	over:    win.OVERLAPPED,
-	// Tagged pointer: bit 0 (`IN_IOCP`) marks whether this operation is currently
-	// pending on `g.iocp`; remaining bits hold either `nil`, `^Operation`, or `REMOVED`.
-	timeout: ^Operation,
+	over:  win.OVERLAPPED,
+	flags: Operation_Flags,
 }
 
 @(private="package")
@@ -129,10 +131,7 @@ _Recv :: struct {
 #assert(size_of(Send) <= size_of(Recv))
 
 @(private="package")
-_Timeout :: struct {
-	expires: time.Time,
-	target:  ^Operation,
-}
+_Timeout :: struct {}
 
 @(private="package")
 _Poll :: struct {
@@ -144,9 +143,6 @@ _Send_File :: struct {}
 
 @(private="package")
 _Remove :: struct {}
-
-@(private="package")
-_Link_Timeout :: struct {}
 
 @(private="package")
 _Splice :: struct {}
@@ -162,8 +158,6 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	l.allocator = alloc
 
 	l.completed.data.allocator = l.allocator
-
-	avl.init(&l.timeouts, timeouts_cmp, alloc)
 
 	mpsc_init(&l.completed_oob, QUEUE_SIZE, l.allocator)
 	defer if err != nil { mpsc_destroy(&l.completed_oob, l.allocator) }
@@ -227,16 +221,16 @@ _destroy :: proc(l: ^Event_Loop) {
 		win.SwitchToThread()
 	}
 
-	avl.destroy(&l.timeouts)
 	queue.destroy(&l.completed)
 	mpsc_destroy(&l.completed_oob, l.allocator)
 	win.CloseHandle(l.thread)
 	g_unref()
 
 	discard_iocp_op :: proc(l: ^Event_Loop, op: ^Operation) {
-		assert(op_in_iocp(op))
-		op_set_in_iocp(op, false)
-		if op_is_removed(op) {
+		assert(.In_IOCP in op._impl.flags)
+		op._impl.flags -= {.In_IOCP}
+		timers_remove(l, op)
+		if .Removed in op._impl.flags {
 			l.removed_iocp -= 1
 		}
 		#partial switch op.type {
@@ -264,9 +258,6 @@ route_oob :: proc(op: ^Operation) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	debug("tick")
 
-	l.now = time.now()
-	next_timeout := check_timeouts(l)
-
 	// Prevent infinite loop when callback adds to completed by storing length.
 	n := queue.len(l.completed)
 	if n > 0 {
@@ -284,10 +275,12 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_completed(op, from_iocp = true)
 	}
 
-	if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
+	expired_n := check_timeouts(l)
 
-	actual_timeout := compute_timeout(l, timeout, next_timeout)
-	if n > 0 || oob_n > 0 {
+	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 { return nil }
+
+	actual_timeout := compute_timeout(l, timeout)
+	if n > 0 || oob_n > 0 || expired_n > 0 {
 		actual_timeout = 0
 	}
 
@@ -311,11 +304,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			handle_completed(op, from_iocp = true)
 		}
 
-		// The drains can add timeouts, and `timeout_exec` only puts those in
-		// `l.timeouts` without posting anything
-		actual_timeout = compute_timeout(l, timeout, check_timeouts(l))
-		if oob_drained {
+		// The drains can add timers, and `timeout_exec` only puts those in `l.timers`.
+		if check_timeouts(l) > 0 || oob_drained {
 			actual_timeout = 0
+		} else {
+			actual_timeout = compute_timeout(l, timeout)
 		}
 		if actual_timeout == 0 {
 			sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
@@ -381,63 +374,34 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_completed(op, from_iocp = true)
 	}
 
+	check_timeouts(l)
+
 	return nil
 
-	compute_timeout :: proc(l: ^Event_Loop, timeout: time.Duration, next_timeout: Maybe(time.Duration)) -> win.DWORD {
-		actual: win.DWORD = win.INFINITE
+	compute_timeout :: proc(l: ^Event_Loop, timeout: time.Duration) -> win.DWORD {
 		if queue.len(l.completed) > 0 || mpsc_count(&l.completed_oob) > 0 {
-			actual = 0
-		} else if timeout >= 0 {
-			actual = win.DWORD(timeout / time.Millisecond)
+			return 0
 		}
-		if nt, ok := next_timeout.?; ok {
-			actual = min(actual, win.DWORD(nt / time.Millisecond))
+		dur := timers_next_timeout(l, timeout)
+		if dur < 0 {
+			return win.INFINITE
 		}
-		return actual
+		if dur == 0 {
+			return 0
+		}
+		return win.DWORD(min(timers_duration_ceil_ms(dur), i64(win.INFINITE - 1)))
 	}
 
-	check_timeouts :: proc(l: ^Event_Loop) -> (expires: Maybe(time.Duration)) {
-		curr := l.now
-
-		if avl.len(&l.timeouts) == 0 {
-			return
-		}
-
-		debug(avl.len(&l.timeouts), "timeouts", "threshold", curr)
-
-		iter := avl.iterator(&l.timeouts, .Forward)
-		for node in avl.iterator_next(&iter) {
-			op := node.value
-			cexpires := time.diff(curr, op.timeout._impl.expires)
-
-			debug("expires after", cexpires)
-
-			removed := op_is_removed(op)
-			done    := cexpires <= 0
-			if removed {
-				debug("timeout removed!")
-			} else if done {
-				debug("timeout done!")
+	check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
+		for op in timers_pop_expired(l) {
+			expired += 1
+			if op.type == .Timeout {
 				handle_completed(op)
-			}
-			if removed || done {
-				avl.remove_node(&l.timeouts, node)
 				continue
 			}
 
-			break
-		}
-
-		// Don't merge this with the previous iteration because the `handle_completed` in that one might queue
-		// more timeouts which we want to detect here.
-		// For example: `timeout(time.Second, proc(_: ^Operation) { timeout(time.Second, ...) })`
-
-		first := avl.first(&l.timeouts)
-		if first != nil {
-			op := first.value
-			cexpires := time.diff(curr, op.timeout._impl.expires)
-			debug("first timeout in the future is at", op.timeout._impl.expires, "after", cexpires)
-			expires = cexpires
+			op._impl.flags += {.Timed_Out}
+			cancel_iocp_op(op)
 		}
 		return
 	}
@@ -446,14 +410,14 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		debug("handling", op.type)
 
 		if from_iocp {
-			assert(op_in_iocp(op))
-			op_set_in_iocp(op, false)
-			if op_is_removed(op) {
+			assert(.In_IOCP in op._impl.flags)
+			op._impl.flags -= {.In_IOCP}
+			if .Removed in op._impl.flags {
 				op.l.removed_iocp -= 1
 			}
 		}
 
-		if op_is_removed(op) {
+		if .Removed in op._impl.flags {
 			debug(op.type, "was removed")
 
 			// Set an error, and call the internal callback.
@@ -475,6 +439,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		case .Recv:
 			result = recv_callback(op)
 			if result == .Done {
+				timers_remove(op.l, op)
 				maybe_callback(op)
 				bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 				recycle(op)
@@ -485,6 +450,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		case .Send:
 			result = send_callback(op)
 			if result == .Done {
+				timers_remove(op.l, op)
 				maybe_callback(op)
 				bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
 				recycle(op)
@@ -500,34 +466,29 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			poll_callback(op)
 		case .Timeout, .Open, .Stat, .Close:
 			// no-op.
-		case .None, ._Link_Timeout, ._Remove, ._Splice:
+		case .None, ._Remove, ._Splice:
 			fallthrough
 		case:
 			unreachable()
 		}
 
 		if result == .Pending {
-			assert(!op_is_removed(op))
-			op_set_in_iocp(op, true)
+			assert(.Removed not_in op._impl.flags)
+			op._impl.flags += {.In_IOCP}
 			debug(op.type, "pending")
 			return
 		}
 
+		timers_remove(op.l, op)
 		maybe_callback(op)
 		recycle(op)
 
 		maybe_callback :: proc(op: ^Operation) {
-			if op_is_removed(op) {
+			if .Removed in op._impl.flags {
 				debug(op.type, "done but removed")
 			} else {
 				debug(op.type, "done")
 				op.cb(op)
-
-				if t := op_timeout(op); t != nil {
-					debug("cancelling timeout of", op.type)
-					t.timeout._impl.target = nil
-					_remove(t)
-				}
 			}
 		}
 	}
@@ -552,7 +513,7 @@ _exec :: proc(op: ^Operation) {
 	case .Poll:      result = poll_exec(op)
 	case .Open:      open_exec(op); result = .Done
 	case .Stat:      stat_exec(op); result = .Done
-	case .None, ._Link_Timeout, ._Remove, ._Splice:
+	case .None, ._Remove, ._Splice:
 		unreachable()
 	}
 
@@ -561,7 +522,7 @@ _exec :: proc(op: ^Operation) {
 		// no-op, in kernel.
 		debug("exec", op.type, "pending")
 		if op.type != .Timeout {
-			op_set_in_iocp(op, true)
+			op._impl.flags += {.In_IOCP}
 		}
 	case .Done:
 		debug("exec", op.type, "done immediately")
@@ -823,22 +784,19 @@ _create_socket :: proc(
 _remove :: proc(target: ^Operation) {
 	debug("remove", target.type)
 
-	if op_is_removed(target) {
+	if .Removed in target._impl.flags {
 		return
 	}
 
-	if t := op_timeout(target); t != nil {
-		_remove(t)
-	}
-
-	op_set_timeout(target, (^Operation)(REMOVED))
-	if op_in_iocp(target) {
+	was_armed := timers_remove(target.l, target)
+	target._impl.flags += {.Removed}
+	if .In_IOCP in target._impl.flags {
 		target.l.removed_iocp += 1
 	}
 
 	switch target.type {
 	case .Timeout:
-		if avl.remove_value(&target.l.timeouts, target) {
+		if was_armed {
 			debug("removed timeout directly")
 			recycle(target)
 		} else {
@@ -850,39 +808,13 @@ _remove :: proc(target: ^Operation) {
 		// Synchronous ops, picked up in handler.
 		return
 
-	case .Poll:
-		// The poll may have completed already, with its completion queued but not yet
-		// handled, `NOT_FOUND` is expected rather than exceptional.
-		if !win.CancelIoEx(g.afd, &target._impl.over) {
-			#partial switch win.System_Error(win.GetLastError()) {
-			case .NOT_FOUND:
-				// nop
-			case: assert(false, "unexpected CancelIoEx error")
-			}
-		}
-
-	case .Accept, .Dial, .Read, .Recv, .Send, .Write, .Send_File:
-		if is_pending(target._impl.over) {
-			handle := operation_handle(target)
-			assert(handle != win.INVALID_HANDLE)
-			ok := win.CancelIoEx(handle, &target._impl.over)
-			if !ok {
-				err := win.System_Error(win.GetLastError())
-				#partial switch err {
-				case .NOT_FOUND:
-					debug("Remove: Cancel", target.type, "NOT_FOUND")
-				case .INVALID_HANDLE:
-					debug("Remove: Cancel", target.type, "INVALID_HANDLE") // Likely closed already.
-				case:
-					assert(false, "unexpected CancelIoEx error")
-				}
-			}
-		}
+	case .Poll, .Accept, .Dial, .Read, .Recv, .Send, .Write, .Send_File:
+		cancel_iocp_op(target)
 
 	case ._Remove:
 		panic("can't remove a removal")
 
-	case .None, ._Splice, ._Link_Timeout:
+	case .None, ._Splice:
 		fallthrough
 	case:
 		unreachable()
@@ -940,35 +872,6 @@ _yield :: proc() {
 // Start file private.
 
 QUEUE_SIZE :: 128
-
-REMOVED :: uintptr(max(uintptr) - 1) // Even (bit 0 == 0), so it coexists with `IN_IOCP`.
-IN_IOCP :: uintptr(1)
-#assert(align_of(Operation) >= 2)
-
-op_timeout :: #force_inline proc(op: ^Operation) -> ^Operation {
-	return (^Operation)(uintptr(op._impl.timeout) &~ IN_IOCP)
-}
-
-op_is_removed :: #force_inline proc(op: ^Operation) -> bool {
-	return uintptr(op._impl.timeout) &~ IN_IOCP == REMOVED
-}
-
-op_in_iocp :: #force_inline proc(op: ^Operation) -> bool {
-	return uintptr(op._impl.timeout) & IN_IOCP != 0
-}
-
-op_set_timeout :: #force_inline proc(op: ^Operation, t: ^Operation) {
-	assert(uintptr(t) & IN_IOCP == 0)
-	op._impl.timeout = (^Operation)(uintptr(t) | (uintptr(op._impl.timeout) & IN_IOCP))
-}
-
-op_set_in_iocp :: #force_inline proc(op: ^Operation, in_iocp: bool) {
-	if in_iocp {
-		op._impl.timeout = (^Operation)(uintptr(op._impl.timeout) | IN_IOCP)
-	} else {
-		op._impl.timeout = (^Operation)(uintptr(op._impl.timeout) &~ IN_IOCP)
-	}
-}
 
 INVALID_HANDLE :: Handle(win.INVALID_HANDLE)
 
@@ -1068,10 +971,39 @@ operation_handle :: proc(op: ^Operation) -> win.HANDLE {
 	case .Poll:            return g.afd
 	case .Stat:            return win.HANDLE(uintptr(op.stat.handle))
 
-	case .Timeout, .Open, ._Splice, ._Link_Timeout, ._Remove, .None:
+	case .Timeout, .Open, ._Splice, ._Remove, .None:
 		return win.INVALID_HANDLE
 	case:
 		unreachable()
+	}
+}
+
+cancel_iocp_op :: proc(op: ^Operation) {
+	if op.type == .Poll {
+		// The poll may have completed already, with its completion queued but not yet
+		// handled; `NOT_FOUND` is expected rather than exceptional.
+		if !win.CancelIoEx(g.afd, &op._impl.over) {
+			#partial switch win.System_Error(win.GetLastError()) {
+			case .NOT_FOUND:
+			case: assert(false, "unexpected CancelIoEx error")
+			}
+		}
+		return
+	}
+
+	if is_pending(op._impl.over) {
+		handle := operation_handle(op)
+		assert(handle != win.INVALID_HANDLE)
+		if !win.CancelIoEx(handle, &op._impl.over) {
+			#partial switch win.System_Error(win.GetLastError()) {
+			case .NOT_FOUND:
+				debug("Cancel", op.type, "NOT_FOUND")
+			case .INVALID_HANDLE:
+				debug("Cancel", op.type, "INVALID_HANDLE") // Likely closed already.
+			case:
+				assert(false, "unexpected CancelIoEx error")
+			}
+		}
 	}
 }
 
@@ -1136,7 +1068,7 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 		&op._impl.over,
 	) {
 		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
-			link_timeout(op, op.accept.expires)
+			timers_add(op.l, op, op.accept.expires)
 			return .Pending
 		}
 		op.accept.err = net._accept_error()
@@ -1148,8 +1080,9 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 accept_callback :: proc(op: ^Operation) {
 	assert(op.type == .Accept)
 
-	defer if op.accept.err != nil {
+	defer if op.accept.err != nil && op.accept.client != 0 {
 		win.closesocket(win.SOCKET(op.accept.client))
+		op.accept.client = 0
 	}
 
 	if op.accept.err != nil {
@@ -1183,7 +1116,7 @@ accept_callback :: proc(op: ^Operation) {
 
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the socket.
-		if check_timed_out(op, op.accept.expires) {
+		if .Timed_Out in op._impl.flags {
 			op.accept.err = Accept_Error.Timeout
 			return
 		}
@@ -1217,7 +1150,6 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 	res      := win.bind(win.SOCKET(op.dial.socket), &sockaddr, size_of(sockaddr))
 	if res < 0 {
 		op.dial.err = net._bind_error()
-		win.closesocket(win.SOCKET(op.dial.socket))
 		return .Done
 	}
 
@@ -1237,7 +1169,7 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 		&op._impl.over,
 	) {
 		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
-			link_timeout(op, op.dial.expires)
+			timers_add(op.l, op, op.dial.expires)
 			return .Pending
 		}
 		op.dial.err = net._dial_error()
@@ -1249,8 +1181,9 @@ dial_exec :: proc(op: ^Operation) -> (result: Op_Result) {
 dial_callback :: proc(op: ^Operation) {
 	assert(op.type == .Dial)
 
-	defer if op.dial.err != nil {
+	defer if op.dial.err != nil && op.dial.socket != 0 {
 		win.closesocket(win.SOCKET(op.dial.socket))
+		op.dial.socket = 0
 	}
 
 	if op.dial.err != nil {
@@ -1264,7 +1197,11 @@ dial_callback :: proc(op: ^Operation) {
 		win.setsockopt(win.SOCKET(op.dial.socket), win.SOL_SOCKET, win.SO_UPDATE_CONNECT_CONTEXT, nil, 0)
 
 	case .OPERATION_ABORTED:
-		op.dial.err = Dial_Error.Timeout
+		if .Timed_Out in op._impl.flags {
+			op.dial.err = Dial_Error.Timeout
+			return
+		}
+		fallthrough
 
 	case:
 		op.dial.err = net._dial_error()
@@ -1290,12 +1227,12 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 	) {
 		assert(read == 0)
 		if is_pending(op._impl.over) {
-			link_timeout(op, op.read.expires)
+			timers_add(op.l, op, op.read.expires)
 			return .Pending
 		} else if op._impl.over.Internal == nil {
 			err := win.GetLastError()
 			if is_incomplete(win.System_Error(err)) {
-				link_timeout(op, op.read.expires)
+				timers_add(op.l, op, op.read.expires)
 				return .Pending
 			}
 			op.read.err = FS_Error(err)
@@ -1325,7 +1262,7 @@ read_callback :: proc(op: ^Operation) -> Op_Result {
 	case .SUCCESS:
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the handle.
-		if check_timed_out(op, op.read.expires) {
+		if .Timed_Out in op._impl.flags {
 			op.read.err = .Timeout
 			return .Done
 		}
@@ -1342,6 +1279,10 @@ read_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.read.read += n
 	if op.read.all && op.read.read < len(op.read.buf) {
+		if .Timed_Out in op._impl.flags {
+			op.read.err = .Timeout
+			return .Done
+		}
 		switch read_exec(op) {
 		case .Done:    return read_callback(op)
 		case .Pending: return .Pending
@@ -1370,12 +1311,12 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 	) {
 		assert(written == 0)
 		if is_pending(op._impl.over) {
-			link_timeout(op, op.write.expires)
+			timers_add(op.l, op, op.write.expires)
 			return .Pending
 		} else if op._impl.over.Internal == nil {
 			err := win.GetLastError()
 			if is_incomplete(win.System_Error(err)) {
-				link_timeout(op, op.write.expires)
+				timers_add(op.l, op, op.write.expires)
 				return .Pending
 			}
 			op.write.err = FS_Error(err)
@@ -1401,7 +1342,7 @@ write_callback :: proc(op: ^Operation) -> Op_Result {
 	case .SUCCESS:
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the handle.
-		if check_timed_out(op, op.write.expires) {
+		if .Timed_Out in op._impl.flags {
 			op.write.err = .Timeout
 			return .Done
 		}
@@ -1413,6 +1354,10 @@ write_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.write.written += n
 	if op.write.all && op.write.written < len(op.write.buf) {
+		if .Timed_Out in op._impl.flags {
+			op.write.err = .Timeout
+			return .Done
+		}
 		switch write_exec(op) {
 		case .Done:    return write_callback(op)
 		case .Pending: return .Pending
@@ -1467,7 +1412,7 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 
 	if status == win.SOCKET_ERROR {
 		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
-			link_timeout(op, op.recv.expires)
+			timers_add(op.l, op, op.recv.expires)
 			return .Pending
 		}
 		switch _ in op.recv.socket {
@@ -1492,7 +1437,7 @@ recv_callback :: proc(op: ^Operation) -> Op_Result {
 	case .SUCCESS:
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the socket.
-		if check_timed_out(op, op.recv.expires) {
+		if .Timed_Out in op._impl.flags {
 			switch _ in op.recv.socket {
 			case TCP_Socket: op.recv.err = net.TCP_Recv_Error.Timeout
 			case UDP_Socket: op.recv.err = net.UDP_Recv_Error.Timeout
@@ -1517,17 +1462,14 @@ recv_callback :: proc(op: ^Operation) -> Op_Result {
 			return .Done
 		}
 
-		if op.recv.all {
-			total: int
-			for buf in op.recv.bufs {
-				total += len(buf)
+		if op.recv.all && op.recv.received < op.recv._impl.bufs.total {
+			if .Timed_Out in op._impl.flags {
+				op.recv.err = net.TCP_Recv_Error.Timeout
+				return .Done
 			}
-
-			if op.recv.received < total {
-				switch recv_exec(op) {
-				case .Done:    return recv_callback(op)
-				case .Pending: return .Pending
-				}
+			switch recv_exec(op) {
+			case .Done:    return recv_callback(op)
+			case .Pending: return .Pending
 			}
 		}
 
@@ -1584,7 +1526,7 @@ send_exec :: proc(op: ^Operation) -> Op_Result {
 
 	if status == win.SOCKET_ERROR {
 		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
-			link_timeout(op, op.send.expires)
+			timers_add(op.l, op, op.send.expires)
 			return .Pending
 		}
 		switch _ in op.send.socket {
@@ -1609,7 +1551,7 @@ send_callback :: proc(op: ^Operation) -> Op_Result {
 	case .SUCCESS:
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the socket.
-		if check_timed_out(op, op.send.expires) {
+		if .Timed_Out in op._impl.flags {
 			switch _ in op.send.socket {
 			case TCP_Socket: op.send.err = net.TCP_Send_Error.Timeout
 			case UDP_Socket: op.send.err = net.UDP_Send_Error.Timeout
@@ -1627,17 +1569,17 @@ send_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.send.sent += n
 
-	if op.send.all {
-		total: int
-		for buf in op.send.bufs {
-			total += len(buf)
-		}
-
-		if op.send.sent < total {
-			switch send_exec(op) {
-			case .Done:    return send_callback(op)
-			case .Pending: return .Pending
+	if op.send.all && op.send.sent < op.send._impl.bufs.total {
+		if .Timed_Out in op._impl.flags {
+			switch _ in op.send.socket {
+			case TCP_Socket: op.send.err = net.TCP_Send_Error.Timeout
+			case UDP_Socket: op.send.err = net.UDP_Send_Error.Timeout
 			}
+			return .Done
+		}
+		switch send_exec(op) {
+		case .Done:    return send_callback(op)
+		case .Pending: return .Pending
 		}
 	}
 
@@ -1675,7 +1617,7 @@ sendfile_exec :: proc(op: ^Operation) -> Op_Result {
 		0,
 	) {
 		if is_incomplete(win.System_Error(win.WSAGetLastError())) {
-			link_timeout(op, op.sendfile.expires)
+			timers_add(op.l, op, op.sendfile.expires)
 			return .Pending
 		}
 		op.sendfile.err = net._tcp_send_error()
@@ -1697,7 +1639,7 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 	case .SUCCESS:
 	case .OPERATION_ABORTED:
 		// This error could also happen when the user calls close on the socket.
-		if check_timed_out(op, op.sendfile.expires) {
+		if .Timed_Out in op._impl.flags {
 			op.sendfile.err = TCP_Send_Error.Timeout
 			return .Done
 		}
@@ -1709,10 +1651,14 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.sendfile.sent += n
 	if op.sendfile.sent < op.sendfile.nbytes {
-		if op.sendfile.progress_updates && !op_is_removed(op) {
+		if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
 			op.cb(op)
 		}
-		if op_is_removed(op) {
+		if .Removed in op._impl.flags {
+			return .Done
+		}
+		if .Timed_Out in op._impl.flags {
+			op.sendfile.err = TCP_Send_Error.Timeout
 			return .Done
 		}
 		switch sendfile_exec(op) {
@@ -1757,15 +1703,8 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 		return .Done
 	}
 
-	// A negative timeout is relative, in 100ns units.
-	timeout := max(i64)
-	if op.poll.expires != {} {
-		diff := max(0, time.diff(op.l.now, op.poll.expires))
-		timeout = -i64(diff / 100)
-	}
-
 	op.poll._impl.info = {
-		timeout           = timeout,
+		timeout           = max(i64),
 		number_of_handles = 1,
 		handles           = {{handle = win.HANDLE(uintptr(base)), events = events}},
 	}
@@ -1788,6 +1727,7 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 	// queued even when this finishes synchronously.
 	#partial switch win.System_Error(win.RtlNtStatusToDosError(status)) {
 	case .SUCCESS, .IO_PENDING:
+		timers_add(op.l, op, op.poll.expires)
 		return .Pending
 	case:
 		op.poll.result = .Error
@@ -1802,14 +1742,12 @@ poll_callback :: proc(op: ^Operation) {
 		return
 	}
 
-	// AFD reports a timeout by coming back with no handles.
-	if op.poll._impl.info.number_of_handles == 0 {
-		op.poll.result = .Timeout
-		return
-	}
-
 	if _, err := get_result(op._impl.over); err != .SUCCESS {
-		op.poll.result = .Error
+		if err == .OPERATION_ABORTED && .Timed_Out in op._impl.flags {
+			op.poll.result = .Timeout
+		} else {
+			op.poll.result = .Error
+		}
 		return
 	}
 
@@ -1832,73 +1770,7 @@ stat_exec :: proc(op: ^Operation) {
 
 @(require_results)
 timeout_exec :: proc(op: ^Operation) -> Op_Result {
-	assert(op.type == .Timeout)
-
-	if op.timeout.duration <= 0 {
-		return .Done
-	} else {
-		op.timeout._impl.expires = time.time_add(now(), op.timeout.duration)
-		node, inserted, alloc_err := avl.find_or_insert(&op.l.timeouts, op)
-		assert(alloc_err == nil)
-		assert(inserted)
-		assert(node != nil)
-		return .Pending
-	}
-}
-
-link_timeout :: proc(op: ^Operation, expires: time.Time) {
-	if t := op_timeout(op); t != nil && uintptr(t) != REMOVED {
-		t.timeout._impl.target = nil
-		_remove(t)
-		op_set_timeout(op, nil)
-	}
-	if expires == {} {
-		return
-	}
-
-	timeout_op := _prep(op.l, internal_timeout_callback, .Timeout)
-	timeout_op.timeout._impl.expires = expires
-	timeout_op.timeout._impl.target  = op
-	op_set_timeout(op, timeout_op)
-
-	node, inserted, alloc_err := avl.find_or_insert(&op.l.timeouts, timeout_op)
-	assert(alloc_err == nil)
-	assert(inserted)
-	assert(node != nil)
-}
-
-internal_timeout_callback :: proc(op: ^Operation) {
-	assert(op.type == .Timeout)
-
-	target := op.timeout._impl.target
-	assert(target != nil)
-	assert(op_timeout(target) == op)
-	op_set_timeout(target, nil)
-
-	#partial switch target.type {
-	case .Poll:
-		target.poll.result = .Timeout
-		target.cb(target)
-		_remove(target)
-		return
-	}
-
-	if is_pending(target._impl.over) {
-		handle := operation_handle(target)
-		assert(handle != win.INVALID_HANDLE)
-		ok := win.CancelIoEx(handle, &target._impl.over)
-		if !ok {
-			err := win.System_Error(win.GetLastError())
-			#partial switch err {
-			case .NOT_FOUND:
-				debug("Timeout: Cancel", target.type, "NOT_FOUND")
-			case .INVALID_HANDLE:
-				debug("Timeout: Cancel", target.type, "INVALID_HANDLE")
-			case:
-				assert(false, "unexpected CancelIoEx error")
-			}
-		}
-	}
+	return .Pending if timers_arm_timeout_op(op) else .Done
 }
 
 stat :: proc(handle: Handle) -> (type: File_Type, size: i64, last_modified: time.Time, err: FS_Error) {
@@ -2068,24 +1940,4 @@ load_socket_fn :: proc(subject: win.SOCKET, guid: win.GUID, fn: ^$T) {
 	)
 	assert(rc != win.SOCKET_ERROR)
 	assert(bytes == size_of(fn^))
-}
-
-check_timed_out :: proc(op: ^Operation, expires: time.Time) -> bool {
-	return expires != {} && time.diff(op.l.now, expires) <= 0
-}
-
-timeouts_cmp :: #force_inline proc(a, b: ^Operation) -> slice.Ordering {
-	switch {
-	case a.timeout._impl.expires._nsec < b.timeout._impl.expires._nsec:
-		return .Less
-	case a.timeout._impl.expires._nsec > b.timeout._impl.expires._nsec:
-		return .Greater
-	case uintptr(a) < uintptr(b):
-		return .Less
-	case uintptr(a) > uintptr(b):
-		return .Greater
-	case:
-		assert(a == b)
-		return .Equal
-	}
 }

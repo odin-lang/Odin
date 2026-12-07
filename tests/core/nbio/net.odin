@@ -782,9 +782,16 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		e(t, client_sock != 0)
 
 		net.set_blocking(client_sock, false)
-		for _ in 0 ..< 1024 {
-			_, serr := net.send(client_sock, chunk)
-			if serr == .Would_Block {
+		// Saturate both client send buffer and server recv buffer (loopback drains asynchronously on macOS).
+		for _ in 0 ..< 16 {
+			for _ in 0 ..< 1024 {
+				_, serr := net.send(client_sock, chunk)
+				if serr == .Would_Block {
+					break
+				}
+			}
+			time.sleep(2 * time.Millisecond)
+			if _, serr := net.send(client_sock, chunk); serr == .Would_Block {
 				break
 			}
 		}
@@ -792,7 +799,7 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		removed_called := false
 		removed_send := nbio.send_poly(client_sock, {chunk}, &removed_called, proc(_: ^nbio.Operation, called: ^bool) {
 			called^ = true
-		})
+		}, all = true)
 		ev(t, nbio.tick(0), nil)
 		nbio.remove(removed_send)
 
@@ -800,7 +807,7 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		nbio.send_poly2(client_sock, {chunk}, t, &timed_out, proc(op: ^nbio.Operation, t: ^testing.T, timed_out: ^bool) {
 			ev(t, op.send.err, nbio.Send_Error(net.TCP_Send_Error.Timeout))
 			timed_out^ = true
-		}, timeout = 15 * time.Millisecond)
+		}, all = true, timeout = 15 * time.Millisecond)
 
 		ev(t, nbio.run(), nil)
 		nbio.close(client_sock)
@@ -1421,5 +1428,129 @@ remove_sendfile_while_blocked :: proc(t: ^testing.T) {
 		nbio.close(fh)
 		ev(t, nbio.run(), nil)
 		e(t, !bad)
+	}
+}
+
+@(test)
+long_timeout_and_partial_recv_all_timeout :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, ep := open_next_available_local_port(t)
+
+		// 1. A >1s timeout (5s) on a pending op must wait cleanly (tests timespec sec+nsec >= 1s)
+		// and disarm cleanly when cancelled/completed early.
+		server_client: net.TCP_Socket
+		client_sock: net.TCP_Socket
+		nbio.accept_poly2(sock, t, &server_client, proc(op: ^nbio.Operation, t: ^testing.T, sc: ^net.TCP_Socket) {
+			ev(t, op.accept.err, nil)
+			sc^ = op.accept.client
+		}, timeout = 5 * time.Second)
+		nbio.dial_poly2(ep, t, &client_sock, proc(op: ^nbio.Operation, t: ^testing.T, cs: ^net.TCP_Socket) {
+			ev(t, op.dial.err, nil)
+			cs^ = op.dial.socket
+		}, timeout = 5 * time.Second)
+		ev(t, nbio.run(), nil)
+
+		// Keep a 5s timer armed while ticking on a short wait, then remove it.
+		long_fired := false
+		long_recv_buf: [16]byte
+		long_recv := nbio.recv_poly(server_client, {long_recv_buf[:]}, &long_fired, proc(_: ^nbio.Operation, fired: ^bool) {
+			fired^ = true
+		}, timeout = 5 * time.Second)
+		ev(t, nbio.tick(10 * time.Millisecond), nil)
+		e(t, !long_fired)
+		nbio.remove(long_recv)
+		ev(t, nbio.run(), nil)
+		e(t, !long_fired)
+
+		// 2. Multi-chunk recv(all = true) receives partial bytes (5 of 64), then times out with original deadline.
+		Partial_State :: struct {
+			buf:       [64]byte,
+			received:  int,
+			timed_out: bool,
+		}
+		pstate: Partial_State
+		nbio.recv_poly2(server_client, {pstate.buf[:]}, t, &pstate, proc(op: ^nbio.Operation, t: ^testing.T, s: ^Partial_State) {
+			ev(t, op.recv.err, nbio.Recv_Error(net.TCP_Recv_Error.Timeout))
+			s.received = op.recv.received
+			s.timed_out = true
+		}, all = true, timeout = 25 * time.Millisecond)
+
+		part := [5]byte{'h', 'e', 'l', 'l', 'o'}
+		nbio.send_poly(client_sock, {part[:]}, t, proc(op: ^nbio.Operation, t: ^testing.T) {
+			ev(t, op.send.err, nil)
+			ev(t, op.send.sent, 5)
+		})
+
+		ev(t, nbio.run(), nil)
+		e(t, pstate.timed_out)
+		ev(t, pstate.received, 5)
+		ev(t, string(pstate.buf[:5]), "hello")
+
+		nbio.close(client_sock)
+		nbio.close(server_client)
+		nbio.close(sock)
+		ev(t, nbio.run(), nil)
+	}
+}
+
+@(test)
+single_tick_io_timeout_and_remove_all_bundled :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, ep := open_next_available_local_port(t)
+
+		// 1. Flush two bundled accepts on the same fd to the kernel, then remove both in the
+		// same tick before any readiness event; a subsequent accept+dial must still work cleanly.
+		bad_accept := false
+		a1 := nbio.accept_poly(sock, &bad_accept, proc(_: ^nbio.Operation, bad: ^bool) {
+			bad^ = true
+		})
+		a2 := nbio.accept_poly(sock, &bad_accept, proc(_: ^nbio.Operation, bad: ^bool) {
+			bad^ = true
+		})
+		ev(t, nbio.tick(0), nil)
+		nbio.remove(a1)
+		nbio.remove(a2)
+		ev(t, nbio.run(), nil)
+		e(t, !bad_accept)
+
+		server_client: net.TCP_Socket
+		client_sock: net.TCP_Socket
+		nbio.accept_poly2(sock, t, &server_client, proc(op: ^nbio.Operation, t: ^testing.T, sc: ^net.TCP_Socket) {
+			ev(t, op.accept.err, nil)
+			sc^ = op.accept.client
+		})
+		nbio.dial_poly2(ep, t, &client_sock, proc(op: ^nbio.Operation, t: ^testing.T, cs: ^net.TCP_Socket) {
+			ev(t, op.dial.err, nil)
+			cs^ = op.dial.socket
+		})
+		ev(t, nbio.run(), nil)
+		e(t, !bad_accept)
+		e(t, server_client != 0)
+		e(t, client_sock != 0)
+
+		// 2. A single blocking tick longer than an I/O op's timeout should deliver the timeout
+		// callback in that tick on Linux/POSIX (IOCP CancelIoEx delivers asynchronously).
+		buf: [16]byte
+		timed_out := false
+		nbio.recv_poly2(server_client, {buf[:]}, t, &timed_out, proc(op: ^nbio.Operation, t: ^testing.T, flag: ^bool) {
+			ev(t, op.recv.err, nbio.Recv_Error(net.TCP_Recv_Error.Timeout))
+			flag^ = true
+		}, timeout = 15 * time.Millisecond)
+
+		ev(t, nbio.tick(200 * time.Millisecond), nil)
+		if nbio.backend() != .IOCP {
+			e(t, timed_out)
+		}
+		ev(t, nbio.run(), nil)
+		e(t, timed_out)
+
+		nbio.close(client_sock)
+		nbio.close(server_client)
+		nbio.close(sock)
+		ev(t, nbio.run(), nil)
 	}
 }
