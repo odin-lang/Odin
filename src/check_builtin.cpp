@@ -3616,6 +3616,10 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			gb_string_free(type_str);
 			return false;
 		}
+		if (sel.is_bit_field) {
+			error(field_arg, "'%.*s' cannot be used on the bit_field field '%s'", LIT(builtin_name), field_name.cstring());
+			return false;
+		}
 		add_semantic_ident(c->info, field_arg, sel.entity, false);
 
 		operand->mode = Addressing_Constant;
@@ -3663,9 +3667,9 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 		}
 
 
-		if (is_type_array(type)) {
+		if (is_type_array(type) || is_type_bit_field(type)) {
 			gbString t = type_to_string(type);
-			error(field_arg, "Invalid a struct type for '%.*s', got '%s'", LIT(builtin_name), t);
+			error(field_arg, "Expected a struct type for '%.*s', got '%s'", LIT(builtin_name), t);
 			gb_string_free(t);
 			return false;
 		}
@@ -3689,6 +3693,10 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 			error(ce->args[0],
 			      "Field '%.*s' is embedded via a pointer in '%s'", LIT(field_name.string()), type_str);
 			gb_string_free(type_str);
+			return false;
+		}
+		if (sel.is_bit_field) {
+			error(field_arg, "'%.*s' cannot be used on the bit_field field '%.*s'", LIT(builtin_name), LIT(field_name.string()));
 			return false;
 		}
 
