@@ -3147,10 +3147,10 @@ gb_internal lbValue lb_emit_conv(lbProcedure *p, lbValue value, Type *t) {
 	}
 
 	// []byte/[]u8 <-> string
-	if (is_type_u8_slice(src) && is_type_string(dst)) {
+	if (is_type_u8_slice(src) && are_types_identical(dst, t_string)) {
 		return lb_emit_transmute(p, value, t);
 	}
-	if (is_type_string(src) && is_type_u8_slice(dst)) {
+	if (are_types_identical(src, t_string) && is_type_u8_slice(dst)) {
 		return lb_emit_transmute(p, value, t);
 	}
 
@@ -7452,4 +7452,3 @@ gb_internal lbAddr lb_build_addr_internal(lbProcedure *p, Ast *expr) {
 
 	return {};
 }
-
