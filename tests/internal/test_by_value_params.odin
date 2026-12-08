@@ -176,24 +176,33 @@ test_by_value_params_appended_any :: proc(t: ^testing.T) {
 }
 
 @(private="file")
-g_big2: Big
+g_slot_big: Big
 
 @(private="file")
-write_global2_read :: #force_no_inline proc(v: Big) -> int {
-	g_big2.a = 99
+g_slot_big2: Big
+
+@(private="file")
+write_slot_big_read :: #force_no_inline proc(v: Big) -> int {
+	g_slot_big.a = 99
+	return v.a
+}
+
+@(private="file")
+write_slot_big2_read :: #force_no_inline proc(v: Big) -> int {
+	g_slot_big2.a = 99
 	return v.a
 }
 
 @(private="file")
 write_globals_read :: #force_no_inline proc(v, w: Big) -> int {
-	g_big.a  = 99
-	g_big2.a = 99
+	g_slot_big.a  = 99
+	g_slot_big2.a = 99
 	return v.a*10 + w.a
 }
 
 @(private="file")
 write_global_add :: #force_no_inline proc(v: Big, n: int) -> int {
-	g_big.a = 99
+	g_slot_big.a = 99
 	return v.a*10 + n
 }
 
@@ -206,22 +215,22 @@ test_by_value_params_shared_slots :: proc(t: ^testing.T) {
 		return
 	}
 
-	g_big, g_big2 = {a = 1}, {a = 2}
-	testing.expect_value(t, write_globals_read(g_big, g_big2), 12)
+	g_slot_big, g_slot_big2 = {a = 1}, {a = 2}
+	testing.expect_value(t, write_globals_read(g_slot_big, g_slot_big2), 12)
 
-	g_big, g_big2 = {a = 1}, {a = 2}
-	testing.expect_value(t, write_global_add(g_big, write_global2_read(g_big2)), 12)
+	g_slot_big, g_slot_big2 = {a = 1}, {a = 2}
+	testing.expect_value(t, write_global_add(g_slot_big, write_slot_big2_read(g_slot_big2)), 12)
 
-	g_big = {a = 1}
-	testing.expect_value(t, write_global_read(g_big) + write_global_read(g_big), 100)
+	g_slot_big = {a = 1}
+	testing.expect_value(t, write_slot_big_read(g_slot_big) + write_slot_big_read(g_slot_big), 100)
 
 	r := 0
 	for i in 0..<4 {
-		g_big, g_big2 = {a = 1}, {a = 2}
+		g_slot_big, g_slot_big2 = {a = 1}, {a = 2}
 		if i % 2 == 0 {
-			r += write_global_read(g_big)
+			r += write_slot_big_read(g_slot_big)
 		} else {
-			r += write_global2_read(g_big2)
+			r += write_slot_big2_read(g_slot_big2)
 		}
 	}
 	testing.expect_value(t, r, 6)
@@ -297,6 +306,18 @@ test_by_value_params_huge_copies_end_with_their_call :: proc(t: ^testing.T) {
 	testing.expect_value(t, descend_first(d, deep_first, 100), 101)
 }
 
+@(private="file")
+g_later_dummy: Big
+
+@(private="file")
+g_later_stash: ^Big
+
+@(private="file")
+write_later_stash_read :: #force_no_inline proc(v: Big) -> int {
+	g_later_stash.a = 99
+	return v.a
+}
+
 // The address is taken after the first call: the loop brings the call back round.
 @(test)
 test_by_value_params_address_taken_later :: proc(t: ^testing.T) {
@@ -308,11 +329,11 @@ test_by_value_params_address_taken_later :: proc(t: ^testing.T) {
 	r := 0
 	for i in 0..<2 {
 		x.a = 1
-		g_stash = &g_big
+		g_later_stash = &g_later_dummy
 		if i == 1 {
-			g_stash = &x
+			g_later_stash = &x
 		}
-		r += write_stash_read(x)
+		r += write_later_stash_read(x)
 	}
 	testing.expect_value(t, r, 2)
 }
@@ -360,6 +381,15 @@ write_context_read :: #force_no_inline proc(v: Big) -> int {
 }
 
 @(private="file")
+g_atomic_stash: ^Big
+
+@(private="file")
+write_atomic_stash_read :: #force_no_inline proc(v: Big) -> int {
+	intrinsics.atomic_load(&g_atomic_stash).a = 99
+	return v.a
+}
+
+@(private="file")
 stash_inline :: #force_inline proc(p: ^Big) {
 	g_stash = p
 }
@@ -386,9 +416,9 @@ test_by_value_params_escape_paths :: proc(t: ^testing.T) {
 	}
 	{
 		x := Big{a = 1}
-		intrinsics.atomic_store(&g_stash, &x)
-		testing.expect_value(t, write_stash_read(x), 1)
-		g_stash = nil
+		intrinsics.atomic_store(&g_atomic_stash, &x)
+		testing.expect_value(t, write_atomic_stash_read(x), 1)
+		intrinsics.atomic_store(&g_atomic_stash, nil)
 	}
 	{
 		x := Big{a = 1}
@@ -454,10 +484,13 @@ aligned_read :: #force_no_inline proc(v: Aligned) -> bool {
 	return address_aligned(v)
 }
 
+@(private="file")
+g_aligned_writes: int
+
 // writes outside its own memory: a call to it needs no copy of a local whose address is not taken
 @(private="file")
 aligned_write :: #force_no_inline proc(v: Aligned) -> bool {
-	g_big.a += 1
+	g_aligned_writes += 1
 	return address_aligned(v)
 }
 
@@ -506,6 +539,9 @@ reverse_row :: #force_no_inline proc(v: Row) -> (r: Row) {
 	return
 }
 
+@(private="file")
+g_reverse_big: Big
+
 // A result reaches its destination after the call, even where the destination is the argument.
 @(test)
 test_by_value_params_result_into_argument :: proc(t: ^testing.T) {
@@ -522,9 +558,9 @@ test_by_value_params_result_into_argument :: proc(t: ^testing.T) {
 	testing.expect_value(t, x, backwards)
 	testing.expect_value(t, n, 1)
 
-	g_big = forwards
-	g_big = reverse(g_big)
-	testing.expect_value(t, g_big, backwards)
+	g_reverse_big = forwards
+	g_reverse_big = reverse(g_reverse_big)
+	testing.expect_value(t, g_reverse_big, backwards)
 
 	s: struct {tag: u8, big: Big}
 	s.big = forwards
