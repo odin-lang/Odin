@@ -52,7 +52,7 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 	}
 
 	sys_flags := posix.O_Flags{.NOCTTY, .CLOEXEC}
-	
+
 	if .Write in flags {
 		if .Read in flags {
 			sys_flags += {.RDWR}
@@ -352,21 +352,21 @@ _lchown :: proc(name: string, uid, gid: int) -> Error {
 }
 
 _chtimes :: proc(name: string, atime, mtime: time.Time) -> (err: Error) {
-	times := [2]posix.timeval{
+	times := [2]posix.timespec{
 		{
 			tv_sec  = posix.time_t(atime._nsec/1e9),           /* seconds */
-			tv_usec = posix.suseconds_t(atime._nsec%1e9/1000), /* microseconds */
+			tv_nsec = c.long(atime._nsec%1e9),       /* nanoseconds */
 		},
 		{
 			tv_sec  = posix.time_t(mtime._nsec/1e9),           /* seconds */
-			tv_usec = posix.suseconds_t(mtime._nsec%1e9/1000), /* microseconds */
+			tv_nsec = c.long(mtime._nsec%1e9),       /* nanoseconds */
 		},
 	}
 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 	cname := clone_to_cstring(name, temp_allocator) or_return
 
-	if posix.utimes(cname, &times) != .OK {
+	if posix.utimensat(posix.AT_FDCWD, cname, &times, {}) != .OK {
 		return _get_platform_error()
 	}
 	return nil
