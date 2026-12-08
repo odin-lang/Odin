@@ -18,9 +18,22 @@ _is_path_separator :: proc(c: byte) -> bool {
 }
 
 _mkdir :: proc(path: string, perm: Permissions) -> Error {
+	if path == "" {
+		return .Invalid_Path
+	}
+
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+
 	path_cstr := clone_to_cstring(path, temp_allocator) or_return
-	return _get_platform_error(linux.mkdir(path_cstr, transmute(linux.Mode)transmute(u32)perm))
+	errno := linux.mkdir(path_cstr, transmute(linux.Mode)transmute(u32)perm)
+	if errno != .NONE {
+		if errno == .EEXIST {
+			// check for race and make sure result is directory
+			return mkdir_check_directory(path)
+		}
+		return _get_platform_error(errno)
+	}
+	return nil
 }
 
 _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
@@ -29,11 +42,8 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 	}
 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	clean_path := clean_path(path, temp_allocator) or_return
-	if exists(clean_path) {
-		return .Exist
-	}
 
+	clean_path := clean_path(path, temp_allocator) or_return
 	root_dir: cstring
 	if clean_path[0] == '/' {
 		root_dir = "/"
@@ -70,6 +80,10 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			cur_dfd: linux.Fd
 			cur_dfd, errno = linux.openat(parent_dfd, dir_cstr, _OPENDIR_FLAGS)
 			if errno != .NONE {
+				if errno == .ENOTDIR {
+					// race at mkdirat(), remap error to be consistent
+					return .Exist
+				}
 				return _get_platform_error(errno)
 			}
 			// close before recursion to not exhaust the available descriptor count!

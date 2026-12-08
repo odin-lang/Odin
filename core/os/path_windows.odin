@@ -13,15 +13,27 @@ _is_path_separator :: proc(c: byte) -> bool {
 	return c == '\\' || c == '/'
 }
 
-_mkdir :: proc(name: string, perm: Permissions) -> Error {
+_mkdir :: proc(path: string, perm: Permissions) -> (err: Error) {
+	if path == "" {
+		return .Invalid_Path
+	}
+
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	if !win32.CreateDirectoryW(_fix_long_path(name, temp_allocator) or_return, nil) {
-		return _get_platform_error()
+	if !win32.CreateDirectoryW(_fix_long_path(path, temp_allocator) or_return, nil) {
+		err = _get_platform_error()
+		if err == .Exist {
+			return mkdir_check_directory(path)
+		}
+		return err
 	}
 	return nil
 }
 
 _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
+	if path == "" {
+		return .Invalid_Path
+	}
+
 	fix_root_directory :: proc(p: string) -> (s: string, allocated: bool, err: runtime.Allocator_Error) {
 		if len(p) == len(`\\?\c:`) {
 			if is_path_separator(p[0]) && is_path_separator(p[1]) && p[2] == '?' && is_path_separator(p[3]) && p[5] == ':' {
@@ -33,14 +45,8 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 		return p, false, nil
 	}
 
-	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-
-	dir_stat, err := stat(path, temp_allocator)
-	if err == nil {
-		if dir_stat.type == .Directory {
-			return nil
-		}
-		return .Exist
+	if err := mkdir_check_directory(path); err != .Not_Exist {
+		return err
 	}
 
 	i := len(path)
@@ -61,15 +67,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 		mkdir_all(new_path, perm) or_return
 	}
 
-	err = mkdir(path, perm)
-	if err != nil {
-		new_dir_stat, err1 := lstat(path, temp_allocator)
-		if err1 == nil && new_dir_stat.type == .Directory {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return mkdir(path, perm)
 }
 
 _Remove_All_Dir :: []u16
