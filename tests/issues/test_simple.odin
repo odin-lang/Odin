@@ -73,6 +73,7 @@ package tests_issues
 @(require) import "test_issue_8188"
 @(require) import "test_issue_8194"
 @(require) import "test_issue_8513"
+@(require) import "test_issue_8545"
 @(require) import "test_issue_fast_isel_lowering"
 @(require) import "test_issue_omitted_field_union"
 @(require) import "test_issue_equal_proc_dependencies"
