@@ -3,10 +3,10 @@ package flags
 
 import "core:container/bit_array"
 @require import "core:fmt"
-import "core:reflect"
+@require import "core:reflect"
 import "core:strconv"
 import "core:strings"
-import "core:unicode/utf8"
+@require import "core:unicode/utf8"
 
 // Used to group state together.
 Parser :: struct {
