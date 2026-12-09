@@ -25,6 +25,61 @@ foreign libsystem {
 	// For older versions there is `syscall(SYS_thread_selfid)`, but not really
 	// the same thing apparently.
 	pthread_threadid_np :: proc "c" (rawptr, ^u64) -> i32 ---
+
+	posix_spawn_file_actions_init        :: proc "c" (actions: ^posix_spawn_file_actions_t) -> posix.Errno ---
+	posix_spawn_file_actions_destroy     :: proc "c" (actions: ^posix_spawn_file_actions_t) -> posix.Errno ---
+	posix_spawn_file_actions_adddup2     :: proc "c" (actions: ^posix_spawn_file_actions_t, fd, new_fd: posix.FD) -> posix.Errno ---
+	posix_spawn_file_actions_addopen     :: proc "c" (actions: ^posix_spawn_file_actions_t, fd: posix.FD, path: cstring, flags: posix.O_Flags, mode: posix.mode_t) -> posix.Errno ---
+	// NOTE: available from macOS 10.15.
+	posix_spawn_file_actions_addchdir_np :: proc "c" (actions: ^posix_spawn_file_actions_t, path: cstring) -> posix.Errno ---
+}
+
+// Opaque on Darwin: a pointer the `posix_spawn_file_actions_*` procedures allocate and free.
+posix_spawn_file_actions_t :: distinct rawptr
+
+/*
+	Starts the process with `posix_spawn`, not `fork`. In a multithreaded process, a forked child
+	can't safely run anything but async-signal-safe code, and Darwin's own at-fork handlers in
+	libSystem break that: if another thread was inside a once-initializer (such as libnotify's) when
+	the process forked, the child aborts before it reaches `execve`, and the caller sees it killed
+	by SIGKILL. `posix_spawn` creates the child in the kernel, without those handlers, and reports
+	a failure to exec as its result.
+*/
+_process_spawn :: proc(desc: Process_Desc, exe: cstring, cmd: [^]cstring, env: [^]cstring, cwd: cstring) -> (process: Process, err: Error) {
+	actions: posix_spawn_file_actions_t
+	if errno := posix_spawn_file_actions_init(&actions); errno != nil {
+		return {}, errno
+	}
+	defer posix_spawn_file_actions_destroy(&actions)
+
+	// As `_process_fork`: a stream that isn't redirected reads or writes `/dev/null`.
+	redirect :: proc(actions: ^posix_spawn_file_actions_t, f: ^File, std_fd: posix.FD) -> posix.Errno {
+		if f == nil {
+			return posix_spawn_file_actions_addopen(actions, std_fd, "/dev/null", {.RDWR}, {})
+		}
+		return posix_spawn_file_actions_adddup2(actions, (^File_Impl)(f.impl).fd, std_fd)
+	}
+	if errno := redirect(&actions, desc.stderr, posix.STDERR_FILENO); errno != nil {
+		return {}, errno
+	}
+	if errno := redirect(&actions, desc.stdout, posix.STDOUT_FILENO); errno != nil {
+		return {}, errno
+	}
+	if errno := redirect(&actions, desc.stdin, posix.STDIN_FILENO); errno != nil {
+		return {}, errno
+	}
+	if cwd != nil {
+		if errno := posix_spawn_file_actions_addchdir_np(&actions, cwd); errno != nil {
+			return {}, errno
+		}
+	}
+
+	pid: posix.pid_t
+	if errno := posix.posix_spawn(&pid, exe, &actions, nil, cmd, env); errno != nil {
+		return {}, errno
+	}
+	process, _ = _process_open(int(pid), {})
+	return
 }
 
 _get_current_thread_id :: proc "contextless" () -> int {
