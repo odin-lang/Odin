@@ -8,7 +8,7 @@ Address Block,Name,RFC,Allocation Date,Termination Date,Source,Destination,Forwa
 172.16.0.0/12,Private-Use,[RFC 1918],1996-02,N/A,True,True,True,False,False
 192.0.0.0/24 [2],IETF Protocol Assignments,"[RFC 6890, Section 2.1]",2010-01,N/A,False,False,False,False,False
 192.0.0.0/29,IPv4 Service Continuity Prefix,[RFC 7335],2011-06,N/A,True,True,True,False,False
-192.0.0.8/32,IPv4 dummy address,[RFC 7600],2015-03,N/A,True,False,False,False,False
+192.0.0.8/32,IPv4 dummy address,[RFC 7600]; [RFC-ietf-intarea-v4-via-v6-12],2015-03,N/A,True,False,False,False,False
 192.0.0.9/32,Port Control Protocol Anycast,[RFC 7723],2015-10,N/A,True,True,True,True,False
 192.0.0.10/32,Traversal Using Relays around NAT Anycast,[RFC 8155],2017-02,N/A,True,True,True,True,False
 "192.0.0.170/32, 192.0.0.171/32",NAT64/DNS64 Discovery,"[RFC 8880]; [RFC 7050, Section 2.2]",2013-02,N/A,False,False,False,False,True
