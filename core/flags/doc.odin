@@ -48,6 +48,7 @@ arguments should go and which are required.
 Under the `args` tag, there are the following subtags:
 
 - `name=S`: set `S` as the flag's name.
+- `short=C`: set `C` as the flag's one-character UNIX-style short name.
 - `pos=N`: place positional argument `N` into this flag.
 - `hidden`: hide this flag from the usage documentation.
 - `required`: cause verification to fail if this argument is not set.
@@ -188,8 +189,16 @@ at parse time.
 	--flag=argument
 	--flag argument
 	--flag argument (manifold-argument)
+	-f
+	-fargument
+	-f argument
 
-`-flag` may also be substituted for `--flag`.
+Single-dash flags must be declared with the `short=C` struct subtag. Long
+flags always require two dashes. Boolean short flags may be bundled as in `-abc`.
+A short option that takes a value consumes the rest of the same argument,
+including any leading `=`, or the next argument if nothing follows it.
+For example, `-ofile` sets output to `file` and `-o=file` sets it to `=file`.
+A lone `-` is a positional argument unless an option consumes it as its value.
 
 Do note that map flags are not currently supported in this parsing style.
 

@@ -7,6 +7,7 @@ import "core:reflect"
 import "core:strings"
 import "core:terminal"
 import "core:terminal/ansi"
+import "core:unicode/utf8"
 
 Color_Styles :: struct {
 	reset:       string,
@@ -140,37 +141,66 @@ resolve_color_mode :: proc(
 		}
 
 		name := get_field_name(field)
+		short, has_short := get_field_short(field)
 
-		for i := 0; i < len(args); i += 1 {
+		scan_args: for i := 0; i < len(args); i += 1 {
 			arg := args[i]
+			if style == .Unix && arg == "--" {
+				break
+			}
 			if !strings.has_prefix(arg, "-") {
 				continue
 			}
 
 			arg = arg[1:]
-			if style == .Unix && strings.has_prefix(arg, "-") {
+			is_short := style == .Unix && !strings.has_prefix(arg, "-")
+			if strings.has_prefix(arg, "-") {
+				if style == .Odin {
+					continue
+				}
 				arg = arg[1:]
-			} else if style == .Odin && strings.has_prefix(arg, "-") {
-				continue
 			}
 
-			flag_name := arg
 			value: string
 			has_value: bool
-			assignment_index := strings.index_byte(arg, '=')
-			if style == .Odin {
-				colon_index := strings.index_byte(arg, ':')
-				if assignment_index < 0 || colon_index >= 0 && colon_index < assignment_index {
-					assignment_index = colon_index
+			if is_short {
+				if !has_short {
+					continue
 				}
-			}
-			if assignment_index >= 0 {
-				flag_name = arg[:assignment_index]
-				value = arg[assignment_index + 1:]
-				has_value = true
-			}
-			if flag_name != name {
-				continue
+				for {
+					if len(arg) == 0 {
+						continue scan_args
+					}
+					_, width := utf8.decode_rune_in_string(arg)
+					option := arg[:width]
+					arg = arg[width:]
+					if option == short {
+						value = arg
+						has_value = len(value) > 0
+						break
+					}
+					prefix, _, ok := get_field_by_short(data_type, option)
+					if !ok || !reflect.is_boolean(prefix.type) {
+						continue scan_args
+					}
+				}
+			} else {
+				flag_name := arg
+				assignment_index := strings.index_byte(arg, '=')
+				if style == .Odin {
+					colon_index := strings.index_byte(arg, ':')
+					if assignment_index < 0 || colon_index >= 0 && colon_index < assignment_index {
+						assignment_index = colon_index
+					}
+				}
+				if assignment_index >= 0 {
+					flag_name = arg[:assignment_index]
+					value = arg[assignment_index + 1:]
+					has_value = true
+				}
+				if flag_name != name {
+					continue
+				}
 			}
 
 			if !has_value && style == .Unix && i + 1 < len(args) {

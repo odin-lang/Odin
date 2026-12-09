@@ -116,9 +116,16 @@ set_odin_flag :: proc(model: ^$T, parser: ^Parser, name: string) -> (error: Erro
 	return register_field(parser, field, index)
 }
 
-// Set a `-flag` argument, UNIX-style.
+// Set a UNIX-style flag.
 @(optimization_mode="favor_size")
-set_unix_flag :: proc(model: ^$T, parser: ^Parser, name: string) -> (future_args: int, error: Error) {
+set_unix_flag :: proc(
+	model: ^$T,
+	parser: ^Parser,
+	name: string,
+) -> (
+	future_args: int,
+	error: Error,
+) {
 	// We make a special case for help requests.
 	switch name {
 	case RESERVED_HELP_FLAG, RESERVED_HELP_FLAG_SHORT:

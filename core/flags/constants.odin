@@ -31,6 +31,7 @@ SUBTAG_MANIFOLD   :: "manifold"
 SUBTAG_FILE       :: "file"
 SUBTAG_PERMS      :: "perms"
 SUBTAG_INDISTINCT :: "indistinct"
+SUBTAG_SHORT      :: "short"
 SUBTAG_COLOR      :: "color"
 
 TAG_USAGE         :: "usage"

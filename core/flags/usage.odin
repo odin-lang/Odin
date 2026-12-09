@@ -33,6 +33,7 @@ write_usage :: proc(
 	// All flags get their tags parsed so they can be reasoned about later.
 	Flag :: struct {
 		name: string,
+		short: string,
 		usage: string,
 		type_description: string,
 		full_length: int,
@@ -117,6 +118,9 @@ write_usage :: proc(
 		flag: Flag
 
 		if args_tag, ok := reflect.struct_tag_lookup(field.tag, TAG_ARGS); ok {
+			if style == .Unix {
+				flag.short, _ = get_struct_subtag(args_tag, SUBTAG_SHORT)
+			}
 			if _, is_hidden := get_struct_subtag(args_tag, SUBTAG_HIDDEN); is_hidden {
 				// Hidden flags stay hidden.
 				continue
@@ -194,6 +198,10 @@ write_usage :: proc(
 			flag.full_length = len(flag_prefix) + len(flag.name) + len(flag.type_description)
 		} else {
 			flag.full_length = len(flag_prefix) + len(flag.name) + len(flag_assignment) + len(flag.type_description)
+		}
+		if style == .Unix && len(flag.short) > 0 && flag.name != INTERNAL_OVERFLOW_FLAG {
+			// `-s, ` before the canonical `--long-name`.
+			flag.full_length += 3 + len(flag.short)
 		}
 
 		longest_flag_length = max(longest_flag_length, flag.full_length)
@@ -274,6 +282,11 @@ write_usage :: proc(
 		if flag.name == INTERNAL_OVERFLOW_FLAG {
 			write_type_description(&builder, flag.type_description, styles)
 		} else {
+			if style == .Unix && len(flag.short) > 0 {
+				write_styled(&builder, "-", styles.identifier, styles.reset)
+				write_styled(&builder, flag.short, styles.identifier, styles.reset)
+				strings.write_string(&builder, ", ")
+			}
 			write_styled(&builder, flag_prefix, styles.identifier, styles.reset)
 			write_styled(&builder, flag.name, styles.identifier, styles.reset)
 			if !flag.is_boolean {

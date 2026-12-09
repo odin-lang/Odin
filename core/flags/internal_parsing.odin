@@ -2,8 +2,11 @@
 package flags
 
 import "core:container/bit_array"
+@require import "core:fmt"
+@require import "core:reflect"
 import "core:strconv"
 import "core:strings"
+@require import "core:unicode/utf8"
 
 // Used to group state together.
 Parser :: struct {
@@ -85,13 +88,15 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 ) {
 	arg := arg
 
-	if strings.has_prefix(arg, "-") {
-		// -flag
+	if len(arg) > 1 && strings.has_prefix(arg, "-") {
+		// -short or --flag
 		arg = arg[1:]
+		is_short := true
 
 		if strings.has_prefix(arg, "-") {
-			// Allow `--` to function as `-`.
+			// --flag
 			arg = arg[1:]
+			is_short = false
 
 			if len(arg) == 0 {
 				// `--`, and only `--`.
@@ -100,6 +105,10 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 				current_flag = INTERNAL_OVERFLOW_FLAG
 				return
 			}
+		}
+
+		if is_short {
+			return parse_unix_short_arg(model, parser, arg)
 		}
 
 		flag: string
@@ -114,8 +123,8 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 		}
 
 		// --flag option, potentially
-		future_args = set_unix_flag(model, parser, arg) or_return
 		current_flag = arg
+		future_args = set_unix_flag(model, parser, current_flag) or_return
 
 	} else {
 		// positional
@@ -123,6 +132,44 @@ parse_one_unix_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 	}
 
 	return
+}
+
+// Parse one or more declared single-dash short options. Every option before
+// the last must be boolean; the final option may consume a value.
+parse_unix_short_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
+	future_args: int,
+	current_flag: string,
+	error: Error,
+) {
+	for remaining := arg; len(remaining) > 0; {
+		_, width := utf8.decode_rune_in_string(remaining)
+		short := remaining[:width]
+		remaining = remaining[width:]
+
+		if short == RESERVED_HELP_FLAG_SHORT {
+			return 0, short, Help_Request{}
+		}
+
+		field, _, ok := get_field_by_short(T, short)
+		if !ok {
+			return 0, "", Parse_Error {
+				.Missing_Flag,
+				fmt.tprintf("Unable to find any short flag named `%s`.", short),
+			}
+		}
+
+		current_flag = get_field_name(field)
+		if len(remaining) > 0 && !reflect.is_boolean(field.type) {
+			error = set_option(model, parser, current_flag, remaining)
+			return
+		}
+
+		future_args = set_unix_flag(model, parser, current_flag) or_return
+		if len(remaining) == 0 {
+			return
+		}
+	}
+	return 0, "", Parse_Error{.Missing_Flag, "No short flag was given."}
 }
 
 // Parse a number of requirements specifier.
