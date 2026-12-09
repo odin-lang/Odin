@@ -9,6 +9,7 @@ package flags
 @require import "core:reflect"
 @require import "core:strconv"
 @require import "core:strings"
+@require import "core:unicode/utf8"
 
 // This proc is used to assert that `T` meets the expectations of the library.
 @(optimization_mode="favor_size", disabled=ODIN_DISABLE_ASSERT)
@@ -64,7 +65,7 @@ validate_structure :: proc(model_type: $T, style: Parsing_Style, loc := #caller_
 
 		if style == .Unix {
 			if short, has_short := get_field_short(field); has_short {
-				fmt.assertf(len(short) == 1, "%T.%s has `%s` defined as %q, but it must contain exactly one character.", model_type, field.name, SUBTAG_SHORT, short, loc = loc)
+				fmt.assertf(utf8.rune_count_in_string(short) == 1, "%T.%s has `%s` defined as %q, but it must contain exactly one character.", model_type, field.name, SUBTAG_SHORT, short, loc = loc)
 				fmt.assertf(short != RESERVED_HELP_FLAG_SHORT, "%T.%s has `%s` defined as %q, but that short name is reserved.", model_type, field.name, SUBTAG_SHORT, short, loc = loc)
 				for other_field, other_index in reflect.struct_fields_zipped(T) {
 					if other_index == field_index {

@@ -1079,6 +1079,19 @@ test_unix_rejects_undeclared_short :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, s.output, "")
 	}
+
+	{
+		s: S
+		args := [?]string { "-é" }
+
+		result := flags.parse(&s, args[:], .Unix)
+		err, ok := result.(flags.Parse_Error)
+		testing.expectf(t, ok, "unexpected result: %v", result)
+		if ok {
+			testing.expect_value(t, err.reason, flags.Parse_Error_Reason.Missing_Flag)
+			testing.expect_value(t, err.message, "Unable to find any short flag named `é`.")
+		}
+	}
 }
 
 @(test)
@@ -1132,6 +1145,21 @@ test_unix_short :: proc(t: ^testing.T) {
 		result := flags.parse(&s, args[:], .Unix)
 		testing.expect_value(t, result, nil)
 		testing.expect_value(t, s.output, "utput")
+	}
+
+	{
+		U :: struct {
+			accent:  bool   `args:"short=é"`,
+			output:  string `args:"short=ø"`,
+		}
+
+		u: U
+		args := [?]string { "-éøvalue" }
+
+		result := flags.parse(&u, args[:], .Unix)
+		testing.expect_value(t, result, nil)
+		testing.expect_value(t, u.accent, true)
+		testing.expect_value(t, u.output, "value")
 	}
 }
 

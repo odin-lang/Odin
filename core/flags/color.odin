@@ -7,6 +7,7 @@ import "core:reflect"
 import "core:strings"
 import "core:terminal"
 import "core:terminal/ansi"
+import "core:unicode/utf8"
 
 Color_Styles :: struct {
 	reset:       string,
@@ -170,8 +171,9 @@ resolve_color_mode :: proc(
 					if len(arg) == 0 {
 						continue scan_args
 					}
-					option := arg[:1]
-					arg = arg[1:]
+					_, width := utf8.decode_rune_in_string(arg)
+					option := arg[:width]
+					arg = arg[width:]
 					if option == short {
 						value = arg
 						has_value = len(value) > 0

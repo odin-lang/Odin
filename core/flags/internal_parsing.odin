@@ -6,6 +6,7 @@ import "core:container/bit_array"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
+import "core:unicode/utf8"
 
 // Used to group state together.
 Parser :: struct {
@@ -140,8 +141,11 @@ parse_unix_short_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 	current_flag: string,
 	error: Error,
 ) {
-	for i in 0 ..< len(arg) {
-		short := arg[i:i + 1]
+	for remaining := arg; len(remaining) > 0; {
+		_, width := utf8.decode_rune_in_string(remaining)
+		short := remaining[:width]
+		remaining = remaining[width:]
+
 		if short == RESERVED_HELP_FLAG_SHORT {
 			return 0, short, Help_Request{}
 		}
@@ -155,14 +159,13 @@ parse_unix_short_arg :: proc(model: ^$T, parser: ^Parser, arg: string) -> (
 		}
 
 		current_flag = get_field_name(field)
-		rest := arg[i + 1:]
-		if len(rest) > 0 && !reflect.is_boolean(field.type) {
-			error = set_option(model, parser, current_flag, rest)
+		if len(remaining) > 0 && !reflect.is_boolean(field.type) {
+			error = set_option(model, parser, current_flag, remaining)
 			return
 		}
 
 		future_args = set_unix_flag(model, parser, current_flag) or_return
-		if len(rest) == 0 {
+		if len(remaining) == 0 {
 			return
 		}
 	}
