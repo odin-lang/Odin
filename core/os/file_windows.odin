@@ -80,7 +80,7 @@ _handle :: proc "contextless" (f: ^File) -> win32.HANDLE {
 
 _open_internal :: proc(name: string, wide: []u16, flags: File_Flags, perm: Permissions) -> (handle: uintptr, err: Error) {
 	if len(name) == 0 {
-		err = .Not_Exist
+		err = .Invalid_Path
 		return
 	}
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
@@ -155,7 +155,12 @@ _open_internal :: proc(name: string, wide: []u16, flags: File_Flags, perm: Permi
 
 	h := win32.CreateFileW(path, access, share_mode, &sa, create_mode, attrs, nil)
 	if h == win32.INVALID_HANDLE {
-		return 0, _get_platform_error()
+		err = _get_platform_error()
+		// NOTE(zen3ger): if existing path is directory behave like POSIX & WASI
+		if err == .Exist && is_dir(name) {
+			return 0, .Is_Dir
+		}
+		return 0, err
 	}
 	return uintptr(h), nil
 }

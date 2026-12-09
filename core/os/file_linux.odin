@@ -63,6 +63,11 @@ _standard_stream_init :: proc "contextless" () {
 }
 
 _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, err: Error) {
+	if name == "" {
+		err = .Invalid_Path
+		return
+	}
+
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		if _is_asset_name(name) {
 			return _open_asset(name, flags)
