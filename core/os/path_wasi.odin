@@ -15,13 +15,19 @@ _is_path_separator :: proc(c: byte) -> bool {
 	return c == _Path_Separator
 }
 
-_mkdir :: proc(name: string, perm: Permissions) -> Error {
-	dir_fd, relative, ok := match_preopen(name)
+_mkdir :: proc(path: string, perm: Permissions) -> Error {
+	dir_fd, relative, ok := match_preopen(path)
 	if !ok {
 		return .Invalid_Path
 	}
-
-	return _get_platform_error(wasi.path_create_directory(dir_fd, relative))
+	if errno := wasi.path_create_directory(dir_fd, relative); errno != .NONE {
+		err := _get_platform_error(errno)
+		if err == .Exist {
+			return mkdir_check_directory(path)
+		}
+		return err
+	}
+	return nil
 }
 
 _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
@@ -30,11 +36,6 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 	}
 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-
-	if exists(path) {
-		return .Exist
-	}
-
 	clean_path := clean_path(path, temp_allocator) or_return
 	return internal_mkdir_all(clean_path)
 
@@ -47,9 +48,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			internal_mkdir_all(dir) or_return
 		}
 
-		err := _mkdir(path, Permissions_Default)
-		if err == .Exist { err = nil }
-		return err
+		return _mkdir(path, Permissions_Default)
 	}
 }
 

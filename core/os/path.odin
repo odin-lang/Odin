@@ -73,6 +73,7 @@ mkdir :: make_directory
 Make a new directory.
 
 If `path` is relative, it will be relative to the process's current working directory.
+An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
 make_directory :: proc(name: string, perm := Permissions_Default_Directory) -> Error {
 	return _mkdir(name, perm)
@@ -84,6 +85,7 @@ mkdir_all :: make_directory_all
 Make a new directory, creating new intervening directories when needed.
 
 If `path` is relative, it will be relative to the process's current working directory.
+An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
 make_directory_all :: proc(path: string, perm := Permissions_Default_Directory) -> Error {
 	return _mkdir_all(path, perm)
@@ -1069,4 +1071,17 @@ clean_glob_path :: proc(path: string, temp_buf: []byte) -> (int, string) {
 		}
 		return 0, path[:len(path)-1]
 	}
+}
+
+@(private)
+mkdir_check_directory :: proc(path: string) -> Error {
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_stat, err := stat(path, temp_allocator)
+	if err == nil {
+		if dir_stat.type == .Directory {
+			return nil
+		}
+		return .Exist
+	}
+	return err
 }

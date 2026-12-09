@@ -14,11 +14,21 @@ _is_path_separator :: proc(c: byte) -> bool {
 	return c == _Path_Separator
 }
 
-_mkdir :: proc(name: string, perm: Permissions) -> (err: Error) {
+_mkdir :: proc(path: string, perm: Permissions) -> (err: Error) {
+	if path == "" {
+		return .Invalid_Path
+	}
+
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	cname := clone_to_cstring(name, temp_allocator) or_return
-	if posix.mkdir(cname, transmute(posix.mode_t)posix._mode_t(transmute(u32)perm)) != .OK {
-		return _get_platform_error()
+
+	cpath := clone_to_cstring(path, temp_allocator) or_return
+	if posix.mkdir(cpath, transmute(posix.mode_t)posix._mode_t(transmute(u32)perm)) != .OK {
+		err = _get_platform_error()
+		if err == .Exist {
+			// check for race and make sure result is directory
+			return mkdir_check_directory(path)
+		}
+		return err
 	}
 	return nil
 }
@@ -29,11 +39,6 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 	}
 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-
-	if exists(path) {
-		return .Exist
-	}
-
 	clean_path := clean_path(path, temp_allocator) or_return
 	return internal_mkdir_all(clean_path, perm)
 
@@ -46,9 +51,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			internal_mkdir_all(dir, perm) or_return
 		}
 
-		err := _mkdir(path, perm)
-		if err == .Exist { err = nil }
-		return err
+		return _mkdir(path, perm)
 	}
 }
 

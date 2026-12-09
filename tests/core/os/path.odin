@@ -6,6 +6,8 @@ import "core:log"
 import "core:testing"
 import "core:slice"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 
 @(test)
 test_executable :: proc(t: ^testing.T) {
@@ -886,5 +888,162 @@ when ODIN_OS != .Windows && ODIN_OS != .WASI {
 		testing.expect_value(t, os.chmod(locked, os.Permissions_Default_Directory), nil)
 		testing.expect_value(t, os.remove_all(tree), nil)
 		testing.expect(t, !os.exists(tree))
+	}
+}
+
+@(test)
+test_make_directory :: proc(t: ^testing.T) {
+	testing.expect_value(t, os.make_directory(""), os.General_Error.Invalid_Path)
+
+	root, err_temp := os.make_directory_temp("", "mkdir_*", context.allocator)
+	testing.expect_value(t, err_temp, nil)
+	defer delete(root)
+	defer os.remove_all(root)
+
+	nested, _ := os.join_path({root, "a", "b"}, context.allocator)
+	defer delete(nested)
+	testing.expect_value(t, os.make_directory(nested), os.General_Error.Not_Exist)
+
+	file, _ := os.join_path({root, "file"}, context.allocator)
+	defer delete(file)
+	testing.expect_value(t, os.write_entire_file(file, "x"), nil)
+	testing.expect_value(t, os.make_directory(file), os.General_Error.Exist)
+}
+
+@(test)
+test_make_directory_concurrently :: proc(t: ^testing.T) {
+	when !thread.IS_SUPPORTED {
+		return
+	}
+	root, err_temp := os.make_directory_temp("", "mkdir_*", context.allocator)
+	testing.expect_value(t, err_temp, nil)
+	defer delete(root)
+	defer os.remove_all(root)
+
+	file_or_dir, _ := os.join_path({root, "file_or_dir"}, context.allocator)
+	defer delete(file_or_dir)
+
+	Job :: struct {
+		barrier: ^sync.Barrier,
+		err:     os.Error,
+	}
+
+	THREADS :: 8
+	ROUNDS :: 50
+
+	jobs: [THREADS]Job
+	threads: [THREADS]^thread.Thread
+	for _ in 0..<ROUNDS {
+		barrier: sync.Barrier
+
+		sync.barrier_init(&barrier, THREADS)
+		for &job, i in jobs {
+			job.barrier = &barrier
+			threads[i] = thread.create_and_start_with_poly_data3(file_or_dir, i, &job,
+				proc(file_or_dir: string, i: int, job: ^Job) {
+					sync.barrier_wait(job.barrier)
+					if i % 2 == 0 {
+						file, err := os.create(file_or_dir)
+						defer os.close(file)
+						job.err = err
+					} else {
+						job.err = os.make_directory(file_or_dir)
+					}
+				})
+		}
+		for th in threads {
+			thread.join(th)
+			thread.destroy(th)
+		}
+		is_dir := os.is_dir(file_or_dir)
+		for job, i in jobs {
+			if i % 2 == 0 {
+				if is_dir {
+					testing.expect_value(t, job.err, os.General_Error.Is_Dir)
+				} else {
+					testing.expect(t, job.err == nil || job.err == os.General_Error.Exist)
+				}
+			} else {
+				if is_dir {
+					testing.expect_value(t, job.err, nil)
+				} else {
+					testing.expect_value(t, job.err, os.General_Error.Exist)
+				}
+			}
+		}
+	}
+}
+
+@(test)
+test_make_directory_all :: proc(t: ^testing.T) {
+	testing.expect_value(t, os.make_directory_all(""), os.General_Error.Invalid_Path)
+
+	root, err_temp := os.make_directory_temp("", "mkdir_all_*", context.allocator)
+	testing.expect_value(t, err_temp, nil)
+	defer delete(root)
+	defer os.remove_all(root)
+
+	nested, _ := os.join_path({root, "a", "b", "c"}, context.allocator)
+	defer delete(nested)
+	testing.expect_value(t, os.make_directory_all(nested), nil)
+	testing.expect(t, os.is_dir(nested))
+	testing.expect_value(t, os.make_directory_all(nested), nil)
+
+	file, _ := os.join_path({root, "file"}, context.allocator)
+	defer delete(file)
+	testing.expect_value(t, os.write_entire_file(file, "x"), nil)
+
+	under_file, _ := os.join_path({file, "sub"}, context.allocator)
+	defer delete(under_file)
+	testing.expect_value(t, os.make_directory_all(under_file), os.General_Error.Exist)
+	testing.expect(t, !os.is_dir(under_file))
+}
+
+// Several threads make directories that share their missing parents, so they
+// race to create each parent. Losing that race must not fail the call.
+@(test)
+test_make_directory_all_concurrently :: proc(t: ^testing.T) {
+	when !thread.IS_SUPPORTED {
+		return
+	}
+	THREADS :: 8
+	ROUNDS  :: 50
+
+	Job :: struct {
+		path:    string,
+		barrier: ^sync.Barrier,
+		err:     os.Error,
+	}
+
+	root, err_temp := os.make_directory_temp("", "mkdir_all_*", context.allocator)
+	testing.expect_value(t, err_temp, nil)
+	defer delete(root)
+	defer os.remove_all(root)
+
+	for round in 0..<ROUNDS {
+		barrier: sync.Barrier
+		sync.barrier_init(&barrier, THREADS)
+
+		jobs:    [THREADS]Job
+		threads: [THREADS]^thread.Thread
+		for &job, i in jobs {
+			job.path, _ = os.join_path({root, fmt.tprintf("r%d", round), "shared", "a", "b", fmt.tprintf("t%d", i)}, context.allocator)
+			job.barrier = &barrier
+		}
+		for &job, i in jobs {
+			threads[i] = thread.create_and_start_with_poly_data(&job, proc(job: ^Job) {
+				sync.barrier_wait(job.barrier)
+				job.err = os.make_directory_all(job.path)
+			})
+		}
+		for th in threads {
+			thread.join(th)
+			thread.destroy(th)
+		}
+		for job in jobs {
+			testing.expectf(t, job.err == nil, "make_directory_all(%q) = %v", job.path, job.err)
+			testing.expectf(t, os.is_dir(job.path), "%q was not created", job.path)
+			delete(job.path)
+		}
 	}
 }
