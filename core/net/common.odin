@@ -240,37 +240,37 @@ Multicast_Scope :: enum u8 {
 
 MAX_RANGE_PREFIXES :: 254
 
-IP4_SPECIAL_PURPOSE_REGISTRY_UPDATED :: "2025-10-09"
+IP4_SPECIAL_PURPOSE_REGISTRY_UPDATED :: "2026-12-08"
 IP6_SPECIAL_PURPOSE_REGISTRY_UPDATED :: "2025-10-09"
 
 @(rodata)
 IP4_SPECIAL_PURPOSE_REGISTRY := [?]Special_Purpose_Entry{
-	{IP4_Prefix{{  0,   0,   0,   0},  8}, "This network",                              "RFC 791, Section 3.2",            .This_Network,        .True,           .False,          .False,          .False,          .True},
-	{IP4_Prefix{{  0,   0,   0,   0}, 32}, "This host on this network",                 "RFC 1122, Section 3.2.1.3",       .Unspecified,         .True,           .False,          .False,          .False,          .True},
-	{IP4_Prefix{{ 10,   0,   0,   0},  8}, "Private-Use",                               "RFC 1918",                        .Private_Use,         .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{100,  64,   0,   0}, 10}, "Shared Address Space",                      "RFC 6598",                        .Shared_Address,      .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{127,   0,   0,   0},  8}, "Loopback",                                  "RFC 1122, Section 3.2.1.3",       .Loopback,            .False,          .False,          .False,          .False,          .True},
-	{IP4_Prefix{{169, 254,   0,   0}, 16}, "Link Local",                                "RFC 3927",                        .Link_Local,          .True,           .True,           .False,          .False,          .True},
-	{IP4_Prefix{{172,  16,   0,   0}, 12}, "Private-Use",                               "RFC 1918",                        .Private_Use,         .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{192,   0,   0,   0}, 24}, "IETF Protocol Assignments",                 "RFC 6890, Section 2.1",           .Protocol_Assignment, .False,          .False,          .False,          .False,          .False},
-	{IP4_Prefix{{192,   0,   0,   0}, 29}, "IPv4 Service Continuity Prefix",            "RFC 7335",                        .Translation,         .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{192,   0,   0,   8}, 32}, "IPv4 dummy address",                        "RFC 7600",                        .Dummy,               .True,           .False,          .False,          .False,          .False},
-	{IP4_Prefix{{192,   0,   0,   9}, 32}, "Port Control Protocol Anycast",             "RFC 7723",                        .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
-	{IP4_Prefix{{192,   0,   0,  10}, 32}, "Traversal Using Relays around NAT Anycast", "RFC 8155",                        .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
-	{IP4_Prefix{{192,   0,   0, 170}, 32}, "NAT64/DNS64 Discovery",                     "RFC 8880; RFC 7050, Section 2.2", .Translation,         .False,          .False,          .False,          .False,          .True},
-	{IP4_Prefix{{192,   0,   0, 171}, 32}, "NAT64/DNS64 Discovery",                     "RFC 8880; RFC 7050, Section 2.2", .Translation,         .False,          .False,          .False,          .False,          .True},
-	{IP4_Prefix{{192,   0,   2,   0}, 24}, "Documentation (TEST-NET-1)",                "RFC 5737",                        .Documentation,       .False,          .False,          .False,          .False,          .False},
-	{IP4_Prefix{{192,  31, 196,   0}, 24}, "AS112-v4",                                  "RFC 7535",                        .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
-	{IP4_Prefix{{192,  52, 193,   0}, 24}, "AMT",                                       "RFC 7450",                        .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
-	{IP4_Prefix{{192,  88,  99,   0}, 24}, "Deprecated (6to4 Relay Anycast)",           "RFC 7526",                        .Deprecated,          .Not_Applicable, .Not_Applicable, .Not_Applicable, .Not_Applicable, .Not_Applicable},
-	{IP4_Prefix{{192,  88,  99,   2}, 32}, "6a44-relay anycast address",                "RFC 6751",                        .Translation,         .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{192, 168,   0,   0}, 16}, "Private-Use",                               "RFC 1918",                        .Private_Use,         .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{192, 175,  48,   0}, 24}, "Direct Delegation AS112 Service",           "RFC 7534",                        .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
-	{IP4_Prefix{{198,  18,   0,   0}, 15}, "Benchmarking",                              "RFC 2544",                        .Benchmarking,        .True,           .True,           .True,           .False,          .False},
-	{IP4_Prefix{{198,  51, 100,   0}, 24}, "Documentation (TEST-NET-2)",                "RFC 5737",                        .Documentation,       .False,          .False,          .False,          .False,          .False},
-	{IP4_Prefix{{203,   0, 113,   0}, 24}, "Documentation (TEST-NET-3)",                "RFC 5737",                        .Documentation,       .False,          .False,          .False,          .False,          .False},
-	{IP4_Prefix{{240,   0,   0,   0},  4}, "Reserved",                                  "RFC 1112, Section 4",             .Reserved,            .False,          .False,          .False,          .False,          .True},
-	{IP4_Prefix{{255, 255, 255, 255}, 32}, "Limited Broadcast",                         "RFC 8190; RFC 919, Section 7",    .Limited_Broadcast,   .False,          .True,           .False,          .False,          .True},
+	{IP4_Prefix{{  0,   0,   0,   0},  8}, "This network",                              "RFC 791, Section 3.2",                    .This_Network,        .True,           .False,          .False,          .False,          .True},
+	{IP4_Prefix{{  0,   0,   0,   0}, 32}, "This host on this network",                 "RFC 1122, Section 3.2.1.3",               .Unspecified,         .True,           .False,          .False,          .False,          .True},
+	{IP4_Prefix{{ 10,   0,   0,   0},  8}, "Private-Use",                               "RFC 1918",                                .Private_Use,         .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{100,  64,   0,   0}, 10}, "Shared Address Space",                      "RFC 6598",                                .Shared_Address,      .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{127,   0,   0,   0},  8}, "Loopback",                                  "RFC 1122, Section 3.2.1.3",               .Loopback,            .False,          .False,          .False,          .False,          .True},
+	{IP4_Prefix{{169, 254,   0,   0}, 16}, "Link Local",                                "RFC 3927",                                .Link_Local,          .True,           .True,           .False,          .False,          .True},
+	{IP4_Prefix{{172,  16,   0,   0}, 12}, "Private-Use",                               "RFC 1918",                                .Private_Use,         .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{192,   0,   0,   0}, 24}, "IETF Protocol Assignments",                 "RFC 6890, Section 2.1",                   .Protocol_Assignment, .False,          .False,          .False,          .False,          .False},
+	{IP4_Prefix{{192,   0,   0,   0}, 29}, "IPv4 Service Continuity Prefix",            "RFC 7335",                                .Translation,         .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{192,   0,   0,   8}, 32}, "IPv4 dummy address",                        "RFC 7600; RFC-ietf-intarea-v4-via-v6-12", .Dummy,               .True,           .False,          .False,          .False,          .False},
+	{IP4_Prefix{{192,   0,   0,   9}, 32}, "Port Control Protocol Anycast",             "RFC 7723",                                .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
+	{IP4_Prefix{{192,   0,   0,  10}, 32}, "Traversal Using Relays around NAT Anycast", "RFC 8155",                                .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
+	{IP4_Prefix{{192,   0,   0, 170}, 32}, "NAT64/DNS64 Discovery",                     "RFC 8880; RFC 7050, Section 2.2",         .Translation,         .False,          .False,          .False,          .False,          .True},
+	{IP4_Prefix{{192,   0,   0, 171}, 32}, "NAT64/DNS64 Discovery",                     "RFC 8880; RFC 7050, Section 2.2",         .Translation,         .False,          .False,          .False,          .False,          .True},
+	{IP4_Prefix{{192,   0,   2,   0}, 24}, "Documentation (TEST-NET-1)",                "RFC 5737",                                .Documentation,       .False,          .False,          .False,          .False,          .False},
+	{IP4_Prefix{{192,  31, 196,   0}, 24}, "AS112-v4",                                  "RFC 7535",                                .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
+	{IP4_Prefix{{192,  52, 193,   0}, 24}, "AMT",                                       "RFC 7450",                                .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
+	{IP4_Prefix{{192,  88,  99,   0}, 24}, "Deprecated (6to4 Relay Anycast)",           "RFC 7526",                                .Deprecated,          .Not_Applicable, .Not_Applicable, .Not_Applicable, .Not_Applicable, .Not_Applicable},
+	{IP4_Prefix{{192,  88,  99,   2}, 32}, "6a44-relay anycast address",                "RFC 6751",                                .Translation,         .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{192, 168,   0,   0}, 16}, "Private-Use",                               "RFC 1918",                                .Private_Use,         .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{192, 175,  48,   0}, 24}, "Direct Delegation AS112 Service",           "RFC 7534",                                .Protocol_Assignment, .True,           .True,           .True,           .True,           .False},
+	{IP4_Prefix{{198,  18,   0,   0}, 15}, "Benchmarking",                              "RFC 2544",                                .Benchmarking,        .True,           .True,           .True,           .False,          .False},
+	{IP4_Prefix{{198,  51, 100,   0}, 24}, "Documentation (TEST-NET-2)",                "RFC 5737",                                .Documentation,       .False,          .False,          .False,          .False,          .False},
+	{IP4_Prefix{{203,   0, 113,   0}, 24}, "Documentation (TEST-NET-3)",                "RFC 5737",                                .Documentation,       .False,          .False,          .False,          .False,          .False},
+	{IP4_Prefix{{240,   0,   0,   0},  4}, "Reserved",                                  "RFC 1112, Section 4",                     .Reserved,            .False,          .False,          .False,          .False,          .True},
+	{IP4_Prefix{{255, 255, 255, 255}, 32}, "Limited Broadcast",                         "RFC 8190; RFC 919, Section 7",            .Limited_Broadcast,   .False,          .True,           .False,          .False,          .True},
 }
 
 @(rodata)
