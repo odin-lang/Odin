@@ -14,7 +14,7 @@ _mm_clmulepi64_si128 :: #force_inline proc "c" (a, b: __m128i, $IMM8: i32) -> __
 // The immediate `imm8` is used to determine which quadwords of `a` and `b` should be used.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_clmulepi64_epi128)
-@(require_results, enable_target_feature="vpclmulqdq")
+@(require_results, enable_target_feature="vpclmulqdq,avx")
 _mm256_clmulepi64_epi128 :: #force_inline proc "c" (a, b: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
 	return llvm_pclmulqdq_256(a, b, cast(u8)IMM8)
 }
