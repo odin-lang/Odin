@@ -380,7 +380,7 @@ to_delimiter_case :: proc(
 	allocator := context.allocator,
 ) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	s := s
-	s = trim_space(s)
+	s = trim_left_proc(trim_right_proc(s, is_delimiter), is_delimiter)
 	b: Builder
 	builder_init(&b, 0, len(s), allocator) or_return
 	defer if err != nil {

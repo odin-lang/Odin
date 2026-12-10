@@ -422,3 +422,25 @@ test_non_zeroed_allocations :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.to_string(b), "+++a+++Z-b-Z-c-")
 	}
 }
+
+@test
+test_delimiter_case_leading_and_trailing_delimiters :: proc(t: ^testing.T) {
+	Case :: struct {
+		input, snake: string,
+	}
+	cases := []Case {
+		{"_hello_world_",     "hello_world"},
+		{"-hello-world-",     "hello_world"},
+		{"__helloWorld__",    "hello_world"},
+		{" _ hello world - ", "hello_world"},
+		{"_a",                "a"},
+		{"a_",                "a"},
+		{"_-_",               ""},
+	}
+
+	for tc in cases {
+		result := strings.to_snake_case(tc.input)
+		defer delete(result)
+		testing.expectf(t, result == tc.snake, "to_snake_case(%q): expected %q, got %q", tc.input, tc.snake, result)
+	}
+}
