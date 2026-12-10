@@ -575,7 +575,9 @@ gb_internal Type *check_record_polymorphic_params(CheckerContext *ctx, Ast *poly
 			}
 
 			ParameterValue param_value = {};
-			if (default_value != nullptr)  {
+			if (is_type_param && default_value != nullptr) {
+				error(type_expr, "A type parameter may not have a default value");
+			} else if (default_value != nullptr)  {
 				Type *out_type = nullptr;
 				param_value = handle_parameter_value(ctx, type, &out_type, default_value, false);
 				if (type == nullptr && out_type != nullptr) {
