@@ -190,6 +190,9 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_2595_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_2595_errors" %COMMON% 2>&1 | find /c "Error: A type parameter may not have a default value" | findstr /x "2" || exit /b
 %ODIN% run "..\test_issue_2678" %COMMON% || exit /b
+%ODIN% run "..\test_issue_2959" %COMMON% || exit /b
+%ODIN% check "..\test_issue_2959_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_2959_errors" %COMMON% 2>&1 | find /c "Error: '..va' is in the position of parameter 'y', but '..' must expand into the variadic parameter 'items'" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Overloaded procedure 'dup_1' has the same type" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Ambiguous procedure group call 'two'" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2123_errors" %COMMON% 2>&1 | find /c "Error: Cannot cast" | findstr /x "5" || exit /b
