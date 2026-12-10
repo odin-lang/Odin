@@ -1094,6 +1094,9 @@ gb_internal void add_declaration_dependency(CheckerContext *c, Entity *e) {
 		// ignore the dependencies if it has been `@(disabled=true)`
 		return;
 	}
+	if (c->in_type_only_operand && (e->kind == Entity_Procedure || e->kind == Entity_Variable)) {
+		return;
+	}
 	if (e->decl_info == nullptr && e->scope != nullptr && (e->scope->flags & (ScopeFlag_File|ScopeFlag_Pkg|ScopeFlag_Global)) == 0) {
 		// NOTE(bill): local variables, constants, or labels (most of what are used) has no declaration and thus depends on nothing
 		switch (e->kind) {
