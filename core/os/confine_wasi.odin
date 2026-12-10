@@ -18,6 +18,18 @@ _wasi_verify_dir :: proc(dir: ^File) -> (root_fd: wasi.fd_t, err: Error) {
 }
 
 @(private="file")
+_wasi_confined_error :: proc(errno: wasi.errno_t) -> Error {
+	#partial switch errno {
+	case .SUCCESS:
+		return nil
+	case .NOTCAPABLE, .PERM:
+		// The runtime refused to leave the directory (wasmtime says `PERM`); a denial is `ACCES`.
+		return .Invalid_Path
+	}
+	return _get_platform_error(errno)
+}
+
+@(private="file")
 _wasi_normalize_rel :: proc "contextless" (path: string) -> (rel: string, is_self: bool, err: Error) {
 	_confine_validate_input(path) or_return
 	todo := path
@@ -41,6 +53,13 @@ _open_at :: proc(dir: ^File, path: string, flags: File_Flags, perm: Permissions)
 	if .Create in flags { oflags += {.CREATE} }
 	if .Excl   in flags { oflags += {.EXCL} }
 	if .Trunc  in flags { oflags += {.TRUNC} }
+	// As on the other backends, whatever the host: a trailing separator can only name a directory.
+	if _confine_wants_dir(path) {
+		if .Create in flags {
+			return nil, .Is_Dir
+		}
+		oflags += {.DIRECTORY}
+	}
 
 	fdflags: wasi.fdflags_t
 	if .Append       in flags { fdflags += {.APPEND} }
@@ -75,10 +94,7 @@ _open_at :: proc(dir: ^File, path: string, flags: File_Flags, perm: Permissions)
 
 	fd, fderr := wasi.path_open(root_fd, {.SYMLINK_FOLLOW}, rel, oflags, rights, rights, fdflags)
 	if fderr != .SUCCESS {
-		if fderr == .NOTCAPABLE {
-			return nil, .Invalid_Path
-		}
-		return nil, _get_platform_error(fderr)
+		return nil, _wasi_confined_error(fderr)
 	}
 
 	display := name(dir)
@@ -103,10 +119,7 @@ _stat_at :: proc(dir: ^File, path: string, follow: bool, allocator: runtime.Allo
 	lookup: wasi.lookupflags_t = {.SYMLINK_FOLLOW} if follow else {}
 	st, serr := wasi.path_filestat_get(root_fd, lookup, rel)
 	if serr != .SUCCESS {
-		if serr == .NOTCAPABLE {
-			return {}, .Invalid_Path
-		}
-		return {}, _get_platform_error(serr)
+		return {}, _wasi_confined_error(serr)
 	}
 	fullpath := join_path({name(dir), rel}, allocator) or_return
 	return internal_stat(st, fullpath), nil
@@ -118,11 +131,7 @@ _mkdir_at :: proc(dir: ^File, path: string, perm: Permissions) -> Error {
 	if is_self {
 		return .Exist
 	}
-	werr := wasi.path_create_directory(root_fd, rel)
-	if werr == .NOTCAPABLE {
-		return .Invalid_Path
-	}
-	return _get_platform_error(werr)
+	return _wasi_confined_error(wasi.path_create_directory(root_fd, rel))
 }
 
 _remove_at :: proc(dir: ^File, path: string) -> Error {
@@ -135,10 +144,7 @@ _remove_at :: proc(dir: ^File, path: string) -> Error {
 	if werr == .NOTDIR {
 		werr = wasi.path_unlink_file(root_fd, rel)
 	}
-	if werr == .NOTCAPABLE {
-		return .Invalid_Path
-	}
-	return _get_platform_error(werr)
+	return _wasi_confined_error(werr)
 }
 
 _rename_at :: proc(old_dir: ^File, old_path: string, new_dir: ^File, new_path: string) -> Error {
@@ -149,11 +155,7 @@ _rename_at :: proc(old_dir: ^File, old_path: string, new_dir: ^File, new_path: s
 	if old_self || new_self {
 		return .Invalid_Path
 	}
-	werr := wasi.path_rename(old_root, old_rel, new_root, new_rel)
-	if werr == .NOTCAPABLE {
-		return .Invalid_Path
-	}
-	return _get_platform_error(werr)
+	return _wasi_confined_error(wasi.path_rename(old_root, old_rel, new_root, new_rel))
 }
 
 _get_absolute_path_at :: proc(dir: ^File, path: string, allocator: runtime.Allocator) -> (res: string, err: Error) {
