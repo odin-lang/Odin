@@ -7828,7 +7828,20 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 
 			if (vari_expand) {
 				if (variadic_operands.count == 0) {
-					error(call, "'..' in the wrong position");
+					if (show_error) {
+						String variadic_name = pt->params->Tuple.variables[pt->variadic_index]->token.string;
+						if (positional_operands.count == 0) {
+							error(ce->ellipsis, "'..' must expand into the variadic parameter '%.*s'", LIT(variadic_name));
+						} else {
+							isize index = positional_operands.count-1;
+							Ast *expanded = positional_operands[index].expr;
+							String param_name = pt->params->Tuple.variables[index]->token.string;
+							gbString expr_str = expr_to_string(expanded);
+							error(expanded, "'..%s' is in the position of parameter '%.*s', but '..' must expand into the variadic parameter '%.*s'", expr_str, LIT(param_name), LIT(variadic_name));
+							gb_string_free(expr_str);
+						}
+					}
+					return CallArgumentError_NonVariadicExpand;
 				} else {
 					GB_ASSERT(variadic_operands.count != 0);
 					*variadic_operand = variadic_operands[0];
