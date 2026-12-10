@@ -14377,6 +14377,7 @@ gb_internal ExprKind check_expr_base_internal(CheckerContext *c, Operand *o, Ast
 				break;
 			}
 		}
+		o->expr = node;
 		return Expr_Expr;
 	case_end;
 
