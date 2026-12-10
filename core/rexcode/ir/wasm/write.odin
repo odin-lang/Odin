@@ -4,7 +4,6 @@
 package rexcode_wasm
 
 import "base:runtime"
-import "core:slice"
 
 // =============================================================================
 // SECTION: Container encode  (ir Module -> a whole .wasm binary module)
@@ -29,9 +28,9 @@ import "core:slice"
 //
 //   * A from-scratch module (built via make_module + the builders): there is no
 //     `data` to copy, so the sections the ir core *does* model are synthesized
-//     in the canonical WASM order -- TYPE, IMPORT (func), FUNCTION, EXPORT,
-//     START, CODE. Sections with no structural slot (table/memory/global/...)
-//     cannot be synthesized and are simply absent.
+//     in the canonical WASM order -- TYPE, IMPORT (func, tag), FUNCTION, TAG,
+//     EXPORT, START, CODE. Sections with no structural slot
+//     (table/memory/global/...) cannot be synthesized and are simply absent.
 //
 // Emitted relocations (for symbolic index refs inside bodies, e.g. op_label)
 // are offset relative to the produced `code` buffer, and carried out through
@@ -119,20 +118,24 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 	tmp := context.temp_allocator
 
 	// TYPE
-	if len(m.func_types) > 0 {
+	if len(m.sub_types) > 0 {
 		c: [dynamic]u8; c.allocator = tmp
-		append_uleb(&c, u64(len(m.func_types)))
-		for ft in m.func_types {
-			append(&c, 0x60) // functype form
-
-			#assert(size_of(ft.params[0]) == 1)
-			#assert(size_of(ft.results[0]) == 1)
-
-			append_uleb(&c, u64(len(ft.params)))
-			append(&c, ..slice.to_bytes(ft.params[:]))
-
-			append_uleb(&c, u64(len(ft.results)))
-			append(&c, ..slice.to_bytes(ft.results[:]))
+		if len(m.rec_groups) > 0 {
+			append_uleb(&c, u64(len(m.rec_groups)))
+			for g in m.rec_groups {
+				if g.count != 1 {
+					append(&c, 0x4E)
+					append_uleb(&c, u64(g.count))
+				}
+				for t in m.sub_types[g.first:][:g.count] {
+					emit_sub_type(&c, t)
+				}
+			}
+		} else {
+			append_uleb(&c, u64(len(m.sub_types)))
+			for t in m.sub_types {
+				emit_sub_type(&c, t)
+			}
 		}
 		emit_section(out, .TYPE, c[:])
 	}
@@ -148,6 +151,9 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 			#partial switch imp.kind {
 			case .FUNC:
 				append_uleb(&c, u64(imp.index))   // typeidx
+			case .TAG:
+				append(&c, 0x00)
+				append_uleb(&c, u64(imp.index))
 			case:
 				// table/memory/global descriptors are not modeled from scratch.
 				append(errors, Error{location = 0, code = .UNSUPPORTED_FEATURE})
@@ -167,6 +173,16 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 			append_uleb(&c, u64(u32(f.signature)))
 		}
 		emit_section(out, .FUNCTION, c[:])
+	}
+
+	if len(m.tags) > 0 {
+		c: [dynamic]u8; c.allocator = tmp
+		append_uleb(&c, u64(len(m.tags)))
+		for t in m.tags {
+			append(&c, 0x00)
+			append_uleb(&c, u64(t))
+		}
+		emit_section(out, .TAG, c[:])
 	}
 
 	// EXPORT
@@ -196,7 +212,7 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 		switch sec.id {
 		case .CUSTOM, .TABLE, .MEMORY, .GLOBAL, .ELEMENT, .DATA, .DATA_COUNT:
 			emit_section(out, sec.id, m.data[sec.offset:][:sec.size])
-		case .TYPE, .IMPORT, .FUNCTION, .EXPORT, .START, .CODE:
+		case .TYPE, .IMPORT, .FUNCTION, .EXPORT, .START, .CODE, .TAG:
 			// handled above
 		}
 	}
@@ -248,7 +264,7 @@ emit_code_section :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Reloca
 		emit_locals(&body, locals)
 		expr_off_in_body := u32(len(body))
 
-		scratch := make([]u8, encode_max_code_size(len(all_ops)) + 16, tmp)
+		scratch := make([]u8, encode_ops_size(all_ops), tmp)
 		body_relocs: [dynamic]Relocation; body_relocs.allocator = tmp
 		n, _ := encode_ops(all_ops, scratch, &body_relocs, errors)
 		append(&body, ..scratch[:n])
@@ -299,9 +315,47 @@ emit_locals :: proc(body: ^[dynamic]u8, locals: []Value_Type) {
 			j += 1
 		}
 		append_uleb(body, u64(j - i))
-		append(body, u8(locals[i]))
+		append_value_type(body, locals[i])
 		i = j
 	}
+}
+
+@(private)
+emit_sub_type :: proc(c: ^[dynamic]u8, t: Sub_Type) {
+	if !t.final || len(t.supertypes) > 0 {
+		append(c, 0x4F if t.final else 0x50)
+		append_uleb(c, u64(len(t.supertypes)))
+		for s in t.supertypes {
+			append_uleb(c, u64(s))
+		}
+	}
+	switch v in t.composite {
+	case Func_Type:
+		append(c, 0x60)
+		append_uleb(c, u64(len(v.params)))
+		for p in v.params {
+			append_value_type(c, p)
+		}
+		append_uleb(c, u64(len(v.results)))
+		for r in v.results {
+			append_value_type(c, r)
+		}
+	case Struct_Type:
+		append(c, 0x5F)
+		append_uleb(c, u64(len(v.fields)))
+		for f in v.fields {
+			emit_field_type(c, f)
+		}
+	case Array_Type:
+		append(c, 0x5E)
+		emit_field_type(c, v.element)
+	}
+}
+
+@(private)
+emit_field_type :: proc(c: ^[dynamic]u8, f: Field_Type) {
+	append_value_type(c, f.storage)
+	append(c, u8(f.mutable))
 }
 
 @(private, require_results)

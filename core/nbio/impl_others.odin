@@ -7,23 +7,28 @@
 #+private
 package nbio
 
-import "core:container/avl"
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
-import "core:slice"
 import "core:time"
 
 _FULLY_SUPPORTED :: false
 
+#assert(
+	_BACKEND_CONFIG == "auto",
+	"unsupported ODIN_NBIO_BACKEND for this platform (expected \"auto\")",
+)
+
+_backend :: proc(l: ^Event_Loop) -> Backend {
+	return .Fallback
+}
+
 _Event_Loop :: struct {
 	completed: queue.Queue(^Operation),
-	timeouts:  avl.Tree(^Operation),
 }
 
 _Handle :: uintptr
 
-_CWD :: Handle(-100)
+_CWD :: ~Handle(99)
 
 MAX_RW :: mem.Gigabyte
 
@@ -38,20 +43,18 @@ _Close :: struct {}
 _Dial :: struct {}
 
 _Recv :: struct {
-	small_bufs: [1][]byte,
+	bufs: Bufs(1),
 }
 
 _Send :: struct {
-	small_bufs: [1][]byte,
+	bufs: Bufs(1),
 }
 
 _Read :: struct {}
 
 _Write :: struct {}
 
-_Timeout :: struct {
-	expires: time.Time,
-}
+_Timeout :: struct {}
 
 _Poll :: struct {}
 
@@ -65,65 +68,33 @@ _Splice :: struct {}
 
 _Remove :: struct {}
 
-_Link_Timeout :: struct {}
-
 _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error) {
 	l.completed.data.allocator = allocator
-
-	avl.init_cmp(&l.timeouts, timeouts_cmp, allocator)
-
 	return nil
-
-	timeouts_cmp :: #force_inline proc(a, b: ^Operation) -> slice.Ordering {
-		switch {
-		case a.timeout._impl.expires._nsec < b.timeout._impl.expires._nsec:
-			return .Less
-		case a.timeout._impl.expires._nsec > b.timeout._impl.expires._nsec:
-			return .Greater
-		case uintptr(a) < uintptr(b):
-			return .Less
-		case uintptr(a) > uintptr(b):
-			return .Greater
-		case:
-			assert(a == b)
-			return .Equal
-		}
-	}
 }
 
 _destroy :: proc(l: ^Event_Loop) {
 	queue.destroy(&l.completed)
-	avl.destroy(&l.timeouts, false)
 }
 
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
-	l.now = time.now()
-
-	for op in queue.pop_front_safe(&l.completed) {
+	n := queue.len(l.completed)
+	for _ in 0 ..< n {
+		op := queue.pop_front(&l.completed)
 		if !op._impl.removed {
 			op.cb(op)
 		}
-		if !op.detached {
-			pool.put(&l.operation_pool, op)
+		#partial switch op.type {
+		case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
+		case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 		}
+		recycle(op)
 	}
 
-	iter := avl.iterator(&l.timeouts, .Forward)
-	for node in avl.iterator_next(&iter) {
-		op := node.value
-		cexpires := time.diff(l.now, op.timeout._impl.expires)
-
-		done := cexpires <= 0
-		if done {
-			op.cb(op)
-			avl.remove_node(&l.timeouts, node)
-			if !op.detached {
-				pool.put(&l.operation_pool, op)
-			}
-			continue
-		}
-
-		break
+	for op in timers_pop_expired(l) {
+		assert(!op._impl.removed)
+		op.cb(op)
+		recycle(op)
 	}
 
 	return nil
@@ -140,11 +111,9 @@ _listen :: proc(socket: TCP_Socket, backlog := 1000) -> Listen_Error {
 _exec :: proc(op: ^Operation) {
 	switch op.type {
 	case .Timeout:
-		_, _, err := avl.find_or_insert(&op.l.timeouts, op)
-		if err != nil {
-			panic("nbio: allocation failure")
+		if timers_arm_timeout_op(op) {
+			return
 		}
-		return
 	case .Accept:
 		op.accept.err = .Network_Unreachable
 	case .Close:
@@ -172,10 +141,10 @@ _exec :: proc(op: ^Operation) {
 	case .Poll:
 		op.poll.result = .Error
 	case .Open:
-		op.open.err = .Unsupported
+		op.open.err = FS_Error.Unsupported
 	case .Stat:
 		op.stat.err = .Unsupported
-	case .None, ._Link_Timeout, ._Remove, ._Splice:
+	case .None, ._Remove, ._Splice:
 		fallthrough
 	case:
 		unreachable()
@@ -188,14 +157,10 @@ _exec :: proc(op: ^Operation) {
 }
 
 _remove :: proc(target: ^Operation) {
-	#partial switch target.type {
-	case .Timeout:
-		avl.remove_value(&target.l.timeouts, target)
-		if !target.detached {
-			pool.put(&target.l.operation_pool, target)
-		}
-	case:
-		target._impl.removed = true
+	was_armed := timers_remove(target.l, target)
+	target._impl.removed = true
+	if target.type == .Timeout && was_armed {
+		recycle(target)
 	}
 }
 
@@ -211,7 +176,8 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 	return nil
 }
 
-_wake_up :: proc(l: ^Event_Loop) {
+@(private="package")
+_wake_up :: proc "contextless" (l: ^Event_Loop) {
 }
 
 _yield :: proc() {

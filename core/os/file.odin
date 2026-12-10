@@ -67,6 +67,10 @@ File_Flag :: enum {
 	Trunc,
 	Sparse,
 	Inheritable,
+	// Opens the handle in non-blocking mode.
+	// **Note(windows)**: Opens the handle with `FILE_FLAG_OVERLAPPED` for use with asynchronous
+	// I/O APIs such as `core:nbio`. Synchronous `os.read`/`os.write` calls are not supported on
+	// overlapped handles and will fail with `.Invalid_Parameter`.
 	Non_Blocking,
 	Unbuffered_IO,
 }
@@ -158,6 +162,9 @@ create :: proc(name: string) -> (^File, Error) {
 	and please note that the containing directory must exist otherwise and an error will be returned.
 	If successful, a `^File` is return which can be used for I/O.
 	And error is returned if any is encountered.
+
+	On Android, paths under `/android_asset` are the APK's read-only assets, for `open`, `stat`, and reading directories.
+	`core:sys/android/native_app_glue` makes them available before `main`.
 */
 @(require_results)
 open :: proc(name: string, flags := File_Flags{.Read}, perm := Permissions_Default) -> (^File, Error) {
@@ -501,6 +508,7 @@ fchange_times :: proc(f: ^File, atime, mtime: time.Time) -> Error {
 
 /*
 	`exists` returns whether or not a named file exists.
+	It returns false if an allocation fails.
 */
 @(require_results)
 exists :: proc(path: string) -> bool {

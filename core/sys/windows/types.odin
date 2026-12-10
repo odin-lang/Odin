@@ -37,6 +37,7 @@ HGDIOBJ         :: distinct HANDLE
 HBITMAP         :: distinct HANDLE
 HPALETTE        :: distinct HANDLE
 HGLOBAL         :: distinct HANDLE
+HPCON           :: distinct HANDLE
 HHOOK           :: distinct HANDLE
 HWINEVENTHOOK   :: distinct HANDLE
 HKEY            :: distinct HANDLE
@@ -115,42 +116,45 @@ ATOM       :: distinct WORD
 wstring :: cstring16
 PWSTR   :: cstring16
 
-PBYTE                 :: ^BYTE
-LPBYTE                :: ^BYTE
-PBOOL                 :: ^BOOL
-LPBOOL                :: ^BOOL
-LPCSTR                :: cstring
-LPCWSTR               :: wstring
-LPCTSTR               :: wstring
-LPDWORD               :: ^DWORD
-PCSTR                 :: cstring
-PCWSTR                :: wstring
-PDWORD                :: ^DWORD
-LPHANDLE              :: ^HANDLE
-LPOVERLAPPED          :: ^OVERLAPPED
-LPPROCESS_INFORMATION :: ^PROCESS_INFORMATION
-PSECURITY_ATTRIBUTES  :: ^SECURITY_ATTRIBUTES
-LPSECURITY_ATTRIBUTES :: ^SECURITY_ATTRIBUTES
-LPSTARTUPINFOW        :: ^STARTUPINFOW
-LPTRACKMOUSEEVENT     :: ^TRACKMOUSEEVENT
-VOID                  :: rawptr
-PVOID                 :: rawptr
-PVOID64               :: rawptr
-LPVOID                :: rawptr
-PINT                  :: ^INT
-LPINT                 :: ^INT
-PUINT                 :: ^UINT
-LPUINT                :: ^UINT
-LPWCH                 :: ^WCHAR
-LPWORD                :: ^WORD
-PULONG                :: ^ULONG
-LPWIN32_FIND_DATAW    :: ^WIN32_FIND_DATAW
-LPWSADATA             :: ^WSADATA
-LPWSAPROTOCOL_INFO    :: ^WSAPROTOCOL_INFO
-LPSTR                 :: ^CHAR
-LPWSTR                :: ^WCHAR
-OLECHAR               :: WCHAR
-BSTR                  :: ^OLECHAR
+PBYTE                        :: ^BYTE
+LPBYTE                       :: ^BYTE
+PBOOL                        :: ^BOOL
+LPBOOL                       :: ^BOOL
+LPCSTR                       :: cstring
+LPCWSTR                      :: wstring
+LPCTSTR                      :: wstring
+LPDWORD                      :: ^DWORD
+PCSTR                        :: cstring
+PCWSTR                       :: wstring
+PDWORD                       :: ^DWORD
+LPHANDLE                     :: ^HANDLE
+LPOVERLAPPED                 :: ^OVERLAPPED
+LPPROCESS_INFORMATION        :: ^PROCESS_INFORMATION
+PSECURITY_ATTRIBUTES         :: ^SECURITY_ATTRIBUTES
+LPSECURITY_ATTRIBUTES        :: ^SECURITY_ATTRIBUTES
+LPSTARTUPINFOW               :: ^STARTUPINFOW
+LPSTARTUPINFOEXW             :: ^STARTUPINFOEXW
+PPROC_THREAD_ATTRIBUTE_LIST  :: rawptr
+LPPROC_THREAD_ATTRIBUTE_LIST :: rawptr
+LPTRACKMOUSEEVENT            :: ^TRACKMOUSEEVENT
+VOID                         :: rawptr
+PVOID                        :: rawptr
+PVOID64                      :: rawptr
+LPVOID                       :: rawptr
+PINT                         :: ^INT
+LPINT                        :: ^INT
+PUINT                        :: ^UINT
+LPUINT                       :: ^UINT
+LPWCH                        :: ^WCHAR
+LPWORD                       :: ^WORD
+PULONG                       :: ^ULONG
+LPWIN32_FIND_DATAW           :: ^WIN32_FIND_DATAW
+LPWSADATA                    :: ^WSADATA
+LPWSAPROTOCOL_INFO           :: ^WSAPROTOCOL_INFO
+LPSTR                        :: ^CHAR
+LPWSTR                       :: ^WCHAR
+OLECHAR                      :: WCHAR
+BSTR                         :: ^OLECHAR
 
 LPOLESTR   :: cstring16
 LPCOLESTR  :: LPCSTR
@@ -522,6 +526,13 @@ BROADCAST_QUERY_DENY :: 0x424D5144
 // Special HWND value for use with PostMessage() and SendMessage()
 HWND_BROADCAST :: HWND(uintptr(0xffff))
 HWND_MESSAGE   :: HWND(~uintptr(0) - 2) // -3
+
+// SendMessageTimeout() flags
+SMTO_NORMAL           :: 0x0000
+SMTO_BLOCK              :: 0x0001
+SMTO_ABORTIFHUNG        :: 0x0002
+SMTO_NOTIMEOUTIFNOTHUNG :: 0x0008
+SMTO_ERRORONEXIT        :: 0x0020
 
 // Color Types
 CTLCOLOR_MSGBOX    :: 0
@@ -1731,15 +1742,28 @@ NM_TVSTATEIMAGECHANGING :: NM_OUTOFMEMORY-23 // uses NMTVSTATEIMAGECHANGING stru
 // Special care must be taken when converting to this type.
 PCZZWSTR :: cstring16
 
-SHFILEOPSTRUCTW :: struct {
-	hwnd:                  HWND,
-	wFunc:                 UINT,
-	pFrom:                 PCZZWSTR,
-	pTo:                   PCZZWSTR,
-	fFlags:                FILEOP_FLAGS,
-	fAnyOperationsAborted: BOOL,
-	hNameMappings:         LPVOID,
-	lpszProgressTitle:     PCWSTR, // only used if FOF_SIMPLEPROGRESS
+when ODIN_ARCH == .i386 {
+	SHFILEOPSTRUCTW :: struct #packed {
+		hwnd:                  HWND,
+		wFunc:                 UINT,
+		pFrom:                 PCZZWSTR,
+		pTo:                   PCZZWSTR,
+		fFlags:                FILEOP_FLAGS,
+		fAnyOperationsAborted: BOOL,
+		hNameMappings:         LPVOID,
+		lpszProgressTitle:     PCWSTR,
+	}
+} else {
+	SHFILEOPSTRUCTW :: struct {
+		hwnd:                  HWND,
+		wFunc:                 UINT,
+		pFrom:                 PCZZWSTR,
+		pTo:                   PCZZWSTR,
+		fFlags:                FILEOP_FLAGS,
+		fAnyOperationsAborted: BOOL,
+		hNameMappings:         LPVOID,
+		lpszProgressTitle:     PCWSTR, // only used if FOF_SIMPLEPROGRESS
+	}
 }
 LPSHFILEOPSTRUCTW :: ^SHFILEOPSTRUCTW
 
@@ -2339,6 +2363,8 @@ MONITORINFO :: struct {
 }
 LPMONITORINFO :: ^MONITORINFO
 
+MONITORINFOF_PRIMARY :: 0x00000001
+
 CCHDEVICENAME :: 32
 MONITORINFOEXW :: struct {
 	using _: MONITORINFO,
@@ -2542,6 +2568,12 @@ DC_BRUSH            :: 18
 DC_PEN              :: 19
 STOCK_LAST          :: 19
 
+// GetDeviceCaps() indices
+HORZSIZE   :: 4
+VERTSIZE   :: 6
+LOGPIXELSX :: 88
+LOGPIXELSY :: 90
+
 CLR_INVALID :: 0xFFFFFFFF
 
 RGBQUAD :: struct {
@@ -2654,6 +2686,10 @@ FSCTL_GET_REPARSE_POINT: DWORD : 0x900a8
 IO_REPARSE_TAG_SYMLINK: DWORD : 0xa000000c
 IO_REPARSE_TAG_MOUNT_POINT: DWORD : 0xa0000003
 SYMLINK_FLAG_RELATIVE: DWORD : 0x00000001
+
+IsReparseTagNameSurrogate :: #force_inline proc "contextless" (tag: DWORD) -> bool {
+	return tag & 0x20000000 != 0
+}
 FSCTL_SET_REPARSE_POINT: DWORD : 0x900a4
 
 SYMBOLIC_LINK_FLAG_DIRECTORY: DWORD : 0x1
@@ -3144,6 +3180,11 @@ STARTUPINFOW :: struct {
 	hStdInput:       HANDLE,
 	hStdOutput:      HANDLE,
 	hStdError:       HANDLE,
+}
+
+STARTUPINFOEXW :: struct {
+	StartupInfo:     STARTUPINFOW,
+	lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 
 FILETIME :: struct {
@@ -5513,3 +5554,204 @@ CERT_EXTENSION :: struct {
 	fCritical: BOOL,
 	Value:     CRYPT_OBJID_BLOB,
 }
+
+X509_ASN_ENCODING   :: 0x00000001
+PKCS_7_ASN_ENCODING :: 0x00010000
+
+CERT_STORE_PROV_MEMORY := transmute(LPCSTR)uintptr(2)
+
+CERT_STORE_CREATE_NEW_FLAG :: 0x00002000
+
+CERT_STORE_ADD_NEW                                 :: 1
+CERT_STORE_ADD_USE_EXISTING                        :: 2
+CERT_STORE_ADD_REPLACE_EXISTING                    :: 3
+CERT_STORE_ADD_ALWAYS                              :: 4
+CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES :: 5
+CERT_STORE_ADD_NEWER                               :: 6
+CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES            :: 7
+
+szOID_PKIX_KP_SERVER_AUTH :: "1.3.6.1.5.5.7.3.1"
+szOID_PKIX_KP_CLIENT_AUTH :: "1.3.6.1.5.5.7.3.2"
+
+HCERTCHAINENGINE :: distinct HANDLE
+
+HCCE_CURRENT_USER  :: HCERTCHAINENGINE(uintptr(0))
+HCCE_LOCAL_MACHINE :: HCERTCHAINENGINE(uintptr(1))
+
+CERT_CHAIN_ENGINE_CONFIG :: struct {
+	cbSize:                    DWORD,
+	hRestrictedRoot:           HCERTSTORE,
+	hRestrictedTrust:          HCERTSTORE,
+	hRestrictedOther:          HCERTSTORE,
+	cAdditionalStore:          DWORD,
+	rghAdditionalStore:        [^]HCERTSTORE,
+	dwFlags:                   DWORD,
+	dwUrlRetrievalTimeout:     DWORD,
+	MaximumCachedCertificates: DWORD,
+	CycleDetectionModulus:     DWORD,
+	hExclusiveRoot:            HCERTSTORE,
+	hExclusiveTrustedPeople:   HCERTSTORE,
+	dwExclusiveFlags:          DWORD,
+}
+
+CERT_CHAIN_CACHE_END_CERT           :: 0x00000001
+CERT_CHAIN_EXCLUSIVE_ENABLE_CA_FLAG :: 0x00000001
+
+CTL_USAGE :: struct {
+	cUsageIdentifier:     DWORD,
+	rgpszUsageIdentifier: [^]LPSTR,
+}
+
+CERT_ENHKEY_USAGE :: CTL_USAGE
+
+USAGE_MATCH_TYPE_AND :: 0x00000000
+USAGE_MATCH_TYPE_OR  :: 0x00000001
+
+CERT_USAGE_MATCH :: struct {
+	dwType: DWORD,
+	Usage:  CERT_ENHKEY_USAGE,
+}
+
+CERT_CHAIN_PARA :: struct {
+	cbSize:         DWORD,
+	RequestedUsage: CERT_USAGE_MATCH,
+}
+
+CERT_CHAIN_REVOCATION_CHECK_OCSP_CERT          :: 0x04000000
+CERT_CHAIN_REVOCATION_CHECK_END_CERT           :: 0x10000000
+CERT_CHAIN_REVOCATION_CHECK_CHAIN              :: 0x20000000
+CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT :: 0x40000000
+CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY         :: 0x80000000
+CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE       :: 0x00000100
+
+CERT_TRUST_STATUS :: struct {
+	dwErrorStatus: DWORD,
+	dwInfoStatus:  DWORD,
+}
+
+CERT_TRUST_NO_ERROR                          :: 0x00000000
+CERT_TRUST_IS_NOT_TIME_VALID                 :: 0x00000001
+CERT_TRUST_IS_NOT_TIME_NESTED                :: 0x00000002
+CERT_TRUST_IS_REVOKED                        :: 0x00000004
+CERT_TRUST_IS_NOT_SIGNATURE_VALID            :: 0x00000008
+CERT_TRUST_IS_NOT_VALID_FOR_USAGE            :: 0x00000010
+CERT_TRUST_IS_UNTRUSTED_ROOT                 :: 0x00000020
+CERT_TRUST_REVOCATION_STATUS_UNKNOWN         :: 0x00000040
+CERT_TRUST_IS_CYCLIC                         :: 0x00000080
+CERT_TRUST_INVALID_EXTENSION                 :: 0x00000100
+CERT_TRUST_INVALID_POLICY_CONSTRAINTS        :: 0x00000200
+CERT_TRUST_INVALID_BASIC_CONSTRAINTS         :: 0x00000400
+CERT_TRUST_INVALID_NAME_CONSTRAINTS          :: 0x00000800
+CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT :: 0x00001000
+CERT_TRUST_HAS_NOT_DEFINED_NAME_CONSTRAINT   :: 0x00002000
+CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT :: 0x00004000
+CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT      :: 0x00008000
+CERT_TRUST_IS_PARTIAL_CHAIN                  :: 0x00010000
+CERT_TRUST_CTL_IS_NOT_TIME_VALID             :: 0x00020000
+CERT_TRUST_CTL_IS_NOT_SIGNATURE_VALID        :: 0x00040000
+CERT_TRUST_CTL_IS_NOT_VALID_FOR_USAGE        :: 0x00080000
+CERT_TRUST_HAS_WEAK_SIGNATURE                :: 0x00100000
+CERT_TRUST_IS_OFFLINE_REVOCATION             :: 0x01000000
+CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY          :: 0x02000000
+CERT_TRUST_IS_EXPLICIT_DISTRUST              :: 0x04000000
+CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT    :: 0x08000000
+
+CERT_TRUST_HAS_EXACT_MATCH_ISSUER        :: 0x00000001
+CERT_TRUST_HAS_KEY_MATCH_ISSUER          :: 0x00000002
+CERT_TRUST_HAS_NAME_MATCH_ISSUER         :: 0x00000004
+CERT_TRUST_IS_SELF_SIGNED                :: 0x00000008
+CERT_TRUST_HAS_PREFERRED_ISSUER          :: 0x00000100
+CERT_TRUST_HAS_ISSUANCE_CHAIN_POLICY     :: 0x00000200
+CERT_TRUST_HAS_VALID_NAME_CONSTRAINTS    :: 0x00000400
+CERT_TRUST_IS_PEER_TRUSTED               :: 0x00000800
+CERT_TRUST_HAS_CRL_VALIDITY_EXTENDED     :: 0x00001000
+CERT_TRUST_IS_FROM_EXCLUSIVE_TRUST_STORE :: 0x00002000
+CERT_TRUST_IS_CA_TRUSTED                 :: 0x00004000
+CERT_TRUST_IS_COMPLEX_CHAIN              :: 0x00010000
+
+CERT_CHAIN_ELEMENT :: struct {
+	cbSize:                DWORD,
+	pCertContext:          ^CERT_CONTEXT,
+	TrustStatus:           CERT_TRUST_STATUS,
+	pRevocationInfo:       rawptr,
+	pIssuanceUsage:        ^CERT_ENHKEY_USAGE,
+	pApplicationUsage:     ^CERT_ENHKEY_USAGE,
+	pwszExtendedErrorInfo: LPCWSTR,
+}
+
+CERT_SIMPLE_CHAIN :: struct {
+	cbSize:                      DWORD,
+	TrustStatus:                 CERT_TRUST_STATUS,
+	cElement:                    DWORD,
+	rgpElement:                  [^]^CERT_CHAIN_ELEMENT,
+	pTrustListInfo:              rawptr,
+	fHasRevocationFreshnessTime: BOOL,
+	dwRevocationFreshnessTime:   DWORD,
+}
+
+CERT_CHAIN_CONTEXT :: struct {
+	cbSize:                      DWORD,
+	TrustStatus:                 CERT_TRUST_STATUS,
+	cChain:                      DWORD,
+	rgpChain:                    [^]^CERT_SIMPLE_CHAIN,
+	cLowerQualityChainContext:   DWORD,
+	rgpLowerQualityChainContext: [^]^CERT_CHAIN_CONTEXT,
+	fHasRevocationFreshnessTime: BOOL,
+	dwRevocationFreshnessTime:   DWORD,
+	dwCreateFlags:               DWORD,
+	ChainId:                     GUID,
+}
+
+CERT_CHAIN_POLICY_BASE              := transmute(LPCSTR)uintptr(1)
+CERT_CHAIN_POLICY_AUTHENTICODE      := transmute(LPCSTR)uintptr(2)
+CERT_CHAIN_POLICY_AUTHENTICODE_TS   := transmute(LPCSTR)uintptr(3)
+CERT_CHAIN_POLICY_SSL               := transmute(LPCSTR)uintptr(4)
+CERT_CHAIN_POLICY_BASIC_CONSTRAINTS := transmute(LPCSTR)uintptr(5)
+CERT_CHAIN_POLICY_NT_AUTH           := transmute(LPCSTR)uintptr(6)
+CERT_CHAIN_POLICY_MICROSOFT_ROOT    := transmute(LPCSTR)uintptr(7)
+CERT_CHAIN_POLICY_EV                := transmute(LPCSTR)uintptr(8)
+CERT_CHAIN_POLICY_SSL_F12           := transmute(LPCSTR)uintptr(9)
+
+CERT_CHAIN_POLICY_PARA :: struct {
+	cbSize:            DWORD,
+	dwFlags:           DWORD,
+	pvExtraPolicyPara: rawptr,
+}
+
+CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG             :: 0x00000001
+CERT_CHAIN_POLICY_IGNORE_CTL_NOT_TIME_VALID_FLAG         :: 0x00000002
+CERT_CHAIN_POLICY_IGNORE_NOT_TIME_NESTED_FLAG            :: 0x00000004
+CERT_CHAIN_POLICY_IGNORE_INVALID_BASIC_CONSTRAINTS_FLAG  :: 0x00000008
+CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG                  :: 0x00000010
+CERT_CHAIN_POLICY_IGNORE_WRONG_USAGE_FLAG                :: 0x00000020
+CERT_CHAIN_POLICY_IGNORE_INVALID_NAME_FLAG               :: 0x00000040
+CERT_CHAIN_POLICY_IGNORE_INVALID_POLICY_FLAG             :: 0x00000080
+CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG            :: 0x00000100
+CERT_CHAIN_POLICY_IGNORE_CTL_SIGNER_REV_UNKNOWN_FLAG     :: 0x00000200
+CERT_CHAIN_POLICY_IGNORE_CA_REV_UNKNOWN_FLAG             :: 0x00000400
+CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG           :: 0x00000800
+CERT_CHAIN_POLICY_IGNORE_PEER_TRUST_FLAG                 :: 0x00001000
+CERT_CHAIN_POLICY_IGNORE_NOT_SUPPORTED_CRITICAL_EXT_FLAG :: 0x00002000
+CERT_CHAIN_POLICY_TRUST_TESTROOT_FLAG                    :: 0x00004000
+CERT_CHAIN_POLICY_ALLOW_TESTROOT_FLAG                    :: 0x00008000
+CERT_CHAIN_POLICY_IGNORE_WEAK_SIGNATURE_FLAG             :: 0x08000000
+
+CERT_CHAIN_POLICY_STATUS :: struct {
+	cbSize:              DWORD,
+	dwError:             DWORD,
+	lChainIndex:         LONG,
+	lElementIndex:       LONG,
+	pvExtraPolicyStatus: rawptr,
+}
+
+AUTHTYPE_CLIENT :: 1
+AUTHTYPE_SERVER :: 2
+
+SSL_EXTRA_CERT_CHAIN_POLICY_PARA :: struct {
+	cbSize:         DWORD,
+	dwAuthType:     DWORD,
+	fdwChecks:      DWORD,
+	pwszServerName: ^WCHAR,
+}
+
+HTTPSPolicyCallbackData :: SSL_EXTRA_CERT_CHAIN_POLICY_PARA

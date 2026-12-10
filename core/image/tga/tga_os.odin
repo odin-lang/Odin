@@ -1,8 +1,8 @@
 #+build !js
 package tga
 
+import "base:runtime"
 import "core:os"
-import "core:bytes"
 
 load :: proc{load_from_file, load_from_bytes, load_from_context}
 
@@ -12,6 +12,9 @@ load_from_file :: proc(filename: string, options := Options{}, allocator := cont
 	data, data_err := os.read_entire_file(filename, allocator)
 	defer delete(data)
 
+	if alloc_err, is_alloc_err := data_err.(runtime.Allocator_Error); is_alloc_err {
+		return nil, alloc_err
+	}
 	if data_err == nil {
 		return load_from_bytes(data, options)
 	} else {
@@ -24,11 +27,14 @@ save :: proc{save_to_buffer, save_to_file}
 save_to_file :: proc(output: string, img: ^Image, options := Options{}, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
 
-	out := &bytes.Buffer{}
-	defer bytes.buffer_destroy(out)
+	out: [dynamic]byte
+	defer delete(out)
 
-	save_to_buffer(out, img, options) or_return
-	write_err := os.write_entire_file(output, out.buf[:])
+	save_to_buffer(&out, img, options) or_return
+	write_err := os.write_entire_file(output, out[:])
 
+	if alloc_err, is_alloc_err := write_err.(runtime.Allocator_Error); is_alloc_err {
+		return alloc_err
+	}
 	return nil if write_err == nil else .Unable_To_Write_File
 }

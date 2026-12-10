@@ -16,18 +16,51 @@ struct lbArgType {
 	i64 byval_alignment;
 	bool is_byval;
 	bool no_capture;
+	bool in_reg;
+	bool pad_in_reg;
 
-	// For RiscV (Optional for others): A `cast_type` is normally applied by reinterpreting the value's 
-	// bits from offset zero. Only correct when the two layouts agree. When an ABI flattens an aggregate 
+	// For RiscV (Optional for others): A `cast_type` is normally applied by reinterpreting the value's
+	// bits from offset zero. Only correct when the two layouts agree. When an ABI flattens an aggregate
 	// it drops padding, and the dense type it produces puts the surviving members at different offsets
-	// than they really have, eg `struct #min_field_align(16){i8, f32}` flattens to `{i8, float}`, moving 
+	// than they really have, eg `struct #min_field_align(16){i8, f32}` flattens to `{i8, float}`, moving
 	// the float from offset 16 to offset 4. These give the real byte offset of each `cast_type` element.
 	Slice<i64> coerce_offsets;
+
+	// A direct argument of struct type passed as one LLVM parameter per element, the way clang passes a
+	// coerced struct. The Odin conventions use it on amd64 for two-word values, which take no attributes.
+	bool expand;
+
+	// `cast_type` is a struct of the scalars of `type` in order.
+	// A value is converted one scalar at a time instead of reinterpreted because two memory layouts can differ.
+	bool flattened;
+
+	// `type` is a vector and `cast_type` a struct of its equal pieces in order.
+	// A value is converted with shuffles instead of through memory.
+	bool split_vector;
 };
+
+// The number of LLVM parameters the value of a non-ignored `arg` takes, its padding not included
+gb_internal unsigned lb_arg_value_param_count(lbArgType const *arg) {
+	if (arg->expand) {
+		return LLVMCountStructElementTypes(arg->cast_type != nullptr ? arg->cast_type : arg->type);
+	}
+	return 1;
+}
+
+// The number of LLVM parameters `arg` takes, its padding included
+gb_internal unsigned lb_arg_param_count(lbArgType const *arg) {
+	if (arg->kind == lbArg_Ignore) {
+		return 0;
+	}
+	return (arg->pad_type != nullptr ? 1 : 0) + lb_arg_value_param_count(arg);
+}
 
 
 gb_internal i64 lb_sizeof(LLVMTypeRef type);
 gb_internal i64 lb_alignof(LLVMTypeRef type);
+
+// the widest vector in bytes (e.g. a matrix's 64 elements)
+enum { LB_MAX_VECTOR_SIZE = 8*SIMD_ELEMENT_COUNT_MAX };
 
 gb_internal lbArgType lb_arg_type_direct(LLVMTypeRef type, LLVMTypeRef cast_type, LLVMTypeRef pad_type, LLVMAttributeRef attr) {
 	return lbArgType{lbArg_Direct, type, cast_type, pad_type, attr, {}, false};
@@ -80,6 +113,16 @@ gb_internal gbAllocator lb_function_type_args_allocator(void) {
 	return heap_allocator();
 }
 
+// The LLVM parameter, after any hidden return pointer, of the first pointer a split multiple-value result goes through.
+// An ignored argument has no LLVM parameter, and a padded or split one has several. It is not `original_arg_count`.
+gb_internal isize lb_function_type_split_results_index(lbFunctionType *ft) {
+	isize index = 0;
+	for (isize i = 0; i < ft->original_arg_count; i++) {
+		index += lb_arg_param_count(&ft->args[i]);
+	}
+	return index;
+}
+
 
 gb_internal gb_inline i64 llvm_align_formula(i64 off, i64 a) {
 	return (off + a - 1) / a * a;
@@ -91,6 +134,95 @@ gb_internal bool lb_is_type_kind(LLVMTypeRef type, LLVMTypeKind kind) {
 		return false;
 	}
 	return LLVMGetTypeKind(type) == kind;
+}
+
+// NOTE(bill): The widest vector register every procedure has on x86: 64 bytes with AVX-512, 32 with AVX, and 16 otherwise.
+// It comes from the build's target features (the microarch and `-target-features`), never from a procedure's own `enable_target_feature`.
+// C passes a vector no wider than that in one register, and LLVM splits a wider one into pieces.
+// A procedure that enables wider registers of its own would take them for such a vector, and its callers would not.
+gb_internal i64 lb_x86_vector_register_bytes(void) {
+	// Features which turn on AVX without naming it
+	static char const *implies_avx[] = {"fma", "fma4", "f16c", "xop", "vaes", "vpclmulqdq", "sha512", "sm3", "sm4"};
+
+	bool avx       = false;
+	bool avx512    = false;
+	bool no_avx    = false;
+	bool no_avx512 = false;
+	for (String const &entry : build_context.target_features_set) {
+		String feature  = entry;
+		bool   disabled = string_starts_with(feature, '-');
+		if (disabled || string_starts_with(feature, '+')) {
+			feature = substring(feature, 1, feature.len);
+		}
+		if (disabled) {
+			// disabling a feature disables every feature that depends on it
+			no_avx    = no_avx    || feature == "avx";
+			no_avx512 = no_avx512 || feature == "avx512f" || feature == "evex512";
+			continue;
+		}
+		avx512 = avx512 || string_starts_with(feature, str_lit("avx512"));
+		avx    = avx    || string_starts_with(feature, str_lit("avx"));
+		for (char const *name : implies_avx) {
+			avx = avx || feature == make_string_c(name);
+		}
+	}
+	if (avx512 && !no_avx512 && !no_avx) {
+		return 64;
+	}
+	if (avx && !no_avx) {
+		return 32;
+	}
+	return 16;
+}
+
+// A vector as a struct of pieces `piece_bytes` wide, which LLVM passes in the registers it would give the pieces of the split vector
+gb_internal LLVMTypeRef lb_vector_pieces_type(LLVMContextRef c, LLVMTypeRef type, i64 piece_bytes) {
+	LLVMTypeRef elem  = LLVMGetElementType(type);
+	LLVMTypeRef piece = LLVMVectorType(elem, cast(unsigned)(piece_bytes/lb_sizeof(elem)));
+	unsigned    count = cast(unsigned)(lb_sizeof(type)/piece_bytes);
+
+	LLVMTypeRef pieces[32] = {};
+	GB_ASSERT(count <= gb_count_of(pieces));
+	for (unsigned i = 0; i < count; i++) {
+		pieces[i] = piece;
+	}
+	return LLVMStructTypeInContext(c, pieces, count, false);
+}
+
+// NOTE(bill): A vector passed or returned as itself takes the registers of the procedure's target features.
+// One wider than the build's vector registers is passed and returned as pieces that wide instead.
+// LLVM gives the pieces the registers it gives the split vector in a procedure with only the build's features.
+// A procedure that enables wider registers of its own then still agrees with its callers.
+gb_internal void lb_x86_split_wide_vector(LLVMContextRef c, lbArgType *arg, i64 register_bytes) {
+	if (arg->kind != lbArg_Direct || !lb_is_type_kind(arg->type, LLVMVectorTypeKind)) {
+		return;
+	}
+	if (arg->cast_type != nullptr && arg->cast_type != arg->type) {
+		return;
+	}
+	if (lb_sizeof(arg->type) <= register_bytes) {
+		return;
+	}
+	arg->cast_type    = lb_vector_pieces_type(c, arg->type, register_bytes);
+	arg->split_vector = true;
+}
+
+// NOTE(bill): A vector wider than 16 bytes changes registers with the target features on amd64 and i386.
+// It takes two XMM registers without AVX, one YMM register with it, and one ZMM register with AVX-512.
+// The build's features are not enough here: the Odin conventions must not vary with target features at all.
+// They pass such a vector by pointer and return it in 16-byte pieces instead.
+gb_internal bool lb_is_wide_vector(LLVMTypeRef type) {
+	return lb_is_type_kind(type, LLVMVectorTypeKind) && lb_sizeof(type) > 16;
+}
+
+// A wide vector as a result: its 16-byte pieces in XMM0 to XMM3, or the hidden pointer beyond that
+gb_internal lbArgType lb_odin_wide_vector_return(LLVMContextRef c, LLVMTypeRef type) {
+	if (lb_sizeof(type) > 4*16) {
+		return lb_arg_type_indirect(type, lb_create_enum_attribute_with_type(c, "sret", type));
+	}
+	lbArgType ret = lb_arg_type_direct(type, lb_vector_pieces_type(c, type, 16), nullptr, nullptr);
+	ret.split_vector = true;
+	return ret;
 }
 
 gb_internal LLVMTypeRef lb_function_type_to_llvm_raw(lbFunctionType *ft, bool is_var_arg) {
@@ -112,7 +244,10 @@ gb_internal LLVMTypeRef lb_function_type_to_llvm_raw(lbFunctionType *ft, bool is
 	}
 	GB_ASSERT_MSG(ret != nullptr, "%d", ft->ret.kind);
 
-	unsigned maximum_arg_count = offset+arg_count;
+	unsigned maximum_arg_count = offset;
+	for (unsigned i = 0; i < arg_count; i++) {
+		maximum_arg_count += lb_arg_param_count(&ft->args[i]);
+	}
 	LLVMTypeRef *args = gb_alloc_array(permanent_allocator(), LLVMTypeRef, maximum_arg_count);
 	if (offset == 1) {
 		GB_ASSERT(ft->ret.kind == lbArg_Indirect);
@@ -122,6 +257,9 @@ gb_internal LLVMTypeRef lb_function_type_to_llvm_raw(lbFunctionType *ft, bool is
 	unsigned arg_index = offset;
 	for (unsigned i = 0; i < arg_count; i++) {
 		lbArgType *arg = &ft->args[i];
+		if (arg->kind != lbArg_Ignore && arg->pad_type != nullptr) {
+			args[arg_index++] = arg->pad_type;
+		}
 		if (arg->kind == lbArg_Direct) {
 			LLVMTypeRef arg_type = nullptr;
 			if (ft->args[i].cast_type != nullptr) {
@@ -129,7 +267,14 @@ gb_internal LLVMTypeRef lb_function_type_to_llvm_raw(lbFunctionType *ft, bool is
 			} else {
 				arg_type = arg->type;
 			}
-			args[arg_index++] = arg_type;
+			if (arg->expand) {
+				unsigned n = LLVMCountStructElementTypes(arg_type);
+				for (unsigned k = 0; k < n; k++) {
+					args[arg_index++] = LLVMStructGetTypeAtIndex(arg_type, k);
+				}
+			} else {
+				args[arg_index++] = arg_type;
+			}
 		} else if (arg->kind == lbArg_Indirect) {
 			if (ft->multiple_return_original_type == nullptr || i < ft->original_arg_count) {
 				GB_ASSERT(!lb_is_type_kind(arg->type, LLVMPointerTypeKind));
@@ -182,6 +327,7 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 	LLVMAttributeRef noalias_attr   = lb_create_enum_attribute(c, "noalias");
 	LLVMAttributeRef nonnull_attr   = lb_create_enum_attribute(c, "nonnull");
 	LLVMAttributeRef nocapture_attr = lb_create_nocapture_attribute(c);
+	LLVMAttributeRef inreg_attr     = lb_create_enum_attribute(c, "inreg");
 
 	unsigned arg_index = offset;
 	for (unsigned i = 0; i < arg_count; i++) {
@@ -189,12 +335,21 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 		if (arg->kind == lbArg_Ignore) {
 			continue;
 		}
+		if (arg->pad_type != nullptr) {
+			if (arg->pad_in_reg) {
+				LLVMAddAttributeAtIndex(fn, arg_index+1, inreg_attr);
+			}
+			arg_index++;
+		}
 
 		if (arg->attribute) {
 			LLVMAddAttributeAtIndex(fn, arg_index+1, arg->attribute);
 		}
 		if (arg->align_attribute) {
 			LLVMAddAttributeAtIndex(fn, arg_index+1, arg->align_attribute);
+		}
+		if (arg->in_reg) {
+			LLVMAddAttributeAtIndex(fn, arg_index+1, inreg_attr);
 		}
 
 		if (arg->no_capture) {
@@ -209,7 +364,7 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 			}
 		}
 
-		arg_index++;
+		arg_index += lb_arg_value_param_count(arg);
 	}
 
 	if (offset != 0 && ft->ret.kind == lbArg_Indirect && ft->ret.attribute != nullptr) {
@@ -228,7 +383,7 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 	// 			cc_kind = lbCallingConvention_X86_64_SysV;
 	// 		}
 	// 	}
-	// } 
+	// }
 	LLVMSetFunctionCallConv(fn, cc_kind);
 	if (calling_convention == ProcCC_Odin) {
 		unsigned context_index = arg_index;
@@ -352,6 +507,7 @@ gb_internal i64 lb_alignof(LLVMTypeRef type) {
 			i64 elem_size = lb_sizeof(elem);
 			i64 count = LLVMGetVectorSize(type);
 			i64 size = count * elem_size;
+			GB_ASSERT_MSG(size <= build_context.max_simd_align || size <= LB_MAX_VECTOR_SIZE, "%s is wider than the datalayout's capped vector entries", LLVMPrintTypeToString(type));
 			return gb_clamp(next_pow2(size), 1, build_context.max_simd_align);
 		}
 
@@ -378,7 +534,8 @@ gb_internal i64 lb_llvm_natural_alignof(LLVMTypeRef type) {
 			unsigned field_count = LLVMCountStructElementTypes(type);
 			i64 max_align = 1;
 			for (unsigned i = 0; i < field_count; i++) {
-				max_align = gb_max(max_align, lb_llvm_natural_alignof(LLVMStructGetTypeAtIndex(type, i)));
+				i64 field_align = lb_llvm_natural_alignof(LLVMStructGetTypeAtIndex(type, i));
+				max_align = gb_max(max_align, field_align);
 			}
 			return max_align;
 		}
@@ -438,7 +595,7 @@ gb_internal lbArgType lb_abi_modify_return_is_tuple(lbFunctionType *ft, LLVMCont
 // Every psABI except AAPCS64 and Win64 makes the caller widen a sub-word integer to 32 bits, in
 // both argument and return position, and clang records that as `signext`/`zeroext`. A callee
 // compiled against the attribute reads the whole 32-bit register rather than the byte, so omitting
-// it hands the callee whatever the high bits happened to hold. 
+// it hands the callee whatever the high bits happened to hold.
 gb_internal LLVMAttributeRef lb_integer_extension_attribute(LLVMContextRef c, LLVMTypeRef type, Type *source_type) {
 	if (source_type == nullptr) {
 		// Knowable without the source: an `i1` is always zero-extended.
@@ -458,8 +615,12 @@ gb_internal LLVMAttributeRef lb_integer_extension_attribute(LLVMContextRef c, LL
 
 // The source type of each parameter, where one exists. `arg_types` can carry entries with no
 // counterpart, so the tuple is walked rather than indexed.
-gb_internal Array<Type *> lb_abi_param_source_types(Type *proc_type, unsigned arg_count) {
+// `#by_ptr` parameters become pointers after classification, so `by_ptr` reports them to be classified as pointers.
+gb_internal Array<Type *> lb_abi_param_source_types(Type *proc_type, unsigned arg_count, Array<bool> *by_ptr = nullptr) {
 	auto out = array_make<Type *>(temporary_allocator(), cast(isize)arg_count);
+	if (by_ptr != nullptr) {
+		*by_ptr = array_make<bool>(temporary_allocator(), cast(isize)arg_count);
+	}
 	Entity **params = nullptr;
 	isize param_count = 0;
 	if (proc_type != nullptr && proc_type->kind == Type_Proc && proc_type->Proc.params != nullptr) {
@@ -471,6 +632,9 @@ gb_internal Array<Type *> lb_abi_param_source_types(Type *proc_type, unsigned ar
 			j++;
 		}
 		out[i] = cast(isize)j < param_count ? params[j]->type : nullptr;
+		if (by_ptr != nullptr && cast(isize)j < param_count) {
+			(*by_ptr)[i] = (params[j]->flags & EntityFlag_ByPtr) != 0;
+		}
 	}
 	return out;
 }
@@ -486,15 +650,144 @@ gb_internal Type *lb_abi_single_result_type(Type *proc_type) {
 	return nullptr;
 }
 
+// The alignment C declares with `__declspec(align)`:
+// `#align`, `#min_field_align`, and the vector and matrix types.
+// MSVC declares `__m128` and the like with it.
+gb_internal i64 lb_abi_required_alignment(Type *t) {
+	t = base_type(t);
+	switch (t->kind) {
+	case Type_Struct:
+		{
+			i64 align = gb_max(t->Struct.custom_align, t->Struct.custom_min_field_align);
+			for (Entity *f : t->Struct.fields) {
+				if (f->kind == Entity_Variable) {
+					i64 field_align = lb_abi_required_alignment(f->type);
+					align = gb_max(align, field_align);
+				}
+			}
+			return align;
+		}
+	case Type_Union:
+		{
+			i64 align = t->Union.custom_align;
+			for (Type *variant : t->Union.variants) {
+				i64 variant_align = lb_abi_required_alignment(variant);
+				align = gb_max(align, variant_align);
+			}
+			return align;
+		}
+	case Type_Array:
+		return lb_abi_required_alignment(t->Array.elem);
+	case Type_EnumeratedArray:
+		return lb_abi_required_alignment(t->EnumeratedArray.elem);
+	case Type_SimdVector:
+	case Type_Matrix:
+		return type_align_of(t);
+	}
+	return 1;
+}
+
+gb_internal bool lb_abi_is_vector_register_type(Type *t) {
+	t = core_type(t);
+	if (t->kind == Type_SimdVector) {
+		i64 size = type_size_of(t);
+		return size == 16 || size == 32 || size == 64;
+	}
+	return is_type_float(t);
+}
+
+// Clang's `isHomogeneousAggregate` without its limit of four members.
+// Every member is a float of one width or a vector of one size, and there is no padding.
+// Returns the number of members, and 0 for a type that is not homogeneous.
+gb_internal i64 lb_abi_homogeneous_members(Type *t, Type **base) {
+	t = base_type(t);
+	switch (t->kind) {
+	case Type_Struct:
+		{
+			i64 total = 0;
+			for (Entity *f : t->Struct.fields) {
+				if (f->kind != Entity_Variable) {
+					continue;
+				}
+
+				Type *elem = base_type(f->type);
+				for (;;) {
+					if (elem->kind == Type_Array) {
+						if (elem->Array.count == 0) {
+							return 0;
+						}
+						elem = base_type(elem->Array.elem);
+					} else if (elem->kind == Type_EnumeratedArray) {
+						if (elem->EnumeratedArray.count == 0) {
+							return 0;
+						}
+						elem = base_type(elem->EnumeratedArray.elem);
+					} else {
+						break;
+					}
+				}
+				if (elem->kind == Type_Struct && type_size_of(elem) == 0) {
+					continue;
+				}
+
+				i64 count = lb_abi_homogeneous_members(f->type, base);
+				if (count == 0) {
+					return 0;
+				}
+				total = t->Struct.is_raw_union ? gb_max(total, count) : total+count;
+			}
+
+			if (total == 0) {
+				return 0;
+			}
+			if (type_size_of(*base)*total != type_size_of(t)) {
+				return 0;
+			}
+			return total;
+		}
+	case Type_Array:
+		return t->Array.count * lb_abi_homogeneous_members(t->Array.elem, base);
+	case Type_EnumeratedArray:
+		return t->EnumeratedArray.count * lb_abi_homogeneous_members(t->EnumeratedArray.elem, base);
+	case Type_Matrix:
+		return type_size_of(t)/type_size_of(t->Matrix.elem) * lb_abi_homogeneous_members(t->Matrix.elem, base);
+	}
+
+	Type *elem  = t;
+	i64   count = 1;
+	if (is_type_complex(t)) {
+		elem  = base_complex_elem_type(t);
+		count = 2;
+	} else if (is_type_quaternion(t)) {
+		elem  = base_complex_elem_type(t);
+		count = 4;
+	}
+	if (!lb_abi_is_vector_register_type(elem)) {
+		return 0;
+	}
+
+	if (*base == nullptr) {
+		*base = elem;
+	}
+	if (is_type_simd_vector(*base) != is_type_simd_vector(elem)) {
+		return 0;
+	}
+	if (type_size_of(*base) != type_size_of(elem)) {
+		return 0;
+	}
+	return count;
+}
+
 namespace lbAbi386 {
-	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type);
+	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type, ProcCallingConvention calling_convention);
 	gb_internal LB_ABI_COMPUTE_RETURN_TYPE(compute_return_type);
 
 	gb_internal LB_ABI_INFO(abi_info) {
-		LLVMContextRef c = m->ctx;		
+		LLVMContextRef c = m->ctx;
 		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
 		ft->ctx = c;
-		ft->args = compute_arg_types(c, arg_types, arg_count, original_type);
+		ft->calling_convention = calling_convention;
+		ft->args = compute_arg_types(c, arg_types, arg_count, original_type, calling_convention);
 		ft->ret = compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
 
 		// `bit_field` is treated as a struct.
@@ -518,7 +811,7 @@ namespace lbAbi386 {
 
 		// A complex lowers to a struct of two floats. The struct rule sends every struct through
 		// a hidden pointer. The psABI gives complex its own rule: one of eight bytes or fewer
-		// comes back in EAX:EDX, and only the wider ones go through memory. `complex64` is 
+		// comes back in EAX:EDX, and only the wider ones go through memory. `complex64` is
 		// returned coerced to `i64` and `complex128` keeps the hidden pointer.
 		if (return_is_defined && !return_is_tuple &&
 		    return_source != nullptr && is_type_complex(return_source)) {
@@ -528,7 +821,14 @@ namespace lbAbi386 {
 			}
 		}
 
-		ft->calling_convention = calling_convention;
+		if ((calling_convention == ProcCC_Odin || calling_convention == ProcCC_Contextless) &&
+		    ft->ret.kind == lbArg_Direct && ft->ret.cast_type == nullptr &&
+		    (lb_is_type_kind(ft->ret.type, LLVMHalfTypeKind) ||
+		     lb_is_type_kind(ft->ret.type, LLVMFloatTypeKind) ||
+		     lb_is_type_kind(ft->ret.type, LLVMDoubleTypeKind))) {
+			i64 sz = lb_sizeof(ft->ret.type);
+			ft->ret = lb_arg_type_direct(ft->ret.type, LLVMIntTypeInContext(c, cast(unsigned)(sz*8)), nullptr, nullptr);
+		}
 		return ft;
 	}
 
@@ -574,28 +874,163 @@ namespace lbAbi386 {
 		return lb_arg_type_direct(type, nullptr, nullptr, attr);
 	}
 
-	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type) {
-		auto args = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
-		auto srcs = lb_abi_param_source_types(original_type, arg_count);
+	// MSVC passes an aggregate declared over-aligned by reference.
+	// One made only of `f32`s with no padding is the exception, and stays on the stack.
+	gb_internal bool windows_passes_by_reference(Type *t) {
+		if (lb_abi_required_alignment(t) <= 4) {
+			return false;
+		}
 
-		for (unsigned i = 0; i < arg_count; i++) {
-			LLVMTypeRef t = arg_types[i];
-			LLVMTypeKind kind = LLVMGetTypeKind(t);
-			i64 sz = lb_sizeof(t);
-			// `bit_field` lowers to a bare integer; C represents it as a struct with bit-field 
-			// members, and i386 passes every struct by value on the stack. Use Src Type to match
-			bool is_aggregate = kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind ||
-			                    (srcs[i] != nullptr && is_type_bit_field(srcs[i]));
-			if (is_aggregate) {
-				if (sz == 0) {
-					args[i] = lb_arg_type_ignore(t);
+		Type *base = nullptr;
+		if (lb_abi_homogeneous_members(t, &base) == 0) {
+			return true;
+		}
+		if (is_type_simd_vector(base)) {
+			return true;
+		}
+		return type_size_of(base) != 4;
+	}
+
+	// The registers still free for arguments.
+	struct Registers {
+		i64 gpr; // ECX and EDX, for `fastcall` and `vectorcall`
+		i64 sse; // the vector registers
+	};
+
+	gb_internal bool take_gpr(Registers *regs) {
+		if (regs->gpr <= 0) {
+			return false;
+		}
+		regs->gpr -= 1;
+		return true;
+	}
+
+	gb_internal lbArgType indirect(LLVMTypeRef type, Registers *regs) {
+		lbArgType arg = lb_arg_type_indirect(type, nullptr);
+		arg.in_reg = take_gpr(regs);
+		return arg;
+	}
+
+	// `bit_field` lowers to a bare integer; C represents it as a struct with bit-field
+	// members, and i386 passes every struct by value on the stack. Use Src Type to match
+	gb_internal bool is_aggregate(LLVMTypeRef type, Type *source) {
+		LLVMTypeKind kind = LLVMGetTypeKind(type);
+		return kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind ||
+		       (source != nullptr && is_type_bit_field(source));
+	}
+
+	// A struct of one 32-bit integer, float, or pointer, which clang passes as that scalar.
+	gb_internal bool is_single_word_struct(Type *t) {
+		t = base_type(t);
+		if (t->kind != Type_Struct) {
+			return false;
+		}
+		if (type_size_of(t) != 4) {
+			return false;
+		}
+
+		Type *field = nullptr;
+		for (Entity *f : t->Struct.fields) {
+			if (f->kind != Entity_Variable) {
+				continue;
+			}
+			if (field != nullptr) {
+				return false;
+			}
+			field = base_type(f->type);
+		}
+		if (field == nullptr) {
+			return false;
+		}
+		if (type_size_of(field) != 4) {
+			return false;
+		}
+
+		switch (field->kind) {
+		case Type_Basic:
+			return !is_type_complex(field);
+		case Type_Pointer:
+		case Type_MultiPointer:
+		case Type_Proc:
+		case Type_Enum:
+		case Type_BitSet:
+			return true;
+		}
+		return false;
+	}
+
+	// One argument that is not `#by_ptr`. `vectorcall` comes here once its vectors are placed, with MSVC's rules on every OS.
+	gb_internal lbArgType arg_type(LLVMContextRef c, LLVMTypeRef type, Type *source, bool msvc_rules, Registers *regs) {
+		i64 sz = lb_sizeof(type);
+		if (is_aggregate(type, source)) {
+			if (sz == 0) {
+				return lb_arg_type_ignore(type);
+			}
+			if (msvc_rules && source != nullptr && windows_passes_by_reference(source)) {
+				return indirect(type, regs);
+			}
+
+			// Aggregates are pushed onto the stack by value, not passed as a pointer
+			// to a caller-owned copy. This is the rule for both i386 targets.
+			lbArgType arg = lb_arg_type_indirect_byval(c, type);
+
+			// GCC's `fastcall` counts an aggregate against ECX and EDX by its size.
+			// A struct of one 32-bit scalar keeps its register filled with a padding argument.
+			if (!msvc_rules && regs->gpr > 0) {
+				i64 words = (sz+3)/4;
+				if (words > regs->gpr) {
+					regs->gpr = 0;
 				} else {
-					// Aggregates are pushed onto the stack by value, not passed as a pointer
-					// to a caller-owned copy. This is the rule for both i386 targets.
-					args[i] = lb_arg_type_indirect_byval(c, t);
+					regs->gpr -= words;
+					if (regs->gpr > 0 && source != nullptr && is_single_word_struct(source)) {
+						arg.pad_type   = LLVMInt32TypeInContext(c);
+						arg.pad_in_reg = true;
+					}
 				}
+			}
+			return arg;
+		}
+
+		LLVMTypeKind kind = LLVMGetTypeKind(type);
+		if (msvc_rules && kind == LLVMVectorTypeKind) {
+			if (sz <= 64 && regs->sse > 0) {
+				regs->sse -= 1;
+				lbArgType arg = lb_arg_type_direct(type);
+				arg.in_reg = true;
+				return arg;
+			}
+			return indirect(type, regs);
+		}
+
+		// Only an integer or a pointer of 32 bits or fewer takes ECX or EDX.
+		// A wider one goes on the stack and leaves them free.
+		lbArgType arg = non_struct(c, type, false, source);
+		bool is_word = (kind == LLVMIntegerTypeKind || kind == LLVMPointerTypeKind) && sz <= 4;
+		if (arg.kind == lbArg_Indirect || is_word) {
+			arg.in_reg = take_gpr(regs);
+		}
+		return arg;
+	}
+
+	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type, ProcCallingConvention calling_convention) {
+		Array<bool>      by_ptr = {};
+		Array<Type *>    srcs   = lb_abi_param_source_types(original_type, arg_count, &by_ptr);
+		Array<lbArgType> args   = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
+
+		// `fastcall` passes the first two integers or pointers of 32 bits or fewer in ECX and EDX.
+		// Since MSVC 2015, Windows passes the first three vectors in XMM0-2 and the rest by reference.
+		bool      msvc_rules = build_context.metrics.os == TargetOs_windows;
+		bool      is_odin    = is_calling_convention_odin(calling_convention);
+		Registers regs       = {calling_convention == ProcCC_FastCall ? 2 : 0, 3};
+		for (unsigned i = 0; i < arg_count; i++) {
+			if (by_ptr[i] || (is_odin && lb_is_wide_vector(arg_types[i]))) {
+				args[i] = indirect(arg_types[i], &regs);
+			} else if (is_odin && is_aggregate(arg_types[i], srcs[i]) && lb_sizeof(arg_types[i]) > 16) {
+				// A large aggregate goes as a pointer, the same as on the other targets.
+				// The caller copies it only when something could write it during the call.
+				args[i] = indirect(arg_types[i], &regs);
 			} else {
-				args[i] = non_struct(c, t, false, srcs[i]);
+				args[i] = arg_type(c, arg_types[i], srcs[i], msvc_rules, &regs);
 			}
 		}
 		return args;
@@ -627,46 +1062,74 @@ namespace lbAbi386 {
 			LLVMAttributeRef attr = lb_create_enum_attribute_with_type(c, "sret", return_type);
 			return lb_arg_type_indirect(return_type, attr);
 		}
+		if (is_calling_convention_odin(ft->calling_convention) && lb_is_wide_vector(return_type)) {
+			return lb_odin_wide_vector_return(c, return_type);
+		}
 		return non_struct(c, return_type, true, nullptr);
 	}
 };
+
+gb_internal lbArgType lb_amd64_odin_return(LLVMContextRef c, LLVMTypeRef return_type, bool return_is_tuple, ProcCallingConvention calling_convention, i64 c_register_bytes);
+gb_internal bool      lb_amd64_odin_is_two_words(LLVMTypeRef type);
 
 namespace lbAbiAmd64Win64 {
 	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type);
 	gb_internal LB_ABI_COMPUTE_RETURN_TYPE(compute_return_type);
 
+	// MSVC's only 8-byte vector is `__m64`, a union passed and returned like an integer.
+	gb_internal bool is_m64_vector(LLVMTypeRef type) {
+		return lb_is_type_kind(type, LLVMVectorTypeKind) && lb_sizeof(type) == 8;
+	}
+
 	gb_internal LB_ABI_INFO(abi_info) {
-		LLVMContextRef c = m->ctx;		
+		LLVMContextRef c = m->ctx;
 		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
 		ft->ctx = c;
-		ft->args = compute_arg_types(c, arg_types, arg_count, original_type);
-		ft->ret = compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
 		ft->calling_convention = calling_convention;
+		ft->args = compute_arg_types(c, arg_types, arg_count, original_type);
+		if (is_calling_convention_odin(calling_convention)) {
+			// Odin passes a two-word value as its two words instead of a pointer to a copy of it
+			for (unsigned i = 0; i < arg_count; i++) {
+				if (lb_amd64_odin_is_two_words(arg_types[i])) {
+					ft->args[i] = lb_arg_type_direct(arg_types[i]);
+					ft->args[i].expand = true;
+				}
+			}
+		}
+		ft->ret = compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
 		return ft;
+	}
+
+	// One argument, which `vectorcall` shares unless it is a homogeneous vector aggregate.
+	gb_internal lbArgType arg_type(LLVMContextRef c, LLVMTypeRef type) {
+		LLVMTypeKind kind = LLVMGetTypeKind(type);
+		if (kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind) {
+			i64 sz = lb_sizeof(type);
+			switch (sz) {
+			case 1:
+			case 2:
+			case 4:
+			case 8:
+				return lb_arg_type_direct(type, LLVMIntTypeInContext(c, 8*cast(unsigned)sz), nullptr, nullptr);
+			}
+			return lb_arg_type_indirect(type, nullptr);
+		}
+		if (is_m64_vector(type)) {
+			return lb_arg_type_direct(type, LLVMInt64TypeInContext(c), nullptr, nullptr);
+		}
+		if (kind == LLVMVectorTypeKind && lb_sizeof(type) > 16) {
+			// NOTE(bill): MSVC passes `__m256` and `__m512` by reference whatever `/arch` says.
+			// LLVM does the same only while the vector fits one register.
+			// Without AVX it splits `<8 x float>` into halves and passes each by reference.
+			return lb_arg_type_indirect(type, nullptr);
+		}
+		return lbAbi386::non_struct(c, type, false, nullptr);
 	}
 
 	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type *original_type) {
 		auto args = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
-
 		for (unsigned i = 0; i < arg_count; i++) {
-			LLVMTypeRef t = arg_types[i];
-			LLVMTypeKind kind = LLVMGetTypeKind(t);
-			if (kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind) {
-				i64 sz = lb_sizeof(t);
-				switch (sz) {
-				case 1:
-				case 2:
-				case 4:
-				case 8:
-					args[i] = lb_arg_type_direct(t, LLVMIntTypeInContext(c, 8*cast(unsigned)sz), nullptr, nullptr);
-					break;
-				default:
-					args[i] = lb_arg_type_indirect(t, nullptr);
-					break;
-				}
-			} else {
-				args[i] = lbAbi386::non_struct(c, t, false, nullptr);
-			}
+			args[i] = arg_type(c, arg_types[i]);
 		}
 		return args;
 	}
@@ -674,9 +1137,16 @@ namespace lbAbiAmd64Win64 {
 	gb_internal LB_ABI_COMPUTE_RETURN_TYPE(compute_return_type) {
 		if (!return_is_defined) {
 			return lb_arg_type_direct(LLVMVoidTypeInContext(c));
-		} else if (lb_is_type_kind(return_type, LLVMStructTypeKind) || lb_is_type_kind(return_type, LLVMArrayTypeKind)) {
-			i64 sz = lb_sizeof(return_type);
-			switch (sz) {
+		} else if (is_m64_vector(return_type)) {
+			return lb_arg_type_direct(return_type, LLVMInt64TypeInContext(c), nullptr, nullptr);
+		}
+
+		lbArgType in_registers = lb_amd64_odin_return(c, return_type, return_is_tuple, ft->calling_convention, 8);
+		if (in_registers.type != nullptr) {
+			return in_registers;
+		}
+		if (lb_is_type_kind(return_type, LLVMStructTypeKind) || lb_is_type_kind(return_type, LLVMArrayTypeKind)) {
+			switch (lb_sizeof(return_type)) {
 			case 1: return lb_arg_type_direct(return_type, LLVMIntTypeInContext(c,  8), nullptr, nullptr);
 			case 2: return lb_arg_type_direct(return_type, LLVMIntTypeInContext(c, 16), nullptr, nullptr);
 			case 4: return lb_arg_type_direct(return_type, LLVMIntTypeInContext(c, 32), nullptr, nullptr);
@@ -691,6 +1161,254 @@ namespace lbAbiAmd64Win64 {
 		return lbAbi386::non_struct(c, return_type, true, nullptr);
 	}
 };
+
+
+// NOTE(bill, 2026-11-17)
+// It appears that clang disagrees with MSVC in the following cases
+//
+//     i386   struct{a: f32, b: i32}    Clang splits it into scalars and LLVM puts `a` in XMM0.
+//                                      MSVC passes the whole struct on the stack.
+//     i386   struct{a: [5]f32}         Homogeneous, with more than four members.
+//                                      Clang passes it on the stack
+//                                      MSVC by reference.
+//     amd64  an HVA in registers       Clang drops the slot from the seventh argument on.
+//                                      MSVC keeps its stack slot.
+//
+// For everything else, I am going to just make MSVC the implementation because it's Microsoft's ABI anyway.
+// And I believe these are clang bugs too. Don't you just love Clang and LLVM? /s
+namespace lbAbiVectorCall {
+	// The members of a homogeneous vector aggregate, which has at most four, and 0 for any other type.
+	gb_internal i64 hva_members(Type *t, Type **base) {
+		*base = nullptr;
+		if (t == nullptr) {
+			return 0;
+		}
+		i64 members = lb_abi_homogeneous_members(t, base);
+		return members <= 4 ? members : 0;
+	}
+
+	// LLVM only treats an `inreg` argument as an HVA when it is a struct.
+	// An array or a union is passed as a struct of its members.
+	gb_internal lbArgType hva_direct(lbModule *m, LLVMTypeRef type, Type *source, Type *base, i64 members) {
+		if (lb_abi_is_vector_register_type(source)) {
+			return lb_arg_type_direct(type);
+		}
+
+		LLVMTypeRef elem = lb_type(m, base);
+		LLVMTypeRef fields[4] = {elem, elem, elem, elem};
+		LLVMTypeRef cast_type = LLVMStructTypeInContext(m->ctx, fields, cast(unsigned)members, false);
+		if (cast_type == type) {
+			cast_type = nullptr;
+		}
+		return lb_arg_type_direct(type, cast_type, nullptr, nullptr);
+	}
+
+	gb_internal LB_ABI_INFO(abi_info_amd64) {
+		LLVMContextRef c = m->ctx;
+		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
+		ft->ctx = c;
+		ft->calling_convention = calling_convention;
+
+		Type *base    = nullptr;
+		Type *result  = lb_abi_single_result_type(original_type);
+		i64   members = hva_members(result, &base);
+		if (return_is_defined && members > 0) {
+			ft->ret = hva_direct(m, return_type, result, base, members);
+		} else {
+			ft->ret = lbAbiAmd64Win64::compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
+		}
+
+		Array<bool>   by_ptr  = {};
+		Array<Type *> srcs    = lb_abi_param_source_types(original_type, arg_count, &by_ptr);
+		Array<bool>   pending = array_make<bool>(temporary_allocator(), cast(isize)arg_count);
+
+		// The first six arguments take the registers of their position, XMM0-5 for a float or a vector.
+		// An aggregate HVA waits for whatever vector registers that leaves.
+		i64 free_sse = 6;
+		ft->args = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
+		for (unsigned i = 0; i < arg_count; i++) {
+			LLVMTypeRef t = arg_types[i];
+			if (by_ptr[i]) {
+				ft->args[i] = lb_arg_type_indirect(t, nullptr);
+			} else if (lb_abi_is_vector_register_type(srcs[i])) {
+				if (i < 6) {
+					free_sse -= 1;
+				}
+				ft->args[i] = lb_arg_type_direct(t);
+			} else if (hva_members(srcs[i], &base) > 0) {
+				pending[i] = true;
+				ft->args[i] = lb_arg_type_indirect(t, nullptr);
+			} else {
+				ft->args[i] = lbAbiAmd64Win64::arg_type(c, t);
+			}
+		}
+
+		for (unsigned i = 0; i < arg_count; i++) {
+			if (!pending[i]) {
+				continue;
+			}
+			members = hva_members(srcs[i], &base);
+			if (members > free_sse) {
+				continue;
+			}
+			free_sse -= members;
+			ft->args[i] = hva_direct(m, arg_types[i], srcs[i], base, members);
+			ft->args[i].in_reg = true;
+
+			// LLVM only keeps the stack slot of the fifth and sixth arguments.
+			// A padding argument takes it from the seventh on.
+			if (i >= 6) {
+				ft->args[i].pad_type = LLVMInt64TypeInContext(c);
+			}
+		}
+		return ft;
+	}
+
+	// i386 `vectorcall` is `fastcall` with the vector registers. HVAs take what XMM0-5 the
+	// floats and vectors left, and a homogeneous aggregate of more than four members goes by reference.
+	gb_internal lbArgType arg_i386(lbModule *m, LLVMTypeRef type, Type *source, lbAbi386::Registers *regs) {
+		Type *base    = nullptr;
+		i64   members = lb_abi_homogeneous_members(source, &base);
+		if (members > 4) {
+			return lbAbi386::indirect(type, regs);
+		}
+		if (members == 0) {
+			return lbAbi386::arg_type(m->ctx, type, source, true, regs);
+		}
+
+		if (members <= regs->sse) {
+			regs->sse -= members;
+			lbArgType arg = hva_direct(m, type, source, base, members);
+			arg.in_reg = true;
+			return arg;
+		}
+		if (is_type_float(source)) {
+			return lb_arg_type_direct(type);
+		}
+		return lbAbi386::indirect(type, regs);
+	}
+
+	gb_internal LB_ABI_INFO(abi_info_i386) {
+		LLVMContextRef c = m->ctx;
+		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
+		ft->ctx = c;
+		ft->calling_convention = calling_convention;
+
+		// The hidden return pointer goes on the stack and leaves ECX and EDX free.
+		Type *base    = nullptr;
+		Type *result  = lb_abi_single_result_type(original_type);
+		i64   members = hva_members(result, &base);
+		if (!return_is_defined) {
+			ft->ret = lb_arg_type_direct(LLVMVoidTypeInContext(c));
+		} else if (members > 0) {
+			ft->ret = hva_direct(m, return_type, result, base, members);
+		} else if (lbAbi386::is_aggregate(return_type, result)) {
+			i64 sz = lb_sizeof(return_type);
+			switch (sz) {
+			case 0:
+				ft->ret = lb_arg_type_direct(return_type);
+				break;
+			case 1:
+			case 2:
+			case 4:
+			case 8:
+				ft->ret = lb_arg_type_direct(return_type, LLVMIntTypeInContext(c, 8*cast(unsigned)sz), nullptr, nullptr);
+				break;
+			default:
+				ft->ret = lb_arg_type_indirect(return_type, lb_create_enum_attribute_with_type(c, "sret", return_type));
+				break;
+			}
+		} else {
+			ft->ret = lbAbi386::non_struct(c, return_type, true, nullptr);
+		}
+
+		Array<bool>   by_ptr   = {};
+		Array<Type *> srcs     = lb_abi_param_source_types(original_type, arg_count, &by_ptr);
+		Array<bool>   assigned = array_make<bool>(temporary_allocator(), cast(isize)arg_count);
+
+		lbAbi386::Registers regs = {2, 6};
+		ft->args = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
+
+		// Floats and vectors take XMM0-5 first, in order, ahead of everything else.
+		for (unsigned i = 0; i < arg_count; i++) {
+			if (by_ptr[i] || !lb_abi_is_vector_register_type(srcs[i])) {
+				continue;
+			}
+			if (regs.sse > 0) {
+				regs.sse -= 1;
+				ft->args[i] = lb_arg_type_direct(arg_types[i]);
+				ft->args[i].in_reg = true;
+				assigned[i] = true;
+			}
+		}
+
+		for (unsigned i = 0; i < arg_count; i++) {
+			if (assigned[i]) {
+				continue;
+			}
+			if (by_ptr[i]) {
+				ft->args[i] = lbAbi386::indirect(arg_types[i], &regs);
+			} else {
+				ft->args[i] = arg_i386(m, arg_types[i], srcs[i], &regs);
+			}
+		}
+		return ft;
+	}
+}
+
+// Windows decorates a `vectorcall` symbol as `name@@N`, and on i386 a `stdcall` one as `_name@N` and a `fastcall` one as `@name@N`.
+// N counts the bytes of the parameters as C declares them, each rounded up to the pointer size.
+// LLVM would count the lowered parameters instead, where an argument passed by reference is only a pointer.
+// The leading "\x01" stops LLVM decorating the name again.
+gb_internal String lb_procedure_symbol_name(String const &name, Type *proc_type) {
+	Type *pt = base_type(proc_type);
+	if (pt == nullptr || pt->kind != Type_Proc || pt->Proc.c_vararg) {
+		return name;
+	}
+	if (build_context.metrics.os != TargetOs_windows) {
+		return name;
+	}
+
+	char const *prefix = "";
+	char const *suffix = "@";
+	switch (pt->Proc.calling_convention) {
+	case ProcCC_VectorCall:
+		suffix = "@@";
+		break;
+	case ProcCC_StdCall:
+		prefix = "_";
+		break;
+	case ProcCC_FastCall:
+		prefix = "@";
+		break;
+	default:
+		return name;
+	}
+	if (pt->Proc.calling_convention != ProcCC_VectorCall && build_context.metrics.arch != TargetArch_i386) {
+		return name;
+	}
+
+	i64 ptr_size = build_context.ptr_size;
+	i64 bytes    = 0;
+	if (pt->Proc.params != nullptr) {
+		for (Entity *e : pt->Proc.params->Tuple.variables) {
+			if (e->kind != Entity_Variable) {
+				continue;
+			}
+			if (e->flags & EntityFlag_ByPtr) {
+				bytes += ptr_size;
+			} else {
+				bytes += llvm_align_formula(type_size_of(e->type), ptr_size);
+			}
+		}
+	}
+
+	gbString s = gb_string_make(temporary_allocator(), "\x01");
+	s = gb_string_appendc(s, prefix);
+	s = gb_string_append_length(s, name.text, name.len);
+	s = gb_string_append_fmt(s, "%s%lld", suffix, cast(long long)bytes);
+	return make_string(cast(u8 *)s, gb_string_length(s));
+}
 
 
 gb_internal bool is_llvm_type_slice_like(LLVMTypeRef type) {
@@ -771,9 +1489,32 @@ namespace lbAbiAmd64SysV {
 	gb_internal Array<RegClass> classify(LLVMTypeRef t, Type *source_type);
 	gb_internal LLVMTypeRef llreg(LLVMContextRef c, Array<RegClass> const &reg_classes, LLVMTypeRef type);
 
+	// LLVM passes a struct argument as if each of its elements were a separate argument.
+	// Passing them separately changes nothing in the registers but the fast instruction selector used at `-o:none` cannot take a struct argument.
+	gb_internal void odin_expand_pair(lbArgType *arg) {
+		if (arg->kind != lbArg_Direct || arg->coerce_offsets.count != 0) {
+			return;
+		}
+		LLVMTypeRef t = arg->cast_type != nullptr ? arg->cast_type : arg->type;
+		if (!lb_is_type_kind(t, LLVMStructTypeKind) || LLVMIsPackedStruct(t) || LLVMCountStructElementTypes(t) != 2) {
+			return;
+		}
+		for (unsigned i = 0; i < 2; i++) {
+			LLVMTypeKind kind = LLVMGetTypeKind(LLVMStructGetTypeAtIndex(t, i));
+			if (kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind) {
+				return;
+			}
+		}
+		arg->expand = true;
+	}
+
 	gb_internal LB_ABI_COMPUTE_RETURN_TYPE(compute_return_type) {
 		if (!return_is_defined) {
 			return lb_arg_type_direct(LLVMVoidTypeInContext(c));
+		}
+		lbArgType in_registers = lb_amd64_odin_return(c, return_type, return_is_tuple, ft->calling_convention, 16);
+		if (in_registers.type != nullptr) {
+			return in_registers;
 		}
 		LB_ABI_MODIFY_RETURN_IF_TUPLE_MACRO();
 
@@ -810,6 +1551,9 @@ namespace lbAbiAmd64SysV {
 			ft->args[i] = amd64_type(c, arg_types[i], Amd64TypeAttribute_ByVal, calling_convention,
 			                         true,
 			                         &int_regs, &sse_regs, source_type);
+			if (is_calling_convention_odin(calling_convention)) {
+				odin_expand_pair(&ft->args[i]);
+			}
 		}
 
 		// A single result can be classified from its source type too. A tuple keeps the lowered
@@ -823,9 +1567,12 @@ namespace lbAbiAmd64SysV {
 		}
 
 		if (return_source != nullptr) {
-			ft->ret = amd64_type(c, return_type, Amd64TypeAttribute_StructRect, calling_convention,
-			                     false,
-			                     nullptr, nullptr, return_source);
+			ft->ret = lb_amd64_odin_return(c, return_type, false, calling_convention, 16);
+			if (ft->ret.type == nullptr) {
+				ft->ret = amd64_type(c, return_type, Amd64TypeAttribute_StructRect, calling_convention,
+				                     false,
+				                     nullptr, nullptr, return_source);
+			}
 		} else {
 			ft->ret = compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
 		}
@@ -903,6 +1650,22 @@ namespace lbAbiAmd64SysV {
 	                                 bool is_arg,
 	                                 i32 *int_regs, i32 *sse_regs, Type *source_type) {
 		auto cls = classify(type, source_type);
+
+		// An SSE run wider than two eightbytes is one vector, bare or struct-wrapped.
+		// The Odin conventions pass a pointer to it whatever the target features, the same as any other argument in memory.
+		bool sse_run = cls.count > 2 && is_sse(cls[0]);
+		if (sse_run && is_arg && is_calling_convention_odin(calling_convention)) {
+			return lb_arg_type_indirect(type, nullptr);
+		}
+
+		// C passes it in one register if the build's target features make one that wide (YMM with AVX, ZMM with AVX-512).
+		// Otherwise an argument goes to memory, and takes no register.
+		bool wide_sse = sse_run && lb_sizeof(type) > lb_x86_vector_register_bytes();
+		if (wide_sse && is_arg) {
+			return lb_arg_type_indirect_byval(c, type, source_type);
+		}
+
+		// NOTE(bill): SSEUP is the upper half of the register before it, not a register of its own.
 		i32 needed_int = 0;
 		i32 needed_sse = 0;
 		for (auto c : cls) {
@@ -921,36 +1684,27 @@ namespace lbAbiAmd64SysV {
 			case RegClass_SSEInt32:
 			case RegClass_SSEInt64:
 			case RegClass_SSEInt128:
-			case RegClass_SSEUp:
 				needed_sse += 1;
 				break;
 			}
 		}
 
+		// NOTE(bill): An argument that does not fit the registers left goes to memory whole.
+		// It gives back whatever it was assigned (§3.2.3), and a later argument can still take those.
 		bool ran_out_of_regs = false;
 		if (int_regs && sse_regs) {
-			*int_regs -= needed_int;
-			*sse_regs -= needed_sse;
-			bool int_ok = *int_regs >= 0;
-			bool sse_ok = *sse_regs >= 0;
-
-			*int_regs = gb_max(*int_regs, 0);
-			*sse_regs = gb_max(*sse_regs, 0);
-
-			if ((!int_ok || !sse_ok) && is_aggregate(type)) {
-				ran_out_of_regs = true;
+			if (needed_int <= *int_regs && needed_sse <= *sse_regs) {
+				*int_regs -= needed_int;
+				*sse_regs -= needed_sse;
+			} else {
+				ran_out_of_regs = is_aggregate(type);
 			}
 		}
 
-		if (cls.count > 2 && is_sse(cls[0])) {
-			// An SSE run wider than two eightbytes has no register to land in at
-			// the baseline ISA. It goes to memory, bare vector or struct-wrapped.
+		if (wide_sse) {
 			// A bare vector RETURN is the one exception: it is not an aggregate.
-			// Clang gives it no hidden pointer and lets LLVM split it across
-			// xmm0:xmm1, but the struct that wraps it still gets one.
-			if (is_arg) {
-				return lb_arg_type_indirect_byval(c, type, source_type);
-			}
+			// Clang gives it no hidden pointer and lets LLVM split it into pieces
+			// (see `lb_x86_split_wide_vector`), but the struct that wraps it still gets one.
 			if (LLVMGetTypeKind(type) != LLVMVectorTypeKind) {
 				all_mem(&cls);
 			}
@@ -1516,6 +2270,9 @@ namespace lbAbiAmd64SysV {
 				case LLVMDoubleTypeKind:
 					reg = RegClass_SSEDv;
 					break;
+				case LLVMPointerTypeKind:
+					reg = RegClass_SSEInt64;
+					break;
 				default:
 					GB_PANIC("Unhandled vector element type");
 				}
@@ -1536,6 +2293,296 @@ namespace lbAbiAmd64SysV {
 };
 
 
+// The Odin calling conventions on amd64 for Win64 and SysV
+//
+// Multiple return values and a single result that C would return through a hidden pointer,
+// is returned in registers when it fits LLVM's return registers:
+//     integers and pointers in RAX, RDX, and RCX,
+//     floats and vectors in XMM0 and XMM1.
+//     (LLVM returns a third float on the x87 stack.)
+//
+// Win64 passes a two-word value, such as a string, slice, `any`, or `Allocator`, as its two words instead of a pointer to a copy of it.
+// SysV already passed it in two registers.
+
+// The return registers an Odin result has left, taken one per scalar leaf
+struct lbReturnRegisters {
+	i32      gpr;
+	i32      fpr;
+	unsigned max_array_count;
+};
+
+// LLVM's amd64 return registers: RAX, RDX, and RCX; XMM0 and XMM1
+gb_global lbReturnRegisters const lb_amd64_return_registers = {3, 2, 1};
+
+// Takes the registers of `t` out of `regs`, false once they run out
+gb_internal bool lb_take_return_registers(LLVMTypeRef t, lbReturnRegisters *regs) {
+	switch (LLVMGetTypeKind(t)) {
+	case LLVMStructTypeKind: {
+		unsigned n = LLVMCountStructElementTypes(t);
+		for (unsigned i = 0; i < n; i++) {
+			if (!lb_take_return_registers(LLVMStructGetTypeAtIndex(t, i), regs)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LLVMArrayTypeKind: {
+		unsigned n = LLVMGetArrayLength(t);
+		LLVMTypeRef elem = OdinLLVMGetArrayElementType(t);
+		if (n > regs->max_array_count || (n > 1 && lb_is_type_kind(elem, LLVMIntegerTypeKind) && lb_sizeof(elem) < 8)) {
+			// NOTE(bill): bytes and padding are better as whole words
+			return false;
+		}
+		for (unsigned i = 0; i < n; i++) {
+			if (!lb_take_return_registers(elem, regs)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LLVMIntegerTypeKind:
+		regs->gpr -= cast(i32)((lb_sizeof(t) + 7) / 8);
+		return regs->gpr >= 0;
+	case LLVMPointerTypeKind:
+		regs->gpr -= 1;
+		return regs->gpr >= 0;
+	case LLVMHalfTypeKind:
+	case LLVMFloatTypeKind:
+	case LLVMDoubleTypeKind:
+		regs->fpr -= 1;
+		return regs->fpr >= 0;
+	case LLVMVectorTypeKind:
+		regs->fpr -= 1;
+		return lb_sizeof(t) <= 16 && regs->fpr >= 0;
+	}
+	return false;
+}
+
+// `type` as a run of eightbytes classified the SysV way (without SysV's limit of two)
+gb_internal lbArgType lb_amd64_odin_return_words(LLVMContextRef c, LLVMTypeRef type) {
+	using namespace lbAbiAmd64SysV;
+	lbReturnRegisters regs = lb_amd64_return_registers;
+
+	i64 sz = lb_sizeof(type);
+	if (sz <= 0 || sz > 8*(regs.gpr + regs.fpr)) {
+		return {};
+	}
+	auto cls = array_make<RegClass>(heap_allocator(), cast(isize)((sz + 7)/8));
+	defer (array_free(&cls));
+	classify_with(type, &cls, 0, 0);
+
+	isize vector_words = 0; // the words so far of the vector in progress
+	for (isize i = 0; i < cls.count; i++) {
+		RegClass k = cls[i];
+		if (k == RegClass_SSEUp && vector_words > 0) {
+			// The upper half of a 16-byte vector shares its register. A wider vector takes YMM0
+			// or two registers depending on the target features, and the convention must not.
+			vector_words += 1;
+			if (vector_words > 2) {
+				return {};
+			}
+			continue;
+		}
+
+		vector_words = 0;
+		if (k == RegClass_NoClass) {
+			k = RegClass_Int; // nothing but padding
+		} else if (k == RegClass_SSEUp) {
+			k = RegClass_SSEDv; // no vector in front of it
+		}
+		cls[i] = k;
+
+		switch (k) {
+		case RegClass_Int:
+			regs.gpr -= 1;
+			break;
+		case RegClass_SSEHv:
+		case RegClass_SSEFv:
+		case RegClass_SSEDv:
+		case RegClass_SSEInt8:
+		case RegClass_SSEInt16:
+		case RegClass_SSEInt32:
+		case RegClass_SSEInt64:
+			vector_words = 1;
+			regs.fpr -= 1;
+			break;
+		case RegClass_SSEHs:
+		case RegClass_SSEFs:
+		case RegClass_SSEDs:
+			regs.fpr -= 1;
+			break;
+		default:
+			return {}; // x87 or memory
+		}
+	}
+	if (regs.gpr < 0 || regs.fpr < 0) {
+		return {};
+	}
+	return lb_arg_type_direct(type, llreg(c, cls, type), nullptr, nullptr);
+}
+
+// The scalar type of the float data in eightbyte `i`, or nullptr for any other data.
+// The upper half of a vector holds what its lower half holds.
+gb_internal LLVMTypeRef lb_amd64_float_word_type(LLVMContextRef c, Array<lbAbiAmd64SysV::RegClass> const &cls, isize i) {
+	using namespace lbAbiAmd64SysV;
+	while (i > 0 && cls[i] == RegClass_SSEUp) {
+		i -= 1;
+	}
+	switch (cls[i]) {
+	case RegClass_SSEFs:
+	case RegClass_SSEFv:
+		return LLVMFloatTypeInContext(c);
+	case RegClass_SSEDs:
+	case RegClass_SSEDv:
+		return LLVMDoubleTypeInContext(c);
+	}
+	return nullptr;
+}
+
+// NOTE(bill): LLVM returns vectors in XMM0 to XMM3 but scalar floats only in XMM0 and XMM1.
+// A third scalar float goes to the x87 stack.
+// Float data too big for those two goes in 16-byte vectors instead, two float words to a register.
+// A lone float word is carried as `<2 x float>`.
+// That takes a vector register of its own.
+// Integer words still take RAX, RDX, and RCX.
+// The cast type is packed.
+// Each of its fields sits on exactly the bytes it carries.
+gb_internal lbArgType lb_amd64_odin_return_vectors(LLVMContextRef c, LLVMTypeRef type) {
+	using namespace lbAbiAmd64SysV;
+	lbReturnRegisters regs = {3, 4, 0}; // RAX, RDX, and RCX; XMM0 to XMM3
+
+	i64 sz = lb_sizeof(type);
+	if (sz <= 0 || sz > 8*(regs.gpr + 2*regs.fpr)) {
+		return {};
+	}
+	auto cls = array_make<RegClass>(heap_allocator(), cast(isize)((sz + 7)/8));
+	defer (array_free(&cls));
+	classify_with(type, &cls, 0, 0);
+
+	LLVMTypeRef f32    = LLVMFloatTypeInContext(c);
+	auto        fields = array_make<LLVMTypeRef>(heap_allocator(), 0, cls.count);
+	defer (array_free(&fields));
+
+	for (isize i = 0; i < cls.count; /**/) {
+		RegClass k = cls[i];
+		if (k == RegClass_NoClass || k == RegClass_Int) {
+			regs.gpr -= 1;
+			array_add(&fields, LLVMIntTypeInContext(c, cast(unsigned)(8*gb_min(sz - 8*i, 8))));
+			i += 1;
+			continue;
+		}
+		if (!is_sse(k) && k != RegClass_SSEUp) {
+			return {}; // x87 or memory
+		}
+
+		regs.fpr -= 1;
+		bool pair = i+1 < cls.count && (is_sse(cls[i+1]) || cls[i+1] == RegClass_SSEUp);
+		if (!pair) {
+			array_add(&fields, LLVMVectorType(f32, 2));
+			i += 1;
+			continue;
+		}
+		LLVMTypeRef lo = lb_amd64_float_word_type(c, cls, i);
+		LLVMTypeRef hi = lb_amd64_float_word_type(c, cls, i+1);
+		if (lo != nullptr && lo == hi) {
+			array_add(&fields, LLVMVectorType(lo, lo == f32 ? 4 : 2));
+		} else {
+			array_add(&fields, LLVMVectorType(LLVMInt64TypeInContext(c), 2));
+		}
+		i += 2;
+	}
+	if (regs.gpr < 0 || regs.fpr < 0) {
+		return {};
+	}
+	LLVMTypeRef cast_type = LLVMStructTypeInContext(c, fields.data, cast(unsigned)fields.count, true);
+	return lb_arg_type_direct(type, cast_type, nullptr, nullptr);
+}
+
+gb_internal void lb_scalar_types(LLVMTypeRef t, Array<LLVMTypeRef> *scalars) {
+	switch (LLVMGetTypeKind(t)) {
+	case LLVMStructTypeKind: {
+		unsigned n = LLVMCountStructElementTypes(t);
+		for (unsigned i = 0; i < n; i++) {
+			lb_scalar_types(LLVMStructGetTypeAtIndex(t, i), scalars);
+		}
+		return;
+	}
+	case LLVMArrayTypeKind: {
+		unsigned n = LLVMGetArrayLength(t);
+		LLVMTypeRef elem = OdinLLVMGetArrayElementType(t);
+		for (unsigned i = 0; i < n; i++) {
+			lb_scalar_types(elem, scalars);
+		}
+		return;
+	}
+	}
+	array_add(scalars, t);
+}
+
+// Multiple return values or a single aggregate C would return through a hidden pointer (more than `c_register_bytes`) in registers where it fits.
+// A wide vector goes in its 16-byte pieces.
+gb_internal lbArgType lb_amd64_odin_return(LLVMContextRef c, LLVMTypeRef return_type, bool return_is_tuple, ProcCallingConvention calling_convention, i64 c_register_bytes) {
+	if (is_calling_convention_odin(calling_convention) && lb_is_wide_vector(return_type)) {
+		return lb_odin_wide_vector_return(c, return_type);
+	}
+	if (!return_is_tuple) {
+		if (!is_calling_convention_odin(calling_convention) ||
+		    !(lb_is_type_kind(return_type, LLVMStructTypeKind) || lb_is_type_kind(return_type, LLVMArrayTypeKind)) ||
+		    lb_sizeof(return_type) <= c_register_bytes) {
+			return {};
+		}
+	}
+
+	lbReturnRegisters regs = lb_amd64_return_registers;
+	if (lb_take_return_registers(return_type, &regs)) {
+		lbArgType ret = lb_arg_type_direct(return_type);
+
+		// LLVM returns a nested struct in the same registers as its scalars one after another.
+		// The fast instruction selector used at `-o:none` can only take a scalar out of a call result (one index), not a nested one.
+		bool nested = !lb_is_type_kind(return_type, LLVMStructTypeKind);
+		for (unsigned i = 0; !nested && i < LLVMCountStructElementTypes(return_type); i++) {
+			LLVMTypeKind kind = LLVMGetTypeKind(LLVMStructGetTypeAtIndex(return_type, i));
+			nested = kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind;
+		}
+		if (nested) {
+			auto scalars = array_make<LLVMTypeRef>(heap_allocator(), 0, 8);
+			defer (array_free(&scalars));
+			lb_scalar_types(return_type, &scalars);
+			ret.cast_type = LLVMStructTypeInContext(c, scalars.data, cast(unsigned)scalars.count, false);
+			ret.flattened = true;
+		}
+		return ret;
+	}
+	lbArgType words = lb_amd64_odin_return_words(c, return_type);
+	if (words.type != nullptr || return_is_tuple) {
+		// NOTE(bill): A tuple too big for these is split instead.
+		// A declaration then gets its results written straight into its variables, and the last result can still take vectors.
+		return words;
+	}
+	return lb_amd64_odin_return_vectors(c, return_type);
+}
+
+// Two 64-bit integers or pointers: a string, slice, `any`, `Allocator`, etc.
+gb_internal bool lb_amd64_odin_is_two_words(LLVMTypeRef type) {
+	if (!lb_is_type_kind(type, LLVMStructTypeKind) || LLVMCountStructElementTypes(type) != 2) {
+		return false;
+	}
+	if (LLVMIsPackedStruct(type)) {
+		// a union or a `#packed` struct, whose constants can have a different literal struct type
+		return false;
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		LLVMTypeRef field = LLVMStructGetTypeAtIndex(type, i);
+		bool is_word = lb_is_type_kind(field, LLVMPointerTypeKind) ||
+		               (lb_is_type_kind(field, LLVMIntegerTypeKind) && lb_sizeof(field) == 8);
+		if (!is_word) {
+			return false;
+		}
+	}
+	return true;
+}
+
+
 namespace lbAbiArm64 {
 	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type* original_type);
 	gb_internal bool is_register(LLVMTypeRef type);
@@ -1546,9 +2593,10 @@ namespace lbAbiArm64 {
 	gb_internal bool is_homogenous_aggregate(LLVMContextRef c, LLVMTypeRef type, LLVMTypeRef *base_type_, unsigned *member_count_);
 
 	gb_internal LB_ABI_INFO(abi_info) {
-		LLVMContextRef c = m->ctx;		
+		LLVMContextRef c = m->ctx;
 		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
 		ft->ctx = c;
+		ft->calling_convention = calling_convention;
 		ft->args = compute_arg_types(c, arg_types, arg_count, original_type);
 
 		// The same union case as in compute_arg_types, in return position. A tuple keeps the
@@ -1574,7 +2622,6 @@ namespace lbAbiArm64 {
 			ft->ret = compute_return_type(ft, c, return_type, return_is_defined, return_is_tuple);
 		}
 
-		ft->calling_convention = calling_convention;
 		return ft;
 	}
 
@@ -1794,6 +2841,65 @@ namespace lbAbiArm64 {
 		return (member_count <= 4);
 	}
 
+	// NOTE(bill): A homogeneous float aggregate of up to 128 bytes, in V0 to V7 with 16 bytes to a register.
+	// Its floats stay out of the general registers the words would move them through.
+	gb_internal lbArgType odin_vector_return(LLVMContextRef c, LLVMTypeRef return_type) {
+		LLVMTypeRef base  = nullptr;
+		unsigned    count = 0;
+		if (!is_homogenous_aggregate(c, return_type, &base, &count)) {
+			return {};
+		}
+		i64 base_size = lb_sizeof(base);
+		i64 size      = base_size * cast(i64)count;
+		if (size > 8*16) {
+			return {};
+		}
+
+		auto fields = array_make<LLVMTypeRef>(heap_allocator(), 0, 8);
+		defer (array_free(&fields));
+		if (lb_is_type_kind(base, LLVMVectorTypeKind)) {
+			if (base_size != 16) {
+				return {};
+			}
+			for (unsigned i = 0; i < count; i++) {
+				array_add(&fields, base);
+			}
+		} else {
+			// The last few bytes take an 8-byte vector of their own
+			for (i64 left = size; left > 0; /**/) {
+				i64 chunk = left > 8 ? 16 : 8;
+				array_add(&fields, LLVMVectorType(base, cast(unsigned)(chunk/base_size)));
+				left -= chunk;
+			}
+		}
+		return lb_arg_type_direct(return_type, LLVMStructTypeInContext(c, fields.data, cast(unsigned)fields.count, false), nullptr, nullptr);
+	}
+
+	// Odin returns an aggregate of more than 16 bytes in registers where it fits: one per scalar, as float vectors in V0-V7, or else as words in X0-X7
+	gb_internal lbArgType odin_large_return(LLVMContextRef c, LLVMTypeRef return_type, bool return_is_tuple, ProcCallingConvention calling_convention) {
+		if (!is_calling_convention_odin(calling_convention) ||
+		    !(lb_is_type_kind(return_type, LLVMStructTypeKind) || lb_is_type_kind(return_type, LLVMArrayTypeKind))) {
+			return {};
+		}
+		lbReturnRegisters regs = {8, 8, 8}; // X0-X7; V0-V7
+		if (lb_take_return_registers(return_type, &regs)) {
+			return lb_arg_type_direct(return_type);
+		}
+		// NOTE(bill): As on amd64, a tuple is left to the words or the split.
+		if (!return_is_tuple) {
+			lbArgType vectors = odin_vector_return(c, return_type);
+			if (vectors.type != nullptr) {
+				return vectors;
+			}
+		}
+		i64 size = lb_sizeof(return_type);
+		if (size <= 64) {
+			LLVMTypeRef words = llvm_array_type(LLVMIntTypeInContext(c, 64), cast(unsigned)((size + 7)/8));
+			return lb_arg_type_direct(return_type, words, nullptr, nullptr);
+		}
+		return {};
+	}
+
 	gb_internal LB_ABI_COMPUTE_RETURN_TYPE(compute_return_type) {
 		LLVMTypeRef homo_base_type = nullptr;
 		unsigned homo_member_count = 0;
@@ -1810,6 +2916,11 @@ namespace lbAbiArm64 {
 			// become indirect on its own: `struct{[5]f16}` is 10 bytes and goes in x0:x1
 			i64 size = lb_sizeof(return_type);
 			if (size > 16) {
+				lbArgType in_registers = odin_large_return(c, return_type, return_is_tuple, ft->calling_convention);
+				if (in_registers.type != nullptr) {
+					return in_registers;
+				}
+
 				LB_ABI_MODIFY_RETURN_IF_TUPLE_MACRO();
 
 				LLVMAttributeRef attr = lb_create_enum_attribute_with_type(c, "sret", return_type);
@@ -1836,7 +2947,46 @@ namespace lbAbiArm64 {
 			return lb_arg_type_direct(return_type, cast_type, nullptr, nullptr);
 		}
 	}
-    
+
+	gb_internal i64 aggregate_align_of(Type *t) {
+		Type *bt    = base_type(t);
+		i64   align = type_align_of(bt);
+		if (build_context.metrics.os == TargetOs_darwin) {
+			return align;
+		}
+
+		i64 natural = 1;
+		switch (bt->kind) {
+		case Type_Struct:
+			if (bt->Struct.custom_align == 0) {
+				return align;
+			}
+			for (Entity *f : bt->Struct.fields) {
+				natural = gb_max(natural, type_align_of(f->type));
+			}
+			if (bt->Struct.custom_min_field_align > 0) {
+				natural = gb_max(natural, bt->Struct.custom_min_field_align);
+			}
+			if (bt->Struct.custom_max_field_align != 0) {
+				natural = gb_min(natural, bt->Struct.custom_max_field_align);
+			}
+			break;
+
+		case Type_Union:
+			if (bt->Union.custom_align == 0) {
+				return align;
+			}
+			for (Type *variant : bt->Union.variants) {
+				natural = gb_max(natural, type_align_of(variant));
+			}
+			break;
+
+		default:
+			return align;
+		}
+		return gb_min(natural, align);
+	}
+
 	gb_internal Array<lbArgType> compute_arg_types(LLVMContextRef c, LLVMTypeRef *arg_types, unsigned arg_count, Type* original_type) {
 		auto args = array_make<lbArgType>(lb_function_type_args_allocator(), arg_count);
 
@@ -1875,6 +3025,8 @@ namespace lbAbiArm64 {
 						cast_type = LLVMStructTypeInContext(c, nullptr, 0, false);
 					} else if (size <= 8) {
 						cast_type = LLVMIntTypeInContext(c, cast(unsigned)(size*8));
+					} else if (aggregate_align_of(ptype) == 16) {
+						cast_type = LLVMIntTypeInContext(c, 128);
 					} else {
 						LLVMTypeRef llvm_i64 = LLVMIntTypeInContext(c, 64);
 						cast_type = llvm_array_type(llvm_i64, 2);
@@ -1902,7 +3054,7 @@ namespace lbAbiWasm {
 	enum {MAX_DIRECT_STRUCT_SIZE = 32};
 
 	gb_internal LB_ABI_INFO(abi_info) {
-		LLVMContextRef c = m->ctx;		
+		LLVMContextRef c = m->ctx;
 		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
 		ft->ctx = c;
 		ft->calling_convention = calling_convention;
@@ -1913,6 +3065,11 @@ namespace lbAbiWasm {
 		return ft;
 	}
 
+	// NOTE(bill): A vector result, or an argument of up to 8 bytes, is passed as itself and lowered by the build's `simd128`.
+	// With it, a vector of up to 16 bytes is a `v128`.
+	// Otherwise a result goes through a hidden pointer and an argument passes its lanes separately.
+	// This depends on the build on purpose: target features are global on wasm (`enable_target_feature` is rejected).
+	// Every procedure of a program agrees, and ignoring `simd128` would give up `v128` in every build that has it.
 	gb_internal lbArgType non_struct(LLVMContextRef c, LLVMTypeRef type, bool is_return) {
 		if (type == LLVMIntTypeInContext(c, 128)) {
 			// LLVMTypeRef cast_type = LLVMVectorType(LLVMInt64TypeInContext(c), 2);
@@ -1931,7 +3088,7 @@ namespace lbAbiWasm {
 		}
 		return lb_arg_type_direct(type, nullptr, nullptr, attr);
 	}
-	
+
 	gb_internal bool is_basic_register_type(LLVMTypeRef type) {
 		switch (LLVMGetTypeKind(type)) {
 		case LLVMHalfTypeKind:
@@ -1941,7 +3098,7 @@ namespace lbAbiWasm {
 			return true;
 		case LLVMIntegerTypeKind:
 			return lb_sizeof(type) <= 16;
-		}	
+		}
 		return false;
 	}
 
@@ -1999,7 +3156,7 @@ namespace lbAbiWasm {
 	gb_internal lbArgType is_struct(LLVMContextRef c, LLVMTypeRef type, Type *original_type, ProcCallingConvention calling_convention) {
 		LLVMTypeKind kind = LLVMGetTypeKind(type);
 		GB_ASSERT(kind == LLVMArrayTypeKind || kind == LLVMStructTypeKind);
-		
+
 		i64 sz = lb_sizeof(type);
 		if (sz == 0) {
 			return lb_arg_type_ignore(type);
@@ -2009,7 +3166,7 @@ namespace lbAbiWasm {
 		}
 		return lb_arg_type_indirect(type, nullptr);
 	}
-	
+
 	gb_internal lbArgType pseudo_slice(LLVMContextRef c, LLVMTypeRef type, Type *original_type, ProcCallingConvention calling_convention) {
 		if (build_context.metrics.ptr_size < build_context.metrics.int_size &&
 		    type_can_be_direct(type, original_type, calling_convention)) {
@@ -2046,6 +3203,11 @@ namespace lbAbiWasm {
 				} else {
 					args[i] = is_struct(c, t, ptype, calling_convention);
 				}
+			} else if (kind == LLVMVectorTypeKind && calling_convention == ProcCC_CDecl) {
+				// NOTE(bill): Clang passes a vector of any size as itself.
+				// LLVM passes its lanes as separate arguments without `simd128`, and `v128` pieces with it.
+				// Target features are global on wasm, so every procedure of a program agrees.
+				args[i] = lb_arg_type_direct(t);
 			} else {
 				args[i] = non_struct(c, t, false);
 			}
@@ -2111,7 +3273,7 @@ namespace lbAbiArm32 {
 	gb_internal lbArgType compute_return_type(LLVMContextRef c, LLVMTypeRef return_type, bool return_is_defined, ProcCallingConvention calling_convention, Type *return_source);
 
 	gb_internal LB_ABI_INFO(abi_info) {
-		LLVMContextRef c = m->ctx;		
+		LLVMContextRef c = m->ctx;
 		lbFunctionType *ft = permanent_alloc_item<lbFunctionType>();
 		ft->ctx = c;
 		ft->args = compute_arg_types(c, arg_types, arg_count, calling_convention, original_type);
@@ -2142,7 +3304,7 @@ namespace lbAbiArm32 {
 	gb_internal lbArgType non_struct(LLVMContextRef c, LLVMTypeRef type, bool is_return, Type *source_type) {
 		// A bare vector narrower than a word has no register of its own to sit in, clang coerces
 		// it to `i32` as an argument whatever its element is. The return keeps the vector
-		// type, same as x86, except: a half vector is not a legal type at this microarchitecture 
+		// type, same as x86, except: a half vector is not a legal type at this microarchitecture
 		// (`arm1176jzf-s` has VFP2 but no fp16), so clang coerces that one in both directions.
 		//
 		//     <4 x i8> <2 x i16> <2 x half>  as an argument  ->  i32
@@ -2159,8 +3321,8 @@ namespace lbAbiArm32 {
 	}
 
 	// AAPCS32 §5.5, the VFP variant that the `gnueabihf` triple selects: an aggregate of at most
-	// four members that are all the same fp type is a Homogeneous fp Aggregate, and travels 
-	// in s0-s3 / d0-d3 rather than in the core registers. Everything below coerces aggregates to 
+	// four members that are all the same fp type is a Homogeneous fp Aggregate, and travels
+	// in s0-s3 / d0-d3 rather than in the core registers. Everything below coerces aggregates to
 	// `[N x i32]`, which puts an HFA in r0-r3 where the C side reads s0-s3.
 	//
 	// The detector is arm64's: AAPCS64 states the same rule over the same shapes.
@@ -2263,7 +3425,7 @@ namespace lbAbiArm32 {
 			if (is_hfa(c, return_type, return_source, calling_convention, &hfa_coerce)) {
 				return lb_arg_type_direct(return_type, hfa_coerce, nullptr, nullptr);
 			}
-			// `lb_arg_type_direct` takes (type, cast_type), and the cast type is what the function actually returns. 
+			// `lb_arg_type_direct` takes (type, cast_type), and the cast type is what the function actually returns.
 			switch (lb_sizeof(return_type)) {
 			case 1:         return lb_arg_type_direct(return_type, LLVMIntTypeInContext(c, 8),  nullptr, nullptr);
 			case 2:         return lb_arg_type_direct(return_type, LLVMIntTypeInContext(c, 16), nullptr, nullptr);
@@ -2583,11 +3745,20 @@ namespace lbAbiRiscv64 {
 				return lb_arg_type_direct(orig_type, LLVMIntTypeInContext(c, cast(unsigned)(size*8)), nullptr, nullptr);
 			}
 		} else if (size <= 2*xlen) {
+			*gprs_left -= 2;
+
+			i64 align = source_type != nullptr ? type_align_of(source_type) : lb_alignof(orig_type);
+			if (align == 2*xlen) {
+				LLVMTypeRef wide = LLVMIntTypeInContext(c, cast(unsigned)(2*xlen*8));
+				if (orig_type == wide) {
+					return lb_arg_type_direct(orig_type, nullptr, nullptr, nullptr);
+				}
+				return lb_arg_type_direct(orig_type, wide, nullptr, nullptr);
+			}
+
 			LLVMTypeRef *fields = gb_alloc_array(temporary_allocator(), LLVMTypeRef, 2);
 			fields[0] = LLVMIntTypeInContext(c, cast(unsigned)(xlen*8));
 			fields[1] = LLVMIntTypeInContext(c, cast(unsigned)((size-xlen)*8));
-
-			*gprs_left -= 2;
 			return lb_arg_type_direct(orig_type, LLVMStructTypeInContext(c, fields, 2, false), nullptr, nullptr);
 		} else {
 			return lb_arg_type_indirect(orig_type, nullptr);
@@ -2721,6 +3892,12 @@ gb_internal LB_ABI_INFO(lb_get_abi_info_internal) {
 	case ProcCC_SysV:
 		GB_ASSERT(build_context.metrics.arch == TargetArch_amd64);
 		return lbAbiAmd64SysV::abi_info(m, arg_types, arg_count, return_type, return_is_defined, return_is_tuple, calling_convention, original_type);
+	case ProcCC_VectorCall:
+		if (build_context.metrics.arch == TargetArch_amd64) {
+			return lbAbiVectorCall::abi_info_amd64(m, arg_types, arg_count, return_type, return_is_defined, return_is_tuple, calling_convention, original_type);
+		}
+		GB_ASSERT(build_context.metrics.arch == TargetArch_i386);
+		return lbAbiVectorCall::abi_info_i386(m, arg_types, arg_count, return_type, return_is_defined, return_is_tuple, calling_convention, original_type);
 	}
 
 	switch (build_context.metrics.arch) {
@@ -2763,12 +3940,44 @@ gb_internal LB_ABI_INFO(lb_get_abi_info) {
 		base_type(original_type)
 	);
 
+	// An `asm` template has no calling convention, and its operands are registers the template names.
+	if (is_arch_x86() && calling_convention != ProcCC_None && calling_convention != ProcCC_InlineAsm) {
+		i64 register_bytes = lb_x86_vector_register_bytes();
+		// NOTE(bill): i386 `vectorcall` allocates a struct argument after the other vectors, like an HVA.
+		// The pieces would then not take the registers of the split vector, and its arguments keep the vector.
+		if (calling_convention != ProcCC_VectorCall || build_context.metrics.arch != TargetArch_i386) {
+			for_array(i, ft->args) {
+				lb_x86_split_wide_vector(m->ctx, &ft->args[i], register_bytes);
+			}
+		}
+		lb_x86_split_wide_vector(m->ctx, &ft->ret, register_bytes);
+	}
+
+	if (is_calling_convention_odin(calling_convention)) {
+		// NOTE(bill): A zero-sized argument carries nothing, so it is not a parameter at all.
+		// LLVM's AArch64 GlobalISel (-O0) also loses `swiftself` on `context` when an empty parameter comes before it.
+		for_array(i, ft->args) {
+			lbArgType *arg = &ft->args[i];
+			if (arg->kind == lbArg_Direct && lb_sizeof(arg->type) == 0) {
+				*arg = lb_arg_type_ignore(arg->type);
+			}
+		}
+	}
 
 	// NOTE(bill): this is handled here rather than when developing the type in `lb_type_internal_for_procedures_raw`
 	// This is to make it consistent when and how it is handled
 	if (calling_convention == ProcCC_Odin) {
-		// append the `context` pointer
+		// Append the `context` pointer
 		lbArgType context_param = lb_arg_type_direct(LLVMPointerType(LLVMInt8TypeInContext(m->ctx), 0));
+		switch (build_context.metrics.arch) {
+		case TargetArch_amd64:
+		case TargetArch_arm64:
+		case TargetArch_arm32:
+			// `swiftself` passes it in a callee-saved register (R13, X20, R10) and takes no argument register.
+			// It stays where it is from one call to the next.
+			context_param.attribute = lb_create_enum_attribute(m->ctx, "swiftself");
+			break;
+		}
 		array_add(&ft->args, context_param);
 	}
 

@@ -49,47 +49,22 @@ write_rune :: proc(f: ^File, r: rune) -> (n: int, err: Error) {
 	return write(f, b[:n])
 }
 
+// TODO xxxx maybe delete this? I think this is too high-level for core/os - just use io/writer for that.
+@(deprecated="This writes a quoted rune, not just an encoded one. If that was intended, please call `write_quoted_rune` instead.")
+write_encoded_rune :: #force_inline proc(f: ^File, r: rune) -> (n: int, err: Error) {
+	return write_quoted_rune(f, r)
+}
+
 /*
-	`write_encoded_rune` writes a rune `r` as an UTF-8 encoded string which with escaped control codes to file `f`.
+	`write_quoted_rune` writes a rune `r` as an UTF-8 encoded string which with escaped control codes to file `f`.
+	The rune is surrounded with single quotes (`'`), such that it would parse back as a valid rune literal in Odin syntax.
 	Returns the number of bytes written and an error, if any is encountered.
 */
-write_encoded_rune :: proc(f: ^File, r: rune) -> (n: int, err: Error) {
-	wrap :: proc(m: int, merr: Error, n: ^int, err: ^Error) -> bool {
-		n^ += m
-		if merr != nil {
-			err^ = merr
-			return true
-		}
-		return false
-	}
-
-	if wrap(write_byte(f, '\''), &n, &err) { return }
-
-	switch r {
-	case '\a': if wrap(write_string(f, "\\a"), &n, &err) { return }
-	case '\b': if wrap(write_string(f, "\\b"), &n, &err) { return }
-	case '\e': if wrap(write_string(f, "\\e"), &n, &err) { return }
-	case '\f': if wrap(write_string(f, "\\f"), &n, &err) { return }
-	case '\n': if wrap(write_string(f, "\\n"), &n, &err) { return }
-	case '\r': if wrap(write_string(f, "\\r"), &n, &err) { return }
-	case '\t': if wrap(write_string(f, "\\t"), &n, &err) { return }
-	case '\v': if wrap(write_string(f, "\\v"), &n, &err) { return }
-	case:
-		if r < 32 {
-			if wrap(write_string(f, "\\x"), &n, &err) { return }
-			b: [2]byte
-			s := strconv.write_bits(b[:], u64(r), 16, true, 64, strconv.digits, nil)
-			switch len(s) {
-			case 0: if wrap(write_string(f, "00"), &n, &err) { return }
-			case 1: if wrap(write_rune(f, '0'), &n, &err)    { return }
-			case 2: if wrap(write_string(f, s), &n, &err)    { return }
-			}
-		} else {
-			if wrap(write_rune(f, r), &n, &err) { return }
-		}
-	}
-	_ = wrap(write_byte(f, '\''), &n, &err)
-	return
+// TODO xxxx maybe delete this? I think this is too high-level for core/os - just use io/writer for that.
+write_quoted_rune :: proc(f: ^File, r: rune) -> (n: int, err: Error) {
+	buf: [strconv.QUOTED_RUNE_MAX_NEEDED_BYTES]byte
+	result := strconv.quote_rune(buf[:], r)
+	return write_string(f, result)
 }
 
 /*
@@ -162,6 +137,18 @@ read_full :: proc(f: ^File, buf: []byte) -> (n: int, err: Error) {
 	return read_at_least(f, buf, len(buf))
 }
 
+read_full_at :: proc(f: ^File, buf: []byte, offset: i64) -> (n: int, err: Error) {
+	nn := max(int)
+	for nn > 0 && n < len(buf) && err == nil {
+		nn, err = read_at(f, buf[n:], offset + i64(n))
+		n += nn
+	}
+	if n >= len(buf) {
+		err = nil
+	}
+	return
+}
+
 
 
 read_entire_file :: proc{
@@ -170,8 +157,9 @@ read_entire_file :: proc{
 }
 
 /*
-	`read_entire_file_from_path` reads the entire named file `name` into memory allocated with `allocator`.
-	A slice of bytes and an error is returned, if any error is encountered.
+	`read_entire_file_from_path` reads the entire named file `name` into memory allocated
+	with `allocator`.
+	On an error nothing stays allocated, and `nil` is returned with the error.
 */
 @(require_results)
 read_entire_file_from_path :: proc(name: string, allocator: runtime.Allocator, loc := #caller_location) -> (data: []byte, err: Error) {
@@ -185,51 +173,41 @@ read_entire_file_from_path :: proc(name: string, allocator: runtime.Allocator, l
 
 /*
 	`read_entire_file_from_file` reads the entire file `f` into memory allocated with `allocator`.
-	A slice of bytes and an error is returned, if any error is encountered.
+	On an error nothing stays allocated, and `nil` is returned with the error.
 */
 @(require_results)
 read_entire_file_from_file :: proc(f: ^File, allocator: runtime.Allocator, loc := #caller_location) -> (data: []byte, err: Error) {
 	size: int
-	has_size := false
-	if size64, serr := file_size(f); serr == nil {
-		if i64(int(size64)) == size64 {
-			has_size = true
-			size = int(size64)
-		}
+	if size64, serr := file_size(f); serr == nil && i64(int(size64)) == size64 {
+		size = int(size64)
 	}
 
-	if has_size && size > 0 {
-		total: int
-		data = make([]byte, size, allocator, loc) or_return
-		for total < len(data) {
-			n: int
-			n, err = read(f, data[total:])
-			total += n
-			if err != nil {
-				if err == .EOF {
-					err = nil
-				}
-				data = data[:total]
-				break
-			}
+	buf := make([dynamic]u8, 0, size, allocator, loc) or_return
+	_ = non_zero_resize(&buf, size, loc)
+
+	chunk: [1024]u8
+	total: int
+	for {
+		dst := buf[total:]
+		if len(dst) == 0 {
+			dst = chunk[:]
 		}
-		return
-	} else {
-		buffer: [1024]u8
-		out_buffer := make([dynamic]u8, 0, 0, allocator, loc) or_return
-		for {
-			n: int
-			n, err = read(f, buffer[:])
-			if _, aerr := append_elems(&out_buffer, ..buffer[:n], loc=loc); aerr != nil {
-				return out_buffer[:], aerr
+		n, read_err := read(f, dst)
+		if raw_data(dst) == raw_data(chunk[:]) && n > 0 {
+			_ = non_zero_resize(&buf, total, loc)
+			if _, append_err := non_zero_append_elems(&buf, ..chunk[:n], loc=loc); append_err != nil {
+				delete(buf, loc)
+				return nil, append_err
 			}
-			if err != nil {
-				if err == .EOF || err == .Broken_Pipe {
-					err = nil
-				}
-				data = out_buffer[:]
-				return
-			}
+			_ = non_zero_resize(&buf, cap(buf), loc)
+		}
+		total += n
+		if read_err == .EOF {
+			return buf[:total], nil
+		}
+		if read_err != nil {
+			delete(buf, loc)
+			return nil, read_err
 		}
 	}
 }

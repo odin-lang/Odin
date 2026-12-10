@@ -45,11 +45,22 @@ internal_int_read_from_ascii_file :: proc(a: ^Int, filename: string, radix := i8
 	defer delete(res, allocator)
 
 	if res_err != nil {
+		if alloc_err, is_alloc := res_err.(runtime.Allocator_Error); is_alloc {
+			return cast(Error)alloc_err
+		}
 		return .Cannot_Read_File
 	}
 
 	as := string(res)
-	return atoi(a, as, radix)
+
+	/*
+		A file usually ends with a newline, so trailing whitespace isn't an error here.
+	*/
+	err = atoi(a, as, radix)
+	if err == .Trailing_Whitespace {
+		err = nil
+	}
+	return err
 }
 
 /*
@@ -75,5 +86,8 @@ internal_int_write_to_ascii_file :: proc(a: ^Int, filename: string, radix := i8(
 	}
 
 	write_err := os.write_entire_file(filename, data, truncate=true)
+	if alloc_err, is_alloc := write_err.(runtime.Allocator_Error); is_alloc {
+		return cast(Error)alloc_err
+	}
 	return nil if write_err == nil else .Cannot_Write_File
 }

@@ -2,10 +2,13 @@ package tests_nbio
 
 import "core:log"
 import "core:nbio"
+import "core:net"
+import "core:os"
+import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
-import "core:os"
 
 ev :: testing.expect_value
 e  :: testing.expect
@@ -13,7 +16,7 @@ e  :: testing.expect
 @(deferred_in=event_loop_guard_exit)
 event_loop_guard :: proc(t: ^testing.T) -> bool {
 	err := nbio.acquire_thread_event_loop()
-	if err == .Unsupported || !nbio.FULLY_SUPPORTED {
+	if err == nbio.General_Error.Unsupported || !nbio.FULLY_SUPPORTED {
 		log.warn("nbio unsupported, skipping")
 		return false
 	}
@@ -49,7 +52,13 @@ all_poly_work :: proc(tt: ^testing.T) {
 
 		tmp, terr := os.create_temp_file("", "tests_nbio_poly*", {.Non_Blocking})
 		ev(t, terr, nil)
-		defer os.close(tmp)
+		defer {
+			tmp_name := strings.clone(os.name(tmp), context.temp_allocator)
+			os.close(tmp)
+			if tmp_name != "" {
+				os.remove(tmp_name)
+			}
+		}
 
 		HANDLE, aerr := nbio.associate_handle(os.fd(tmp))
 		ev(t, aerr, nil)
@@ -239,17 +248,17 @@ wake_up :: proc(t: ^testing.T) {
 
 			hit: bool
 			thr := thread.create_and_start_with_poly_data2(nbio.current_thread_event_loop(), &hit, proc(l: ^nbio.Event_Loop, hit: ^bool) {
-				hit^ = true
+				sync.atomic_store(hit, true)
 				nbio.wake_up(l)
 			}, context)
 			defer thread.destroy(thr)
 
 			// A tick can return without progress; loop until the wake is observed.
 			// A lost wake would block here forever and trip the fail timeout.
-			for !hit {
+			for !sync.atomic_load(&hit) {
 				ev(t, nbio.tick(), nil)
 			}
-			e(t, hit)
+			e(t, sync.atomic_load(&hit))
 
 			nbio.remove(accept)
 			nbio.close(sock)
@@ -306,3 +315,446 @@ still_pending :: proc(t: ^testing.T) {
 		ev(t, state.accepted, N)
  	}
  }
+
+@(test)
+exec_urgent :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, time.Minute)
+	if event_loop_guard(t) {
+		// 1. Same-thread exec_urgent enqueues onto l.queue (does not execute synchronously) and runs on tick.
+		{
+			@static ran: bool
+			ran = false
+
+			op := nbio.prep_next_tick(proc(_: ^nbio.Operation) {
+				ran = true
+			})
+			e(t, nbio.exec_urgent(op))
+			e(t, !ran)
+			ev(t, nbio.tick(timeout=0), nil)
+			e(t, ran)
+		}
+
+		// 2. Cross-thread exec_urgent wakes a blocked event loop and executes the pre-prepared op.
+		{
+			sock, _ := open_next_available_local_port(t)
+
+			accept := nbio.accept(sock, proc(_: ^nbio.Operation) {
+				log.error("shouldn't be called")
+			})
+			ev(t, nbio.tick(timeout=0), nil)
+
+			@static ran: bool
+			ran = false
+
+			op := nbio.prep_next_tick(proc(_: ^nbio.Operation) {
+				ran = true
+			})
+
+			thr := thread.create_and_start_with_poly_data(op, proc(op: ^nbio.Operation) {
+				time.sleep(20 * time.Millisecond)
+				nbio.exec_urgent(op)
+			}, context)
+			defer thread.destroy(thr)
+
+			for !ran {
+				ev(t, nbio.tick(), nil)
+			}
+			e(t, ran)
+
+			nbio.remove(accept)
+			nbio.close(sock)
+			ev(t, nbio.run(), nil)
+		}
+	}
+}
+
+@(test)
+backend_introspection :: proc(t: ^testing.T) {
+	ev(t, nbio.backend(), nbio.Backend.None)
+	if event_loop_guard(t) {
+		b := nbio.backend()
+		e(t, b != .None)
+		ev(t, nbio.backend(nbio.current_thread_event_loop()), b)
+
+		when ODIN_OS == .Linux {
+			BACKEND_CFG :: #config(ODIN_NBIO_BACKEND, "auto")
+			when BACKEND_CFG == "epoll" {
+				ev(t, b, nbio.Backend.EPoll)
+			} else when BACKEND_CFG == "io_uring" {
+				ev(t, b, nbio.Backend.IO_Uring)
+			} else {
+				e(t, b == .IO_Uring || b == .EPoll)
+			}
+		} else when ODIN_OS == .Windows {
+			ev(t, b, nbio.Backend.IOCP)
+		} else when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .OpenBSD || ODIN_OS == .NetBSD {
+			ev(t, b, nbio.Backend.KQueue)
+		}
+	}
+	ev(t, nbio.backend(), nbio.Backend.None)
+}
+
+@(test)
+refcount_and_reacquire :: proc(t: ^testing.T) {
+	if !nbio.FULLY_SUPPORTED { return }
+	ev(t, nbio.backend(), nbio.Backend.None)
+
+	err1 := nbio.acquire_thread_event_loop()
+	if err1 == .Unsupported { return }
+	ev(t, err1, nil)
+	first_backend := nbio.backend()
+	e(t, first_backend != .None)
+
+	ev(t, nbio.acquire_thread_event_loop(), nil)
+	nbio.release_thread_event_loop()
+	ev(t, nbio.backend(), first_backend)
+
+	ran := false
+	nbio.next_tick_poly(&ran, proc(_: ^nbio.Operation, ran: ^bool) {
+		ran^ = true
+	})
+	ev(t, nbio.run(), nil)
+	e(t, ran)
+
+	nbio.release_thread_event_loop()
+	ev(t, nbio.backend(), nbio.Backend.None)
+
+	// Re-acquire fresh loop on the same thread.
+	ev(t, nbio.acquire_thread_event_loop(), nil)
+	defer nbio.release_thread_event_loop()
+	ev(t, nbio.backend(), first_backend)
+
+	ran = false
+	nbio.next_tick_poly(&ran, proc(_: ^nbio.Operation, ran: ^bool) {
+		ran^ = true
+	})
+	ev(t, nbio.run(), nil)
+	e(t, ran)
+}
+
+@(test)
+detach_and_reattach :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		called := false
+		op := nbio.next_tick_poly(&called, proc(_: ^nbio.Operation, called: ^bool) {
+			called^ = true
+		})
+		nbio.detach(op)
+
+		// Loop ticks once for the detached op, then must be reattached manually.
+		ev(t, nbio.tick(0), nil)
+		e(t, called)
+		ev(t, nbio.num_waiting(), 1)
+
+		nbio.reattach(op)
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+cross_thread_exec :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		State :: struct {
+			loop:          ^nbio.Event_Loop,
+			next_tick_ran: bool,
+			timeout_ran:   bool,
+		}
+		state := State{loop = nbio.current_thread_event_loop()}
+
+		// Keep loop busy with an accept until worker ops finish.
+		sock, _ := open_next_available_local_port(t)
+		accept := nbio.accept(sock, proc(_: ^nbio.Operation) {})
+		ev(t, nbio.tick(0), nil)
+
+		thr := thread.create_and_start_with_poly_data(&state, proc(state: ^State) {
+			time.sleep(10 * time.Millisecond)
+			nbio.next_tick_poly(state, proc(_: ^nbio.Operation, s: ^State) {
+				s.next_tick_ran = true
+			}, l = state.loop)
+			nbio.timeout_poly(10 * time.Millisecond, state, proc(_: ^nbio.Operation, s: ^State) {
+				s.timeout_ran = true
+			}, l = state.loop)
+		}, context)
+		defer thread.destroy(thr)
+
+		for !state.next_tick_ran || !state.timeout_ran {
+			ev(t, nbio.tick(), nil)
+		}
+		e(t, state.next_tick_ran)
+		e(t, state.timeout_ran)
+
+		nbio.remove(accept)
+		nbio.close(sock)
+		ev(t, nbio.run(), nil)
+	}
+}
+
+@(test)
+multiple_event_loops :: proc(t: ^testing.T) {
+	if !nbio.FULLY_SUPPORTED { return }
+	testing.set_fail_timeout(t, time.Minute)
+
+	Worker_Result :: struct {
+		skipped:    bool,
+		ok:         bool,
+		accept_ok:  bool,
+		dial_ok:    bool,
+		timeout_ok: bool,
+	}
+
+	N :: 4
+	results: [N]Worker_Result
+	threads: [N]^thread.Thread
+	for i in 0 ..< N {
+		threads[i] = thread.create_and_start_with_poly_data(&results[i], proc(res: ^Worker_Result) {
+			if aerr := nbio.acquire_thread_event_loop(); aerr != nil {
+				res.skipped = (aerr == .Unsupported)
+				return
+			}
+			defer nbio.release_thread_event_loop()
+
+			sock, lerr := nbio.listen_tcp({net.IP4_Loopback, 0})
+			if lerr != nil { return }
+			defer nbio.close(sock)
+
+			ep, berr := nbio.bound_endpoint(sock)
+			if berr != nil { return }
+
+			nbio.accept_poly(sock, res, proc(op: ^nbio.Operation, r: ^Worker_Result) {
+				r.accept_ok = (op.accept.err == nil)
+				if op.accept.client != 0 {
+					nbio.close(op.accept.client)
+				}
+			})
+			nbio.dial_poly(ep, res, proc(op: ^nbio.Operation, r: ^Worker_Result) {
+				r.dial_ok = (op.dial.err == nil)
+				if op.dial.socket != 0 {
+					nbio.close(op.dial.socket)
+				}
+			})
+			nbio.timeout_poly(5 * time.Millisecond, res, proc(_: ^nbio.Operation, r: ^Worker_Result) {
+				r.timeout_ok = true
+			})
+
+			res.ok = (nbio.run() == nil)
+		}, context)
+	}
+	for i in 0 ..< N {
+		thread.destroy(threads[i])
+		if !results[i].skipped {
+			e(t, results[i].ok)
+			e(t, results[i].accept_ok)
+			e(t, results[i].dial_ok)
+			e(t, results[i].timeout_ok)
+		}
+	}
+}
+
+@(test)
+multiple_ordered_timeouts_and_remove :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		Order :: struct {
+			order: [2]int,
+			count: int,
+			bad:   bool,
+		}
+		o: Order
+
+		nbio.timeout_poly(5 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Order) {
+			o.order[o.count] = 1
+			o.count += 1
+		})
+		mid := nbio.timeout_poly(15 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Order) {
+			o.bad = true
+		})
+		nbio.timeout_poly(30 * time.Millisecond, &o, proc(_: ^nbio.Operation, o: ^Order) {
+			o.order[o.count] = 3
+			o.count += 1
+		})
+
+		nbio.remove(mid)
+		ev(t, nbio.run(), nil)
+
+		e(t, !o.bad)
+		ev(t, o.count, 2)
+		ev(t, o.order[0], 1)
+		ev(t, o.order[1], 3)
+	}
+}
+
+@(test)
+tick_timeout_and_run_until :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		accept_called := false
+		sock, _ := open_next_available_local_port(t)
+		accept := nbio.accept_poly(sock, &accept_called, proc(_: ^nbio.Operation, called: ^bool) {
+			called^ = true
+		})
+		ev(t, nbio.tick(0), nil)
+
+		// Bounded tick timeout must return promptly without hanging even with a pending accept.
+		// (`tick(timeout)` is an upper bound; shared-IOCP OOB routing or signals may return earlier.)
+		start := time.now()
+		ev(t, nbio.tick(20 * time.Millisecond), nil)
+		e(t, time.since(start) < 5 * time.Second)
+		e(t, !accept_called)
+
+		// run_until should stop as soon as `done` becomes true.
+		done := false
+		nbio.timeout_poly(10 * time.Millisecond, &done, proc(_: ^nbio.Operation, done: ^bool) {
+			done^ = true
+		})
+		ev(t, nbio.run_until(&done), nil)
+		e(t, done)
+
+		nbio.remove(accept)
+		nbio.close(sock)
+		ev(t, nbio.run(), nil)
+	}
+}
+
+@(test)
+now_advances_and_remove_nil :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		t0 := nbio.now()
+		t1: time.Time
+		nbio.timeout_poly(15 * time.Millisecond, &t1, proc(_: ^nbio.Operation, t1: ^time.Time) {
+			t1^ = nbio.now()
+		})
+		ev(t, nbio.run(), nil)
+		e(t, time.diff(t0, t1) >= 10 * time.Millisecond)
+
+		// Removing nil must be a safe no-op.
+		nbio.remove(nil)
+	}
+}
+
+@(test)
+timer_heap_stress_and_cancel :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		N :: 512
+		State :: struct {
+			fired:        [N]int,
+			total_fired:  int,
+			bad_fired:    bool,
+			spawned_done: bool,
+			victim:       ^nbio.Operation,
+		}
+		state: State
+
+		// Immediate remove of both a 0ms (completed-queue) and a long (>0ms, heap) timeout.
+		zero_op := nbio.timeout_poly(0, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		long_op := nbio.timeout_poly(10 * time.Second, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		nbio.remove(zero_op)
+		nbio.remove(long_op)
+
+		// Sibling removed from inside an earlier timer's callback + newly spawned timer during drain.
+		state.victim = nbio.timeout_poly(20 * time.Millisecond, &state, proc(_: ^nbio.Operation, s: ^State) {
+			s.bad_fired = true
+		})
+		nbio.timeout_poly(2 * time.Millisecond, &state, proc(_: ^nbio.Operation, s: ^State) {
+			nbio.remove(s.victim)
+			nbio.timeout_poly(5 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
+				s.spawned_done = true
+			})
+		})
+
+		// Insert 512 timers with deterministic shuffled deadlines (including duplicates) across 1..32ms.
+		ops: [N]^nbio.Operation
+		cancelled: [N]bool
+		for i in 0 ..< N {
+			ms := ((i * 73 + 19) % 32) + 1
+			ops[i] = nbio.timeout_poly2(time.Duration(ms) * time.Millisecond, &state, i, proc(_: ^nbio.Operation, s: ^State, idx: int) {
+				s.fired[idx] += 1
+				s.total_fired += 1
+			})
+		}
+
+		// Cancel half of them in shuffled order (exercising root, interior, and tail swaps + sift_up/sift_down).
+		expected := N
+		for step in 0 ..< N / 2 {
+			idx := (step * 137 + 11) % N
+			if !cancelled[idx] {
+				cancelled[idx] = true
+				nbio.remove(ops[idx])
+				expected -= 1
+			}
+		}
+
+		ev(t, nbio.run(), nil)
+		e(t, !state.bad_fired)
+		e(t, state.spawned_done)
+		ev(t, state.total_fired, expected)
+		for i in 0 ..< N {
+			ev(t, state.fired[i], 0 if cancelled[i] else 1)
+		}
+	}
+}
+
+@(test)
+cross_thread_timeout_and_next_tick_isolation :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		// 1. A synchronous op (timeout(0)) submitted inside an expired top-of-tick timeout callback
+		// must wait until the next tick rather than running in the same tick.
+		Iso_State :: struct {
+			first_ran:  bool,
+			second_ran: bool,
+		}
+		iso: Iso_State
+		nbio.timeout_poly(time.Millisecond, &iso, proc(_: ^nbio.Operation, s: ^Iso_State) {
+			s.first_ran = true
+			nbio.timeout_poly(0, s, proc(_: ^nbio.Operation, s: ^Iso_State) {
+				s.second_ran = true
+			})
+		})
+		time.sleep(10 * time.Millisecond)
+		ev(t, nbio.tick(0), nil)
+		e(t, iso.first_ran)
+		e(t, !iso.second_ran)
+		ev(t, nbio.run(), nil)
+		e(t, iso.second_ran)
+
+		// 2. A cross-thread timeout queued to an idle loop whose cached `l.now` is stale must
+		// arm relative to the refreshed clock, not fire immediately.
+		Cross_Ctx :: struct {
+			loop:     ^nbio.Event_Loop,
+			fired_at: time.Time,
+			fired:    bool,
+		}
+		ctx := Cross_Ctx{loop = nbio.current_thread_event_loop()}
+		ev(t, nbio.tick(0), nil)
+		time.sleep(50 * time.Millisecond)
+
+		thr := thread.create_and_start_with_poly_data(&ctx, proc(c: ^Cross_Ctx) {
+			nbio.timeout_poly(40 * time.Millisecond, c, proc(_: ^nbio.Operation, c: ^Cross_Ctx) {
+				c.fired_at = time.now()
+				c.fired = true
+			}, l = c.loop)
+		})
+		thread.join(thr)
+		thread.destroy(thr)
+
+		start := time.now()
+		ev(t, nbio.run(), nil)
+		e(t, ctx.fired)
+		e(t, time.diff(start, ctx.fired_at) >= 20 * time.Millisecond)
+	}
+}

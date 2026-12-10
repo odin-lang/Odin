@@ -415,6 +415,8 @@ typedef struct SDL_AudioSpec
  * This reports on the size of an audio sample frame: stereo Sint16 data (2
  * channels of 2 bytes each) would be 4 bytes per frame, for example.
  *
+ * This casts the value to unsigned int to avoid implicit sign conversion.
+ *
  * \param x an SDL_AudioSpec to query.
  * \returns the number of bytes used per sample frame.
  *
@@ -422,7 +424,7 @@ typedef struct SDL_AudioSpec
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_FRAMESIZE(x) (SDL_AUDIO_BYTESIZE((x).format) * (x).channels)
+#define SDL_AUDIO_FRAMESIZE(x) (((unsigned int)SDL_AUDIO_BYTESIZE((x).format)) * ((unsigned int)((x).channels)))
 
 /**
  * The opaque handle that represents an audio stream.
@@ -1802,6 +1804,16 @@ extern SDL_DECLSPEC bool SDLCALL SDL_AudioStreamDevicePaused(SDL_AudioStream *st
  * As this is just a wrapper over SDL_LockMutex for an internal lock; it has
  * all the same attributes (recursive locks are allowed, etc).
  *
+ * Note that when the stream's callback runs, SDL is holding both an internal
+ * mutex for the audio device and the stream's lock, in that order. Which is
+ * to say: while this function can protect arbitrary data, calling into some
+ * SDL audio functions while holding this lock may cause a deadlock--the app
+ * holds this lock, and then calls into something that wants to obtain the
+ * device lock, in the opposite order that SDL's audio thread obtained them.
+ * Therefore, best practice is to use this function to protect simple app data
+ * against the audio callback, and be careful about what SDL functions one
+ * calls while locked outside of the callback.
+ *
  * \param stream the audio stream to lock.
  * \returns true on success or false on failure; call SDL_GetError() for more
  *          information.
@@ -2161,6 +2173,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioPostmixCallback(SDL_AudioDeviceID d
  * A-law and mu-law (8 bits). Other formats are currently unsupported and
  * cause an error.
  *
+ * This is designed as a convenience function for loading audio from trusted
+ * sources. Crashes or other issues with invalid content should not be
+ * considered security issues. If you want to load arbitrary audio you should
+ * use an audio loading library designed with security in mind.
+ *
  * If this function succeeds, the return value is zero and the pointer to the
  * audio data allocated by the function is written to `audio_buf` and its
  * length in bytes to `audio_len`. The SDL_AudioSpec members `freq`,
@@ -2231,6 +2248,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_LoadWAV_IO(SDL_IOStream *src, bool closeio,
 
 /**
  * Loads a WAV from a file path.
+ *
+ * This is designed as a convenience function for loading audio from trusted
+ * sources. Crashes or other issues with invalid content should not be
+ * considered security issues. If you want to load arbitrary audio you should
+ * use an audio loading library designed with security in mind.
  *
  * This is a convenience function that is effectively the same as:
  *

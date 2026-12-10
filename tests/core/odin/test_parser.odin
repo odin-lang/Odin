@@ -11,13 +11,15 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+SLIM_TESTS :: #config(ODIN_TEST_SLIM, false)
+
 @test
 test_parse_demo :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	pkg, ok := parser.parse_package_from_path(ODIN_ROOT + "examples/demo")
-	
+
 	testing.expect(t, ok, "parser.parse_package_from_path failed")
 
 	for key, value in pkg.files {
@@ -158,8 +160,51 @@ Bar :: struct {x, y: int /* c4 */} // after`,
 	expect_comments(t, bar.fields.list[0].comment, {"/* c4 */"})
 }
 
+// `#soa_split` is a struct field prefix, and not one for parameters
+@test
+test_parse_soa_split_field :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+Foo :: struct {
+	#soa_split pos: V,
+	#subtype base:  B,
+	plain:          int,
+}`,
+	}
+	p := parser.default_parser()
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+
+	foo := file.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Struct_Type)
+	testing.expect_value(t, foo.fields.list[0].flags, ast.Field_Flags{.Soa_Split})
+	testing.expect_value(t, foo.fields.list[1].flags, ast.Field_Flags{.Subtype})
+	testing.expect_value(t, foo.fields.list[2].flags, ast.Field_Flags{})
+
+	param := ast.File{
+		fullpath = "param.odin",
+		src = `
+package main
+
+f :: proc(#soa_split v: V) {}`,
+	}
+	q := parser.default_parser()
+	q.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {}
+	parser.parse_file(&q, &param)
+	testing.expect_value(t, param.syntax_error_count, 1)
+}
+
 @test
 test_parse_base_core_vendor :: proc(t: ^testing.T) {
+	// Slim skips the whole tree: `test_parse_tree_constructs` reaches every parser and tokenizer line it does.
+	if SLIM_TESTS {
+		return
+	}
 	for root in ([]string{ODIN_ROOT + "base", ODIN_ROOT + "core", ODIN_ROOT + "vendor"}) {
 		w := os.walker_create(root)
 		defer os.walker_destroy(&w)
@@ -192,6 +237,125 @@ test_parse_base_core_vendor :: proc(t: ^testing.T) {
 		path, err := os.walker_error(&w)
 		testing.expectf(t, err == nil, "failed walking %v: %v", path, err)
 	}
+}
+
+// The constructs only `test_parse_base_core_vendor` reached, each as the tree writes it.
+@test
+test_parse_tree_constructs :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	src := strings.concatenate({`
+package main
+
+@require foreign import "system:int64.lib"
+@(require, private) import fmt_alias "core:fmt"
+@(extra_linker_flags="-lfoo") foreign import libs { "system:a.lib", "system:b.lib" }
+foreign import more {
+	"system:c.lib",
+	"system:d.lib",
+}
+
+foreign { f0 :: proc() --- }
+foreign libs { f1 :: proc "c" (rawptr, ^u64) -> i32 --- }
+foreign more {
+	f2 :: proc(int, ..int) ---;
+	when CONFIG == 1 {
+		f3 :: proc() -> typeid ---
+	}
+}
+
+#assert(size_of(int) >= 4)
+CONFIG :: #config(CONFIG, 1)
+FILE :: #file
+π :: 3.14159
+
+Matrix     :: #row_major matrix[4, 4]f32
+Equal_Proc :: distinct proc "contextless" (rawptr, rawptr) -> bool
+Callback   :: #type proc "c" () -> !
+when size_of(rawptr) == 8 {
+	when CONFIG == 1 { Bits :: u64 } else { Bits :: u32 }
+}
+
+S     :: struct #all_or_none #min_field_align(4) #max_field_align(8) { a: int }
+U     :: union #no_nil {
+	int,
+	f32,
+}
+V     :: union #shared_nil { ^int, ^f32 }
+Soa   :: #soa[dynamic; 4]S
+Fixed :: [dynamic; 4]int
+Vec   :: #simd[4]f32
+group :: proc{f0, f1 where CONFIG == 1}
+lines :: proc{
+	f0,
+	f1,
+}
+
+generic :: proc(a: proc(), b: [^]int, c: [dynamic]int, d: bit_set[0..<8], e: map[int]int, f: matrix[2, 2]f32, T: typeid, args: ..int) {}
+
+lookup :: proc(m: map[int]int, k: int) -> (int, bool) #optional_ok #no_bounds_check {
+	return m[k]
+}
+
+alloc :: proc() -> (int, Allocator_Error) #optional_allocator_error {
+	return 0, nil
+}
+
+udiv :: asm(u1, u0, v: u64) -> (q, r: u64) [
+	u0 -> q = %rax,
+	u1 -> r = %rdx,
+] {
+	div v
+}
+
+body :: proc(arr: []int, m: map[string]int, o: ^Obj) -> (int, bool) {
+	x: int = ---
+	x %= 3; x %%= 3; x *= 2; x ~= 1; x /= 2; x <<= 1; x >>= 1; x &~= 1; x &= 1; x |= 1
+	x = x %% 3 << 1 >> 1
+	n := size_of(proc())
+	r := '\u00e9'
+	ok := true
+	ok &&= x > 0
+	ok ||= x < 0
+	ok = ok || x == 0
+	y := 0b1010 + 0o17 + 0xAB + 1.5e+3 + 0h3f80_0000
+	s := "\101\x41\u0041\U0001F600"
+	q := """a \"quoted\" line"""
+	w := x \
+		+ 1
+	#no_bounds_check { x = arr[0] }
+	#no_type_assert { }
+	#force_inline helper()
+	#force_no_inline helper()
+	v1 := #force_inline helper() or_return
+	v2 := #force_inline (helper())
+	fp := #force_inline proc() {}
+	pa := #partial [E]int{.A = 1}
+	ac: f32 = auto_cast x
+	o->method()
+	ce := #caller_expression
+	for first := true; key, val in m {}
+	for i := 0; i < 4; i += 1 {}
+	for i := 0; ; i += 1 { break }
+	for i := 0; !ok; i += 1 {}
+	#reverse for e in arr {}
+	#unroll for i in 0..<4 {}
+	blk: {}
+	cond: if ok {}
+	sw: switch x {}
+	outer: for e in arr {}
+	rev: #reverse for e in arr {}
+	switch z := x; z {}
+	switch z := x; {}
+	return x, ok
+}
+`, "// a line comment ending in CRLF\r\n"})
+
+	file := ast.File{src = src, fullpath = "constructs.odin"}
+	p := parser.default_parser()
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
 }
 
 @test
@@ -463,6 +627,56 @@ test_parse_ternary_if_statements_with_comment :: proc(t: ^testing.T) {
 }
 
 @test
+test_parse_ternary_after_line_continuation :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+my_func :: proc(cond: bool) -> int {
+	a := 1 \
+		if cond else 2
+	b := 3 \
+		when ODIN_DEBUG else 4
+	c := a
+	if c > 0 {
+		c = b
+	}
+	return c
+}
+		`,
+	}
+
+	p := parser.default_parser()
+
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		message := fmt.tprintf(format, ..args)
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, message)
+	}
+
+	p.warn = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		message := fmt.tprintf(format, ..args)
+		log.warnf("%s(%d:%d): %s", pos.file, pos.line, pos.column, message)
+	}
+
+	ok := parser.parse_file(&p, &file)
+	testing.expect(t, ok, "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+
+	proc_lit := file.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Proc_Lit)
+	body := proc_lit.body.derived.(^ast.Block_Stmt)
+	testing.expect_value(t, len(body.stmts), 5)
+	_, a_ternary := body.stmts[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Ternary_If_Expr)
+	_, b_ternary := body.stmts[1].derived.(^ast.Value_Decl).values[0].derived.(^ast.Ternary_When_Expr)
+	_, if_stmt   := body.stmts[3].derived.(^ast.If_Stmt)
+	testing.expect(t, a_ternary, "`if` after a line continuation should continue the ternary")
+	testing.expect(t, b_ternary, "`when` after a line continuation should continue the ternary")
+	testing.expect(t, if_stmt, "`if` on the line after an expression should start an if statement")
+}
+
+@test
 test_parse_multiline_triple_quoted_string :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -534,4 +748,117 @@ test_parse_multiline_triple_ticked_string :: proc(t: ^testing.T) {
 	ok := parser.parse_file(&p, &file)
 	testing.expect(t, ok, "bad parse")
 	testing.expect(t, file.syntax_error_count == 0, "should contain zero errors")
+}
+
+@test
+test_parse_asm_keyword_mnemonic :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+read :: asm(port: u16) -> (r: u8, s: u8) [port = %dx, r = %al, #volatile] {
+	in
+	mov s, %al
+	in // with a comment
+	mov s, %al
+	in %al, %dx
+}
+		`,
+	}
+
+	p := parser.default_parser()
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, fmt.tprintf(format, ..args))
+	}
+
+	ok := parser.parse_file(&p, &file)
+	testing.expect(t, ok, "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+	if !ok || file.syntax_error_count != 0 {
+		return
+	}
+
+	decl := file.decls[0].derived_stmt.(^ast.Value_Decl)
+	tmpl := decl.values[0].derived_expr.(^ast.Asm_Template)
+	operand_counts: [dynamic]int
+	for stmt in tmpl.instructions {
+		append(&operand_counts, len(stmt.derived_stmt.(^ast.Asm_Instruction).operands))
+	}
+	testing.expect_value(t, fmt.tprint(operand_counts[:]), "[0, 2, 0, 2, 2]")
+}
+
+@test
+test_parse_unroll :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+main :: proc() {
+	for x in arr {}
+	#unroll for x, i in arr {}
+	outer: #unroll(4, tail=.Unrolled) for &x, i, lane in s {
+		break outer
+	}
+	#unroll(1) for i := 0; i < n; i += 1 {}
+	inner: #unroll(N) for {}
+}`,
+	}
+	p := parser.default_parser()
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, fmt.tprintf(format, ..args))
+	}
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+	if file.syntax_error_count != 0 {
+		return
+	}
+
+	stmts := file.decls[0].derived_stmt.(^ast.Value_Decl).values[0].derived_expr.(^ast.Proc_Lit).body.derived_stmt.(^ast.Block_Stmt).stmts
+
+	plain := stmts[0].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, !plain.unroll && plain.pos.column == plain.for_pos.column)
+
+	full := stmts[1].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, full.unroll && full.pos.column < full.for_pos.column)
+	testing.expect_value(t, len(full.unroll_args), 0)
+	testing.expect_value(t, len(full.vals), 2)
+
+	n := stmts[2].derived_stmt.(^ast.Range_Stmt)
+	testing.expect(t, n.unroll)
+	testing.expect_value(t, n.label.derived_expr.(^ast.Ident).name, "outer")
+	testing.expect_value(t, len(n.unroll_args), 2)
+	testing.expect_value(t, n.unroll_args[1].derived_expr.(^ast.Field_Value).field.derived_expr.(^ast.Ident).name, "tail")
+	testing.expect_value(t, len(n.vals), 3)
+	testing.expect_value(t, n.vals[0].derived_expr.(^ast.Unary_Expr).op.kind, tokenizer.Token_Kind.And)
+
+	c := stmts[3].derived_stmt.(^ast.For_Stmt)
+	testing.expect_value(t, len(c.unroll_args), 1)
+	testing.expect(t, c.init != nil && c.pos.column < c.for_pos.column)
+
+	inner := stmts[4].derived_stmt.(^ast.For_Stmt)
+	testing.expect_value(t, inner.label.derived_expr.(^ast.Ident).name, "inner")
+	testing.expect_value(t, len(inner.unroll_args), 1)
+
+	bad := ast.File{
+		fullpath = "bad.odin",
+		src = `
+package main
+
+main :: proc() {
+	#unroll for i := 0; i < 3; i += 1 {}
+	#reverse #unroll for x in s {}
+}`,
+	}
+	q := parser.default_parser()
+	q.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {}
+	parser.parse_file(&q, &bad)
+	testing.expect_value(t, bad.syntax_error_count, 2)
 }

@@ -636,6 +636,36 @@ gb_internal String normalize_path(gbAllocator a, String const &path, String cons
 	return s;
 }
 
+gb_internal isize utf16_decode(u16 const *s, isize n, Rune *r) {
+	static Rune const _surr1     = 0xd800;
+	static Rune const _surr2     = 0xdc00;
+	static Rune const _surr_self = 0x10000;
+	if (n < 1) {
+		*r = GB_RUNE_INVALID;
+		return 0;
+	}
+	u16 c = s[0];
+	if (c < 0xd800 || c > 0xdfff) {
+		*r = cast(Rune)c;
+		return 1;
+	}
+	if (c >= 0xdc00) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	if (n < 2) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	u16 c2 = s[1];
+	if (c2 < 0xdc00 || c2 > 0xdfff) {
+		*r = GB_RUNE_INVALID;
+		return 1;
+	}
+	*r = (((c-_surr1)<<10) | (c2 - _surr2)) + _surr_self;
+	return 2;
+}
+
 
 #if defined(GB_SYSTEM_WINDOWS)
 	gb_internal int convert_multibyte_to_widechar(char const *multibyte_input, int input_length, wchar_t *output, int output_size) {
@@ -654,37 +684,6 @@ gb_internal String normalize_path(gbAllocator a, String const &path, String cons
 		Rune r_ = r - _surr_self;
 		*r1 = _surr1 + ((r_ >> 10) & 0x3ff);
 		*r2 = _surr2 + (r_ & 0x3ff);
-	}
-
-	gb_internal isize utf16_decode(u16 const *s, isize n, Rune *r) {
-		static Rune const _surr1     = 0xd800;
-		static Rune const _surr2     = 0xdc00;
-		static Rune const _surr3     = 0xe000;
-		static Rune const _surr_self = 0x10000;
-		if (n < 1) {
-			*r = GB_RUNE_INVALID;
-			return 0;
-		}
-		u16 c = s[0];
-		if (c < 0xd800 || c > 0xdfff) {
-			*r = cast(Rune)c;
-			return 1;
-		}
-		if (c >= 0xdc00) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		if (n < 2) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		u16 c2 = s[1];
-		if (c2 < 0xdc00 || c2 > 0xdfff) {
-			*r = GB_RUNE_INVALID;
-			return 1;
-		}
-		*r = (((c-_surr1)<<10) | (c2 - _surr2)) + _surr_self;
-		return 2;
 	}
 
 	gb_internal int convert_multibyte_to_widechar(char const *multibyte_input, usize input_length, wchar_t *output, usize output_size) {
@@ -765,20 +764,29 @@ gb_internal String16 string_to_string16(gbAllocator a, String s) {
 	}
 
 	len = convert_multibyte_to_widechar(cast(char *)s.text, cast(int)s.len, nullptr, 0);
-	if (len == 0) {
+	if (len <= 0) {
 		return make_string16(nullptr, 0);
 	}
 
 	text = gb_alloc_array(a, u16, len+1);
 
 	len1 = convert_multibyte_to_widechar(cast(char *)s.text, cast(int)s.len, cast(wchar_t *)text, cast(int)len);
-	if (len1 == 0) {
+	if (len1 <= 0) {
 		gb_free(a, text);
 		return make_string16(nullptr, 0);
 	}
 	text[len] = 0;
 	return make_string16(text, len);
 }
+
+#if defined(GB_SYSTEM_WINDOWS)
+gb_internal String16 string_to_win32_path(gbAllocator a, String s) {
+	String16 s16 = string_to_string16(a, s);
+	isize len = s16.len;
+	wchar_t *w = gb__win32_long_path(a, cast(wchar_t *)s16.text, &len);
+	return make_string16(cast(u16 *)w, len);
+}
+#endif
 
 
 gb_internal String string16_to_string(gbAllocator a, String16 s) {
@@ -790,7 +798,7 @@ gb_internal String string16_to_string(gbAllocator a, String16 s) {
 	}
 
 	len = convert_widechar_to_multibyte(cast(wchar_t *)s.text, cast(int)s.len, nullptr, 0);
-	if (len == 0) {
+	if (len <= 0) {
 		return make_string(nullptr, 0);
 	}
 	len += 1; // NOTE(bill): It needs an extra 1 for some reason
@@ -798,7 +806,7 @@ gb_internal String string16_to_string(gbAllocator a, String16 s) {
 	text = gb_alloc_array(a, u8, len+1);
 
 	len1 = convert_widechar_to_multibyte(cast(wchar_t *)s.text, cast(int)s.len, cast(char *)text, cast(int)len);
-	if (len1 == 0) {
+	if (len1 <= 0) {
 		gb_free(a, text);
 		return make_string(nullptr, 0);
 	}
@@ -820,11 +828,6 @@ gb_internal String temporary_directory(gbAllocator allocator) {
 	u16 *b = gb_alloc_array(heap_allocator(), u16, len+1);
 	defer (gb_free(heap_allocator(), b));
 	n = GetTempPathW(len, cast(wchar_t *)b);
-	if (n == 3 && b[1] == ':' && b[2] == '\\') {
-
-	} else if (n > 0 && b[n-1] == '\\') {
-		n -= 1;
-	}
 	b[n] = 0;
 	String16 s = make_string16(b, n);
 	return string16_to_string(allocator, s);

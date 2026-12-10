@@ -4,6 +4,11 @@ package all
 // Imports every package
 // This is useful for knowing what exists and producing documentation with `odin doc`
 
+@(require) import "core:archive"
+@(require) import "core:archive/sevenz"
+@(require) import "core:archive/tar"
+@(require) import "core:archive/zip"
+
 @(require) import "core:bufio"
 @(require) import "core:bytes"
 
@@ -14,6 +19,14 @@ package all
 @(require) import "core:compress/shoco"
 @(require) import "core:compress/gzip"
 @(require) import "core:compress/zlib"
+@(require) import "core:compress/bzip2"
+@(require) import "core:compress/deflate"
+@(require) import "core:compress/filters"
+@(require) import "core:compress/lz4"
+@(require) import "core:compress/lzma"
+@(require) import "core:compress/ppmd"
+@(require) import "core:compress/xz"
+@(require) import pkzip_legacy "core:compress/pkzip-legacy"
 
 @(require) import "core:container/avl"
 @(require) import "core:container/bit_array"
@@ -35,6 +48,7 @@ package all
 @(require) import "core:crypto/argon2id"
 @(require) import "core:crypto/blake2b"
 @(require) import "core:crypto/blake2s"
+@(require) import "core:crypto/cert_store"
 @(require) import "core:crypto/chacha20"
 @(require) import "core:crypto/chacha20poly1305"
 @(require) import chash "core:crypto/hash"
@@ -58,8 +72,11 @@ package all
 @(require) import "core:crypto/sha2"
 @(require) import "core:crypto/sha3"
 @(require) import "core:crypto/shake"
+@(require) import "core:crypto/siphash"
 @(require) import "core:crypto/sm3"
+@(require) import "core:crypto/tls"
 @(require) import "core:crypto/tuplehash"
+@(require) import "core:crypto/turboshake"
 @(require) import "core:crypto/x25519"
 @(require) import "core:crypto/x448"
 @(require) import "core:crypto/x509"
@@ -71,6 +88,7 @@ package all
 
 @(require) import "core:dynlib"
 @(require) import "core:net"
+@(require) import "core:http/server"
 
 @(require) import "core:encoding/base32"
 @(require) import "core:encoding/base64"
@@ -92,6 +110,7 @@ package all
 
 @(require) import "core:image"
 @(require) import "core:image/bmp"
+@(require) import "core:image/bng"
 @(require) import "core:image/netpbm"
 @(require) import "core:image/png"
 @(require) import "core:image/qoi"
@@ -138,6 +157,7 @@ package all
 @(require) import "base:runtime"
 @(require) import "base:sanitizer"
 @(require) import "core:simd"
+@(require) import "core:simd/arm"
 @(require) import "core:simd/x86"
 @(require) import "core:slice"
 @(require) import "core:slice/heap"
@@ -165,6 +185,7 @@ package all
 
 @(require) import "core:sys/orca"
 @(require) import "core:sys/info"
+@(require) import "core:sys/llvm"
 
 @(require) import "core:unicode"
 @(require) import "core:unicode/utf8"

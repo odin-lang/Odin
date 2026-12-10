@@ -193,6 +193,56 @@ gb_internal void override_entity_in_scope(Entity *original_entity, Entity *new_e
 	gb_memmove(cast(u8 *)original_entity + offset, cast(u8 *)new_entity + offset, size);
 }
 
+gb_internal bool entity_declares_polymorphic_record(Entity *e) {
+	DeclInfo *d = decl_info_of_entity(e);
+	Ast *init = d != nullptr ? unparen_expr(d->init_expr) : nullptr;
+	if (init != nullptr && init->kind == Ast_StructType) {
+		return init->StructType.polymorphic_params != nullptr;
+	}
+	if (init != nullptr && init->kind == Ast_UnionType) {
+		return init->UnionType.polymorphic_params != nullptr;
+	}
+	return false;
+}
+
+gb_internal bool call_always_yields_type(Entity *callee) {
+	if (callee->kind == Entity_TypeName) {
+		return entity_declares_polymorphic_record(callee);
+	}
+	if (callee->kind != Entity_Builtin) {
+		return false;
+	}
+	switch (callee->Builtin.id) {
+	case BuiltinProc_type_of:
+	case BuiltinProc_soa_struct:
+	case BuiltinProc_type_base_type:
+	case BuiltinProc_type_core_type:
+	case BuiltinProc_type_elem_type:
+	case BuiltinProc_type_convert_variants_to_pointers:
+	case BuiltinProc_type_integer_to_unsigned:
+	case BuiltinProc_type_integer_to_signed:
+	case BuiltinProc_type_merge:
+	case BuiltinProc_type_field_type:
+	case BuiltinProc_type_union_tag_type:
+	case BuiltinProc_type_bit_set_elem_type:
+	case BuiltinProc_type_bit_set_underlying_type:
+	case BuiltinProc_type_bit_set_backing_type:
+	case BuiltinProc_type_variant_type_of:
+	case BuiltinProc_type_proc_parameter_type:
+	case BuiltinProc_type_proc_return_type:
+		return true;
+	}
+	return false;
+}
+
+gb_internal void alias_polymorphic_record(Entity *e, Entity *record) {
+	DeclInfo *decl = decl_info_of_entity(e);
+	if (decl != nullptr && decl->attributes.count > 0) {
+		error(decl->attributes[0], "Constant alias declarations cannot have attributes");
+	}
+	override_entity_in_scope(e, record);
+}
+
 gb_internal bool check_override_as_type_due_to_aliasing(CheckerContext *ctx, Entity *e, Entity *entity, Ast *init, Type *named_type) {
 	if (entity != nullptr && entity->kind == Entity_TypeName) {
 		// @TypeAliasingProblem
@@ -343,6 +393,9 @@ gb_internal void check_init_constant(CheckerContext *ctx, Entity *e, Operand *op
 	if (is_type_proc(e->type)) {
 		error(e->token, "Illegal declaration of a constant procedure value");
 	}
+	if (is_type_any(e->type)) {
+		error(e->token, "Illegal declaration of a constant 'any' value");
+	}
 
 	e->parent_proc_decl = ctx->curr_proc_decl;
 
@@ -445,8 +498,84 @@ gb_internal Type *clone_enum_type(CheckerContext *ctx, Type *original_enum_type,
 	return et;
 }
 
+gb_internal void check_blank_decl_attributes(Entity *e, DeclInfo *d, AttributeContext *ac) {
+	if (d == nullptr || !is_blank_ident(e->token)) {
+		return;
+	}
+
+	bool is_foreign = false;
+	char const *kind = "type";
+	if (e->kind == Entity_Procedure) {
+		is_foreign = e->Procedure.is_foreign;
+		kind = is_foreign ? "foreign procedure" : "procedure";
+	} else if (e->kind == Entity_Variable) {
+		is_foreign = e->Variable.is_foreign;
+		kind = is_foreign ? "foreign variable" : "variable";
+	}
+
+	for (Ast *attr : d->attributes) {
+		if (attr->kind != Ast_Attribute) continue;
+		for (Ast *elem : attr->Attribute.elems) {
+			Ast *field = elem->kind == Ast_FieldValue ? elem->FieldValue.field : elem;
+			if (field->kind != Ast_Ident) continue;
+			String name = field->Ident.token.string;
+
+			bool needs_symbol = false;
+			if (name == "export") {
+				needs_symbol = ac->is_export;
+			} else if (name == "require") {
+				needs_symbol = ac->require_declaration;
+			} else {
+				needs_symbol = name == "test"                  ||
+				               name == "init"                  ||
+				               name == "fini"                  ||
+				               name == "instrumentation_enter" ||
+				               name == "instrumentation_exit"  ||
+				               name == "link_name"             ||
+				               name == "linkage"               ||
+				               name == "link_section"          ||
+				               name == "raddbg_type_view";
+			}
+			if (!needs_symbol) continue;
+
+			if (name == "test") {
+				error(e->token, "@(test) procedures require a name");
+			} else {
+				ERROR_BLOCK();
+				error(e->token, "An @(%.*s) %s must not use a blank identifier as its name", LIT(name), kind);
+				if (name == "require" && is_foreign) {
+					error_line("\tSuggestion: Use the foreign symbol's name, or keep any name and set @(link_name=\"...\")\n");
+				}
+			}
+
+			ac->test                  = false;
+			ac->init                  = false;
+			ac->fini                  = false;
+			ac->is_export             = false;
+			ac->require_declaration   = false;
+			ac->instrumentation_enter = false;
+			ac->instrumentation_exit  = false;
+			ac->link_name             = {};
+			ac->linkage               = {};
+			ac->link_section          = {};
+			ac->raddbg_type_view      = false;
+			return;
+		}
+	}
+}
+
 gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr, Type *def) {
 	GB_ASSERT(e->type == nullptr);
+
+	Ast *alias = unparen_expr(init_expr);
+	if (alias != nullptr && (alias->kind == Ast_Ident || alias->kind == Ast_SelectorExpr)) {
+		Entity *record = check_entity_from_ident_or_selector(ctx, alias, false);
+		if (record != nullptr && record != e && record->kind == Entity_TypeName && entity_declares_polymorphic_record(record)) {
+			check_entity_decl(ctx, record, nullptr, nullptr);
+			alias_polymorphic_record(e, record);
+			return;
+		}
+	}
 
 	DeclInfo *decl = decl_info_of_entity(e);
 
@@ -520,6 +649,7 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 	if (decl != nullptr) {
 		AttributeContext ac = {};
 		check_decl_attributes(ctx, decl->attributes, type_decl_attribute, &ac);
+		check_blank_decl_attributes(e, decl, &ac);
 
 		e->deprecated_message = ac.deprecated_message;
 
@@ -650,6 +780,17 @@ gb_internal void check_const_decl(CheckerContext *ctx, Entity *e, Ast *type_expr
 		if (check_override_as_type_due_to_aliasing(ctx, e, entity, init, named_type)) {
 			return;
 		}
+		if (init->kind == Ast_CallExpr && e->type == nullptr) {
+			Entity *callee = check_entity_from_ident_or_selector(ctx, init->CallExpr.proc, false);
+			if (callee != nullptr && callee->kind == Entity_Constant) {
+				check_entity_decl(ctx, callee, nullptr, nullptr);
+			}
+			if (callee != nullptr && call_always_yields_type(callee)) {
+				e->kind = Entity_TypeName;
+				check_type_decl(ctx, e, init, named_type);
+				return;
+			}
+		}
 		entity = nullptr;
 		if (init->kind == Ast_Ident) {
 			entity = check_ident(ctx, &operand, init, nullptr, e->type, true);
@@ -673,14 +814,7 @@ gb_internal void check_const_decl(CheckerContext *ctx, Entity *e, Ast *type_expr
 
 			if (entity != nullptr && entity->type != nullptr &&
 			    is_type_polymorphic_record_unspecialized(entity->type)) {
-				DeclInfo *decl = decl_info_of_entity(e);
-				if (decl != nullptr) {
-					if (decl->attributes.count > 0) {
-						error(decl->attributes[0], "Constant alias declarations cannot have attributes");
-					}
-				}
-
-				override_entity_in_scope(e, entity);
+				alias_polymorphic_record(e, entity);
 				return;
 			}
 			check_type_decl(ctx, e, ctx->decl->init_expr, named_type);
@@ -1294,9 +1428,11 @@ gb_internal void check_link_name_uses(Checker *c) {
 			continue;
 		}
 		String name = u->name;
-		if (name == "main" && u->kind != LinkNameUse_Variable) {
+		bool is_entry_name = name == "main" || (name == "wmain" && build_context.metrics.os == TargetOs_windows);
+		bool runtime_defines_entry = !build_context.no_entry_point || build_context.build_mode == BuildMode_DynamicLibrary;
+		if (is_entry_name && runtime_defines_entry && u->kind != LinkNameUse_Variable) {
 			if (u->kind == LinkNameUse_ForeignProcedure || u->entity->pkg->kind != Package_Runtime) {
-				error(u->decl->proc_lit, "The link name 'main' is reserved for internal use");
+				error(u->decl->proc_lit, "The link name '%.*s' is reserved for internal use", LIT(name));
 			}
 			continue;
 		}
@@ -1424,6 +1560,7 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 	if (d != nullptr) {
 		check_decl_attributes(ctx, d->attributes, proc_decl_attribute, &ac);
 	}
+	check_blank_decl_attributes(e, d, &ac);
 
 	if (ac.test) {
 		e->flags |= EntityFlag_Test;
@@ -1779,6 +1916,7 @@ gb_internal void check_global_variable_decl(CheckerContext *ctx, Entity *e, Ast 
 	if (decl != nullptr) {
 		check_decl_attributes(ctx, decl->attributes, var_decl_attribute, &ac);
 	}
+	check_blank_decl_attributes(e, decl, &ac);
 
 	if (ac.require_declaration) {
 		e->flags |= EntityFlag_Require;
@@ -2038,6 +2176,7 @@ gb_internal void check_proc_group_decl(CheckerContext *ctx, Entity *pg_entity, D
 				break;
 			case ProcOverload_ParamCount:
 			case ProcOverload_ParamTypes:
+			case ProcOverload_ParamConstant:
 			case ProcOverload_TargetFeatures:
 				// This is okay :)
 				break;
@@ -2188,6 +2327,7 @@ gb_internal void check_asm_group_decl(CheckerContext *ctx, Entity *asm_entity, D
 				break;
 			case ProcOverload_ParamCount:
 			case ProcOverload_ParamTypes:
+			case ProcOverload_ParamConstant:
 			case ProcOverload_TargetFeatures:
 				// This is okay :)
 				break;
@@ -2471,12 +2611,13 @@ gb_internal bool check_proc_body(CheckerContext *ctx_, Token token, DeclInfo *de
 				if (t->kind == Type_Struct) {
 					Scope *scope = t->Struct.scope;
 					GB_ASSERT(scope != nullptr);
+					wait_for_pending_usings(scope);
 					rw_mutex_lock(&scope->mutex);
 					for (auto const &entry : scope->elements) {
 						Entity *f = entry.value;
 						if (f->kind == Entity_Variable) {
 							Entity *uvar = alloc_entity_using_variable(e, f->token, f->type, nullptr);
-							if (is_value) uvar->flags |= EntityFlag_Value;
+							if (is_value && !is_field_behind_pointer(t, f)) uvar->flags |= EntityFlag_Value;
 
 							ProcUsingVar puv = {e, uvar};
 							array_add(&using_entities, puv);

@@ -124,6 +124,21 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 		env = raw_data(cenv)
 	}
 
+	exe := strings.to_cstring(&exe_builder) or_return
+
+	when ODIN_OS == .Darwin {
+		return _process_spawn(desc, exe, raw_data(cmd), env, cwd)
+	} else {
+		return _process_fork(desc, exe, raw_data(cmd), env, cwd)
+	}
+}
+
+/*
+	Starts the process with `fork` and `execve`. The child reports a failure before or in `execve`
+	by writing its `errno` to a close-on-exec pipe, so `execve` succeeded if the pipe closes empty.
+*/
+@(private="file")
+_process_fork :: proc(desc: Process_Desc, exe: cstring, cmd: [^]cstring, env: [^]cstring, cwd: cstring) -> (process: Process, err: Error) {
 	READ  :: 0
 	WRITE :: 1
 
@@ -174,7 +189,7 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 			if posix.chdir(cwd) != .OK { abort(pipe[WRITE]) }
 		}
 
-		res := posix.execve(strings.to_cstring(&exe_builder) or_return, raw_data(cmd), env)
+		res := posix.execve(exe, cmd, env)
 		assert(res == -1)
 		abort(pipe[WRITE])
 
@@ -188,14 +203,13 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 			case  1:
 				errno = posix.Errno(errno_byte)
 			case -1:
-				errno = posix.errno()
-				if errno == .EINTR {
+				// Retry without keeping EINTR in `errno`: the next read can return 0,
+				// which means `execve` succeeded and leaves `errno` as it is.
+				if posix.errno() == .EINTR {
 					continue
-				} else {
-					// If the read failed, something weird happened. Do not return the read
-					// error so the user knows to wait on it.
-					errno = nil
 				}
+				// If the read failed, something weird happened. Do not return the read
+				// error so the user knows to wait on it.
 			}
 			break
 		}
@@ -205,7 +219,7 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 			for {
 				info: posix.siginfo_t
-				wpid := posix.waitid(.P_PID, posix.id_t(process.pid), &info, {.EXITED})
+				wpid := posix.waitid(.P_PID, posix.id_t(pid), &info, {.EXITED})
 				if wpid == -1 && posix.errno() == .EINTR {
 					continue
 				}
@@ -323,6 +337,7 @@ _process_wait :: proc(process: Process, timeout: time.Duration) -> (process_stat
 	case .KILLED, .DUMPED, .TRAPPED:
 		process_state.exited    = true
 		process_state.exit_code = int(info.si_status)
+		process_state.signal    = int(info.si_status)
 		process_state.success   = false
 	}
 

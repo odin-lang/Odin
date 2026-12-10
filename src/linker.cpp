@@ -4,14 +4,460 @@ struct LinkerData {
 	Array<Entity *>  foreign_libraries;
 
 	Array<String> output_object_paths;
-	Array<String> output_temp_paths;
-	String   output_base;
-	String   output_name;
 	bool     needs_system_library_linked;
 };
 
 gb_internal i32 system_exec_command_line_app(char const *name, char const *fmt, ...);
 gb_internal bool system_exec_command_line_app_output(char const *command, gbString *output);
+
+gb_global BlockingMutex build_temp_mutex;
+gb_global String        build_temp_dir_path;
+gb_global Array<String> build_temp_files;
+
+gb_internal void build_temp_cleanup(void) {
+	mutex_lock(&build_temp_mutex);
+	if (build_context.keep_temp_files) {
+		gb_printf_err("Temporary files kept in %.*s\n", LIT(build_temp_dir_path));
+		mutex_unlock(&build_temp_mutex);
+		return;
+	}
+	for (String const &file : build_temp_files) {
+		gb_file_remove(cast(char const *)file.text);
+	}
+#if defined(GB_SYSTEM_WINDOWS)
+	String16 wdir = string_to_win32_path(heap_allocator(), build_temp_dir_path);
+	RemoveDirectoryW(cast(wchar_t *)wdir.text);
+	gb_free(heap_allocator(), wdir.text);
+#else
+	rmdir(cast(char const *)build_temp_dir_path.text);
+#endif
+	mutex_unlock(&build_temp_mutex);
+}
+
+gb_internal String build_temp_file(String name) {
+	MUTEX_GUARD(&build_temp_mutex);
+	if (build_temp_dir_path.len == 0) {
+		String base = path_trim_trailing_separators(temporary_directory(heap_allocator()));
+		if (base.len == 0) {
+			gb_printf_err("Failed to find the temporary directory\n");
+			exit(1);
+		}
+		char const *sep = path_is_separator(base[base.len-1]) ? "" : "/";
+		String dir = {};
+	#if defined(GB_SYSTEM_WINDOWS)
+		for (u32 attempt = 0; attempt < 1000; attempt++) {
+			gbString candidate = gb_string_make(heap_allocator(), "");
+			candidate = gb_string_append_length(candidate, base.text, base.len);
+			candidate = gb_string_append_fmt(candidate, "%sodin-%lu-%u", sep, GetCurrentProcessId(), attempt);
+			String s = make_string(cast(u8 *)candidate, gb_string_length(candidate));
+			String16 wdir = string_to_win32_path(heap_allocator(), s);
+			bool created = CreateDirectoryW(cast(wchar_t *)wdir.text, nullptr) != 0;
+			DWORD err = GetLastError();
+			if (created) {
+				dir = copy_string(permanent_allocator(), s);
+			}
+			gb_free(heap_allocator(), wdir.text);
+			gb_string_free(candidate);
+			if (created || err != ERROR_ALREADY_EXISTS) {
+				break;
+			}
+		}
+	#else
+		gbString candidate = gb_string_make(heap_allocator(), "");
+		candidate = gb_string_append_length(candidate, base.text, base.len);
+		candidate = gb_string_appendc(candidate, sep);
+		candidate = gb_string_appendc(candidate, "odin-XXXXXX");
+		if (mkdtemp(candidate) != nullptr) {
+			dir = copy_string(permanent_allocator(), make_string_c(candidate));
+		}
+		gb_string_free(candidate);
+	#endif
+		if (dir.len == 0) {
+			gb_printf_err("Failed to create a temporary directory in %.*s\n", LIT(base));
+			exit(1);
+		}
+		build_temp_dir_path = dir;
+		array_init(&build_temp_files, heap_allocator());
+		atexit(build_temp_cleanup);
+	}
+	String path = concatenate3_strings(permanent_allocator(), build_temp_dir_path, str_lit("/"), name);
+	array_add(&build_temp_files, path);
+	return path;
+}
+
+gb_internal bool is_executable_file(String path) {
+#if defined(GB_SYSTEM_WINDOWS)
+	String16 wpath = string_to_win32_path(temporary_allocator(), path);
+	DWORD attributes = GetFileAttributesW(cast(wchar_t *)wpath.text);
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+#else
+	char const *cpath = alloc_cstring(temporary_allocator(), path);
+	struct stat s;
+	return stat(cpath, &s) == 0 && S_ISREG(s.st_mode) && access(cpath, X_OK) == 0;
+#endif
+}
+
+gb_internal String find_in_search_path(String name, char const *var = "PATH") {
+#if defined(GB_SYSTEM_WINDOWS)
+	char const separator = ';';
+	wchar_t const *wvar = cast(wchar_t const *)string_to_string16(temporary_allocator(), make_string_c(var)).text;
+	DWORD cap = GetEnvironmentVariableW(wvar, nullptr, 0);
+	if (cap == 0) {
+		return {};
+	}
+	wchar_t *wenv = gb_alloc_array(temporary_allocator(), wchar_t, cap);
+	DWORD n = GetEnvironmentVariableW(wvar, wenv, cap);
+	if (n == 0 || n >= cap) {
+		return {};
+	}
+	String env = string16_to_string(temporary_allocator(), make_string16(cast(u16 *)wenv, n));
+#else
+	char const separator = ':';
+	String env = make_string_c(gb_get_env(var, temporary_allocator()));
+#endif
+	while (env.len > 0) {
+		isize end = 0;
+		while (end < env.len && env[end] != separator) {
+			end++;
+		}
+		String entry = substring(env, 0, end);
+		env = substring(env, gb_min(end+1, env.len), env.len);
+	#if defined(GB_SYSTEM_WINDOWS)
+		if (entry.len >= 2 && entry[0] == '"' && entry[entry.len-1] == '"') {
+			entry = substring(entry, 1, entry.len-1);
+		}
+		bool is_drive_absolute = entry.len >= 3 && entry[1] == ':' && (entry[2] == '\\' || entry[2] == '/');
+		bool is_unc = entry.len >= 2 && (entry[0] == '\\' || entry[0] == '/') && (entry[1] == '\\' || entry[1] == '/');
+		if (!is_drive_absolute && !is_unc) {
+			continue;
+		}
+	#endif
+		if (entry.len == 0) {
+			continue;
+		}
+		String candidate = concatenate3_strings(temporary_allocator(), entry, SEPARATOR_STRING, name);
+		if (is_executable_file(candidate)) {
+			return candidate;
+		}
+	}
+	return {};
+}
+
+enum LinkTool : u8 {
+	LinkTool_clang,
+	LinkTool_android_clang,
+	LinkTool_ld_lld,
+	LinkTool_ld64_lld,
+	LinkTool_lld_link,
+	LinkTool_mold,
+	LinkTool_wasm_ld,
+	LinkTool_radlink,
+	LinkTool_msvc_link,
+	LinkTool_msvc_lib,
+	LinkTool_rc,
+	LinkTool_windows_sdk,
+	LinkTool_msvc_libs,
+	LinkTool_kernel32_lib,
+	LinkTool_libcmt_lib,
+	LinkTool_ar,
+	LinkTool_as,
+	LinkTool_nasm,
+	LinkTool_dsymutil,
+	LinkTool_orca,
+
+	LinkTool_COUNT,
+};
+
+enum LinkToolDir : u8 {
+	LinkToolDir_PATH,
+	LinkToolDir_Clang,
+	LinkToolDir_Odin,
+	LinkToolDir_Android_NDK,
+	LinkToolDir_VS_EXE,
+	LinkToolDir_VS_LIB,
+	LinkToolDir_Win_SDK_Bin,
+	LinkToolDir_Win_SDK_Lib,
+	LinkToolDir_LIB,
+};
+
+struct LinkToolInfo {
+	char const *name;
+	char const *purpose;
+	LinkToolDir dir;
+	char const *file;
+	char const *env;
+	char const *install;
+	char const *url;
+};
+
+#if defined(GB_SYSTEM_WINDOWS)
+	#define LINK_TOOL_HOST(windows, darwin, unix) windows
+	#define LINK_TOOL_EXE(name) name ".exe"
+#elif defined(GB_SYSTEM_OSX)
+	#define LINK_TOOL_HOST(windows, darwin, unix) darwin
+	#define LINK_TOOL_EXE(name) name
+#else
+	#define LINK_TOOL_HOST(windows, darwin, unix) unix
+	#define LINK_TOOL_EXE(name) name
+#endif
+
+#define LINK_TOOL_ODIN_OR_PATH(bin_dir, file) LINK_TOOL_HOST(LinkToolDir_Odin, LinkToolDir_PATH, LinkToolDir_PATH), LINK_TOOL_HOST("bin\\" bin_dir file ".exe", file, file)
+
+#define LINK_TOOL_XCODE      "Install the Xcode Command Line Tools with `xcode-select --install`"
+#define LINK_TOOL_VS         "Install Visual Studio or its Build Tools, with the \"Desktop development with C++\" workload"
+#define LINK_TOOL_VS_PROMPT  "Build from a Visual Studio developer prompt (vcvars64.bat) so LIB is set, or drop -ignore-vs-search"
+#define LINK_TOOL_VS_URL     "https://visualstudio.microsoft.com/downloads/"
+#define LINK_TOOL_CLANG      LINK_TOOL_HOST("Install LLVM with `winget install LLVM.LLVM`", LINK_TOOL_XCODE, "Install your system's `clang` package")
+#define LINK_TOOL_LLD        LINK_TOOL_HOST(nullptr, "Install it with `brew install lld`", "Install your system's `lld` package")
+#define LINK_TOOL_LLVM_URL   "https://github.com/llvm/llvm-project/releases"
+#define LINK_TOOL_AR         LINK_TOOL_HOST("Put an `ar` on your PATH, such as LLVM's `llvm-ar`", LINK_TOOL_XCODE, "Install your system's `binutils` package")
+#define LINK_TOOL_AR_URL     LINK_TOOL_HOST(LINK_TOOL_LLVM_URL, nullptr, "https://www.gnu.org/software/binutils/")
+#define LINK_TOOL_NASM       LINK_TOOL_HOST(nullptr, "Install it with `brew install nasm`", "Install your system's `nasm` package")
+
+gb_global LinkToolInfo const link_tool_infos[LinkTool_COUNT] = {
+	{"`clang`",                   "link",                                      LinkToolDir_PATH,        LINK_TOOL_EXE("clang"),     "ODIN_CLANG_PATH",
+	 LINK_TOOL_CLANG,                                                  LINK_TOOL_LLVM_URL},
+	{"the Android NDK's `clang`", "link",                                      LinkToolDir_Android_NDK, LINK_TOOL_EXE("bin/clang"), nullptr,
+	 "Install the Android NDK and set ODIN_ANDROID_NDK to its folder", "https://developer.android.com/ndk/downloads"},
+	{"`ld.lld`",                  "link with -linker:lld",                     LinkToolDir_Clang,       LINK_TOOL_EXE("ld.lld"),    nullptr,
+	 LINK_TOOL_LLD,                                                    LINK_TOOL_LLVM_URL},
+	{"`ld64.lld`",                "link with -linker:lld",                     LinkToolDir_Clang,       "ld64.lld",                 nullptr,
+	 LINK_TOOL_LLD,                                                    LINK_TOOL_LLVM_URL},
+	{"`lld-link`",                "link",                                      LINK_TOOL_ODIN_OR_PATH("", "lld-link"),              "ODIN_LLD_PATH",
+	 LINK_TOOL_LLD,                                                    LINK_TOOL_LLVM_URL},
+	{"`mold`",                    "link with -linker:mold",                    LinkToolDir_Clang,       "mold",                     nullptr,
+	 "Install your system's `mold` package",                           "https://github.com/rui314/mold/releases"},
+	{"`wasm-ld`",                 "link",                                      LINK_TOOL_ODIN_OR_PATH("", "wasm-ld"),               nullptr,
+	 LINK_TOOL_LLD,                                                    LINK_TOOL_LLVM_URL},
+	{"`radlink`",                 "link",                                      LinkToolDir_Odin,        "bin\\radlink.exe",         nullptr,
+	 nullptr,                                                          nullptr},
+	{"`link.exe`",                "link with -linker:msvc",                    LinkToolDir_VS_EXE,      "link.exe",                 nullptr,
+	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"`lib.exe`",                 "create a static library with -linker:msvc", LinkToolDir_VS_EXE,      "lib.exe",                  nullptr,
+	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"`rc.exe`",                  "compile the -resource file",                LinkToolDir_Win_SDK_Bin, "rc.exe",                   nullptr,
+	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"the Windows SDK",           "link",                                      LinkToolDir_Win_SDK_Lib, "",                         nullptr,
+	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"the MSVC libraries",        "link",                                      LinkToolDir_VS_LIB,      "",                         nullptr,
+	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"`kernel32.lib`",            "link with -ignore-vs-search",               LinkToolDir_LIB,         "kernel32.lib",             nullptr,
+	 LINK_TOOL_VS_PROMPT,                                              LINK_TOOL_VS_URL},
+	{"`libcmt.lib`",              "link with -ignore-vs-search",               LinkToolDir_LIB,         "libcmt.lib",               nullptr,
+	 LINK_TOOL_VS_PROMPT,                                              LINK_TOOL_VS_URL},
+	{"`ar`",                      "create a static library",                   LinkToolDir_PATH,        LINK_TOOL_EXE("ar"),        nullptr,
+	 LINK_TOOL_AR,                                                     LINK_TOOL_AR_URL},
+	{"`as`",                      "assemble foreign imported assembly",        LinkToolDir_PATH,        "as",                       nullptr,
+	 LINK_TOOL_XCODE,                                                  nullptr},
+	{"`nasm`",                    "assemble foreign imported assembly",        LINK_TOOL_ODIN_OR_PATH("nasm\\windows\\", "nasm"),   "ODIN_NASM_PATH",
+	 LINK_TOOL_NASM,                                                   "https://www.nasm.us/"},
+	{"`dsymutil`",                "write the .dSYM debug symbols",             LinkToolDir_PATH,        "dsymutil",                 nullptr,
+	 LINK_TOOL_XCODE,                                                  nullptr},
+	{"`orca`",                    "find the Orca SDK",                         LinkToolDir_PATH,        LINK_TOOL_EXE("orca"),      nullptr,
+	 "Install Orca and add it to your PATH",                           "https://github.com/orca-app/orca"},
+};
+
+gb_internal bool link_tool_is_folder(LinkTool t) {
+	return link_tool_infos[t].file[0] == 0;
+}
+
+gb_internal String link_tool_dir(BuildContext *bc, LinkTool t);
+
+gb_internal String link_tool_path(BuildContext *bc, LinkTool t) {
+	LinkToolInfo const &info = link_tool_infos[t];
+	if (info.env != nullptr) {
+		char const *env = gb_get_env(info.env, permanent_allocator());
+		if (env != nullptr && env[0] != 0) {
+			return make_string_c(env);
+		}
+	}
+	String dir = link_tool_dir(bc, t);
+	if (dir.len == 0) {
+		return make_string_c(info.file);
+	}
+	return concatenate_strings(permanent_allocator(), dir, make_string_c(info.file));
+}
+
+gb_internal String link_tool_find(BuildContext *bc, LinkTool t) {
+	String path = link_tool_path(bc, t);
+	if (link_tool_is_folder(t)) {
+		return path.len > 0 && path_is_directory(path) ? path : String{};
+	}
+	if (link_tool_infos[t].dir == LinkToolDir_LIB) {
+		return find_in_search_path(path, "LIB");
+	}
+	if (string_contains_char(path, '/') || string_contains_char(path, '\\')) {
+		if (is_executable_file(path)) {
+			return path;
+		}
+		if (link_tool_infos[t].dir != LinkToolDir_Clang) {
+			return {};
+		}
+		path = make_string_c(link_tool_infos[t].file);
+	}
+	return find_in_search_path(path);
+}
+
+gb_internal String link_tool_dir(BuildContext *bc, LinkTool t) {
+	switch (link_tool_infos[t].dir) {
+	case LinkToolDir_PATH:        return {};
+	case LinkToolDir_LIB:         return {};
+	case LinkToolDir_Odin:
+		if (string_ends_with(bc->ODIN_ROOT, str_lit("\\")) || string_ends_with(bc->ODIN_ROOT, str_lit("/"))) {
+			return bc->ODIN_ROOT;
+		}
+		return concatenate_strings(permanent_allocator(), bc->ODIN_ROOT, str_lit("\\"));
+	case LinkToolDir_Android_NDK: return bc->ODIN_ANDROID_NDK_TOOLCHAIN;
+	case LinkToolDir_VS_EXE:      return path_to_string(permanent_allocator(), bc->build_paths[BuildPath_VS_EXE]);
+	case LinkToolDir_VS_LIB:      return path_to_string(permanent_allocator(), bc->build_paths[BuildPath_VS_LIB]);
+	case LinkToolDir_Win_SDK_Bin: return path_to_string(permanent_allocator(), bc->build_paths[BuildPath_Win_SDK_Bin_Path]);
+	case LinkToolDir_Win_SDK_Lib: return path_to_string(permanent_allocator(), bc->build_paths[BuildPath_Win_SDK_UM_Lib]);
+	case LinkToolDir_Clang: {
+		String clang = link_tool_find(bc, selected_subtarget == Subtarget_Android ? LinkTool_android_clang : LinkTool_clang);
+	#if !defined(GB_SYSTEM_WINDOWS)
+		if (char *real = realpath(alloc_cstring(temporary_allocator(), clang), nullptr)) {
+			clang = copy_string(permanent_allocator(), make_string_c(real));
+			free(real);
+		}
+	#endif
+		String dir = directory_from_path(clang);
+		return dir.len > 0 ? concatenate_strings(permanent_allocator(), dir, SEPARATOR_STRING) : String{};
+	}
+	}
+	return {};
+}
+
+gb_internal void link_tool_report_missing(BuildContext *bc, LinkTool t) {
+	LinkToolInfo const &info = link_tool_infos[t];
+	String path = link_tool_path(bc, t);
+	char const *env = info.env != nullptr ? gb_get_env(info.env, permanent_allocator()) : nullptr;
+	bool env_set = env != nullptr && env[0] != 0;
+	gb_printf_err("%s is needed to %s for %.*s_%.*s, but ", info.name, info.purpose,
+		LIT(target_os_names[bc->metrics.os]), LIT(target_arch_names[bc->metrics.arch]));
+	if (env_set) {
+		gb_printf_err("%s is set to %s, which was not found\n", info.env, env);
+	} else if (info.dir == LinkToolDir_Clang) {
+		gb_printf_err("it is neither next to `clang` nor on your PATH\n");
+	} else if (info.dir == LinkToolDir_LIB) {
+		gb_printf_err("it is not in any folder on LIB\n");
+	} else if (link_tool_is_folder(t) && path.len == 0) {
+		gb_printf_err("it was not found\n");
+	} else if (string_contains_char(path, '/') || string_contains_char(path, '\\')) {
+		gb_printf_err("it was not found at %.*s\n", LIT(path));
+	} else {
+		gb_printf_err("it is not on your PATH\n");
+	}
+	if (env_set) {
+		gb_printf_err("\tPoint %s at an existing %s, or unset it\n", info.env, info.name);
+	}
+	if (info.install != nullptr) {
+		gb_printf_err("\t%s\n", info.install);
+	} else if (!env_set) {
+		gb_printf_err("\tIt ships with Odin; reinstall Odin to restore it\n");
+	}
+	if (info.url != nullptr) {
+		gb_printf_err("\tDownload: %s\n", info.url);
+	}
+}
+
+gb_internal bool link_tool_require(BuildContext *bc, LinkTool t, String *quoted_path = nullptr) {
+	if (quoted_path != nullptr) {
+		*quoted_path = quote_arg(permanent_allocator(), link_tool_path(bc, t));
+	}
+	if (bc->print_linker_flags || link_tool_find(bc, t).len > 0) {
+		return true;
+	}
+	link_tool_report_missing(bc, t);
+	return false;
+}
+
+gb_internal bool linker_section_name(BuildContext *bc, String *name) {
+	switch (bc->linker_choice) {
+#if defined(GB_SYSTEM_WINDOWS)
+	case Linker_Default:  *name = str_lit("rad-link");  return true;
+	case Linker_radlink:  *name = str_lit("radlink");   return true;
+#else
+	case Linker_Default:  *name = str_lit("ld-link");   return true;
+#endif
+	case Linker_lld:      *name = str_lit("lld-link");  return true;
+#if defined(GB_SYSTEM_LINUX) || defined(GB_SYSTEM_FREEBSD) || defined(GB_SYSTEM_NETBSD)
+	case Linker_mold:     *name = str_lit("mold-link"); return true;
+#endif
+	case Linker_msvc:     *name = str_lit("msvc-link"); return true;
+	}
+	gb_printf_err("'%.*s' linker is not supported on this platform\n", LIT(linker_choices[bc->linker_choice]));
+	return false;
+}
+
+gb_internal bool link_tools_check(BuildContext *bc) {
+	if ((bc->command_kind & Command__does_build) == 0 || bc->print_linker_flags) {
+		return true;
+	}
+	switch (bc->build_mode) {
+	case BuildMode_Executable:
+	case BuildMode_StaticLibrary:
+	case BuildMode_DynamicLibrary:
+		break;
+	default:
+		return true;
+	}
+
+	LinkTool needed[LinkTool_COUNT] = {};
+	isize count = 0;
+	bool is_android = selected_subtarget == Subtarget_Android;
+	bool is_static  = bc->build_mode == BuildMode_StaticLibrary;
+	String section_name = {};
+
+	if (is_arch_wasm()) {
+		needed[count++] = LinkTool_wasm_ld;
+		if (bc->metrics.os == TargetOs_orca) {
+			needed[count++] = LinkTool_orca;
+		}
+	} else if (!linker_section_name(bc, &section_name)) {
+		return false;
+	} else if (bc->metrics.os == TargetOs_windows && bc->cross_compiling && bc->different_os) {
+		if (bc->linker_choice == Linker_lld) {
+			needed[count++] = LinkTool_lld_link;
+		}
+	} else if (bc->metrics.os == TargetOs_windows) {
+		if (!bc->ignore_microsoft_magic) {
+			needed[count++] = LinkTool_windows_sdk;
+			needed[count++] = LinkTool_msvc_libs;
+		} else {
+			needed[count++] = LinkTool_kernel32_lib;
+			if (!bc->no_crt) {
+				needed[count++] = LinkTool_libcmt_lib;
+			}
+		}
+		if (bc->has_resource && bc->build_paths[BuildPath_RC].basename != "") {
+			needed[count++] = LinkTool_rc;
+		}
+		switch (bc->linker_choice) {
+		case Linker_lld:  needed[count++] = LinkTool_lld_link; break;
+		case Linker_msvc: needed[count++] = is_static ? LinkTool_msvc_lib : LinkTool_msvc_link; break;
+		default:          needed[count++] = LinkTool_radlink; break;
+		}
+	} else if (bc->cross_compiling && (bc->different_os || selected_subtarget != Subtarget_Default) && !is_android) {
+	} else if (is_static) {
+		needed[count++] = LinkTool_ar;
+	} else {
+		needed[count++] = is_android ? LinkTool_android_clang : LinkTool_clang;
+		if (bc->linker_choice == Linker_lld) {
+			needed[count++] = bc->metrics.os == TargetOs_darwin ? LinkTool_ld64_lld : LinkTool_ld_lld;
+		} else if (bc->linker_choice == Linker_mold) {
+			needed[count++] = LinkTool_mold;
+		}
+		if (bc->metrics.os == TargetOs_darwin && bc->ODIN_DEBUG) {
+			needed[count++] = LinkTool_dsymutil;
+		}
+	}
+
+	bool ok = true;
+	for (isize i = 0; i < count; i++) {
+		ok &= link_tool_require(bc, needed[i]);
+	}
+	return ok;
+}
 
 gb_internal i32 system_exec_msvc_linker_app(char const *name, char const *fmt, ...) {
 	isize const cmd_cap = 64<<20;
@@ -29,6 +475,9 @@ gb_internal i32 system_exec_msvc_linker_app(char const *name, char const *fmt, .
 		char const *exe_end = cmd[0] == '"' ? gb_char_first_occurence(cmd+1, '"') : nullptr;
 		GB_ASSERT(exe_end != nullptr);
 		isize exe_len = exe_end+1 - cmd;
+		if (gb_strncmp(cmd+exe_len, " /lib ", 6) == 0) {
+			exe_len += 5;
+		}
 
 		gbString rsp = gb_string_make_reserve(heap_allocator(), cmd_len);
 		defer (gb_string_free(rsp));
@@ -53,15 +502,7 @@ gb_internal i32 system_exec_msvc_linker_app(char const *name, char const *fmt, .
 			rsp = gb_string_append_length(rsp, c, 1);
 		}
 
-		String dir = temporary_directory(temporary_allocator());
-		if (dir.len == 0) {
-			dir = build_context.build_paths[BuildPath_Output].basename;
-		}
-
-		gbString rsp_path = gb_string_make(heap_allocator(), "");
-		defer (gb_string_free(rsp_path));
-
-		rsp_path = gb_string_append_fmt(rsp_path, "%.*s/%.*s-%u.rsp", LIT(dir), LIT(build_context.build_paths[BuildPath_Output].name), GetCurrentProcessId());
+		char const *rsp_path = cast(char const *)build_temp_file(str_lit("link.rsp")).text;
 
 		{
 			gbFile f = {};
@@ -81,11 +522,8 @@ gb_internal i32 system_exec_msvc_linker_app(char const *name, char const *fmt, .
 			gb_printf_err("[RESPONSE FILE] %s\n%s\n\n", rsp_path, rsp);
 		}
 
-		i32 result = system_exec_command_line_app(name, "%.*s @\"%s\"", cast(int)exe_len, cmd, rsp_path);
-		if (!build_context.keep_temp_files) {
-			gb_file_remove(rsp_path);
-		}
-		return result;
+		String quoted_rsp = quote_arg(temporary_allocator(), make_string_c(rsp_path));
+		return system_exec_command_line_app(name, "%.*s @%.*s", cast(int)exe_len, cmd, LIT(quoted_rsp));
 	}
 #endif
 
@@ -100,36 +538,10 @@ gb_internal void linker_enable_system_library_linking(LinkerData *ld) {
 gb_internal void linker_data_init(LinkerData *ld, CheckerInfo *info, String const &init_fullpath) {
 	gbAllocator ha = heap_allocator();
 	array_init(&ld->output_object_paths, ha);
-	array_init(&ld->output_temp_paths,   ha);
 	array_init(&ld->foreign_libraries,   ha, 0, 1024);
 	ptr_set_init(&ld->foreign_libraries_set, 1024);
 
 	ld->needs_system_library_linked = false;
-
-	if (build_context.out_filepath.len == 0) {
-		ld->output_name = remove_directory_from_path(init_fullpath);
-		ld->output_name = remove_extension_from_path(ld->output_name);
-		ld->output_name = string_trim_whitespace(ld->output_name);
-		if (ld->output_name.len == 0) {
-			ld->output_name = info->init_scope->pkg->name;
-		}
-		ld->output_base = ld->output_name;
-	} else {
-		ld->output_name = build_context.out_filepath;
-		ld->output_name = string_trim_whitespace(ld->output_name);
-		if (ld->output_name.len == 0) {
-			ld->output_name = info->init_scope->pkg->name;
-		}
-		isize pos = string_extension_position(ld->output_name);
-		if (pos < 0) {
-			ld->output_base = ld->output_name;
-		} else {
-			ld->output_base = substring(ld->output_name, 0, pos);
-		}
-	}
-
-	ld->output_base = path_to_full_path(ha, ld->output_base);
-
 }
 
 gb_internal i32 linker_stage(LinkerData *gen) {
@@ -139,8 +551,6 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 	String output_filename = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Output]);
 	debugf("Linking %.*s\n", LIT(output_filename));
 
-	// TOOD(Jeroen): Make a `build_paths[BuildPath_Object] to avoid `%.*s.o`.
-
 	if (is_arch_wasm()) {
 		timings_start_section(timings, str_lit("wasm-ld"));
 
@@ -149,7 +559,10 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 		gbString extra_orca_flags = gb_string_make(temporary_allocator(), "");
 
 		gbString inputs = gb_string_make(temporary_allocator(), "");
-		inputs = gb_string_append_fmt(inputs, "\"%.*s.o\"", LIT(output_filename));
+		for (String const &object_path : gen->output_object_paths) {
+			inputs = gb_string_appendc(inputs, " ");
+			inputs = append_quoted(inputs, object_path);
+		}
 
 
 		for (Entity *e : gen->foreign_libraries) {
@@ -171,13 +584,23 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 					continue;
 				}
 
-				inputs = gb_string_append_fmt(inputs, " \"%.*s\"", LIT(lib));
+				inputs = gb_string_appendc(inputs, " ");
+				inputs = append_quoted(inputs, lib);
 			}
 		}
 
+		String wasm_ld = {};
+		if (!link_tool_require(&build_context, LinkTool_wasm_ld, &wasm_ld)) {
+			return 1;
+		}
+
 		if (build_context.metrics.os == TargetOs_orca) {
+			String orca = {};
+			if (!link_tool_require(&build_context, LinkTool_orca, &orca)) {
+				return 1;
+			}
 			gbString orca_sdk_path = gb_string_make(temporary_allocator(), "");
-			if (!system_exec_command_line_app_output("orca sdk-path", &orca_sdk_path)) {
+			if (!system_exec_command_line_app_output(alloc_cstring(temporary_allocator(), concatenate_strings(temporary_allocator(), orca, str_lit(" sdk-path"))), &orca_sdk_path)) {
 				gb_printf_err("executing `orca sdk-path` failed, make sure Orca is installed and added to your path\n");
 				return 1;
 			}
@@ -185,28 +608,26 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 				gb_printf_err("executing `orca sdk-path` did not produce output\n");
 				return 1;
 			}
-			inputs = gb_string_append_fmt(inputs, " \"%s/orca-libc/lib/crt1.o\" \"%s/orca-libc/lib/libc.a\"", orca_sdk_path, orca_sdk_path);
+			orca_sdk_path = gb_string_trim(orca_sdk_path, "\r\n");
+			String orca_sdk = make_string(cast(u8 *)orca_sdk_path, gb_string_length(orca_sdk_path));
+			inputs = gb_string_appendc(inputs, " ");
+			inputs = append_quoted(inputs, concatenate_strings(temporary_allocator(), orca_sdk, str_lit("/orca-libc/lib/crt1.o")));
+			inputs = gb_string_appendc(inputs, " ");
+			inputs = append_quoted(inputs, concatenate_strings(temporary_allocator(), orca_sdk, str_lit("/orca-libc/lib/libc.a")));
 
-			extra_orca_flags = gb_string_append_fmt(extra_orca_flags, " -L \"%s/bin\" -lorca_wasm --export-dynamic", orca_sdk_path);
+			extra_orca_flags = gb_string_appendc(extra_orca_flags, " -L ");
+			extra_orca_flags = append_quoted(extra_orca_flags, concatenate_strings(temporary_allocator(), orca_sdk, str_lit("/bin")));
+			extra_orca_flags = gb_string_appendc(extra_orca_flags, " -lorca_wasm --export-dynamic");
 		}
 
 
-	#if defined(GB_SYSTEM_WINDOWS)
+		String quoted_output = quote_arg(temporary_allocator(), output_filename);
 		result = system_exec_command_line_app("wasm-ld",
-			"\"%.*s\\bin\\wasm-ld\" %s -o \"%.*s\" %.*s %.*s %s %s",
-			LIT(build_context.ODIN_ROOT),
-			inputs, LIT(output_filename), LIT(build_context.link_flags), LIT(build_context.extra_linker_flags),
+			"%.*s %s -o %.*s %.*s %.*s %s %s",
+			LIT(wasm_ld),
+			inputs, LIT(quoted_output), LIT(build_context.link_flags), LIT(build_context.extra_linker_flags),
 			lib_str,
 			extra_orca_flags);
-	#else
-		result = system_exec_command_line_app("wasm-ld",
-			"wasm-ld %s -o \"%.*s\" %.*s %.*s %s %s",
-			inputs, LIT(output_filename),
-			LIT(build_context.link_flags),
-			LIT(build_context.extra_linker_flags),
-			lib_str,
-			extra_orca_flags);
-	#endif
 		return result;
 	}
 
@@ -223,9 +644,11 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 			is_windows_cross = true;
 			goto try_cross_linking;
 		}
-	} else if (build_context.cross_compiling && (build_context.different_os || selected_subtarget != Subtarget_Default)) {
+	} else if (selected_subtarget == Subtarget_Android || (build_context.cross_compiling && (build_context.different_os || selected_subtarget != Subtarget_Default))) {
 		switch (selected_subtarget) {
 		case Subtarget_Android:
+			// NOTE(bill): Android always links with the NDK's toolchain, even when the host has the target's OS and
+			// architecture (linux_amd64 on an x86-64 Linux host), which does not count as cross compiling.
 			is_android = true;
 			goto try_cross_linking;
 		default:
@@ -240,28 +663,15 @@ gb_internal i32 linker_stage(LinkerData *gen) {
 try_cross_linking:;
 
 	#if defined(GB_SYSTEM_WINDOWS)
-		String section_name = str_lit("rad-link");
 		bool is_windows = build_context.metrics.os == TargetOs_windows;
 	#else
-		String section_name = str_lit("ld-link");
 		bool is_windows = is_windows_cross;
 	#endif
 
 		bool is_osx = build_context.metrics.os == TargetOs_darwin;
 
-
-		switch (build_context.linker_choice) {
-		case Linker_Default:  break;
-	#if defined(GB_SYSTEM_WINDOWS)
-		case Linker_radlink:  section_name = str_lit("radlink"); break; // the default on Windows
-	#endif
-		case Linker_lld:      section_name = str_lit("lld-link"); break;
-	#if defined(GB_SYSTEM_LINUX) || defined(GB_SYSTEM_FREEBSD) || defined(GB_SYSTEM_NETBSD)
-		case Linker_mold:     section_name = str_lit("mold-link"); break;
-	#endif
-		case Linker_msvc:     section_name = str_lit("msvc-link"); break;
-		default:
-			gb_printf_err("'%.*s' linker is not supported on this platform\n", LIT(linker_choices[build_context.linker_choice]));
+		String section_name = {};
+		if (!linker_section_name(&build_context, &section_name)) {
 			return 1;
 		}
 
@@ -282,12 +692,14 @@ try_cross_linking:;
 					if (path[path.len-1] == '\\') {
 						path.len -= 1;
 					}
-					link_settings = gb_string_append_fmt(link_settings, " /LIBPATH:\"%.*s\"", LIT(path));
+					link_settings = gb_string_appendc(link_settings, " /LIBPATH:");
+					link_settings = append_quoted(link_settings, path);
 				};
 				add_path(build_context.build_paths[BuildPath_Win_SDK_UM_Lib].basename);
 				add_path(build_context.build_paths[BuildPath_Win_SDK_UCRT_Lib].basename);
 				add_path(build_context.build_paths[BuildPath_VS_LIB].basename);
 			}
+			int const lib_paths_len = cast(int)gb_string_length(link_settings);
 
 			StringSet min_libs_set = {};
 			string_set_init(&min_libs_set, 64);
@@ -304,10 +716,18 @@ try_cross_linking:;
 			string_map_init(&libs_normalized);
 			defer (string_map_destroy(&libs_normalized));
 			Array<FileInfo> walker_list = {};
+			defer (array_free(&walker_list));
+			StringSet walker_visited = {};
+			string_set_init(&walker_visited, 64);
+			defer (string_set_destroy(&walker_visited));
+			file_id_visit(&walker_visited, build_context.windows_sdk_root);
 			ReadDirectoryError rd_err = read_directory(build_context.windows_sdk_root, &walker_list);
 			for_array(i, walker_list) {
 				FileInfo entry = walker_list[i];
 				if (entry.is_dir) {
+					if (!file_id_visit(&walker_visited, entry.fullpath)) {
+						continue;
+					}
 					Array<FileInfo> walker_children = {};
 					ReadDirectoryError child_rd_err = read_directory(entry.fullpath, &walker_children);
 					for_array(j, walker_children) {
@@ -330,14 +750,13 @@ try_cross_linking:;
 					lib_str = gb_string_append_fmt(lib_str, " %.*s", LIT(extra_linker_flags));
 				}
 				for_array(i, e->LibraryName.paths) {
-					String lib = string_trim_whitespace(e->LibraryName.paths[i]);
+					String lib = e->LibraryName.paths[i];
 					if (lib.len == 0) {
 						continue;
 					}
 
 				#if defined(GB_SYSTEM_WINDOWS)
-					// IMPORTANT NOTE(bill): calling `string_to_lower` here is not an issue because
-					// we will never uses these strings afterwards
+					lib = copy_string(temporary_allocator(), lib);
 					string_to_lower(&lib);
 				#else
 					if (lib[0] != '/') {
@@ -353,49 +772,32 @@ try_cross_linking:;
 					if (has_asm_extension(lib)) {
 						if (!string_set_update(&asm_files, lib)) {
 							String asm_file = lib;
-							String obj_file = {};
-							String temp_dir = temporary_directory(temporary_allocator());
-							if (temp_dir.len != 0) {
-								String filename = filename_without_directory(asm_file);
-
-								gbString str = gb_string_make(heap_allocator(), "");
-								str = gb_string_append_length(str, temp_dir.text, temp_dir.len);
-								str = gb_string_appendc(str, "/");
-								str = gb_string_append_length(str, filename.text, filename.len);
-								str = gb_string_append_fmt(str, "-%p.obj", asm_file.text);
-								obj_file = make_string_c(str);
-							} else {
-								obj_file = concatenate_strings(permanent_allocator(), asm_file, str_lit(".obj"));
-							}
+							String filename = filename_without_directory(asm_file);
+							gbString obj_name = gb_string_make(temporary_allocator(), "");
+							obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
+							obj_name = gb_string_append_fmt(obj_name, "-%p.obj", asm_file.text);
+							String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
 
 							String obj_format = str_lit("win64");
 						#if defined(GB_ARCH_32_BIT)
 							obj_format = str_lit("win32");
 						#endif
 
-						#if defined(GB_SYSTEM_WINDOWS)
-							char nasm_path[4096] = {0};
-							gb_snprintf(
-								nasm_path,
-								gb_count_of(nasm_path) - 1,
-								"%.*s\\bin\\nasm\\windows\\nasm.exe",
-								LIT(build_context.ODIN_ROOT)
-							);
-						#else
-							const char *nasm_path = gb_get_env("ODIN_NASM_PATH", permanent_allocator());
-							if (nasm_path == nullptr) {
-								nasm_path = "nasm";
+							String quoted_nasm = {};
+							if (!link_tool_require(&build_context, LinkTool_nasm, &quoted_nasm)) {
+								return 1;
 							}
-						#endif
+							String quoted_asm  = quote_arg(temporary_allocator(), asm_file);
+							String quoted_obj  = quote_arg(temporary_allocator(), obj_file);
 							result = system_exec_command_line_app("nasm",
-								"\"%s\" \"%.*s\" "
-								"-f \"%.*s\" "
-								"-o \"%.*s\" "
+								"%.*s %.*s "
+								"-f %.*s "
+								"-o %.*s "
 								"%.*s "
 								"",
-								nasm_path, LIT(asm_file),
+								LIT(quoted_nasm), LIT(quoted_asm),
 								LIT(obj_format),
-								LIT(obj_file),
+								LIT(quoted_obj),
 								LIT(build_context.extra_assembler_flags)
 							);
 
@@ -407,7 +809,8 @@ try_cross_linking:;
 					} else if (!string_set_update(&min_libs_set, lib) ||
 					           !build_context.min_link_libs) {
 						if (prev_lib != lib) {
-							lib_str = gb_string_append_fmt(lib_str, " \"%.*s\"", LIT(lib));
+							lib_str = gb_string_appendc(lib_str, " ");
+							lib_str = append_quoted(lib_str, lib);
 						}
 						prev_lib = lib;
 					}
@@ -418,18 +821,20 @@ try_cross_linking:;
 				link_settings = gb_string_append_fmt(link_settings, " /DLL");
 				if (build_context.no_entry_point) {
 					link_settings = gb_string_append_fmt(link_settings, " /NOENTRY");
+				} else if (build_context.no_crt) {
+					link_settings = gb_string_append_fmt(link_settings, " /ENTRY:DllMain");
 				}
+			} else if (build_context.no_crt || build_context.no_entry_point) {
+				link_settings = gb_string_append_fmt(link_settings, " /ENTRY:mainCRTStartup");
 			} else {
-				// For i386 with CRT, libcmt provides the entry point
-				// For other cases or no_crt, we need to specify the entry point
-				if (!(build_context.metrics.arch == TargetArch_i386 && !build_context.no_crt)) {
-					link_settings = gb_string_append_fmt(link_settings, " /ENTRY:mainCRTStartup");
-				}
+				// NOTE(bill): The CRT's `wmainCRTStartup` passes the arguments to the runtime's `wmain` in UTF-16
+				link_settings = gb_string_append_fmt(link_settings, " /ENTRY:wmainCRTStartup");
 			}
 
 			if (build_context.build_paths[BuildPath_Symbols].name != "") {
 				String symbol_path = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Symbols]);
-				link_settings = gb_string_append_fmt(link_settings, " /PDB:\"%.*s\"", LIT(symbol_path));
+				link_settings = gb_string_appendc(link_settings, " /PDB:");
+				link_settings = append_quoted(link_settings, symbol_path);
 			}
 
 			if (build_context.build_mode != BuildMode_StaticLibrary) {
@@ -441,7 +846,8 @@ try_cross_linking:;
 			}
 
 			if (build_context.windows_sdk_root.len > 0) {
-				link_settings = gb_string_append_fmt(link_settings, " /winsysroot:%.*s", LIT(build_context.windows_sdk_root));
+				link_settings = gb_string_appendc(link_settings, " /winsysroot:");
+				link_settings = append_quoted(link_settings, build_context.windows_sdk_root);
 			}
 
 			if (build_context.ODIN_DEBUG) {
@@ -455,14 +861,9 @@ try_cross_linking:;
 			gbString object_files = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(object_files));
 			for (String const &object_path : gen->output_object_paths) {
-				object_files = gb_string_append_fmt(object_files, "\"%.*s\" ", LIT(object_path));
+				object_files = append_quoted(object_files, object_path);
+				object_files = gb_string_appendc(object_files, " ");
 			}
-
-			String vs_exe_path = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_VS_EXE]);
-			defer (gb_free(heap_allocator(), vs_exe_path.text));
-
-			String windows_sdk_bin_path = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Win_SDK_Bin_Path]);
-			defer (gb_free(heap_allocator(), windows_sdk_bin_path.text));
 
 			gbString lld_lto_flags = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(lld_lto_flags));
@@ -476,17 +877,22 @@ try_cross_linking:;
 			defer (gb_free(heap_allocator(), rc_path.text));
 
 			if (build_context.has_resource) {
-				res_path = quote_path(heap_allocator(), build_context.build_paths[BuildPath_RES]);
 				rc_path  = quote_path(heap_allocator(), build_context.build_paths[BuildPath_RC]);
 
 				if (build_context.build_paths[BuildPath_RC].basename == "")  {
+					res_path = quote_path(heap_allocator(), build_context.build_paths[BuildPath_RES]);
 					debugf("Using precompiled resource %.*s\n", LIT(res_path));
 				} else {
+					res_path = quote_arg(heap_allocator(), build_temp_file(str_lit("resource.res")));
 					debugf("Compiling resource %.*s\n", LIT(res_path));
 
+					String rc_exe = {};
+					if (!link_tool_require(&build_context, LinkTool_rc, &rc_exe)) {
+						return 1;
+					}
 					result = system_exec_command_line_app("resource compiler",
-						"\"%.*src.exe\" /nologo /fo %.*s %.*s",
-						LIT(windows_sdk_bin_path),
+						"%.*s /nologo /fo %.*s %.*s",
+						LIT(rc_exe),
 						LIT(res_path),
 						LIT(rc_path)
 					);
@@ -497,32 +903,38 @@ try_cross_linking:;
 				}
 			}
 
+			String quoted_output = quote_arg(temporary_allocator(), output_filename);
+
 			switch (build_context.linker_choice) {
 			case Linker_lld:
 				{
-				#if defined(GB_SYSTEM_WINDOWS)
-					char linker_path[4096] = {0};
-					gb_snprintf(
-						linker_path,
-						gb_count_of(linker_path) - 1,
-						"%.*s\\bin\\lld-link",
-						LIT(build_context.ODIN_ROOT)
-					);
-				#else
-					const char *linker_path = gb_get_env("ODIN_LLD_PATH", permanent_allocator());
-					if (linker_path == nullptr) {
-						linker_path = "lld-link";
+					String quoted_linker = {};
+					if (!link_tool_require(&build_context, LinkTool_lld_link, &quoted_linker)) {
+						return 1;
 					}
-				#endif
+					if (build_context.build_mode == BuildMode_StaticLibrary) {
+						result = system_exec_msvc_linker_app("lld-link",
+							"%.*s /lib /nologo %s -OUT:%.*s %.*s %.*s %.*s %s",
+							LIT(quoted_linker), object_files, LIT(quoted_output),
+							lib_paths_len, link_settings,
+							LIT(build_context.link_flags),
+							LIT(build_context.extra_linker_flags),
+							lib_str
+						);
+						if (result) {
+							return result;
+						}
+						break;
+					}
 					result = system_exec_msvc_linker_app("lld-link",
-						"\"%s\" %s -OUT:\"%.*s\" %s "
+						"%.*s %s %.*s -OUT:%.*s %s "
 						"/nologo /incremental:no /opt:ref /subsystem:%.*s "
 						"%.*s "
 						"%.*s "
 						"%s "
 						"%s "
 						"",
-						linker_path, object_files, LIT(output_filename),
+						LIT(quoted_linker), object_files, LIT(res_path), LIT(quoted_output),
 						link_settings,
 						LIT(windows_subsystem_names[build_context.ODIN_WINDOWS_SUBSYSTEM]),
 						LIT(build_context.link_flags),
@@ -537,30 +949,28 @@ try_cross_linking:;
 					break;
 				}
 			case Linker_msvc: {
-				String linker_name = str_lit("link.exe");
-				switch (build_context.build_mode) {
-				case BuildMode_Executable:
-					link_settings = gb_string_append_fmt(link_settings, " /NOIMPLIB /NOEXP");
-					break;
-				}
-
-				switch (build_context.build_mode) {
-				case BuildMode_StaticLibrary:
-					linker_name = str_lit("lib.exe");
-					break;
-				default:
+				LinkTool linker = LinkTool_msvc_link;
+				if (build_context.build_mode == BuildMode_StaticLibrary) {
+					linker = LinkTool_msvc_lib;
+				} else {
+					if (build_context.build_mode == BuildMode_Executable) {
+						link_settings = gb_string_append_fmt(link_settings, " /NOIMPLIB /NOEXP");
+					}
 					link_settings = gb_string_append_fmt(link_settings, " /incremental:no /opt:ref");
-					break;
 				}
 
+				String quoted_linker = {};
+				if (!link_tool_require(&build_context, linker, &quoted_linker)) {
+					return 1;
+				}
 				result = system_exec_msvc_linker_app("msvc-link",
-					"\"%.*s%.*s\" %s %.*s -OUT:\"%.*s\" %s "
+					"%.*s %s %.*s -OUT:%.*s %s "
 					"/nologo /subsystem:%.*s "
 					"%.*s "
 					"%.*s "
 					"%s "
 					"",
-					LIT(vs_exe_path), LIT(linker_name), object_files, LIT(res_path), LIT(output_filename),
+					LIT(quoted_linker), object_files, LIT(res_path), LIT(quoted_output),
 					link_settings,
 					LIT(windows_subsystem_names[build_context.ODIN_WINDOWS_SUBSYSTEM]),
 					LIT(build_context.link_flags),
@@ -575,14 +985,18 @@ try_cross_linking:;
 			}
 
 			default: { // radlink
+				String quoted_linker = {};
+				if (!link_tool_require(&build_context, LinkTool_radlink, &quoted_linker)) {
+					return 1;
+				}
 				result = system_exec_msvc_linker_app("msvc-rad-link",
-					"\"%.*s\\bin\\radlink\" %s %.*s -OUT:\"%.*s\" %s "
+					"%.*s %s %.*s -OUT:%.*s %s "
 					"/nologo /incremental:no /opt:ref /subsystem:%.*s "
 					"%.*s "
 					"%.*s "
 					"%s "
 					"",
-					LIT(build_context.ODIN_ROOT), object_files, LIT(res_path), LIT(output_filename),
+					LIT(quoted_linker), object_files, LIT(res_path), LIT(quoted_output),
 					link_settings,
 					LIT(windows_subsystem_names[build_context.ODIN_WINDOWS_SUBSYSTEM]),
 					LIT(build_context.link_flags),
@@ -603,38 +1017,28 @@ try_cross_linking:;
 
 			int const ODIN_ANDROID_API_LEVEL = build_context.ODIN_ANDROID_API_LEVEL;
 
-			String ODIN_ANDROID_NDK                     = build_context.ODIN_ANDROID_NDK;
 			String ODIN_ANDROID_NDK_TOOLCHAIN           = build_context.ODIN_ANDROID_NDK_TOOLCHAIN;
 			String ODIN_ANDROID_NDK_TOOLCHAIN_LIB       = build_context.ODIN_ANDROID_NDK_TOOLCHAIN_LIB;
 			String ODIN_ANDROID_NDK_TOOLCHAIN_LIB_LEVEL = build_context.ODIN_ANDROID_NDK_TOOLCHAIN_LIB_LEVEL;
 			String ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT   = build_context.ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT;
 
 			// Link using `clang`, unless overridden by `ODIN_CLANG_PATH` environment variable.
-			const char* clang_path = gb_get_env("ODIN_CLANG_PATH", permanent_allocator());
-			bool has_odin_clang_path_env = true;
-			if (clang_path == NULL) {
-				clang_path = "clang";
-				has_odin_clang_path_env = false;
-			}
+			bool has_odin_clang_path_env = gb_get_env("ODIN_CLANG_PATH", permanent_allocator()) != nullptr;
+			const char *clang_path = cast(char const *)quote_arg(permanent_allocator(), link_tool_path(&build_context, LinkTool_clang)).text;
 
-			// NOTE(vassvik): needs to add the root to the library search paths, so that the full filenames of the library
-			//                files can be passed with -l:
 			gbString lib_str = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(lib_str));
-			#if !defined(GB_SYSTEM_WINDOWS)
-				lib_str = gb_string_appendc(lib_str, "-L/ ");
-			#endif
-			
+
 			StringSet asm_files = {};
 			string_set_init(&asm_files, 64);
 			defer (string_set_destroy(&asm_files));
-			
+
 			StringSet min_libs_set = {};
 			string_set_init(&min_libs_set, 64);
 			defer (string_set_destroy(&min_libs_set));
 
 			String prev_lib = {};
-			
+
 			for (Entity *e : gen->foreign_libraries) {
 				GB_ASSERT(e->kind == Entity_LibraryName);
 				// NOTE(bill): Add these before the linking values
@@ -646,7 +1050,6 @@ try_cross_linking:;
 				if (build_context.metrics.os == TargetOs_darwin) {
 					// Print frameworks first
 					for (String lib : e->LibraryName.paths) {
-						lib = string_trim_whitespace(lib);
 						if (lib.len == 0) {
 							continue;
 						}
@@ -657,13 +1060,14 @@ try_cross_linking:;
 
 							String lib_name = lib;
 							lib_name = remove_extension_from_path(lib_name);
-							lib_str = gb_string_append_fmt(lib_str, " -framework %.*s ", LIT(lib_name));
+							lib_str = gb_string_appendc(lib_str, " -framework ");
+							lib_str = append_quoted(lib_str, lib_name);
+							lib_str = gb_string_appendc(lib_str, " ");
 						}
 					}
 				}
 
 				for (String lib : e->LibraryName.paths) {
-					lib = string_trim_whitespace(lib);
 					if (lib.len == 0) {
 						continue;
 					}
@@ -672,21 +1076,11 @@ try_cross_linking:;
 							continue; // already handled
 						}
 						String asm_file = lib;
-						String obj_file = {};
-
-						String temp_dir = temporary_directory(temporary_allocator());
-						if (temp_dir.len != 0) {
-							String filename = filename_without_directory(asm_file);
-
-							gbString str = gb_string_make(heap_allocator(), "");
-							str = gb_string_append_length(str, temp_dir.text, temp_dir.len);
-							str = gb_string_appendc(str, "/");
-							str = gb_string_append_length(str, filename.text, filename.len);
-							str = gb_string_append_fmt(str, "-%p.o", asm_file.text);
-							obj_file = make_string_c(str);
-						} else {
-							obj_file = concatenate_strings(permanent_allocator(), asm_file, str_lit(".o"));
-						}
+						String filename = filename_without_directory(asm_file);
+						gbString obj_name = gb_string_make(temporary_allocator(), "");
+						obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
+						obj_name = gb_string_append_fmt(obj_name, "-%p.o", asm_file.text);
+						String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
 
 						String obj_format;
 						if (build_context.metrics.ptr_size == 8) {
@@ -704,62 +1098,75 @@ try_cross_linking:;
 							}
 						}
 
+						String quoted_asm = quote_arg(temporary_allocator(), asm_file);
+						String quoted_obj = quote_arg(temporary_allocator(), obj_file);
+						LinkTool assembler = LinkTool_nasm;
+						if (build_context.metrics.arch == TargetArch_riscv64 || (!is_osx && build_context.metrics.arch == TargetArch_arm64)) {
+							assembler = LinkTool_clang;
+						} else if (is_osx) {
+							assembler = LinkTool_as;
+						}
+						String assembler_path = {};
+						if (!link_tool_require(&build_context, assembler, &assembler_path)) {
+							return 1;
+						}
 						if (build_context.metrics.arch == TargetArch_riscv64) {
 							result = system_exec_command_line_app("clang",
-								"%s \"%.*s\" "
-								"-c -o \"%.*s\" "
+								"%.*s %.*s "
+								"-c -o %.*s "
 								"-target %.*s -march=rv64gc "
 								"%.*s "
 								"",
-								clang_path,
-								LIT(asm_file),
-								LIT(obj_file),
+								LIT(assembler_path),
+								LIT(quoted_asm),
+								LIT(quoted_obj),
 								LIT(build_context.metrics.target_triplet),
 								LIT(build_context.extra_assembler_flags)
 							);
 						} else if (is_osx) {
 							// `as` comes with MacOS.
 							result = system_exec_command_line_app("as",
-								"as \"%.*s\" "
-								"-o \"%.*s\" "
+								"%.*s %.*s "
+								"-o %.*s "
 								"%.*s "
 								"",
-								LIT(asm_file),
-								LIT(obj_file),
+								LIT(assembler_path),
+								LIT(quoted_asm),
+								LIT(quoted_obj),
 								LIT(build_context.extra_assembler_flags)
 							);
 						} else if (build_context.metrics.arch == TargetArch_arm64) {
 							result = system_exec_command_line_app("clang",
-								"%s \"%.*s\" "
-								"-c -o \"%.*s\" "
+								"%.*s %.*s "
+								"-c -o %.*s "
 								"-target %.*s "
 								"%.*s "
 								"",
-								clang_path,
-								LIT(asm_file),
-								LIT(obj_file),
+								LIT(assembler_path),
+								LIT(quoted_asm),
+								LIT(quoted_obj),
 								LIT(build_context.metrics.target_triplet),
 								LIT(build_context.extra_assembler_flags)
 							);
 						} else {
-							// Note(bumbread): I'm assuming nasm is installed on the host machine.
+							// Note(Jeroen): nasm is not bundled on unix-likes, `link_tool_require` checks for it.
 							// Shipping binaries on unix-likes gets into the weird territorry of
 							// "which version of glibc" is it linked with.
 							result = system_exec_command_line_app("nasm",
-								"nasm \"%.*s\" "
-								"-f \"%.*s\" "
-								"-o \"%.*s\" "
+								"%.*s %.*s "
+								"-f %.*s "
+								"-o %.*s "
 								"%.*s "
 								"",
-								LIT(asm_file),
+								LIT(assembler_path),
+								LIT(quoted_asm),
 								LIT(obj_format),
-								LIT(obj_file),
+								LIT(quoted_obj),
 								LIT(build_context.extra_assembler_flags)
-							);						
-							if (result) {
-								gb_printf_err("executing `nasm` to assemble foreing import of %.*s failed.\n\tSuggestion: `nasm` does not ship with the compiler and should be installed with your system's package manager.\n", LIT(asm_file));
-								return result;
-							}
+							);
+						}
+						if (result) {
+							return result;
 						}
 						array_add(&gen->output_object_paths, obj_file);
 					} else {
@@ -795,16 +1202,31 @@ try_cross_linking:;
 								// framework thingie
 								String lib_name = lib;
 								lib_name = remove_extension_from_path(lib_name);
-								lib_str = gb_string_append_fmt(lib_str, " -framework %.*s ", LIT(lib_name));
+								lib_str = gb_string_appendc(lib_str, " -framework ");
+								lib_str = append_quoted(lib_str, lib_name);
+								lib_str = gb_string_appendc(lib_str, " ");
 							} else if (string_ends_with(lib, str_lit(".a")) || string_ends_with(lib, str_lit(".o")) || string_ends_with(lib, str_lit(".dylib"))) {
 								// For:
 								// object
 								// dynamic lib
 								// static libs, absolute full path relative to the file in which the lib was imported from
-								lib_str = gb_string_append_fmt(lib_str, " \"%.*s\" ", LIT(lib));
+								// `system:libfoo.dylib`, searched for as `-lfoo`
+								bool has_dir = string_contains_char(lib, '/') || string_contains_char(lib, '\\');
+								String name = remove_extension_from_path(lib);
+								if (!has_dir && string_ends_with(lib, str_lit(".dylib")) && string_starts_with(name, str_lit("lib"))) {
+									lib_str = gb_string_appendc(lib_str, " -l");
+									lib_str = append_quoted(lib_str, substring(name, 3, name.len));
+									lib_str = gb_string_appendc(lib_str, " ");
+								} else {
+									lib_str = gb_string_appendc(lib_str, " ");
+									lib_str = append_quoted(lib_str, lib);
+									lib_str = gb_string_appendc(lib_str, " ");
+								}
 							} else {
 								// dynamic or static system lib, just link regularly searching system library paths
-								lib_str = gb_string_append_fmt(lib_str, " -l%.*s ", LIT(lib));
+								lib_str = gb_string_appendc(lib_str, " -l");
+								lib_str = append_quoted(lib_str, lib);
+								lib_str = gb_string_appendc(lib_str, " ");
 							}
 						} else {
 							// NOTE(vassvik): static libraries (.a files) in linux can be linked to directly using the full path,
@@ -812,11 +1234,35 @@ try_cross_linking:;
 							//                available at runtime wherever the executable is run, so we make require those to be
 							//                local to the executable (unless the system collection is used, in which case we search
 							//                the system library paths for the library file).
-							if (string_ends_with(lib, str_lit(".a")) || string_ends_with(lib, str_lit(".o")) || string_ends_with(lib, str_lit(".so")) || string_contains_string(lib, str_lit(".so."))) {
-								lib_str = gb_string_append_fmt(lib_str, " -l:\"%.*s\" ", LIT(lib));
+							bool is_static = string_ends_with(lib, str_lit(".a")) || string_ends_with(lib, str_lit(".o"));
+							bool is_shared = string_ends_with(lib, str_lit(".so")) || string_contains_string(lib, str_lit(".so."));
+							bool has_dir = string_contains_char(lib, '/') || string_contains_char(lib, '\\');
+							// NOTE(jeroen): Archives are passed by path. Shared libraries are passed as `-L<dir>
+							// -l:<name>`, so `DT_NEEDED` is a bare file name whichever host links them.
+							if (is_static && has_dir) {
+								lib_str = gb_string_appendc(lib_str, " ");
+								lib_str = append_quoted(lib_str, lib);
+								lib_str = gb_string_appendc(lib_str, " ");
+							} else if (is_shared && has_dir) {
+								String dir  = directory_from_path(lib);
+								String name = filename_without_directory(lib);
+								if (dir.len == 0) {
+									dir = str_lit("/");
+								}
+								lib_str = gb_string_appendc(lib_str, " -L");
+								lib_str = append_quoted(lib_str, dir);
+								lib_str = gb_string_appendc(lib_str, " -l:");
+								lib_str = append_quoted(lib_str, name);
+								lib_str = gb_string_appendc(lib_str, " ");
+							} else if (is_static || is_shared) {
+								lib_str = gb_string_appendc(lib_str, " -l:");
+								lib_str = append_quoted(lib_str, lib);
+								lib_str = gb_string_appendc(lib_str, " ");
 							} else {
 								// dynamic or static system lib, just link regularly searching system library paths
-								lib_str = gb_string_append_fmt(lib_str, " -l%.*s ", LIT(lib));
+								lib_str = gb_string_appendc(lib_str, " -l");
+								lib_str = append_quoted(lib_str, lib);
+								lib_str = gb_string_appendc(lib_str, " ");
 							}
 						}
 					}
@@ -827,85 +1273,12 @@ try_cross_linking:;
 			defer (gb_string_free(object_files));
 
 
-			if (is_android) { // NOTE(bill): glue code needed for Android
-				TIME_SECTION("Android Native App Glue Compile");
-
-				String android_glue_object = {};
-				String android_glue_static_lib = {};
-
-				char hash_buf[64] = {};
-				gb_snprintf(hash_buf, gb_size_of(hash_buf), "%p", &hash_buf);
-				String hash = make_string_c(hash_buf);
-
-				String temp_dir = normalize_path(temporary_allocator(), temporary_directory(temporary_allocator()), NIX_SEPARATOR_STRING);
-				android_glue_object = concatenate4_strings(temporary_allocator(), temp_dir, str_lit("android_native_app_glue-"), hash, str_lit(".o"));
-				android_glue_static_lib = concatenate4_strings(permanent_allocator(), temp_dir, str_lit("libandroid_native_app_glue-"), hash, str_lit(".a"));
-
-				gbString glue = gb_string_make_length(heap_allocator(), ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				defer (gb_string_free(glue));
-
-				glue = gb_string_append_fmt(glue, "bin/clang");
-				glue = gb_string_append_fmt(glue, " --target=%.*s%d ", LIT(build_context.metrics.target_triplet), ODIN_ANDROID_API_LEVEL);
-				glue = gb_string_appendc(glue, "-c \"");
-				glue = gb_string_append_length(glue, ODIN_ANDROID_NDK.text, ODIN_ANDROID_NDK.len);
-				glue = gb_string_appendc(glue, "sources/android/native_app_glue/android_native_app_glue.c");
-				glue = gb_string_appendc(glue, "\" ");
-				glue = gb_string_appendc(glue, "-o \"");
-				glue = gb_string_append_length(glue, android_glue_object.text, android_glue_object.len);
-				glue = gb_string_appendc(glue, "\" ");
-
-				glue = gb_string_appendc(glue, "--sysroot \"");
-				glue = gb_string_append_length(glue, ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				glue = gb_string_appendc(glue, "sysroot");
-				glue = gb_string_appendc(glue, "\" ");
-
-				glue = gb_string_appendc(glue, "\"-I");
-				glue = gb_string_append_length(glue, ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				glue = gb_string_appendc(glue, "sysroot/usr/include/");
-				glue = gb_string_appendc(glue, "\" ");
-
-				glue = gb_string_appendc(glue, "\"-I");
-				glue = gb_string_append_length(glue, ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				glue = gb_string_appendc(glue, "sysroot/usr/include/");
-				glue = gb_string_append_length(glue, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.text, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.len);
-				glue = gb_string_appendc(glue, "/\" ");
-
-
-				glue = gb_string_appendc(glue, "-Wno-macro-redefined ");
-
-				result = system_exec_command_line_app("android-native-app-glue-compile", glue);
-				if (result) {
-					return result;
-				}
-
-				TIME_SECTION("Android Native App Glue ar");
-
-				gbString ar = gb_string_make_length(heap_allocator(), ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				defer (gb_string_free(ar));
-
-				ar = gb_string_appendc(ar, "bin/llvm-ar");
-
-				ar = gb_string_appendc(ar, " rcs ");
-
-				ar = gb_string_appendc(ar, "\"");
-				ar = gb_string_append_length(ar, android_glue_static_lib.text, android_glue_static_lib.len);
-				ar = gb_string_appendc(ar, "\" ");
-
-				ar = gb_string_appendc(ar, "\"");
-				ar = gb_string_append_length(ar, android_glue_object.text, android_glue_object.len);
-				ar = gb_string_appendc(ar, "\" ");
-
-				result = system_exec_command_line_app("android-native-app-glue-ar", ar);
-				if (result) {
-					return result;
-				}
-
-				object_files = gb_string_append_fmt(object_files, "\"%.*s\" ", LIT(android_glue_static_lib));
-			}
-
+			// NOTE(bill): Android's `ANativeActivity_onCreate` now comes from `core:sys/android/native_app_glue`, and only
+			// when a program imports it. Programs using SDL, raylib or their own activity no longer get the NDK's C glue.
 
 			for (String object_path : gen->output_object_paths) {
-				object_files = gb_string_append_fmt(object_files, "\"%.*s\" ", LIT(object_path));
+				object_files = append_quoted(object_files, object_path);
+				object_files = gb_string_appendc(object_files, " ");
 			}
 
 			gbString link_settings = gb_string_make_reserve(heap_allocator(), 32);
@@ -917,14 +1290,12 @@ try_cross_linking:;
 			if (build_context.build_mode == BuildMode_StaticLibrary) {
 				TIME_SECTION("Static Library Creation");
 
-				gbString ar_command = gb_string_make(heap_allocator(), "");
-				defer (gb_string_free(ar_command));
-
-				ar_command = gb_string_appendc(ar_command, "ar rcs ");
-				ar_command = gb_string_append_fmt(ar_command, "\"%.*s\" ", LIT(output_filename));
-				ar_command = gb_string_appendc(ar_command, object_files);
-
-				result = system_exec_command_line_app("ar", ar_command);
+				String ar = {};
+				if (!link_tool_require(&build_context, LinkTool_ar, &ar)) {
+					return 1;
+				}
+				String quoted_output = quote_arg(temporary_allocator(), output_filename);
+				result = system_exec_command_line_app("ar", "%.*s rcs %.*s %s", LIT(ar), LIT(quoted_output), object_files);
 				if (result) {
 					return result;
 				}
@@ -1021,29 +1392,34 @@ try_cross_linking:;
 				gbString darwin_find_sdk_cmd = gb_string_make(temporary_allocator(), "");
 				darwin_find_sdk_cmd = gb_string_append_fmt(darwin_find_sdk_cmd, "xcrun --sdk %s --show-sdk-path", darwin_xcrun_sdk_name);
 
-				if (!system_exec_command_line_app_output(darwin_find_sdk_cmd, &darwin_sdk_path)) {
+				bool sdk_found = find_in_search_path(str_lit("xcrun")).len > 0 && system_exec_command_line_app_output(darwin_find_sdk_cmd, &darwin_sdk_path);
+				if (sdk_found) {
+					// Trim the trailing newline.
+					darwin_sdk_path = gb_string_trim_space(darwin_sdk_path);
+					sdk_found = gb_string_length(darwin_sdk_path) > 0;
+				}
+				if (!sdk_found) {
 
 					// Fallback to default clang, since `xcrun --sdk` did not work.
 					clang_path = original_clang_path;
 
 					// Best-effort fallback to known locations
-					gbString darwin_sdk_path = gb_string_make(temporary_allocator(), "");
+					gb_string_clear(darwin_sdk_path);
 					darwin_sdk_path = gb_string_append_fmt(darwin_sdk_path, "/Library/Developer/CommandLineTools/SDKs/%s.sdk", darwin_platform_name);
 
 					if (!path_is_directory(make_string_c(darwin_sdk_path))) {
 						gb_string_clear(darwin_sdk_path);
-						darwin_sdk_path = gb_string_append_fmt(darwin_sdk_path, "/Applications/Xcode.app/Contents/Developer/Platforms/%s.platform/Developer/SDKs/%s.sdk", darwin_platform_name);
+						darwin_sdk_path = gb_string_append_fmt(darwin_sdk_path, "/Applications/Xcode.app/Contents/Developer/Platforms/%s.platform/Developer/SDKs/%s.sdk", darwin_platform_name, darwin_platform_name);
 
 						if (!path_is_directory(make_string_c(darwin_sdk_path))) {
 							gb_printf_err("Failed to find %s SDK\n", darwin_platform_name);
 							return -1;
 						}
 					}
-				} else {
-					// Trim the trailing newline.
-					darwin_sdk_path = gb_string_trim_space(darwin_sdk_path);
 				}
-				platform_lib_str = gb_string_append_fmt(platform_lib_str, "--sysroot %s ", darwin_sdk_path);
+				platform_lib_str = gb_string_appendc(platform_lib_str, "--sysroot ");
+				platform_lib_str = append_quoted(platform_lib_str, make_string(cast(u8 *)darwin_sdk_path, gb_string_length(darwin_sdk_path)));
+				platform_lib_str = gb_string_appendc(platform_lib_str, " ");
 
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-L/usr/local/lib ");
 
@@ -1059,7 +1435,7 @@ try_cross_linking:;
 
 				// Only specify this flag if the user has given a minimum version to target.
 				// This will cause warnings to show up for mismatched libraries.
-				// NOTE(harold): For device subtargets we have to explicitly set the default version to 
+				// NOTE(harold): For device subtargets we have to explicitly set the default version to
 				//               avoid the same warning since we configure our own minimum version when compiling for devices.
 				if (build_context.minimum_os_version_string_given || selected_subtarget != Subtarget_Default) {
 					link_settings = gb_string_append_fmt(link_settings, "-m%s-version-min=%.*s ", darwin_min_version_id, LIT(build_context.minimum_os_version_string));
@@ -1101,21 +1477,24 @@ try_cross_linking:;
 				GB_ASSERT(ODIN_ANDROID_NDK_TOOLCHAIN_LIB_LEVEL.len != 0);
 				GB_ASSERT(ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.len != 0);
 
-				platform_lib_str = gb_string_appendc(platform_lib_str, "\"-L");
-				platform_lib_str = gb_string_append_length(platform_lib_str, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.text, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.len);
-				platform_lib_str = gb_string_appendc(platform_lib_str, "usr/lib/");
-				platform_lib_str = gb_string_append_length(platform_lib_str, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.text, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.len);
-				platform_lib_str = gb_string_append_fmt(platform_lib_str, "/%d", ODIN_ANDROID_API_LEVEL);
-				platform_lib_str = gb_string_appendc(platform_lib_str, "\" ");
+				gbString android_lib_dir = gb_string_make(temporary_allocator(), "-L");
+				android_lib_dir = gb_string_append_length(android_lib_dir, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.text, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.len);
+				android_lib_dir = gb_string_appendc(android_lib_dir, "usr/lib/");
+				android_lib_dir = gb_string_append_length(android_lib_dir, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.text, ODIN_ANDROID_NDK_TOOLCHAIN_LIB.len);
+				android_lib_dir = gb_string_append_fmt(android_lib_dir, "/%d", ODIN_ANDROID_API_LEVEL);
+				platform_lib_str = append_quoted(platform_lib_str, make_string(cast(u8 *)android_lib_dir, gb_string_length(android_lib_dir)));
+				platform_lib_str = gb_string_appendc(platform_lib_str, " ");
 
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-landroid ");
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-llog ");
 
-				platform_lib_str = gb_string_appendc(platform_lib_str, "\"--sysroot=");
-				platform_lib_str = gb_string_append_length(platform_lib_str, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.text, ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT.len);
-				platform_lib_str = gb_string_appendc(platform_lib_str, "\" ");
+				platform_lib_str = append_quoted(platform_lib_str, concatenate_strings(temporary_allocator(), str_lit("--sysroot="), ODIN_ANDROID_NDK_TOOLCHAIN_SYSROOT));
+				platform_lib_str = gb_string_appendc(platform_lib_str, " ");
 
-				link_settings = gb_string_appendc(link_settings, "-u ANativeActivity_onCreate ");
+				// NOTE(bill): To match the NDK's own build systems.
+				// A symbol missing at the target API level is a link error rather than a failure when the device loads the library.
+				// `-extra-linker-flags:"-Wl,-z,undefs"` turns this off.
+				platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-undefined ");
 			}
 
 			if (!build_context.no_rpath) {
@@ -1147,11 +1526,16 @@ try_cross_linking:;
 			defer (gb_string_free(link_command_line));
 
 			if (is_android) {
-				gbString ndk_bin_directory = gb_string_make_length(temporary_allocator(), ODIN_ANDROID_NDK_TOOLCHAIN.text, ODIN_ANDROID_NDK_TOOLCHAIN.len);
-				link_command_line = gb_string_appendc(link_command_line, ndk_bin_directory);
-				link_command_line = gb_string_appendc(link_command_line, "bin/clang");
+				String android_clang = {};
+				if (!link_tool_require(&build_context, LinkTool_android_clang, &android_clang)) {
+					return 1;
+				}
+				link_command_line = gb_string_append_length(link_command_line, android_clang.text, android_clang.len);
 				link_command_line = gb_string_append_fmt(link_command_line, " --target=%.*s%d ", LIT(build_context.metrics.target_triplet),  ODIN_ANDROID_API_LEVEL);
 			} else {
+				if (!link_tool_require(&build_context, LinkTool_clang)) {
+					return 1;
+				}
 				link_command_line = gb_string_appendc(link_command_line, clang_path);
 			}
 			link_command_line = gb_string_appendc(link_command_line, " -Wno-unused-command-line-argument ");
@@ -1170,7 +1554,9 @@ try_cross_linking:;
 			}
 
 			link_command_line = gb_string_appendc(link_command_line, object_files);
-			link_command_line = gb_string_append_fmt(link_command_line, " -o \"%.*s\" ", LIT(output_filename));
+			link_command_line = gb_string_appendc(link_command_line, " -o ");
+			link_command_line = append_quoted(link_command_line, output_filename);
+			link_command_line = gb_string_appendc(link_command_line, " ");
 			link_command_line = gb_string_append_fmt(link_command_line, " %s ", platform_lib_str);
 			link_command_line = gb_string_append_fmt(link_command_line, " %s ", lib_str);
 			link_command_line = gb_string_append_fmt(link_command_line, " %.*s ", LIT(build_context.link_flags));
@@ -1183,13 +1569,19 @@ try_cross_linking:;
 			}
 
 			if (build_context.linker_choice == Linker_lld) {
+				if (!link_tool_require(&build_context, is_osx ? LinkTool_ld64_lld : LinkTool_ld_lld)) {
+					return 1;
+				}
 				link_command_line = gb_string_append_fmt(link_command_line, " -fuse-ld=lld");
-				result = system_exec_command_line_app("lld-link", link_command_line);
+				result = system_exec_command_line_app("lld-link", "%s", link_command_line);
 			} else if (build_context.linker_choice == Linker_mold) {
+				if (!link_tool_require(&build_context, LinkTool_mold)) {
+					return 1;
+				}
 				link_command_line = gb_string_append_fmt(link_command_line, " -fuse-ld=mold");
-				result = system_exec_command_line_app("mold-link", link_command_line);
+				result = system_exec_command_line_app("mold-link", "%s", link_command_line);
 			} else {
-				result = system_exec_command_line_app("ld-link", link_command_line);
+				result = system_exec_command_line_app("ld-link", "%s", link_command_line);
 			}
 
 			if (result) {
@@ -1199,7 +1591,12 @@ try_cross_linking:;
 			if (is_osx && build_context.ODIN_DEBUG) {
 				// NOTE: macOS links DWARF symbols dynamically. Dsymutil will map the stubs in the exe
 				// to the symbols in the object file
-				result = system_exec_command_line_app("dsymutil", "dsymutil \"%.*s\"", LIT(output_filename));
+				String dsymutil = {};
+				if (!link_tool_require(&build_context, LinkTool_dsymutil, &dsymutil)) {
+					return 1;
+				}
+				String quoted_output = quote_arg(temporary_allocator(), output_filename);
+				result = system_exec_command_line_app("dsymutil", "%.*s %.*s", LIT(dsymutil), LIT(quoted_output));
 
 				if (result) {
 					return result;

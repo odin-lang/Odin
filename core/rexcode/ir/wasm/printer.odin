@@ -140,9 +140,82 @@ write_operation :: proc(sb: ^strings.Builder, op: ^Operation, opts: ^Print_Optio
 			}
 		}
 
+	case .CALL_INDIRECT, .RETURN_CALL_INDIRECT:
+		if len(op.operands) != 2 {
+			write_operands(sb, op.operands, opcode, opts)
+			break
+		}
+		if index_nonzero(op.operands[1]) {
+			write_operand(sb, &op.operands[1], opcode, opts)
+		}
+		strings.write_string(sb, " (type")
+		write_operand(sb, &op.operands[0], opcode, opts)
+		strings.write_byte(sb, ')')
+
+	case .SELECT_T:
+		strings.write_string(sb, " (result")
+		for o in op.operands {
+			strings.write_byte(sb, ' ')
+			write_value_type_text(sb, operand_value_type(o))
+		}
+		strings.write_byte(sb, ')')
+
+	case .REF_TEST, .REF_TEST_NULL, .REF_CAST, .REF_CAST_NULL:
+		if len(op.operands) != 1 {
+			write_operands(sb, op.operands, opcode, opts)
+			break
+		}
+		strings.write_byte(sb, ' ')
+		write_value_type_text(sb, ref_type(operand_heap_type(op.operands[0]), opcode == .REF_TEST_NULL || opcode == .REF_CAST_NULL))
+
+	case .TRY_TABLE:
+		if len(op.operands) == 0 {
+			break
+		}
+		write_operand(sb, &op.operands[0], opcode, opts)
+		clauses := op.operands[1:]
+		for i := 0; i < len(clauses); {
+			kind := Catch_Kind(clauses[i].imm)
+			n := 3 if kind == .CATCH || kind == .CATCH_REF else 2
+			if i + n > len(clauses) {
+				break
+			}
+			fmt.sbprintf(sb, " (%s", CATCH_NAMES[kind] if kind <= max(Catch_Kind) else "catch?")
+			write_operands(sb, clauses[i + 1:][:n - 1], opcode, opts)
+			strings.write_byte(sb, ')')
+			i += n
+		}
+
+	case .MEMORY_SIZE, .MEMORY_GROW, .MEMORY_FILL:
+		if len(op.operands) != 1 || index_nonzero(op.operands[0]) {
+			write_operands(sb, op.operands, opcode, opts)
+		}
+
+	case .MEMORY_COPY:
+		if len(op.operands) != 2 || index_nonzero(op.operands[0]) || index_nonzero(op.operands[1]) {
+			write_operands(sb, op.operands, opcode, opts)
+		}
+
+	case .MEMORY_INIT:
+		if len(op.operands) != 2 {
+			write_operands(sb, op.operands, opcode, opts)
+			break
+		}
+		if index_nonzero(op.operands[1]) {
+			write_operand(sb, &op.operands[1], opcode, opts)
+		}
+		write_operand(sb, &op.operands[0], opcode, opts)
+
+	case .TABLE_INIT:
+		if len(op.operands) != 2 {
+			write_operands(sb, op.operands, opcode, opts)
+			break
+		}
+		write_operand(sb, &op.operands[1], opcode, opts)
+		write_operand(sb, &op.operands[0], opcode, opts)
+
 	case .CALL:
-		if m, ok := module.?; ok {
-			assert(len(op.operands) == 1)
+		if m, ok := module.?; ok && len(op.operands) == 1 {
 			o := op.operands[0]
 			if o.kind == .REF {
 				if o.imm < i64(len(m.functions)) {
@@ -155,9 +228,7 @@ write_operation :: proc(sb: ^strings.Builder, op: ^Operation, opts: ^Print_Optio
 		}
 		fallthrough
 	case:
-		for &o in op.operands {
-			write_operand(sb, &o, opcode, opts)
-		}
+		write_operands(sb, op.operands, opcode, opts)
 	}
 }
 
@@ -206,7 +277,7 @@ write_id_or_comment :: proc(sb: ^strings.Builder, name: string, index: Id) {
 // =============================================================================
 
 write_mnemonic :: proc(sb: ^strings.Builder, op: Opcode, uppercase: bool) {
-	name := MNEMONIC_NAMES[op]
+	name := MNEMONIC_NAMES[op] if op <= max(Opcode) else ""
 	if name == "" {
 		strings.write_string(sb, "<?>")
 		return
@@ -266,25 +337,36 @@ write_attribute :: proc(sb: ^strings.Builder, o: ^Operand, opts: ^Print_Options)
 		// nothing
 
 	case .BLOCKTYPE:
-		write_block_type(sb, o.imm)
+		write_block_type(sb, operand_block_type(o^))
 
 	case .MEMARG:
-		// WAT prints non-trivial memargs as `offset=N align=N`, omitting either
-		// when it is the natural default. (`align` here is the byte alignment,
-		// already expanded from the on-wire log2 by the decoder.)
+		// WAT prints a memarg as `[memidx] [offset=N] align=N`, omitting memory 0
+		// and a zero offset. `align` is stored as its log2 exponent, as on the
+		// wire; WAT spells it as the byte alignment.
 		ma := operand_memarg(o^)
+		if ma.memory != 0 {
+			strings.write_byte(sb, ' ')
+			strings.write_u64(sb, u64(ma.memory))
+		}
 		if ma.offset != 0 {
 			strings.write_string(sb, " offset=")
-			strings.write_u64(sb, u64(ma.offset))
+			strings.write_u64(sb, ma.offset)
 		}
-		if ma.align != 0 {
-			strings.write_string(sb, " align=")
-			strings.write_u64(sb, u64(ma.align))
-		}
+		strings.write_string(sb, " align=")
+		strings.write_u64(sb, u64(1) << (ma.align & 63))
 
-	case .REFTYPE:
+	case .REFTYPE, .VALTYPE:
 		strings.write_byte(sb, ' ')
-		write_heap_type(sb, u8(o.imm))
+		write_value_type_text(sb, operand_value_type(o^))
+
+	case .HEAPTYPE:
+		strings.write_byte(sb, ' ')
+		write_heap_type_text(sb, operand_heap_type(o^))
+
+	case .CATCH:
+		strings.write_byte(sb, ' ')
+		kind := Catch_Kind(o.imm)
+		strings.write_string(sb, CATCH_NAMES[kind] if kind <= max(Catch_Kind) else "catch?")
 
 	case .LANE:
 		strings.write_byte(sb, ' ')
@@ -293,55 +375,88 @@ write_attribute :: proc(sb: ^strings.Builder, o: ^Operand, opts: ^Print_Options)
 	case .V128_LO, .V128_HI:
 		// v128 literals are printed by the V128_CONST / I8X16_SHUFFLE special
 		// cases in write_operation; a stray half here needs no output.
+
 	}
 }
 
-// A blocktype annotation. Returns nothing meaningful; kept a proc for symmetry
-// with the old printer. EMPTY prints nothing (the common `block`/`loop` case).
-write_block_type :: proc(sb: ^strings.Builder, v: i64) -> (printed: bool) {
-	switch Block_Type(v) {
-	case .EMPTY:     // no result annotation
-	case .I32:       strings.write_string(sb, " (result i32)");       return true
-	case .I64:       strings.write_string(sb, " (result i64)");       return true
-	case .F32:       strings.write_string(sb, " (result f32)");       return true
-	case .F64:       strings.write_string(sb, " (result f64)");       return true
-	case .V128:      strings.write_string(sb, " (result v128)");      return true
-	case .FUNCREF:   strings.write_string(sb, " (result funcref)");   return true
-	case .EXTERNREF: strings.write_string(sb, " (result externref)"); return true
-	case:
-		if v >= 0 {
-			// a type index (positive s33)
-			strings.write_string(sb, " (type ")
-			strings.write_u64(sb, u64(u32(v)))
-			strings.write_byte(sb, ')')
-			return true
-		}
+// A blocktype annotation. Returns whether anything was printed; the empty
+// block type (nil) prints nothing (the common `block`/`loop` case).
+write_block_type :: proc(sb: ^strings.Builder, bt: Block_Type) -> (printed: bool) {
+	switch v in bt {
+	case Value_Type:
+		strings.write_string(sb, " (result ")
+		write_value_type_text(sb, v)
+		strings.write_byte(sb, ')')
+		return true
+	case u32:
+		strings.write_string(sb, " (type ")
+		strings.write_u64(sb, u64(v))
+		strings.write_byte(sb, ')')
+		return true
 	}
 	return false
 }
 
-write_heap_type :: proc(sb: ^strings.Builder, b: u8) {
-	#partial switch Value_Type(b) {
-	case .FUNCREF:   strings.write_string(sb, "func")
-	case .EXTERNREF: strings.write_string(sb, "extern")
-	case:            strings.write_u64(sb, u64(u32(b)))
-	}
+@(rodata)
+CATCH_NAMES := [Catch_Kind]string{
+	.CATCH         = "catch",
+	.CATCH_REF     = "catch_ref",
+	.CATCH_ALL     = "catch_all",
+	.CATCH_ALL_REF = "catch_all_ref",
 }
 
 write_float :: proc(sb: ^strings.Builder, o: ^Operand) {
 	buf: [40]u8
 	if o.aux == 32 {
-		f := transmute(f32)u32(o.imm)
+		b := u32(o.imm)
+		if b & 0x7F80_0000 == 0x7F80_0000 {
+			write_nan_or_inf(sb, b >> 31 != 0, u64(b & 0x7F_FFFF), 1 << 22)
+			return
+		}
+		f := transmute(f32)b
 		s := strconv.write_float(buf[:], f64(f), 'g', -1, 32)
-		strings.write_string(sb, s)
+		strings.write_string(sb, strings.trim_prefix(s, "+"))
 	} else {
-		f := transmute(f64)u64(o.imm)
+		b := u64(o.imm)
+		if b & 0x7FF0_0000_0000_0000 == 0x7FF0_0000_0000_0000 {
+			write_nan_or_inf(sb, b >> 63 != 0, b & 0xF_FFFF_FFFF_FFFF, 1 << 51)
+			return
+		}
+		f := transmute(f64)b
 		s := strconv.write_float(buf[:], f, 'g', -1, 64)
-		strings.write_string(sb, s)
+		strings.write_string(sb, strings.trim_prefix(s, "+"))
 	}
 }
 
 write_label :: proc(sb: ^strings.Builder, label_id: u32) {
 	strings.write_byte(sb, '$')
 	strings.write_u64(sb, u64(label_id))
+}
+
+@(private="file")
+write_operands :: proc(sb: ^strings.Builder, operands: []Operand, opcode: Opcode, opts: ^Print_Options) {
+	for &o in operands {
+		write_operand(sb, &o, opcode, opts)
+	}
+}
+
+@(private="file", require_results)
+index_nonzero :: proc "contextless" (o: Operand) -> bool {
+	return o.kind != .REF || operand_symbolic(o) || operand_index(o) != 0
+}
+
+@(private="file")
+write_nan_or_inf :: proc(sb: ^strings.Builder, negative: bool, mantissa, canonical: u64) {
+	if negative {
+		strings.write_byte(sb, '-')
+	}
+	if mantissa == 0 {
+		strings.write_string(sb, "inf")
+		return
+	}
+	strings.write_string(sb, "nan")
+	if mantissa != canonical {
+		strings.write_string(sb, ":0x")
+		strings.write_u64(sb, mantissa, 16)
+	}
 }
