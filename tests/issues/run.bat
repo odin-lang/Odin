@@ -187,6 +187,7 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_1202_errors" %COMMON% 2>&1 | find /c "Error: The default value of a result cannot be the address of a compound literal" | findstr /x "2" || exit /b
 %ODIN% run "..\test_issue_2527" %COMMON% || exit /b
 %ODIN% check "..\test_issue_2527_errors" %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
+%ODIN% run "..\test_issue_2678" %COMMON% || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Overloaded procedure 'dup_1' has the same type" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2042_errors" %COMMON% 2>&1 | find /c "Error: Ambiguous procedure group call 'two'" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_2123_errors" %COMMON% 2>&1 | find /c "Error: Cannot cast" | findstr /x "5" || exit /b
