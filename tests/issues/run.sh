@@ -685,6 +685,7 @@ else
 fi
 $ODIN run ../test_issue_2678 $COMMON
 $ODIN run ../test_issue_2959 $COMMON
+$ODIN run ../test_issue_2975 $COMMON
 if [[ $($ODIN check ../test_issue_2959_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/2"
 else
