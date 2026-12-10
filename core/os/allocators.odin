@@ -5,7 +5,11 @@ import "base:runtime"
 
 @(require_results)
 file_allocator :: proc() -> runtime.Allocator {
-	return heap_allocator()
+	when ODIN_OS == .Freestanding && ODIN_ARCH != .wasm32 && ODIN_ARCH != .wasm64p32 {
+		return context.allocator
+	} else {
+		return heap_allocator()
+	}
 }
 
 @(private="file")

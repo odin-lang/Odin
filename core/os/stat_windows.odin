@@ -11,9 +11,9 @@ _fstat :: proc(f: ^File, allocator: runtime.Allocator) -> (fi: File_Info, err: E
 		return
 	}
 
-	path := _cleanpath_from_handle(f, allocator) or_return
-
 	h := _handle(f)
+	path := _cleanpath_from_handle(h, allocator) or_return
+
 	switch win32.GetFileType(h) {
 	case win32.FILE_TYPE_PIPE, win32.FILE_TYPE_CHAR:
 		fi = File_Info {
@@ -114,12 +114,7 @@ _cleanpath_strip_prefix :: proc(buf: []u16) -> []u16 {
 	return buf
 }
 
-_cleanpath_from_handle :: proc(f: ^File, allocator: runtime.Allocator) -> (cleaned: string, err: Error) {
-	if f == nil {
-		return "", nil
-	}
-	h := _handle(f)
-
+_cleanpath_from_handle :: proc(h: win32.HANDLE, allocator: runtime.Allocator) -> (cleaned: string, err: Error) {
 	n := win32.GetFinalPathNameByHandleW(h, nil, 0, 0)
 	if n == 0 {
 		return "", _get_platform_error()

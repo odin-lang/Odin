@@ -424,6 +424,7 @@ glob_tests := []Glob_Test{
 	{
 		pattern = ODIN_ROOT + "tests/core/os/*.odin",
 		matches = {
+			ODIN_ROOT + "tests/core/os/confine.odin",
 			ODIN_ROOT + "tests/core/os/dir.odin",
 			ODIN_ROOT + "tests/core/os/file.odin",
 			ODIN_ROOT + "tests/core/os/long_path_windows.odin",
@@ -433,6 +434,7 @@ glob_tests := []Glob_Test{
 			ODIN_ROOT + "tests/core/os/stat_windows.odin",
 			ODIN_ROOT + "tests/core/os/test_core_os_leaks.odin",
 			ODIN_ROOT + "tests/core/os/utf16_windows.odin",
+			ODIN_ROOT + "tests/core/os/vfs.odin",
 		},
 		err     = {},
 	},

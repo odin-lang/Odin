@@ -5,7 +5,6 @@
 #+build !freebsd
 #+build !netbsd
 #+build !openbsd
-#+build !js
 package archive
 
 import "base:runtime"

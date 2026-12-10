@@ -124,6 +124,11 @@ jobs:
         run: ./odin check examples/all/sdl3 -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -no-entry-point
       - name: Test fixture download
         run: ./tests/core/download_assets.sh
+      - name: Check examples
+        run: |
+          ./odin check core/encoding/entity/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do
+          ./odin check core/encoding/xml/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do
+          ./odin check core/flags/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do
       - name: Normal Core library tests
         run: ./odin test tests/core/normal.odin -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
       - name: Linux nbio and HTTP server epoll backend tests
@@ -131,6 +136,9 @@ jobs:
         run: |
           ./odin test tests/core/nbio -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
           ./odin test tests/core/http/server -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
+      - name: Linux core:os tests without openat2
+        if: runner.os == 'Linux'
+        run: ./odin test tests/core/os -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:OS_LINUX_NO_OPENAT2=true $ODIN_ASAN
       - name: Compression and archive tests
         run: ./odin test tests/core/compress.odin -o:speed -file -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true $ODIN_SLIM $ODIN_ASAN
       - name: Optimized Core library tests
@@ -197,6 +205,14 @@ jobs:
       - name: Odin check examples/all for js_wasm64p32
         if: matrix.os == 'ubuntu-latest'
         run: ./odin check examples/all -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -no-entry-point -target:js_wasm64p32
+      - name: Odin check core:os and core:image for js, freestanding and Orca
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          for target in js_wasm32 js_wasm64p32 freestanding_wasm32 freestanding_amd64_sysv orca_wasm32; do
+            for pkg in core/os core/image core/image/png; do
+              ./odin check $pkg -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -no-entry-point -target:$target
+            done
+          done
 
       - name: Odin check examples/all/sdl3 for Linux i386
         if: matrix.os == 'ubuntu-latest'
@@ -332,6 +348,13 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           call tests\core\download_assets.bat
+      - name: Check examples
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          odin check core/encoding/entity/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do %ODIN_TARGET% || exit /b 1
+          odin check core/encoding/xml/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do %ODIN_TARGET% || exit /b 1
+          odin check core/flags/example -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do %ODIN_TARGET% || exit /b 1
       - name: Core library tests
         shell: cmd
         run: |

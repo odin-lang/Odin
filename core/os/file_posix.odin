@@ -51,28 +51,10 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 		return
 	}
 
-	sys_flags := posix.O_Flags{.NOCTTY, .CLOEXEC}
-	
-	if .Write in flags {
-		if .Read in flags {
-			sys_flags += {.RDWR}
-		} else {
-			sys_flags += {.WRONLY}
-		}
-	}
-
-	if .Append       in flags { sys_flags += {.APPEND} }
-	if .Create       in flags { sys_flags += {.CREAT} }
-	if .Excl         in flags { sys_flags += {.EXCL} }
-	if .Sync         in flags { sys_flags += {.DSYNC} }
-	if .Trunc        in flags { sys_flags += {.TRUNC} }
-	if .Non_Blocking in flags { sys_flags += {.NONBLOCK} }
-	if .Inheritable  in flags { sys_flags -= {.CLOEXEC} }
-
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 	cname := clone_to_cstring(name, temp_allocator) or_return
 
-	fd := posix.open(cname, sys_flags, transmute(posix.mode_t)posix._mode_t(transmute(u32)perm))
+	fd := posix.open(cname, _posix_open_flags(flags), transmute(posix.mode_t)posix._mode_t(transmute(u32)perm))
 	if fd < 0 {
 		err = _get_platform_error()
 		return
@@ -83,6 +65,25 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 		posix.close(fd)
 	}
 	return
+}
+
+_posix_open_flags :: proc "contextless" (flags: File_Flags) -> posix.O_Flags {
+	sys_flags := posix.O_Flags{.NOCTTY, .CLOEXEC}
+	if .Write in flags {
+		if .Read in flags {
+			sys_flags += {.RDWR}
+		} else {
+			sys_flags += {.WRONLY}
+		}
+	}
+	if .Append       in flags { sys_flags += {.APPEND} }
+	if .Create       in flags { sys_flags += {.CREAT} }
+	if .Excl         in flags { sys_flags += {.EXCL} }
+	if .Sync         in flags { sys_flags += {.DSYNC} }
+	if .Trunc        in flags { sys_flags += {.TRUNC} }
+	if .Non_Blocking in flags { sys_flags += {.NONBLOCK} }
+	if .Inheritable  in flags { sys_flags -= {.CLOEXEC} }
+	return sys_flags
 }
 
 _new_file :: proc(handle: uintptr, name: string, allocator: runtime.Allocator) -> (f: ^File, err: Error) {

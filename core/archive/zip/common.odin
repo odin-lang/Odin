@@ -176,6 +176,8 @@ Reader :: struct {
 	zip64:       bool,
 	generation:  u32,
 	zone:        ^datetime.TZ_Region,
+	owned_data:  []u8,
+	vfs:         ^archive._VFS_State,
 }
 
 // Walks a `Reader`'s members, from `iterator_create`
@@ -244,6 +246,7 @@ Writer :: struct {
 	journaled:     bool,
 	modified:      bool,
 	comment_set:   bool,
+	vfs:           ^archive._VFS_State,
 }
 
 /*

@@ -1,4 +1,3 @@
-#+build !js
 package archive
 
 import "base:runtime"

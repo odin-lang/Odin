@@ -1,5 +1,3 @@
-#+build !freestanding
-#+build !js
 package math_big
 
 /*
