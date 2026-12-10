@@ -1,5 +1,3 @@
-#+build !freestanding
-#+build !js
 package encoding_ini
 
 import "base:runtime"

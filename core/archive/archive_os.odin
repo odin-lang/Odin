@@ -1,4 +1,3 @@
-#+build !js
 package archive
 
 import "core:compress"

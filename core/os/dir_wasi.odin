@@ -120,5 +120,7 @@ _read_directory_iterator_init :: proc(it: ^Read_Directory_Iterator, f: ^File) {
 
 _read_directory_iterator_destroy :: proc(it: ^Read_Directory_Iterator) {
 	delete(it.impl.buf, file_allocator())
+	it.impl.buf = nil
 	delete(it.impl.fullpath)
+	it.impl.fullpath = nil
 }

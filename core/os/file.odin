@@ -150,10 +150,12 @@ stderr: ^File = nil // OS-Specific
 	If the file does not exist, it is created with the `Permissions_Default_File` permissions.
 	If successful, a `^File` is return which can be used for I/O.
 	And error is returned if any is encountered.
+
+	If `vfs` is set, `name` is resolved inside that directory or VFS root and cannot escape it.
 */
 @(require_results)
-create :: proc(name: string) -> (^File, Error) {
-	return open(name, {.Read, .Write, .Create, .Trunc}, Permissions_Default_File)
+create :: proc(name: string, vfs: ^File = nil) -> (^File, Error) {
+	return open(name, {.Read, .Write, .Create, .Trunc}, Permissions_Default_File, vfs)
 }
 
 /*
@@ -165,10 +167,18 @@ create :: proc(name: string) -> (^File, Error) {
 
 	On Android, paths under `/android_asset` are the APK's read-only assets, for `open`, `stat`, and reading directories.
 	`core:sys/android/native_app_glue` makes them available before `main`.
+
+	If `vfs` is set, `name` is resolved inside that directory or VFS root and cannot escape it.
 */
 @(require_results)
-open :: proc(name: string, flags := File_Flags{.Read}, perm := Permissions_Default) -> (^File, Error) {
-	return _open(name, flags, perm)
+open :: proc(name: string, flags := File_Flags{.Read}, perm := Permissions_Default, vfs: ^File = nil) -> (^File, Error) {
+	if vfs == nil {
+		return _open(name, flags, perm)
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		return _vfs_open_file(vf, name, flags, perm)
+	}
+	return _open_at(vfs, name, flags, perm)
 }
 
 // @(require_results)
@@ -205,6 +215,9 @@ clone :: proc(f: ^File) -> (^File, Error) {
 */
 @(require_results)
 fd :: proc(f: ^File) -> uintptr {
+	if _vfs_of(f) != nil {
+		return ~uintptr(0)
+	}
 	return _fd(f)
 }
 
@@ -213,6 +226,9 @@ fd :: proc(f: ^File) -> uintptr {
 */
 @(require_results)
 name :: proc(f: ^File) -> string {
+	if vf := _vfs_of(f); vf != nil {
+		return vf.name
+	}
 	return _name(f)
 }
 
@@ -362,6 +378,9 @@ flush :: proc(f: ^File) -> Error {
 	This usually means flushing the file system's in-memory copy to disk.
 */
 sync :: proc(f: ^File) -> Error {
+	if vf := _vfs_of(f); vf != nil {
+		return vf.vtable.sync(vf.data, vf.handle) if vf.vtable.sync != nil else nil
+	}
 	return _sync(f)
 }
 
@@ -371,21 +390,46 @@ sync :: proc(f: ^File) -> Error {
 	It does not change the "offset" of the file.
 */
 truncate :: proc(f: ^File, size: i64) -> Error {
+	if vf := _vfs_of(f); vf != nil {
+		return vf.vtable.truncate(vf.data, vf.handle, size) if vf.vtable.truncate != nil else .Unsupported
+	}
 	return _truncate(f, size)
 }
 
 /*
 	`remove` removes a named file or (empty) directory.
+	If `vfs` is set, `name` is resolved inside that directory or VFS root.
 */
-remove :: proc(name: string) -> Error {
-	return _remove(name)
+remove :: proc(name: string, vfs: ^File = nil) -> Error {
+	if vfs == nil {
+		return _remove(name)
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		return vf.vtable.remove(vf.data, vf.handle, name) if vf.vtable.remove != nil else .Unsupported
+	}
+	return _remove_at(vfs, name)
 }
 
 /*
 	`rename`  renames (moves) `old_path` to `new_path`.
+	`old_vfs` and `new_vfs`, if set, are the directories or VFS roots the paths are resolved in.
+	Both must be set or neither; moving between VFSes, or between a VFS and the OS, returns `.Unsupported`.
 */
-rename :: proc(old_path, new_path: string) -> Error {
-	return _rename(old_path, new_path)
+rename :: proc(old_path, new_path: string, old_vfs: ^File = nil, new_vfs: ^File = nil) -> Error {
+	if old_vfs == nil && new_vfs == nil {
+		return _rename(old_path, new_path)
+	}
+	if old_vfs == nil || new_vfs == nil {
+		return .Unsupported
+	}
+	ovf, nvf := _vfs_of(old_vfs), _vfs_of(new_vfs)
+	if ovf == nil && nvf == nil {
+		return _rename_at(old_vfs, old_path, new_vfs, new_path)
+	}
+	if ovf == nil || nvf == nil || ovf.vtable != nvf.vtable || ovf.data != nvf.data || ovf.vtable.rename == nil {
+		return .Unsupported
+	}
+	return ovf.vtable.rename(ovf.data, ovf.handle, old_path, nvf.handle, new_path)
 }
 
 /*
@@ -511,21 +555,21 @@ fchange_times :: proc(f: ^File, atime, mtime: time.Time) -> Error {
 	It returns false if an allocation fails.
 */
 @(require_results)
-exists :: proc(path: string) -> bool {
-	return _exists(path)
+exists :: proc(path: string, vfs: ^File = nil) -> bool {
+	if vfs == nil {
+		return _exists(path)
+	}
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	_, err := stat(path, temp_allocator, vfs)
+	return err == nil
 }
 
 /*
 	`is_file` returns whether or not the type of a named file is a `File_Type.Regular` file.
 */
 @(require_results)
-is_file :: proc(path: string) -> bool {
-	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	fi, err := stat(path, temp_allocator)
-	if err != nil {
-		return false
-	}
-	return fi.type == .Regular
+is_file :: proc(path: string, vfs: ^File = nil) -> bool {
+	return _type_of_path(path, vfs) == .Regular
 }
 
 is_dir :: is_directory
@@ -534,13 +578,15 @@ is_dir :: is_directory
 	Returns whether or not the type of a named file is a `File_Type.Directory` file.
 */
 @(require_results)
-is_directory :: proc(path: string) -> bool {
+is_directory :: proc(path: string, vfs: ^File = nil) -> bool {
+	return _type_of_path(path, vfs) == .Directory
+}
+
+@(private="file")
+_type_of_path :: proc(path: string, vfs: ^File) -> File_Type {
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	fi, err := stat(path, temp_allocator)
-	if err != nil {
-		return false
-	}
-	return fi.type == .Directory
+	fi, err := stat(path, temp_allocator, vfs)
+	return fi.type if err == nil else .Undetermined
 }
 
 /*
@@ -548,20 +594,24 @@ is_directory :: proc(path: string) -> bool {
 */
 @(require_results)
 is_tty :: proc "contextless" (f: ^File) -> bool {
+	if _vfs_of(f) != nil {
+		return false
+	}
 	return _is_tty(f)
 }
 
-copy_file :: proc(dst_path, src_path: string) -> Error {
+/*
+	`copy_file` copies `src_path` to `dst_path`.
+	`dst_vfs` and `src_vfs`, if set, are the directories or VFS roots the paths are resolved in.
+	They may differ, so this can copy between VFSes, or between a VFS and the OS.
+*/
+copy_file :: proc(dst_path, src_path: string, dst_vfs: ^File = nil, src_vfs: ^File = nil) -> (err: Error) {
 	when #defined(_copy_file_native) {
-		return _copy_file_native(dst_path, src_path)
-	} else {
-		return _copy_file(dst_path, src_path)
+		if dst_vfs == nil && src_vfs == nil {
+			return _copy_file_native(dst_path, src_path)
+		}
 	}
-}
-
-@(private)
-_copy_file :: proc(dst_path, src_path: string) -> Error {
-	src := open(src_path) or_return
+	src := open(src_path, vfs = src_vfs) or_return
 	defer close(src)
 
 	info := fstat(src, file_allocator()) or_return
@@ -570,9 +620,10 @@ _copy_file :: proc(dst_path, src_path: string) -> Error {
 		return .Invalid_File
 	}
 
-	dst := open(dst_path, {.Read, .Write, .Create, .Trunc}, info.mode & Permissions_All) or_return
-	defer close(dst)
-
-	_, err := io.copy(to_writer(dst), to_reader(src))
-	return err
+	dst := open(dst_path, {.Read, .Write, .Create, .Trunc}, info.mode & Permissions_All, dst_vfs) or_return
+	defer if cerr := close(dst); err == nil {
+		err = cerr
+	}
+	_, err = io.copy(to_writer(dst), to_reader(src))
+	return
 }

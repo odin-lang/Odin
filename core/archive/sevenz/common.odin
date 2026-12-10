@@ -108,6 +108,8 @@ Reader :: struct {
 	generation:   u32,
 	password:     string,
 	keys:         Key_Cache,
+	owned_data:   []u8,
+	vfs:          ^archive._VFS_State,
 }
 
 // Walks a `Reader`'s members, from `iterator_create`
@@ -227,6 +229,7 @@ Writer :: struct {
 	modified:      bool,
 	must_rewrite:  bool,
 	repacking:     bool,
+	vfs:           ^archive._VFS_State,
 }
 
 @(private)

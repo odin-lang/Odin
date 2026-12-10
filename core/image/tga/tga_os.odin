@@ -1,4 +1,3 @@
-#+build !js
 package tga
 
 import "base:runtime"
@@ -6,10 +5,11 @@ import "core:os"
 
 load :: proc{load_from_file, load_from_bytes, load_from_context}
 
-load_from_file :: proc(filename: string, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
+// If `vfs` is set, `filename` is resolved inside that directory or VFS root.
+load_from_file :: proc(filename: string, options := Options{}, allocator := context.allocator, vfs: ^os.File = nil) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 
-	data, data_err := os.read_entire_file(filename, allocator)
+	data, data_err := os.read_entire_file(filename, allocator, vfs = vfs)
 	defer delete(data)
 
 	if alloc_err, is_alloc_err := data_err.(runtime.Allocator_Error); is_alloc_err {
@@ -24,14 +24,15 @@ load_from_file :: proc(filename: string, options := Options{}, allocator := cont
 
 save :: proc{save_to_buffer, save_to_file}
 
-save_to_file :: proc(output: string, img: ^Image, options := Options{}, allocator := context.allocator) -> (err: Error) {
+// If `vfs` is set, `output` is resolved inside that directory or VFS root.
+save_to_file :: proc(output: string, img: ^Image, options := Options{}, allocator := context.allocator, vfs: ^os.File = nil) -> (err: Error) {
 	context.allocator = allocator
 
 	out: [dynamic]byte
 	defer delete(out)
 
 	save_to_buffer(&out, img, options) or_return
-	write_err := os.write_entire_file(output, out[:])
+	write_err := os.write_entire_file(output, out[:], vfs = vfs)
 
 	if alloc_err, is_alloc_err := write_err.(runtime.Allocator_Error); is_alloc_err {
 		return alloc_err

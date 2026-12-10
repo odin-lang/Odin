@@ -1,6 +1,7 @@
 package os
 
 import "core:container/queue"
+import "core:strings"
 
 /*
 A recursive directory walker.
@@ -8,8 +9,11 @@ A recursive directory walker.
 Note that none of the fields should be accessed directly.
 */
 Walker :: struct {
-	todo:      queue.Queue(string),
-	skip_dir:  bool,
+	todo:        queue.Queue(string),
+	skip_dir:    bool,
+	root:        ^File,
+	cur_rel:     string,
+	owns_iter_f: bool,
 	err: struct {
 		path: [dynamic]byte,
 		err:  Error,
@@ -17,8 +21,9 @@ Walker :: struct {
 	iter: Read_Directory_Iterator,
 }
 
-walker_init_path :: proc(w: ^Walker, path: string) {
+walker_init_path :: proc(w: ^Walker, path: string, vfs: ^File = nil) {
 	walker_clear(w)
+	w.root = vfs
 
 	cloned_path, err := clone_string(path, file_allocator())
 	if err != nil {
@@ -36,17 +41,25 @@ walker_init_path :: proc(w: ^Walker, path: string) {
 walker_init_file :: proc(w: ^Walker, f: ^File) {
 	walker_clear(w)
 
+	if _vfs_of(f) != nil {
+		w.root = f
+		w.owns_iter_f = false
+		read_directory_iterator_init(&w.iter, f)
+		return
+	}
+
 	handle, err := clone(f)
 	if err != nil {
 		walker_set_error(w, name(f), err)
 		return
 	}
 
+	w.owns_iter_f = true
 	read_directory_iterator_init(&w.iter, handle)
 }
 
 /*
-Initializes a walker, either using a path or a file pointer to a directory the walker will start at.
+Initializes a walker, either using a path (inside `vfs`, if set) or a file pointer to a directory the walker will start at.
 
 You are allowed to repeatedly call this to reuse it for later walks.
 
@@ -58,8 +71,8 @@ walker_init :: proc {
 }
 
 @(require_results)
-walker_create_path :: proc(path: string) -> (w: Walker) {
-	walker_init_path(&w, path)
+walker_create_path :: proc(path: string, vfs: ^File = nil) -> (w: Walker) {
+	walker_init_path(&w, path, vfs)
 	return
 }
 
@@ -101,12 +114,24 @@ walker_set_error :: proc(w: ^Walker, path: string, err: Error) {
 	w.err.err = err
 }
 
+@(private="file")
+_walker_end_dir :: proc(w: ^Walker) {
+	if w.iter.vfs_dir != nil {
+		_vfs_dir_iter_destroy(&w.iter, _vfs_of(w.iter.f))
+	}
+	if w.owns_iter_f {
+		close(w.iter.f)
+	}
+	w.iter.f = nil
+	w.owns_iter_f = false
+}
+
 @(private)
 walker_clear :: proc(w: ^Walker) {
-	if w.iter.f != nil {
-		close(w.iter.f)
-		w.iter.f = nil
-	}
+	_walker_end_dir(w)
+	w.root = nil
+	delete(w.cur_rel, file_allocator())
+	w.cur_rel = ""
 	w.skip_dir = false
 
 	w.err.err = nil
@@ -194,16 +219,23 @@ walker_walk :: proc(w: ^Walker) -> (fi: File_Info, ok: bool) {
 
 			next := queue.pop_front(&w.todo)
 
-			handle, err := open(next)
+			handle, err := open(next, vfs = w.root)
 			if err != nil {
 				walker_set_error(w, next, err)
 				delete(next, file_allocator())
 				return {}, true
 			}
 
+			w.owns_iter_f = true
 			read_directory_iterator_init(&w.iter, handle)
 
-			delete(next, file_allocator())
+			delete(w.cur_rel, file_allocator())
+			if w.root != nil {
+				w.cur_rel = next
+			} else {
+				w.cur_rel = ""
+				delete(next, file_allocator())
+			}
 		}
 
 		info, _, iter_ok := read_directory_iterator(&w.iter)
@@ -213,13 +245,22 @@ walker_walk :: proc(w: ^Walker) -> (fi: File_Info, ok: bool) {
 		}
 
 		if !iter_ok {
-			close(w.iter.f)
-			w.iter.f = nil
+			_walker_end_dir(w)
 			continue
 		}
 
 		if info.type == .Directory {
-			path, err := clone_string(info.fullpath, file_allocator())
+			path: string
+			err: Error
+			if w.root != nil {
+				if w.cur_rel == "" || w.cur_rel == "." || w.cur_rel == "/" {
+					path, err = clone_string(info.name, file_allocator())
+				} else {
+					path, err = strings.concatenate({w.cur_rel, "/", info.name}, file_allocator())
+				}
+			} else {
+				path, err = clone_string(info.fullpath, file_allocator())
+			}
 			if err != nil {
 				walker_set_error(w, "", err)
 				return

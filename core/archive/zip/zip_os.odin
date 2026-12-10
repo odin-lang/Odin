@@ -1,8 +1,8 @@
-#+build !js
 package archive_zip
 
 import "core:archive"
 import "core:compress"
+import "core:io"
 import "core:os"
 
 // Opens a zip archive from a path, a byte slice or a stream
@@ -27,14 +27,37 @@ Inputs:
 - path: The archive's path
 - options: Limits and progress callback for the decoders, see `compress.Options` (default: {})
 - allocator: (default: context.allocator)
+- vfs: The directory or VFS root `path` is resolved in; an archive in a VFS without random
+  reads is read into memory whole (default: nil, the OS)
 
 Returns:
 - err: `General_Error.Busy` while a writer holds the file, an OS error, a `Zip_Error` for a
   malformed archive, or `nil`
 */
-open_from_path :: proc(r: ^Reader, path: string, options := compress.Options{}, allocator := context.allocator) -> (err: Error) {
-	s, length, ranges := archive._open_view(path, allocator) or_return
-	archive._ranges_delete(ranges, allocator)
+open_from_path :: proc(r: ^Reader, path: string, options := compress.Options{}, allocator := context.allocator, vfs: ^os.File = nil) -> (err: Error) {
+	s: io.Stream
+	length: i64
+	if vfs == nil {
+		ranges: []archive.Range
+		s, length, ranges = archive._open_view(path, allocator) or_return
+		archive._ranges_delete(ranges, allocator)
+	} else if .Random_Read not_in os.vfs_query(vfs).capabilities {
+		data := os.read_entire_file(path, allocator, vfs = vfs) or_return
+		defer if err != nil {
+			delete(data, allocator)
+		}
+		open_from_bytes(r, data, options, allocator) or_return
+		r.owned_data = data
+		return nil
+	} else {
+		f := os.open(path, vfs = vfs) or_return
+		length, err = os.file_size(f)
+		if err != nil {
+			_ = os.close(f)
+			return err
+		}
+		s = os.to_stream(f)
+	}
 	_init(r, options, allocator)
 	r.file = s
 	defer if err != nil {

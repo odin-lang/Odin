@@ -72,11 +72,26 @@ mkdir :: make_directory
 /*
 Make a new directory.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
 An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
-make_directory :: proc(name: string, perm := Permissions_Default_Directory) -> Error {
-	return _mkdir(name, perm)
+make_directory :: proc(name: string, perm := Permissions_Default_Directory, vfs: ^File = nil) -> (err: Error) {
+	if vfs == nil {
+		return _mkdir(name, perm)
+	}
+	if name == "" {
+		return .Invalid_Path
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		err = vf.vtable.mkdir(vf.data, vf.handle, name, perm) if vf.vtable.mkdir != nil else .Unsupported
+	} else {
+		err = _mkdir_at(vfs, name, perm)
+	}
+	if err == .Exist {
+		return mkdir_check_directory(name, vfs)
+	}
+	return err
 }
 
 mkdir_all :: make_directory_all
@@ -84,20 +99,28 @@ mkdir_all :: make_directory_all
 /*
 Make a new directory, creating new intervening directories when needed.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
 An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
-make_directory_all :: proc(path: string, perm := Permissions_Default_Directory) -> Error {
-	return _mkdir_all(path, perm)
+make_directory_all :: proc(path: string, perm := Permissions_Default_Directory, vfs: ^File = nil) -> Error {
+	if vfs == nil {
+		return _mkdir_all(path, perm)
+	}
+	return _vfs_mkdir_all(vfs, path, perm)
 }
 
 /*
 Delete `path` and all files and directories inside of `path` if it is a directory.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
 */
-remove_all :: proc(path: string) -> Error {
-	return _remove_all(path)
+remove_all :: proc(path: string, vfs: ^File = nil) -> Error {
+	if vfs == nil {
+		return _remove_all(path)
+	}
+	return _vfs_remove_all(vfs, path)
 }
 
 getwd :: get_working_directory
@@ -248,11 +271,22 @@ is_absolute_path :: proc(path: string) -> bool {
 /*
 Get the absolute path to `path` with respect to the process's current directory.
 
+If `vfs` is set, `path` is resolved inside that directory or VFS root, and the result is in its terms.
+
 *Allocates Using Provided Allocator*
 */
 @(require_results)
-get_absolute_path :: proc(path: string, allocator: runtime.Allocator) -> (absolute_path: string, err: Error) {
-	return _get_absolute_path(path, allocator)
+get_absolute_path :: proc(path: string, allocator: runtime.Allocator, vfs: ^File = nil) -> (absolute_path: string, err: Error) {
+	if vfs == nil {
+		return _get_absolute_path(path, allocator)
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		if vf.vtable.abspath == nil {
+			return "", .Unsupported
+		}
+		return vf.vtable.abspath(vf.data, vf.handle, path, allocator)
+	}
+	return _get_absolute_path_at(vfs, path, allocator)
 }
 
 /*
@@ -1074,9 +1108,9 @@ clean_glob_path :: proc(path: string, temp_buf: []byte) -> (int, string) {
 }
 
 @(private)
-mkdir_check_directory :: proc(path: string) -> Error {
+mkdir_check_directory :: proc(path: string, vfs: ^File = nil) -> Error {
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	dir_stat, err := stat(path, temp_allocator)
+	dir_stat, err := stat(path, temp_allocator, vfs)
 	if err == nil {
 		if dir_stat.type == .Directory {
 			return nil
