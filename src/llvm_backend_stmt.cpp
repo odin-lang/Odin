@@ -1972,6 +1972,72 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 			Type *elem = et->BitSet.elem;
 			Type *mask = bit_set_to_int(et);
 
+			if (is_type_array(mask)) {
+				// Array backed: walk the words in turn, consuming the set bits of one word at a time
+				Type *word = mask->Array.elem;
+				i64 word_count = mask->Array.count;
+				i64 word_bits  = 8*type_size_of(word);
+
+				lbValue all_mask = lb_const_value(m, et, exact_bit_set_all_set_mask(et));
+				lbAddr words = lb_add_local_generated(p, mask, false);
+				lb_addr_store(p, words, lb_emit_transmute(p, the_set, mask));
+				lbAddr all_words = lb_add_local_generated(p, mask, false);
+				lb_addr_store(p, all_words, lb_emit_transmute(p, all_mask, mask));
+
+				lbAddr next_word = lb_add_local_generated(p, t_int, false);
+				lb_addr_store(p, next_word, lb_const_int(m, t_int, 0));
+				lbAddr remaining = lb_add_local_generated(p, word, false);
+				lb_addr_store(p, remaining, lb_zero(m, word));
+
+				loop = lb_create_block(p, "for.bit_set.loop");
+				lbBlock *next = lb_create_block(p, "for.bit_set.next");
+				lbBlock *load = lb_create_block(p, "for.bit_set.load");
+				lbBlock *body = lb_create_block(p, "for.bit_set.body");
+				done = lb_create_block(p, "for.bit_set.done");
+
+				lb_emit_jump(p, loop);
+				lb_start_block(p, loop);
+				lb_emit_if(p, lb_emit_comp(p, Token_NotEq, lb_addr_load(p, remaining), lb_zero(m, word)), body, next);
+
+				lb_start_block(p, next);
+				lb_emit_if(p, lb_emit_comp(p, Token_Lt, lb_addr_load(p, next_word), lb_const_int(m, t_int, word_count)), load, done);
+
+				lb_start_block(p, load);
+				{
+					lbValue index = lb_addr_load(p, next_word);
+					lb_addr_store(p, next_word, lb_emit_arith(p, Token_Add, index, lb_const_int(m, t_int, 1), t_int));
+					if (rs->reverse) {
+						index = lb_emit_arith(p, Token_Sub, lb_const_int(m, t_int, word_count-1), index, t_int);
+					}
+					lbValue bits = lb_emit_load(p, lb_emit_array_ep(p, words.addr, index));
+					lbValue all_bits = lb_emit_load(p, lb_emit_array_ep(p, all_words.addr, index));
+					bits = lb_emit_arith(p, Token_And, bits, all_bits, word);
+					if (rs->reverse) {
+						bits = lb_emit_reverse_bits(p, bits, word);
+					}
+					lb_addr_store(p, remaining, bits);
+				}
+				lb_emit_jump(p, loop);
+
+				lb_start_block(p, body);
+				lbValue remaining_val = lb_addr_load(p, remaining);
+				lbValue bit = lb_emit_conv(p, lb_emit_count_trailing_zeros(p, remaining_val, word), t_int);
+				// index of the word which `remaining` was loaded from
+				lbValue index = lb_emit_arith(p, Token_Sub, lb_addr_load(p, next_word), lb_const_int(m, t_int, 1), t_int);
+				if (rs->reverse) {
+					index = lb_emit_arith(p, Token_Sub, lb_const_int(m, t_int, word_count-1), index, t_int);
+					bit = lb_emit_arith(p, Token_Sub, lb_const_int(m, t_int, word_bits-1), bit, t_int);
+				}
+				lbValue offset = lb_emit_arith(p, Token_Mul, index, lb_const_int(m, t_int, word_bits), t_int);
+				offset = lb_emit_arith(p, Token_Add, offset, bit, t_int);
+				offset = lb_emit_arith(p, Token_Add, offset, lb_const_int(m, t_int, et->BitSet.lower), t_int);
+				val = lb_emit_conv(p, offset, elem);
+
+				lbValue reduce_val = lb_emit_arith(p, Token_Sub, remaining_val, lb_const_int(m, word, 1), word);
+				lb_addr_store(p, remaining, lb_emit_arith(p, Token_And, remaining_val, reduce_val, word));
+				break;
+			}
+
 			lbValue all_mask = lb_const_value(p->module, mask, exact_bit_set_all_set_mask(et));
 			lbValue initial_mask = lb_emit_arith(p, Token_And, the_set, all_mask, mask);
 
