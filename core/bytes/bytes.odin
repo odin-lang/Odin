@@ -738,15 +738,40 @@ index_any :: proc(s, chars: []byte) -> int {
 
 	// NOTE: Same technique as strings.Ascii_Set, duplicated here since
 	// core:strings imports core:bytes and not the other way around.
+	// The set only works when every char is ASCII; a multi-byte rune would
+	// otherwise match any rune that shares one of its bytes.
 	set: [8]u32
+	ascii := true
 	for c in chars {
+		if c >= utf8.RUNE_SELF {
+			ascii = false
+			break
+		}
 		set[c >> 5] |= 1 << (u32(c) & 31)
 	}
 
-	for r, i in s {
-		if set[r >> 5] & (1 << (u32(r) & 31)) != 0 {
-			return i
+	if ascii {
+		for r, i in s {
+			if set[r >> 5] & (1 << (u32(r) & 31)) != 0 {
+				return i
+			}
 		}
+		return -1
+	}
+
+	// Compare encoded sequences rather than decoded runes: every invalid
+	// byte decodes to RUNE_ERROR, so comparing runes would match any two
+	// unrelated invalid bytes.
+	for i := 0; i < len(s); {
+		_, w := utf8.decode_rune(s[i:])
+		for j := 0; j < len(chars); {
+			_, cw := utf8.decode_rune(chars[j:])
+			if w == cw && string(s[i:i+w]) == string(chars[j:j+cw]) {
+				return i
+			}
+			j += cw
+		}
+		i += w
 	}
 	return -1
 }
