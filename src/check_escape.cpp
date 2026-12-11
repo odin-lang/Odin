@@ -5891,6 +5891,11 @@ gb_internal bool escape_range_snapshot_expr(EscapeRangeSnapshot *s, Ast *expr) {
 		return escape_range_snapshot_expr(s, se->expr) && escape_range_snapshot_expr(s, se->low) && escape_range_snapshot_expr(s, se->high);
 	case_end;
 	case_ast_node(ce, CallExpr, expr);
+		// nothing of a call to a disabled procedure is evaluated, and it may have no procedure to call
+		Entity *callee = escape_proc_entity(unparen_expr(ce->proc));
+		if (callee != nullptr && (callee->flags & EntityFlag_Disabled) != 0) {
+			return true;
+		}
 		TypeAndValue tv = type_and_value_of_expr(ce->proc);
 		if (tv.mode == Addressing_Builtin) {
 			Entity *e = entity_of_node(ce->proc);
