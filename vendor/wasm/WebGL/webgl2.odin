@@ -40,7 +40,7 @@ foreign webgl2 {
 	TexImage3D              :: proc(target: Enum, level: i32, internalformat: Enum, width, height, depth: i32, border: i32, format, type: Enum, size: int, data: rawptr) ---
 	TexSubImage3D           :: proc(target: Enum, level: i32, xoffset, yoffset, zoffset, width, height, depth: i32, format, type: Enum, size: int, data: rawptr) ---
 	CompressedTexImage3D    :: proc(target: Enum, level: i32, internalformat: Enum, width, height, depth: i32, border: i32, imageSize: int, data: rawptr) ---
-	CompressedTexSubImage3D :: proc(target: Enum, level: i32, xoffset, yoffset: i32, width, height, depth: i32, format: Enum, imageSize: int, data: rawptr) ---
+	CompressedTexSubImage3D :: proc(target: Enum, level: i32, xoffset, yoffset, zoffset, width, height, depth: i32, format: Enum, imageSize: int, data: rawptr) ---
 	CopyTexSubImage3D       :: proc(target: Enum, level: i32, xoffset, yoffset, zoffset: i32, x, y, width, height: i32) ---
 	
 	/* Programs and shaders */
@@ -74,8 +74,9 @@ foreign webgl2 {
 	DeleteQuery :: proc(query: Query) ---
 	IsQuery     :: proc(query: Query) -> bool ---
 	BeginQuery  :: proc(target: Enum, query: Query) ---
-	EndQuery    :: proc(target: Enum) ---
-	GetQuery    :: proc(target, pname: Enum) ---
+	EndQuery          :: proc(target: Enum) ---
+	GetQuery          :: proc(target, pname: Enum) -> Query ---
+	GetQueryParameter :: proc(query: Query, pname: Enum) -> u32 ---
 	
 	CreateSampler     :: proc() -> Sampler ---
 	DeleteSampler     :: proc(sampler: Sampler) ---
@@ -87,8 +88,9 @@ foreign webgl2 {
 	FenceSync      :: proc(condition: Enum, flags: u32) -> Sync ---
 	IsSync         :: proc(sync: Sync) -> bool ---
 	DeleteSync     :: proc(sync: Sync) ---
-	ClientWaitSync :: proc(sync: Sync, flags: u32, timeout: u64) ---
-	WaitSync       :: proc(sync: Sync, flags: u32, timeout: i64) ---
+	ClientWaitSync   :: proc(sync: Sync, flags: u32, timeout: u64) -> Enum ---
+	WaitSync         :: proc(sync: Sync, flags: u32, timeout: i64) ---
+	GetSyncParameter :: proc(sync: Sync, pname: Enum) -> Enum ---
 	
 	CreateTransformFeedback   :: proc() -> TransformFeedback ---
 	DeleteTransformFeedback   :: proc(tf: TransformFeedback) ---
