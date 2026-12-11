@@ -3034,8 +3034,12 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		print_usage_line(3, "<dir>/res/      (optional) resources, compiled with aapt2");
 		print_usage_line(3, "<dir>/assets/   (optional)");
 		print_usage_line(3, "<dir>/lib/<abi>/*.so, e.g. lib/arm64-v8a/libmain.so");
+		print_usage_line(3, "<dir>/java/     (optional) the app's Java sources, compiled with javac");
+		print_usage_line(3, "<dir>/libs/     (optional) .jar libraries the app uses");
 		print_usage_line(2, "It adds Odin's classes.dex, with the activity org.odin_lang.OdinActivity, and signs the result.");
-		print_usage_line(2, "Needs ODIN_ANDROID_SDK (build-tools and a platform), a JDK (JAVA_HOME or PATH),");
+		print_usage_line(2, "With java/ or libs/, d8 merges them and Odin's classes into the app's dex files, so the manifest");
+		print_usage_line(2, "can name an activity of the app's own, e.g. SDL's org.libsdl.app.SDLActivity.");
+		print_usage_line(2, "Needs ODIN_ANDROID_SDK (build-tools and a platform), a JDK (JAVA_HOME or PATH; 11 or newer for java/),");
 		print_usage_line(2, "and for an .aab, ODIN_ANDROID_BUNDLETOOL set to bundletool's .jar.");
 	} else if (command == "report") {
 		print_usage_header_once();
