@@ -298,7 +298,7 @@ tracking_allocator_proc :: proc(
 	case .Query_Features:
 		set := (^Allocator_Mode_Set)(old_memory)
 		if set != nil {
-			set^ = {.Alloc, .Alloc_Non_Zeroed, .Free, .Free_All, .Resize, .Query_Features, .Query_Info}
+			set^ = query_features(data.backing)
 		}
 		return nil, nil
 
@@ -308,4 +308,3 @@ tracking_allocator_proc :: proc(
 
 	return
 }
-
