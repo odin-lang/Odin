@@ -231,12 +231,11 @@ jobs:
           echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
       - name: Build Odin
         run: ./build_odin.sh release
-      - name: Find the NDK, SDK, and JDK
+      - name: Find the NDK and JDK
         run: |
           ndk=$(ls -d "$ANDROID_HOME"/ndk/30.* | sort -V | tail -n 1)
           test -d "$ndk"
           echo "ODIN_ANDROID_NDK=$ndk" >> $GITHUB_ENV
-          echo "ODIN_ANDROID_SDK=$ANDROID_HOME" >> $GITHUB_ENV
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> $GITHUB_ENV
       - name: Compile needed Vendor
         run: |
@@ -251,21 +250,18 @@ jobs:
           for target in linux_arm64 linux_arm32 linux_amd64 linux_i386; do
             ./odin check examples/all -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -target:$target -subtarget:android -minimum-os-version:29
           done
-      - name: Build examples/android for every ABI
+      - name: Build examples/demo as an executable for adb shell
         run: |
-          for pair in arm64-v8a:linux_arm64 armeabi-v7a:linux_arm32 x86:linux_i386 x86_64:linux_amd64; do
-            abi=${pair%%:*}
-            target=${pair#*:}
-            mkdir -p examples/android/app/lib/$abi
-            ./odin build examples/android -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -target:$target -subtarget:android -minimum-os-version:29 -build-mode:shared -out:examples/android/app/lib/$abi/libexample.so
+          for target in linux_arm64 linux_arm32 linux_amd64; do
+            ./odin build examples/demo -vet -strict-style -target:$target -subtarget:android -minimum-os-version:29 -out:demo_$target
           done
-      - name: Bundle examples/android as an APK and an AAB
+      - name: Build and bundle examples/android as an APK, and bundle the same libraries as an AAB
         run: |
           mkdir -p ~/.android
           "$JAVA_HOME/bin/keytool" -genkeypair -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           wget -q https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  bundletool-all-1.18.3.jar" | sha256sum -c
-          ./odin bundle android examples/android/app -minimum-os-version:29 -out:examples/android/example.apk
+          ./odin bundle android examples/android -android-app:examples/android/app -android-abis:arm64-v8a,armeabi-v7a,x86,x86_64 -minimum-os-version:29 -out:examples/android/example.apk -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do
           ODIN_ANDROID_BUNDLETOOL="$(pwd)/bundletool-all-1.18.3.jar" ./odin bundle android examples/android/app -minimum-os-version:29 -out:examples/android/example.aab
       - name: Verify the APK and AAB
         run: |

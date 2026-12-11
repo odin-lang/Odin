@@ -722,6 +722,10 @@ struct BuildContext {
 	String android_keystore;
 	String android_keystore_alias;
 	String android_keystore_password;
+	String android_app;                // `odin bundle android <package>` builds the package into this app
+	String android_abis;
+	Array<String> android_build_flags; // passed on to each `odin build` by `odin bundle android`
+	String odin_executable;            // argv[0], to run the compiler again
 
 	String windows_sdk_root;
 };
@@ -1642,6 +1646,18 @@ gb_internal bool has_ansi_terminal_colours(void) {
 	return build_context.has_ansi_terminal_colours && !json_errors();
 }
 
+gb_internal String android_newest_sdk_dir(String dir, String prefix, String key, i32 *major_);
+
+// The folder in environment variable `name`, followed by `suffix`, as a path ending in '/', or empty when unset.
+gb_internal String android_env_path(char const *name, char const *suffix = "") {
+	char const *value = gb_get_env(name, permanent_allocator());
+	if (value == nullptr || value[0] == 0) {
+		return {};
+	}
+	String path = concatenate3_strings(permanent_allocator(), make_string_c(value), str_lit("/"), make_string_c(suffix));
+	return normalize_path(permanent_allocator(), path_spelled(permanent_allocator(), path), NIX_SEPARATOR_STRING);
+}
+
 gb_internal void init_android_values(bool with_sdk) {
 	auto *bc = &build_context;
 	{ // Android SDK/API Level
@@ -1674,19 +1690,35 @@ gb_internal void init_android_values(bool with_sdk) {
 			bc->ODIN_ANDROID_API_LEVEL = atoi(cast(char const *)default_level.text);
 		}
 	}
-	bc->ODIN_ANDROID_NDK           = normalize_path(permanent_allocator(), make_string_c(gb_get_env("ODIN_ANDROID_NDK", permanent_allocator())), NIX_SEPARATOR_STRING);
-	bc->ODIN_ANDROID_NDK_TOOLCHAIN = normalize_path(permanent_allocator(), make_string_c(gb_get_env("ODIN_ANDROID_NDK_TOOLCHAIN", permanent_allocator())), NIX_SEPARATOR_STRING);
-	bc->ODIN_ANDROID_SDK           = normalize_path(permanent_allocator(), make_string_c(gb_get_env("ODIN_ANDROID_SDK", permanent_allocator())), NIX_SEPARATOR_STRING);
+	bc->ODIN_ANDROID_NDK           = android_env_path("ODIN_ANDROID_NDK");
+	bc->ODIN_ANDROID_NDK_TOOLCHAIN = android_env_path("ODIN_ANDROID_NDK_TOOLCHAIN");
+	bc->ODIN_ANDROID_SDK           = android_env_path("ODIN_ANDROID_SDK");
 
+	// NOTE(bill): Without ODIN_ANDROID_SDK, use the variable Google's tools read, then where Android Studio installs the SDK.
+	if (bc->ODIN_ANDROID_SDK.len == 0) {
+		bc->ODIN_ANDROID_SDK = android_env_path("ANDROID_HOME");
+	}
+	if (bc->ODIN_ANDROID_SDK.len == 0) {
+		bc->ODIN_ANDROID_SDK = android_env_path("ANDROID_SDK_ROOT");
+	}
+	if (bc->ODIN_ANDROID_SDK.len == 0) {
 	#if defined(GB_SYSTEM_WINDOWS)
-		if (bc->ODIN_ANDROID_SDK.len == 0) {
-			char const *local_app_data = gb_get_env("LOCALAPPDATA", permanent_allocator());
-			if (local_app_data != nullptr && local_app_data[0] != 0) {
-				String sdk = concatenate_strings(permanent_allocator(), make_string_c(local_app_data), str_lit("/Android/Sdk"));
-				bc->ODIN_ANDROID_SDK = normalize_path(permanent_allocator(), path_spelled(permanent_allocator(), sdk), NIX_SEPARATOR_STRING);
-			}
-		}
+		String sdk = android_env_path("LOCALAPPDATA", "Android/Sdk");
+	#elif defined(GB_SYSTEM_OSX)
+		String sdk = android_env_path("HOME", "Library/Android/sdk");
+	#else
+		String sdk = android_env_path("HOME", "Android/Sdk");
 	#endif
+		if (sdk.len != 0 && path_is_directory(sdk)) {
+			bc->ODIN_ANDROID_SDK = sdk;
+		}
+	}
+
+	// NOTE(bill): Without ODIN_ANDROID_NDK, use the newest NDK that the SDK manager installed.
+	if (bc->ODIN_ANDROID_NDK.len == 0 && bc->ODIN_ANDROID_NDK_TOOLCHAIN.len == 0 && bc->ODIN_ANDROID_SDK.len != 0) {
+		String ndk_dir = concatenate_strings(temporary_allocator(), bc->ODIN_ANDROID_SDK, str_lit("ndk/"));
+		bc->ODIN_ANDROID_NDK = android_newest_sdk_dir(ndk_dir, str_lit(""), str_lit("Pkg.Revision"), nullptr);
+	}
 
 	if (bc->ODIN_ANDROID_NDK.len != 0 && bc->ODIN_ANDROID_NDK_TOOLCHAIN.len == 0) {
 		// NOTE(bill): The NDK's host tools are always in a directory named for x86_64. On macOS they are
@@ -1704,14 +1736,9 @@ gb_internal void init_android_values(bool with_sdk) {
 		bc->ODIN_ANDROID_NDK_TOOLCHAIN = normalize_path(permanent_allocator(), bc->ODIN_ANDROID_NDK_TOOLCHAIN, NIX_SEPARATOR_STRING);
 	}
 
-	if (bc->ODIN_ANDROID_NDK.len == 0 && !with_sdk)  {
-		gb_printf_err("Error: ODIN_ANDROID_NDK not set\n");
-		gb_exit(1);
-
-	}
-
 	if (bc->ODIN_ANDROID_NDK_TOOLCHAIN.len == 0 && !with_sdk)  {
-		gb_printf_err("Error: ODIN_ANDROID_NDK not set\n");
+		gb_printf_err("Error: no Android NDK found\n");
+		gb_printf_err("\tInstall one into the SDK with sdkmanager \"ndk;30.0.16248370\", or set ODIN_ANDROID_NDK to its folder\n");
 		gb_exit(1);
 	}
 
@@ -1739,7 +1766,8 @@ gb_internal void init_android_values(bool with_sdk) {
 
 	if (with_sdk) {
 		if (bc->ODIN_ANDROID_SDK.len == 0)  {
-			gb_printf_err("Error: ODIN_ANDROID_SDK not set, which is required for -build-mode:executable for -subtarget:android");
+			gb_printf_err("Error: no Android SDK found\n");
+			gb_printf_err("\tSet ODIN_ANDROID_SDK or ANDROID_HOME to its folder\n");
 			gb_exit(1);
 		}
 	}
@@ -1986,30 +2014,6 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 		bc->ODIN_WINDOWS_SUBSYSTEM = Windows_Subsystem_CONSOLE;
 	}
 
-	if (subtarget == Subtarget_Android) {
-		switch (build_context.build_mode) {
-		case BuildMode_DynamicLibrary:
-		case BuildMode_Object:
-		case BuildMode_Assembly:
-		case BuildMode_LLVM_IR:
-			break;
-		default:
-		case BuildMode_Executable:
-		case BuildMode_StaticLibrary:
-			if ((build_context.command_kind & Command__does_build) != 0) {
-				gb_printf_err("Unsupported -build-mode for -subtarget:android\n");
-				gb_printf_err("\tCurrently only supporting: \n");
-				// gb_printf_err("\t\texe\n");
-				gb_printf_err("\t\tshared\n");
-				gb_printf_err("\t\tobject\n");
-				gb_printf_err("\t\tassembly\n");
-				gb_printf_err("\t\tllvm-ir\n");
-				gb_exit(1);
-			}
-			break;
-		}
-	}
-
 	if (metrics->os == TargetOs_darwin) {
 		switch (subtarget) {
 			case Subtarget_iPhone:
@@ -2182,7 +2186,7 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 			bc->metrics.target_triplet = concatenate_strings(permanent_allocator(), bc->metrics.target_triplet, bc->minimum_os_version_string);
 		}
 	} else if (selected_subtarget == Subtarget_Android) {
-		init_android_values(bc->build_mode == BuildMode_Executable && (bc->command_kind & Command__does_build) != 0);
+		init_android_values(/*with_sdk*/false);
 	}
 
 	if (!bc->custom_optimization_level) {
@@ -2504,10 +2508,7 @@ gb_internal bool init_build_paths(String init_filename) {
 		// By default use no executable extension.
 		output_extension = make_string(nullptr, 0);
 
-		if (selected_subtarget == Subtarget_Android) {
-			// NOTE(bill): It's always shared!
-			output_extension = STR_LIT("so");
-		} else if (build_context.metrics.os == TargetOs_windows) {
+		if (build_context.metrics.os == TargetOs_windows) {
 			output_extension = STR_LIT("exe");
 		}
 	} else if (build_context.build_mode == BuildMode_DynamicLibrary) {

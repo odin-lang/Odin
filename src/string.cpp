@@ -434,7 +434,7 @@ gb_internal isize string_index(String const &s, String const &substr) {
 		return -1;
 	}
 	u32 pow = 1;
-	u32 hash = hash_str_rabin_karp(s, &pow);
+	u32 hash = hash_str_rabin_karp(substr, &pow);
 	u32 h = 0;
 	for (isize i = 0; i < n; i++) {
 		h = h*PRIME_RABIN_KARP + cast(u32)s.text[i];

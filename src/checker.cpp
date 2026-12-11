@@ -8528,8 +8528,10 @@ gb_internal void check_parsed_files(Checker *c) {
 
 	// NOTE(bill): The runtime does not call `main` when an Android library is loaded. Only a package calling
 	// `intrinsics.__entry_point` does, such as `core:sys/android/native_app_glue` once its activity is created.
-	if (selected_subtarget == Subtarget_Android && c->info.entry_point != nullptr && !entry_point_called_outside_runtime) {
-		error(c->info.entry_point->token, "Nothing calls 'main' on Android: import \"core:sys/android/native_app_glue\" to run it, or remove it");
+	// An executable, run from `adb shell`, starts at `main` as on Linux.
+	if (selected_subtarget == Subtarget_Android && build_context.build_mode == BuildMode_DynamicLibrary &&
+	    c->info.entry_point != nullptr && !entry_point_called_outside_runtime) {
+		error(c->info.entry_point->token, "Nothing calls 'main' in an Android library: import \"core:sys/android/native_app_glue\" to run it, or build with -build-mode:exe to run it from `adb shell`");
 	}
 
 	TIME_SECTION("collate type info stuff");
