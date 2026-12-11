@@ -69,8 +69,8 @@ read_all_directory :: proc(f: ^File, allocator: runtime.Allocator) -> (fi: []Fil
 	This returns up to `n` entries OR all of them if `n <= 0`.
 */
 @(require_results)
-read_directory_by_path :: proc(path: string, n: int, allocator: runtime.Allocator) -> (fi: []File_Info, err: Error) {
-	f := open(path) or_return
+read_directory_by_path :: proc(path: string, n: int, allocator: runtime.Allocator, vfs: ^File = nil) -> (fi: []File_Info, err: Error) {
+	f := open(path, vfs = vfs) or_return
 	defer close(f)
 	return read_directory(f, n, allocator)
 }
@@ -79,8 +79,8 @@ read_directory_by_path :: proc(path: string, n: int, allocator: runtime.Allocato
 	Reads the named directory by path (assuming it is a directory) and returns all of the unsorted directory entries.
 */
 @(require_results)
-read_all_directory_by_path :: proc(path: string, allocator: runtime.Allocator) -> (fi: []File_Info, err: Error) {
-	return read_directory_by_path(path, -1, allocator)
+read_all_directory_by_path :: proc(path: string, allocator: runtime.Allocator, vfs: ^File = nil) -> (fi: []File_Info, err: Error) {
+	return read_directory_by_path(path, -1, allocator, vfs)
 }
 
 
@@ -93,6 +93,8 @@ Read_Directory_Iterator :: struct {
 	},
 	index: int,
 	impl: Read_Directory_Iterator_Impl,
+	vfs_dir: rawptr,
+	vfs_info: File_Info,
 }
 
 /*
@@ -113,12 +115,25 @@ This procedure may be called on an existing iterator to reuse it for another dir
 For an example on how to use the iterator, see `read_directory_iterator`.
 */
 read_directory_iterator_init :: proc(it: ^Read_Directory_Iterator, f: ^File) {
+	// The OS backends reuse their own state, but a switch to a VFS directory must release it
+	// (a no-op if there is none).
+	if it.vfs_dir != nil {
+		_vfs_dir_iter_destroy(it, _vfs_of(it.f))
+	} else if _vfs_of(f) != nil {
+		_read_directory_iterator_destroy(it)
+	}
+
 	it.err.err = nil
 	it.err.path.allocator = file_allocator()
 	clear(&it.err.path)
 
 	it.f = f
 	it.index = 0
+
+	if vf := _vfs_of(f); vf != nil {
+		_vfs_dir_iter_init(it, vf)
+		return
+	}
 
 	_read_directory_iterator_init(it, f)
 }
@@ -132,6 +147,11 @@ read_directory_iterator_destroy :: proc(it: ^Read_Directory_Iterator) {
 	}
 
 	delete(it.err.path)
+
+	if vf := _vfs_of(it.f); vf != nil {
+		_vfs_dir_iter_destroy(it, vf)
+		return
+	}
 
 	_read_directory_iterator_destroy(it)
 }
@@ -207,6 +227,10 @@ read_directory_iterator :: proc(it: ^Read_Directory_Iterator) -> (fi: File_Info,
 
 	if it.index == 0 && it.err.err != nil {
 		return
+	}
+
+	if vf := _vfs_of(it.f); vf != nil {
+		return _vfs_dir_iter_next(it, vf)
 	}
 
 	return _read_directory_iterator(it)

@@ -2685,6 +2685,7 @@ MAXIMUM_REPARSE_DATA_BUFFER_SIZE :: 16 * 1024
 FSCTL_GET_REPARSE_POINT: DWORD : 0x900a8
 IO_REPARSE_TAG_SYMLINK: DWORD : 0xa000000c
 IO_REPARSE_TAG_MOUNT_POINT: DWORD : 0xa0000003
+IO_REPARSE_TAG_LX_SYMLINK: DWORD : 0xa000001d
 SYMLINK_FLAG_RELATIVE: DWORD : 0x00000001
 
 IsReparseTagNameSurrogate :: #force_inline proc "contextless" (tag: DWORD) -> bool {
@@ -3497,6 +3498,10 @@ FILE_STANDARD_INFO :: struct {
 FILE_ATTRIBUTE_TAG_INFO :: struct {
 	FileAttributes: DWORD,
 	ReparseTag: DWORD,
+}
+
+FILE_DISPOSITION_INFO :: struct {
+	DeleteFile: BOOLEAN,
 }
 
 // getaddrinfo flags https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-addrinfoa

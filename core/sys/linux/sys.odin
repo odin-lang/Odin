@@ -3458,7 +3458,15 @@ close_range :: proc "contextless" (lo: Fd, hi: Fd, flags: Close_Range_Flags) -> 
 	return Errno(-ret)
 }
 
-// TODO(flysand): openat2
+/*
+	Open file at the specified file descriptor, with `how` controlling the flags, the mode
+	and how the path is resolved (e.g. `RESOLVE_BENEATH`).
+	Available since Linux 5.6.
+*/
+openat2 :: proc "contextless" (dirfd: Fd, name: cstring, how: ^Open_How) -> (Fd, Errno) {
+	ret := syscall(SYS_openat2, dirfd, transmute(uintptr) name, how, uintptr(size_of(Open_How)))
+	return errno_unwrap(ret, Fd)
+}
 
 /*
 	Get a file descriptor from another process.

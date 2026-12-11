@@ -77,6 +77,14 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 	name_cstr := clone_to_cstring(name, temp_allocator) or_return
 
+	fd, errno := linux.open(name_cstr, _linux_open_flags(flags), transmute(linux.Mode)transmute(u32)perm)
+	if errno != .NONE {
+		return nil, _get_platform_error(errno)
+	}
+	return _linux_file_from_fd(fd)
+}
+
+_linux_open_flags :: proc "contextless" (flags: File_Flags) -> linux.Open_Flags {
 	// Just default to using O_NOCTTY because needing to open a controlling
 	// terminal would be incredibly rare. This has no effect on files while
 	// allowing us to open serial devices.
@@ -96,13 +104,11 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 	if .Trunc in flags         { sys_flags += {.TRUNC} }
 	if .Non_Blocking in flags  { sys_flags += {.NONBLOCK} }
 	if .Inheritable in flags   { sys_flags -= {.CLOEXEC} }
+	return sys_flags
+}
 
-	fd, errno := linux.open(name_cstr, sys_flags, transmute(linux.Mode)transmute(u32)perm)
-	if errno != .NONE {
-		return nil, _get_platform_error(errno)
-	}
-
-	f, err = _new_file(uintptr(fd), name, file_allocator())
+_linux_file_from_fd :: proc(fd: linux.Fd) -> (f: ^File, err: Error) {
+	f, err = _new_file(uintptr(fd), "", file_allocator())
 	if err != nil {
 		linux.close(fd)
 	}

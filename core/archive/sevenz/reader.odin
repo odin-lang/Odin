@@ -95,9 +95,11 @@ Inputs:
 - r: The reader; a stream given to `open_from_stream` is left open
 */
 close_reader :: proc(r: ^Reader) {
+	archive._vfs_destroy(r.vfs)
 	if r.owns_header {
 		delete(r.header, r.allocator)
 	}
+	delete(r.owned_data, r.allocator)
 	_streams_destroy(&r.streams)
 	delete(r.items, r.allocator)
 	delete(r.names, r.allocator)

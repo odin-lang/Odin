@@ -85,6 +85,23 @@ UTim_Buf :: struct {
 */
 Open_Flags :: bit_set[Open_Flags_Bits; u32]
 
+Resolve_Flag :: enum u64 {
+	NO_XDEV       = 0,
+	NO_MAGICLINKS = 1,
+	NO_SYMLINKS   = 2,
+	BENEATH       = 3,
+	IN_ROOT       = 4,
+	CACHED        = 5,
+}
+
+Resolve_Flags :: bit_set[Resolve_Flag; u64]
+
+Open_How :: struct {
+	flags:   u64,
+	mode:    u64,
+	resolve: Resolve_Flags,
+}
+
 /*
 	Flags for the file descriptors.
 */

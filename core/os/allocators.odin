@@ -5,15 +5,26 @@ import "base:runtime"
 
 @(require_results)
 file_allocator :: proc() -> runtime.Allocator {
-	return heap_allocator()
+	when ODIN_OS == .Freestanding && ODIN_ARCH != .wasm32 && ODIN_ARCH != .wasm64p32 {
+		return context.allocator
+	} else {
+		return heap_allocator()
+	}
 }
 
 @(private="file")
 MAX_TEMP_ARENA_COUNT :: 2
 @(private="file")
 MAX_TEMP_ARENA_COLLISIONS :: MAX_TEMP_ARENA_COUNT - 1
-@(private="file", thread_local)
-global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+// A freestanding target may have no thread-local storage (the runtime has no default temp
+// allocator there for the same reason), so its arenas are ordinary globals.
+when ODIN_OS == .Freestanding {
+	@(private="file")
+	global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+} else {
+	@(private="file", thread_local)
+	global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+}
 
 @(fini, private)
 temp_allocator_fini :: proc "contextless" () {
@@ -68,7 +79,10 @@ _temp_allocator_end :: proc(tmp: runtime.Arena_Temp) {
 	temp_allocator_end(tmp)
 }
 
-@(init, private)
-init_thread_local_cleaner :: proc "contextless" () {
-	runtime.add_thread_local_cleaner(temp_allocator_fini)
+// Shared global arenas must outlive any one thread, so only thread-local ones are cleaned when a thread ends.
+when ODIN_OS != .Freestanding {
+	@(init, private)
+	init_thread_local_cleaner :: proc "contextless" () {
+		runtime.add_thread_local_cleaner(temp_allocator_fini)
+	}
 }

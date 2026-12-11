@@ -1,4 +1,3 @@
-#+build !js
 package archive_tar
 
 import "core:archive"
