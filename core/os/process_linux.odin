@@ -456,6 +456,9 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 	}
 
 	// search PATH if just a plain name is provided
+	//
+	// `execveat` resolves a relative `exe_path` against `dir_fd`, the working
+	// directory, so every check below resolves it against `dir_fd` too.
 	exe_path: cstring
 	executable_name := desc.command[0]
 	if strings.index_byte(executable_name, '/') < 0 {
@@ -473,25 +476,25 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 			exe_path = strings.to_cstring(&exe_builder) or_return
 			stat: linux.Statx
-			if linux.statx(linux.AT_FDCWD, exe_path, {}, {.TYPE, .MODE}, &stat) == .NONE && .IFREG in stat.mode && .IXUSR in stat.mode {
+			if linux.statx(dir_fd, exe_path, {}, {.TYPE, .MODE}, &stat) == .NONE && .IFREG in stat.mode && .IXUSR in stat.mode {
 				found = true
 				break
 			}
 		}
 		if !found {
-			// check in cwd to match windows behavior
+			// check in the working directory to match windows behavior
 			strings.builder_reset(&exe_builder)
 			strings.write_string(&exe_builder, "./")
 			strings.write_string(&exe_builder, executable_name)
 
 			exe_path = strings.to_cstring(&exe_builder) or_return
-			if linux.access(exe_path, linux.X_OK) != .NONE {
+			if linux.faccessat(dir_fd, exe_path, linux.X_OK) != .NONE {
 				return process, .Not_Exist
 			}
 		}
 	} else {
 		exe_path = clone_to_cstring(executable_name, temp_allocator) or_return
-		if linux.access(exe_path, linux.X_OK) != .NONE {
+		if linux.faccessat(dir_fd, exe_path, linux.X_OK) != .NONE {
 			return process, .Not_Exist
 		}
 	}

@@ -455,6 +455,46 @@ _process_open :: proc(pid: int, flags: Process_Open_Flags) -> (process: Process,
 	return
 }
 
+// `CreateProcessW` resolves a relative executable against the directory of the
+// current process, never against `lpCurrentDirectory`. The other platforms
+// resolve it against the working directory, so do the same here and pass the
+// result as `lpApplicationName`, which `CreateProcessW` does not search for.
+//
+// A relative path with a directory in it is always taken from the working
+// directory. A plain name is taken from it when it is there; otherwise it is
+// left to the usual search, which also covers `PATH`. Like `CreateProcessW`,
+// `.exe` is added to a name without an extension.
+//
+// Returns `nil` when `CreateProcessW` should find the executable itself.
+_executable_in_working_dir :: proc(name, working_dir: string, allocator: runtime.Allocator) -> (application_name: cstring16, err: Error) {
+	if working_dir == "" || name == "" {
+		return
+	}
+	// Leave absolute (`C:\x`, `\\server\x`), drive-relative (`C:x`) and
+	// root-relative (`\x`) paths alone: they do not name a file in the
+	// working directory.
+	if _volume_name_len(name) > 0 || _is_path_separator(name[0]) {
+		return
+	}
+
+	has_dir := strings.index_any(name, `\/`) >= 0
+
+	base := name[strings.last_index_any(name, `\/`)+1:]
+	extension := "" if strings.index_byte(base, '.') >= 0 else ".exe"
+
+	separator := "" if _is_path_separator(working_dir[len(working_dir)-1]) else `\`
+	path := concatenate({working_dir, separator, name, extension}, allocator) or_return
+	path_w := win32_utf8_to_wstring(path, allocator) or_return
+
+	if !has_dir {
+		attributes := win32.GetFileAttributesW(path_w)
+		if attributes == win32.INVALID_FILE_ATTRIBUTES || attributes & win32.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			return
+		}
+	}
+	return path_w, nil
+}
+
 @(private="package")
 _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
@@ -515,9 +555,13 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 	if len(desc.working_dir) > 0 {
 		working_dir_w = win32_utf8_to_wstring(desc.working_dir, temp_allocator) or_return
 	}
+	application_name_w: cstring16
+	if len(desc.command) > 0 {
+		application_name_w = _executable_in_working_dir(desc.command[0], desc.working_dir, temp_allocator) or_return
+	}
 	process_info: win32.PROCESS_INFORMATION
 	ok := win32.CreateProcessW(
-		nil,
+		application_name_w,
 		command_line_w,
 		nil,
 		nil,
