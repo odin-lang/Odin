@@ -3594,7 +3594,7 @@ internal_substring :: proc(s: string, rune_start: int, rune_end: int) -> (sub: s
 			rune_i += 1
 		}
 		if !ok {
-			sub = sub[rune_i:]
+			sub = sub[len(sub):]
 		}
 	}
 

@@ -175,6 +175,8 @@ test_substring :: proc(t: ^testing.T) {
 		{s = "小猫咪", start = 1, end = 1, sub = "", ok = true},
 		{s = "小猫咪", start = 1, end = 1, sub = "", ok = true},
 		{s = "小猫咪", start = 3, end = 3, sub = "", ok = true},
+		{s = "小猫咪", start = 4, end = 4, sub = "", ok = false},
+		{s = "äö", start = 3, end = 3, sub = "", ok = false},
 	}
 
 	for tc in cases {
@@ -182,6 +184,13 @@ test_substring :: proc(t: ^testing.T) {
 		testing.expectf(t, ok == tc.ok, "expected %v[%v:%v] to return ok: %v", tc.s, tc.start, tc.end, tc.ok)
 		testing.expectf(t, sub == tc.sub, "expected %v[%v:%v] to return sub: %v, got: %v", tc.s, tc.start, tc.end, tc.sub, sub)
 	}
+}
+
+@(test)
+test_substring_from_past_end :: proc(t: ^testing.T) {
+	sub, ok := strings.substring_from("äö", 3)
+	testing.expect_value(t, sub, "")
+	testing.expect_value(t, ok, false)
 }
 
 @test
