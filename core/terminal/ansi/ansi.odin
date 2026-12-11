@@ -42,6 +42,8 @@ DECTCEM_SHOW :: "?25h"   // Text Cursor Enable Mode (Visible)
 DECTCEM_HIDE :: "?25l"   // Text Cursor Enable Mode (Invisible)
 DECASB_ENTER :: "?1049h" // Alternate Screen Buffer (Enter)
 DECASB_EXIT  :: "?1049l" // Alternate Screen Buffer (Exit)
+DECSO_ON     :: "?2026h" // Synchronized Output (Enabled)
+DECSO_OFF    :: "?2026l" // Synchronized Output (Disabled)
 
 // SGR sequences
 
@@ -308,4 +310,12 @@ disable_auto_wrap :: proc() -> string {
 
 enable_auto_wrap :: proc() -> string {
 	return CSI + DECAWM_ON
+}
+
+enable_sync_output :: proc() -> string {
+	return CSI + DECSO_ON
+}
+
+disable_sync_output :: proc() -> string {
+	return CSI + DECSO_OFF
 }
