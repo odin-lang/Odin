@@ -4325,7 +4325,7 @@ gb_internal bool check_is_castable_to(CheckerContext *c, Operand *operand, Type 
 	}
 
 	// []byte/[]u8 <-> string (not cstring)
-	if (is_type_u8_slice(src) && (is_type_string(dst) && !is_type_cstring(dst))) {
+	if (is_type_u8_slice(src) && are_types_identical(dst, t_string)) {
 		return true;
 	}
 
