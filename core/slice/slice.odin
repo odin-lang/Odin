@@ -623,6 +623,20 @@ filter_reverse :: proc(s: $S/[]$U, f: proc(U) -> bool, allocator := context.allo
 	return r[:], nil
 }
 
+// `filter_inplace` compacts the elements that pass the predicate in the slice,
+// then returns the subslice of all the elements that have passed the predicate.
+@(require_results)
+filter_inplace :: proc(s: $S/[]$U, f: proc(U) -> bool) -> S {
+	head := 0
+	for v in s {
+		if f(v) {
+			s[head] = v
+			head += 1
+		}
+	}
+	return s[:head]
+}
+
 @(require_results)
 scanner :: proc (s: $S/[]$U, initializer: $V, f: proc(V, U) -> V, allocator := context.allocator, loc := #caller_location) -> (res: []V, err: runtime.Allocator_Error) #optional_allocator_error {
 	if len(s) == 0 { return }
