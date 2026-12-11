@@ -19,6 +19,7 @@ package test_core_x509
 // Field expectations below were cross-checked against
 // `openssl x509 -noout -text`.
 
+import "core:bytes"
 import "core:crypto/hash"
 import "core:crypto/x509"
 import "core:encoding/asn1"
@@ -119,6 +120,16 @@ SERIAL_ZERO_DER := #load("testdata/serial_zero.der")
 // A cert with two subjectAltName extensions, from the x509-limbo
 // corpus — RFC 5280 section 4.2 forbids duplicate extension OIDs.
 DUP_EXTENSION_DER := #load("testdata/dup_extension.der")
+
+// The RFC 9881 Appendix C ML-DSA self-signed certificates.
+// The seed form of the private key for all certificates is
+// `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`.
+MLDSA_44_DER := #load("testdata/rfc9881_mldsa_44.der")
+MLDSA_65_DER := #load("testdata/rfc9881_mldsa_65.der")
+MLDSA_87_DER := #load("testdata/rfc9881_mldsa_87.der")
+MLDSA_44_PRIV_DER := #load("testdata/rfc9881_mldsa_44_priv.der")
+MLDSA_65_PRIV_DER := #load("testdata/rfc9881_mldsa_65_priv.der")
+MLDSA_87_PRIV_DER := #load("testdata/rfc9881_mldsa_87_priv.der")
 
 @(test)
 test_duplicate_extension :: proc(t: ^testing.T) {
@@ -260,6 +271,53 @@ test_marshal_pkcs8_rsa :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, asn1.done(&rpk), asn1.Error.None) // exactly 9 integers
 	testing.expect_value(t, asn1.done(&inner), asn1.Error.None)
+}
+
+// marshal_pkcs8 for MLDSA: Seed format test vectors taken from RFC 9881.
+@(test)
+test_marshal_pkcs8_mldsa :: proc(t: ^testing.T) {
+	seed := []byte{
+		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+		0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+		0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+	}
+
+	{
+		der, err := x509.marshal_pkcs8(
+			{
+				algorithm =.MLDSA_44,
+				private = seed,
+			},
+		)
+		defer delete(der)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect(t, bytes.equal(der, MLDSA_44_PRIV_DER))
+	}
+
+	{
+		der, err := x509.marshal_pkcs8(
+			{
+				algorithm =.MLDSA_65,
+				private = seed,
+			},
+		)
+		defer delete(der)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect(t, bytes.equal(der, MLDSA_65_PRIV_DER))
+	}
+
+	{
+		der, err := x509.marshal_pkcs8(
+			{
+				algorithm =.MLDSA_87,
+				private = seed,
+			},
+		)
+		defer delete(der)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect(t, bytes.equal(der, MLDSA_87_PRIV_DER))
+	}
 }
 
 // private_key_clear wipes the secret bytes the struct's slices point at (not
@@ -483,6 +541,31 @@ test_verify_signature_rsa :: proc(t: ^testing.T) {
 	testing.expect_value(t, e2, x509.Error.None)
 	testing.expect_value(t, x509.verify_signature(&rsa, &rsa), x509.Error.None)
 	testing.expect_value(t, x509.verify_signature(&rsa, &ec), x509.Error.Unsupported_Algorithm)
+}
+
+@(test)
+test_verify_signature_mldsa_selfsigned :: proc(t: ^testing.T) {
+	{
+		cert, err := x509.parse(MLDSA_44_DER)
+		defer x509.destroy(&cert)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect_value(t, cert.signature_algorithm, .MLDSA_44)
+		testing.expect_value(t, x509.verify_signature(&cert, &cert), x509.Error.None)
+	}
+	{
+		cert, err := x509.parse(MLDSA_65_DER)
+		defer x509.destroy(&cert)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect_value(t, cert.signature_algorithm, .MLDSA_65)
+		testing.expect_value(t, x509.verify_signature(&cert, &cert), x509.Error.None)
+	}
+	{
+		cert, err := x509.parse(MLDSA_87_DER)
+		defer x509.destroy(&cert)
+		testing.expect_value(t, err, x509.Error.None)
+		testing.expect_value(t, cert.signature_algorithm, .MLDSA_87)
+		testing.expect_value(t, x509.verify_signature(&cert, &cert), x509.Error.None)
+	}
 }
 
 // SHA-1 signatures are deprecated and must be rejected, not verified (RFC 9155).

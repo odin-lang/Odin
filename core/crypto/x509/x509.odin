@@ -42,6 +42,9 @@ Signature_Algorithm :: enum {
 	ECDSA_SHA384,
 	ECDSA_SHA512,
 	Ed25519,
+	MLDSA_44,
+	MLDSA_65,
+	MLDSA_87,
 }
 
 // Public_Key_Algorithm identifies the certificate's subject public key
@@ -55,6 +58,9 @@ Public_Key_Algorithm :: enum {
 	ECDSA_P384,
 	ECDSA_P521,
 	Ed25519,
+	MLDSA_44,
+	MLDSA_65,
+	MLDSA_87,
 }
 
 // Key_Usage bits per RFC 5280 section 4.2.1.3
@@ -126,6 +132,8 @@ Certificate :: struct {
 	rsa_e:                   []byte,
 	// ECDSA: the uncompressed point (0x04 || X || Y); Ed25519: the 32-byte key.
 	ec_point:                []byte,
+	// ML-DSA: the public key.
+	mldsa_public:            []byte,
 
 	// RSASSA-PSS parameters, decoded from the signatureAlgorithm's
 	// RSASSA-PSS-params (meaningful only when signature_algorithm ==
@@ -192,6 +200,12 @@ _OID_SIG_ECDSA_SHA384 := []byte{0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03} 
 _OID_SIG_ECDSA_SHA512 := []byte{0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x04} // ecdsa-with-SHA512 (1.2.840.10045.4.3.4)
 @(rodata, private)
 _OID_ED25519 := []byte{0x2B, 0x65, 0x70} // id-Ed25519 (1.3.101.112), RFC 8410
+@(rodata, private)
+_OID_MLDSA_44 := []byte{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11} // id-ml-dsa-44 (2.16.840.1.101.3.4.3.17) RFC 9881
+@(rodata, private)
+_OID_MLDSA_65 := []byte{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12} // id-ml-dsa-65 (2.16.840.1.101.3.4.3.18) RFC 9881
+@(rodata, private)
+_OID_MLDSA_87 := []byte{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13} // id-ml-dsa-87 (2.16.840.1.101.3.4.3.19) RFC 9881
 
 @(rodata, private)
 _OID_EXT_REQUEST := []byte{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x0E} // id-extensionRequest (1.2.840.113549.1.9.14), PKCS#9

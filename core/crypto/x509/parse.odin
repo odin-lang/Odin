@@ -128,9 +128,18 @@ parse :: proc(der: []byte, allocator := context.allocator) -> (cert: Certificate
 	}
 	cert.signature_oid = sig_oid
 	cert.signature_algorithm = _signature_algorithm(sig_oid)
-	if cert.signature_algorithm == .RSA_PSS {
+	#partial switch cert.signature_algorithm {
+	case .RSA_PSS:
 		if perr := _parse_pss_params(&cert, sig_params); perr != .None {
 			return {}, perr
+		}
+	case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+		// RFC 9881 2.
+		//
+		//   The contents of the parameters component for each algorithm
+		//   MUST be absent.
+		if len(sig_params) != 0 {
+			return {}, .Malformed
 		}
 	}
 
@@ -176,8 +185,19 @@ parse :: proc(der: []byte, allocator := context.allocator) -> (cert: Certificate
 	if !bytes.equal(tbs_sig_oid, sig_oid) {
 		return {}, .Malformed
 	}
-	if cert.signature_algorithm == .RSA_PSS && !bytes.equal(tbs_sig_params, sig_params) {
-		return {}, .Malformed
+	#partial switch cert.signature_algorithm {
+	case .RSA_PSS:
+		if !bytes.equal(tbs_sig_params, sig_params) {
+			return {}, .Malformed
+		}
+	case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+		// RFC 9881 2.
+		//
+		//   The contents of the parameters component for each algorithm
+		//   MUST be absent.
+		if len(sig_params) != 0 {
+			return {}, .Malformed
+		}
 	}
 
 	// issuer
@@ -293,6 +313,12 @@ _signature_algorithm :: proc(oid: []byte) -> Signature_Algorithm {
 		return .RSA_SHA256
 	case bytes.equal(oid, _OID_SIG_ECDSA_SHA256):
 		return .ECDSA_SHA256
+	case bytes.equal(oid, _OID_MLDSA_44):
+		return .MLDSA_44
+	case bytes.equal(oid, _OID_MLDSA_65):
+		return .MLDSA_65
+	case bytes.equal(oid, _OID_MLDSA_87):
+		return .MLDSA_87
 	case bytes.equal(oid, _OID_SIG_RSA_SHA384):
 		return .RSA_SHA384
 	case bytes.equal(oid, _OID_SIG_RSA_SHA512):
@@ -468,6 +494,25 @@ _parse_spki :: proc(cert: ^Certificate, spki: ^asn1.Cursor) -> Error {
 			return .Malformed
 		}
 		cert.ec_point = key_bits
+
+	case bytes.equal(key_oid, _OID_MLDSA_44):
+		cert.public_key_algorithm = .MLDSA_44
+		if len(key_bits) != 1312 {
+			return .Malformed
+		}
+		cert.mldsa_public = key_bits
+	case bytes.equal(key_oid, _OID_MLDSA_65):
+		cert.public_key_algorithm = .MLDSA_65
+		if len(key_bits) != 1952 {
+			return .Malformed
+		}
+		cert.mldsa_public = key_bits
+	case bytes.equal(key_oid, _OID_MLDSA_87):
+		cert.public_key_algorithm = .MLDSA_87
+		if len(key_bits) != 2592 {
+			return .Malformed
+		}
+		cert.mldsa_public = key_bits
 
 	case:
 		cert.public_key_algorithm = .Unknown

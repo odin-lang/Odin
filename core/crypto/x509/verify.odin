@@ -4,6 +4,7 @@ import "core:bytes"
 import "core:crypto/ecdsa"
 import "core:crypto/ed25519"
 import "core:crypto/hash"
+import "core:crypto/mldsa"
 import "core:crypto/rsa"
 import "core:net"
 import "core:slice"
@@ -121,6 +122,10 @@ _match_hostname :: proc(pattern, host: string) -> bool {
 // issuer key type is not implemented here.
 @(require_results)
 verify_signature :: proc(cert: ^Certificate, issuer: ^Certificate) -> Error {
+	if !_signature_only_key_usage_valid(issuer) {
+		return .Signature_Invalid
+	}
+
 	#partial switch cert.signature_algorithm {
 	case .RSA_SHA1:
 		// SHA-1 signatures are deprecated and rejected (RFC 9155); the
@@ -197,6 +202,36 @@ verify_signature :: proc(cert: ^Certificate, issuer: ^Certificate) -> Error {
 			return .Signature_Invalid
 		}
 		return .None
+
+	case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+		params: mldsa.Parameters
+		#partial switch issuer.public_key_algorithm {
+		case .MLDSA_44:
+			if issuer.public_key_algorithm != .MLDSA_44 {
+				return .Unsupported_Algorithm
+			}
+			params = .ML_DSA_44
+		case .MLDSA_65:
+			if issuer.public_key_algorithm != .MLDSA_65 {
+				return .Unsupported_Algorithm
+			}
+			params = .ML_DSA_65
+		case .MLDSA_87:
+			if issuer.public_key_algorithm != .MLDSA_87 {
+				return .Unsupported_Algorithm
+			}
+			params = .ML_DSA_87
+		case:
+			return .Unsupported_Algorithm
+		}
+		pub: mldsa.Public_Key
+		if !mldsa.public_key_set_bytes(&pub, params, issuer.mldsa_public) {
+			return .Signature_Invalid
+		}
+		if !mldsa.verify(&pub, nil, cert.raw_tbs, cert.signature) {
+			return .Signature_Invalid
+		}
+		return .None
 	}
 	return .Unsupported_Algorithm
 }
@@ -223,6 +258,48 @@ _hash_for_rsa :: proc "contextless" (s: Signature_Algorithm) -> hash.Algorithm {
 		return .SHA512
 	}
 	return .SHA256
+}
+
+// _signature_only_key_usage checks the key_usage bits for signature only
+// algorithms, to ensure that they meet the criterias specified in RFCs
+// 9295 and 9881.
+@(private)
+_signature_only_key_usage_valid :: proc "contextless" (cert: ^Certificate) -> bool {
+	if !cert.has_key_usage {
+		return true
+	}
+
+	#partial switch cert.public_key_algorithm {
+	case .Ed25519: // RFC 9295
+	case .MLDSA_44, .MLDSA_65, .MLDSA_87: // RFC 9881
+	case:
+		return true
+	}
+
+	// At least one of:
+	REQUIRED_KU_BITS :: Key_Usage{
+		.Digital_Signature,
+		.Content_Commitment,
+		.Key_Cert_Sign,
+		.CRL_Sign,
+	}
+	if cert.key_usage & REQUIRED_KU_BITS == nil {
+		return false
+	}
+
+	// And none of:
+	FORBIDDEN_KU_BITS :: Key_Usage{
+		.Key_Encipherment,
+		.Data_Encipherment,
+		.Key_Agreement,
+		.Encipher_Only,
+		.Decipher_Only,
+	}
+	if cert.key_usage & FORBIDDEN_KU_BITS != nil {
+		return false
+	}
+
+	return true
 }
 
 // Verify_Options parameterizes verify_chain.
