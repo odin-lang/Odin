@@ -295,3 +295,30 @@ test_pipe_read_entire_file_while_writing :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_err, nil)
 	testing.expect_value(t, string(data), "hellope")
 }
+
+@(test)
+test_fchtimes_and_chtimes_precision_matches :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD { // should make a group for these so i'm not adding all conditions every time i make changes
+		f, err := os.create_temp_file("", "odin-change-times-*")
+			if err != nil {
+				testing.fail_now(t, "could not create temporary file")
+			}
+			name := os.name(f)
+			defer os.close(f)
+			defer os.remove(name)
+
+			atime := time.unix(1_700_000_000, 123_456_789)
+			mtime := time.unix(1_700_000_001, 987_654_321)
+			testing.expect_value(t, os.change_times(name, atime, mtime), nil)
+
+			by_path, path_err := os.stat(name, context.temp_allocator)
+			testing.expect_value(t, path_err, nil)
+
+			testing.expect_value(t, os.fchange_times(f, atime, mtime), nil)
+			by_fd, fd_err := os.stat(name, context.temp_allocator)
+			testing.expect_value(t, fd_err, nil)
+
+			testing.expect_value(t, by_path.access_time, by_fd.access_time)
+			testing.expect_value(t, by_path.modification_time, by_fd.modification_time)
+	}
+}
