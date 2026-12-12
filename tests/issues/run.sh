@@ -93,6 +93,14 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_issue_7514 -vet-cast -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "preferred since both are integers") -eq 2 &&
+      $($ODIN check ../test_issue_7514 -vet-cast -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "identical type") -eq 0 ]]; then
+	echo "SUCCESSFUL 2/2"
+else
+	echo "SUCCESSFUL 0/2"
+	exit 1
+fi
+
 $ODIN check ../test_issue_7429 $COMMON_CHECK
 $ODIN check ../test_issue_7662 $COMMON_CHECK
 $ODIN check ../test_issue_7260 -no-entry-point $COMMON_CHECK
