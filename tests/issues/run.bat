@@ -81,6 +81,8 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_7304" %COMMON% 2>&1 | find /c "9223372036854775808 is not representable by int" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_7336" -no-entry-point %COMMON% || exit /b
 %ODIN% check "..\test_issue_7421_tagged_duplicate" %COMMON% 2>&1 | find /c "Error: Duplicate case" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_7514" -vet-cast -no-entry-point %COMMON% 2>&1 | find /c "preferred since both are integers" | findstr /x "2" || exit /b
+%ODIN% check "..\test_issue_7514" -vet-cast -no-entry-point %COMMON% 2>&1 | find /c "identical type" | findstr /x "0" || exit /b
 %ODIN% check "..\test_issue_7429" %COMMON% || exit /b
 %ODIN% check "..\test_issue_7708_mismatch" %COMMON% 2>&1 | find /c "Error:" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_7938" -no-entry-point %COMMON% 2>&1 | find /c "Error: Missing return statement" | findstr /x "3" || exit /b

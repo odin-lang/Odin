@@ -4629,6 +4629,13 @@ gb_internal void check_cast(CheckerContext *c, Operand *x, Type *type, bool forb
 	x->type = type;
 }
 
+gb_internal bool is_type_distinct_named(Type *t) {
+	if (t == nullptr || t->kind != Type_Named || t->Named.type_name == nullptr) {
+		return false;
+	}
+	return !t->Named.type_name->TypeName.is_type_alias;
+}
+
 gb_internal bool check_transmute(CheckerContext *c, Ast *node, Operand *o, Type *t, bool forbid_identical = false) {
 	if (!is_operand_value(*o)) {
 		error(o->expr, "'transmute' can only be applied to values");
@@ -4750,7 +4757,8 @@ gb_internal bool check_transmute(CheckerContext *c, Ast *node, Operand *o, Type 
 			} else if (is_type_internally_pointer_like(src_t) &&
 			           is_type_internally_pointer_like(dst_t)) {
 				error(o->expr, "Use of 'transmute' where 'cast' would be preferred since the types are pointer-like");
-			} else if (are_types_identical(src_bt, dst_bt)) {
+			} else if (!is_type_distinct_named(src_t) && !is_type_distinct_named(dst_t) &&
+			           are_types_identical(src_bt, dst_bt)) {
 				gbString oper_str = expr_to_string(o->expr);
 				gbString to_type  = type_to_string(dst_t);
 				error(o->expr, "Unneeded transmute of '%s' to identical type '%s'", oper_str, to_type);
