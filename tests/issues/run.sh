@@ -931,6 +931,8 @@ if [[ -z ${ODIN_TESTS_NO_CLANG+x} ]]; then
 fi
 $ODIN test ../test_issue_8152 $COMMON
 $ODIN test ../test_issue_8152 -o:speed $COMMON
+$ODIN run ../test_issue_8808 $COMMON
+$ODIN run ../test_issue_8808 $COMMON -o:none
 
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -microarch:native
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -debug -microarch:native

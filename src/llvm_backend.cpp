@@ -2472,7 +2472,6 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 		LLVMSetLinkage(g.value, LLVMExternalLinkage);
 		LLVMSetDLLStorageClass(g.value, LLVMDLLImportStorageClass);
 		LLVMSetExternallyInitialized(g.value, true);
-		lb_add_foreign_library_path(m, e->Variable.foreign_library);
 	} else if (LLVMGetInitializer(g.value) == nullptr) {
 		LLVMSetInitializer(g.value, LLVMConstNull(lb_type(m, e->type)));
 	}
@@ -3305,15 +3304,71 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 	return result;
 }
 
+gb_internal void lb_mark_reachable_blocks(PtrSet<LLVMBasicBlockRef> *reachable, LLVMValueRef fn) {
+	auto stack = array_make<LLVMBasicBlockRef>(heap_allocator(), 0, 16);
+	defer (array_free(&stack));
+
+	array_add(&stack, LLVMGetEntryBasicBlock(fn));
+	while (stack.count > 0) {
+		LLVMBasicBlockRef bb = array_pop(&stack);
+		if (ptr_set_update(reachable, bb)) {
+			continue;
+		}
+		LLVMValueRef terminator = LLVMGetBasicBlockTerminator(bb);
+		if (terminator == nullptr) {
+			continue;
+		}
+		unsigned n = LLVMGetNumSuccessors(terminator);
+		for (unsigned i = 0; i < n; i++) {
+			array_add(&stack, LLVMGetSuccessor(terminator, i));
+		}
+	}
+}
+
+gb_internal bool lb_is_value_reachably_used(LLVMValueRef value, PtrSet<LLVMValueRef> *visited_fns, PtrSet<LLVMBasicBlockRef> *reachable) {
+	for (LLVMUseRef use = LLVMGetFirstUse(value); use != nullptr; use = LLVMGetNextUse(use)) {
+		LLVMValueRef user = LLVMGetUser(use);
+		if (!LLVMIsAInstruction(user)) {
+			return true;
+		}
+		LLVMBasicBlockRef bb = LLVMGetInstructionParent(user);
+		LLVMValueRef fn = LLVMGetBasicBlockParent(bb);
+		if (!ptr_set_update(visited_fns, fn)) {
+			lb_mark_reachable_blocks(reachable, fn);
+		}
+		if (ptr_set_exists(reachable, bb)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
+	PtrSet<LLVMValueRef> visited_fns = {};
+	PtrSet<LLVMBasicBlockRef> reachable = {};
+	defer (ptr_set_destroy(&visited_fns));
+	defer (ptr_set_destroy(&reachable));
+
 	for (auto const &entry : gen->modules) {
 		lbModule *m = entry.value;
 		for (Entity *e : m->info->required_foreign_imports_through_force) {
 			lb_add_foreign_library_path(m, e);
 		}
 
-		if (lb_is_module_empty(m)) {
-			continue;
+		for (auto const &v : m->values) {
+			Entity *e = v.key;
+			Entity *lib = nullptr;
+			if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+				lib = e->Procedure.foreign_library;
+			} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+				lib = e->Variable.foreign_library;
+			}
+			if (lib == nullptr || v.value.value == nullptr) {
+				continue;
+			}
+			if ((e->flags & EntityFlag_Require) || lb_is_value_reachably_used(v.value.value, &visited_fns, &reachable)) {
+				lb_add_foreign_library_path(m, lib);
+			}
 		}
 	}
 }
@@ -4463,9 +4518,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
-	TIME_SECTION("LLVM Add Foreign Library Paths");
-	lb_add_foreign_library_paths(gen);
-
 	TIME_SECTION("LLVM Verify Procedures");
 	lb_verify_generated_procedures(gen, do_threading);
 
@@ -4474,6 +4526,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	TIME_SECTION("LLVM Remove Unused Functions and Globals");
 	lb_remove_unused_functions_and_globals(gen);
+
+	TIME_SECTION("LLVM Add Foreign Library Paths");
+	lb_add_foreign_library_paths(gen);
 
 	TIME_SECTION("LLVM Module Pass and Verification");
 	lb_llvm_module_passes_and_verification(gen, do_threading);

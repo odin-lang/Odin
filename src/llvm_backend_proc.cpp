@@ -323,10 +323,6 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		p->uses_branch_location = true;
 	}
 
-	if (p->is_foreign) {
-		lb_add_foreign_library_path(p->module, entity->Procedure.foreign_library);
-	}
-
 	LLVMTypeRef func_type = lb_get_procedure_raw_type(m, p->type);
 
 	{
