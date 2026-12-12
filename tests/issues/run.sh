@@ -549,6 +549,16 @@ else
 	exit 1
 fi
 
+$ODIN check ../test_issue_8819 $COMMON_CHECK
+
+if [[ $($ODIN check ../test_issue_8819_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Unreachable defer statement") -eq 2 &&
+      $($ODIN check ../test_issue_8819_errors $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Unreachable deferred procedure call") -eq 1 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_7947 $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Unspecialized polymorphic procedure literal") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
