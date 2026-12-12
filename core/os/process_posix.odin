@@ -75,14 +75,8 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 		if !found {
 			// check in cwd to match windows behavior
 			strings.builder_reset(&exe_builder)
-			strings.write_string(&exe_builder, desc.working_dir)
-			if len(desc.working_dir) > 0 && desc.working_dir[len(desc.working_dir)-1] != '/' {
-			strings.write_byte(&exe_builder, '/')
-			}
 			strings.write_string(&exe_builder, "./")
 			strings.write_string(&exe_builder, exe_name)
-
-			// "hello/./world" is fine right?
 
 			if exe_fd := posix.open(strings.to_cstring(&exe_builder) or_return, {.CLOEXEC, .EXEC}); exe_fd == -1 {
 				err = .Not_Exist
@@ -105,6 +99,16 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 	cwd: cstring; if desc.working_dir != "" {
 		cwd = clone_to_cstring(desc.working_dir, temp_allocator) or_return
+
+		// A relative executable is relative to the current directory of this
+		// process, as on Windows. The child changes into `working_dir` before
+		// it runs the executable, so give it the absolute path.
+		if exe_path := strings.to_string(exe_builder); !strings.has_prefix(exe_path, "/") {
+			current_dir := get_working_directory(temp_allocator) or_return
+			exe_path     = concatenate({current_dir, "/", exe_path}, temp_allocator) or_return
+			strings.builder_reset(&exe_builder)
+			strings.write_string(&exe_builder, exe_path)
+		}
 	}
 
 	cmd := make([]cstring, len(desc.command) + 1, temp_allocator)
