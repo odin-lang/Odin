@@ -292,6 +292,7 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 
 %ODIN% test "..\test_issue_split_globals" -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables || exit /b
 %ODIN% test "..\test_issue_split_globals" -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -debug || exit /b
+%ODIN% test "..\test_issue_8577" %COMMON% -debug || exit /b
 
 %ODIN% test "..\test_issue_fast_isel_lowering" %COMMON% -o:none || exit /b
 
