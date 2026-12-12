@@ -14,6 +14,47 @@ gb_internal LLVMValueRef lb_call_intrinsic(lbProcedure *p, const char *name, LLV
 	return LLVMBuildCall2(p->builder, call_type, ip, args, arg_count, "");
 }
 
+gb_internal bool lb_is_i16_for_bfloat(LLVMTypeRef odin_type, LLVMTypeRef intrinsic_type) {
+	if (odin_type == intrinsic_type) {
+		return true;
+	}
+	LLVMTypeKind kind = LLVMGetTypeKind(odin_type);
+	if (kind == LLVMVectorTypeKind) {
+		return LLVMGetTypeKind(intrinsic_type) == LLVMVectorTypeKind &&
+		       LLVMGetVectorSize(odin_type) == LLVMGetVectorSize(intrinsic_type) &&
+		       lb_is_i16_for_bfloat(LLVMGetElementType(odin_type), LLVMGetElementType(intrinsic_type));
+	}
+	return kind == LLVMIntegerTypeKind && LLVMGetIntTypeWidth(odin_type) == 16 &&
+	       LLVMGetTypeKind(intrinsic_type) == LLVMBFloatTypeKind;
+}
+
+gb_internal LLVMTypeRef lb_foreign_intrinsic_type(lbModule *m, char const *name, LLVMTypeRef odin_type) {
+	unsigned id = LLVMLookupIntrinsicID(name, gb_strlen(name));
+	if (id == 0 || LLVMIntrinsicIsOverloaded(id)) {
+		return odin_type;
+	}
+	LLVMTypeRef type = LLVMIntrinsicGetType(m->ctx, id, nullptr, 0);
+	unsigned param_count = LLVMCountParamTypes(type);
+	if (type == odin_type ||
+	    param_count != LLVMCountParamTypes(odin_type) ||
+	    LLVMIsFunctionVarArg(type) != LLVMIsFunctionVarArg(odin_type) ||
+	    !lb_is_i16_for_bfloat(LLVMGetReturnType(odin_type), LLVMGetReturnType(type))) {
+		return odin_type;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	LLVMTypeRef *odin_params = gb_alloc_array(temporary_allocator(), LLVMTypeRef, param_count);
+	LLVMTypeRef *params      = gb_alloc_array(temporary_allocator(), LLVMTypeRef, param_count);
+	LLVMGetParamTypes(odin_type, odin_params);
+	LLVMGetParamTypes(type, params);
+	for (unsigned i = 0; i < param_count; i++) {
+		if (!lb_is_i16_for_bfloat(odin_params[i], params[i])) {
+			return odin_type;
+		}
+	}
+	return type;
+}
+
 // llvm.va_start, llvm.va_end and llvm.va_copy are overloaded on the pointer type since LLVM 19
 gb_internal void lb_call_va_intrinsic(lbProcedure *p, char const *name, LLVMValueRef *args, unsigned arg_count) {
 #if LLVM_VERSION_MAJOR >= 19
@@ -336,6 +377,7 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		// declaration would be renamed and so no longer be the intrinsic
 		LLVMValueRef existing = nullptr;
 		if (p->is_foreign && string_starts_with(p->name, str_lit("llvm."))) {
+			func_type = lb_foreign_intrinsic_type(m, c_link_name, func_type);
 			existing = LLVMGetNamedFunction(m->mod, c_link_name);
 		}
 		if (existing != nullptr && LLVMGlobalGetValueType(existing) == func_type) {
@@ -2399,7 +2441,22 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 			}
 		}
 
-		LLVMValueRef ret = LLVMBuildCall2(p->builder, fnp, fn, args, arg_count, "");
+		LLVMTypeRef call_type = fnp;
+		if (LLVMIsAFunction(fn) && LLVMGetIntrinsicID(fn) != 0) {
+			call_type = LLVMGlobalGetValueType(fn);
+		}
+		if (call_type != fnp) {
+			unsigned param_count = LLVMCountParamTypes(call_type);
+			LLVMTypeRef *param_types = gb_alloc_array(temporary_allocator(), LLVMTypeRef, param_count);
+			LLVMGetParamTypes(call_type, param_types);
+			for (unsigned i = 0; i < param_count; i++) {
+				if (LLVMTypeOf(args[i]) != param_types[i]) {
+					args[i] = LLVMBuildBitCast(p->builder, args[i], param_types[i], "");
+				}
+			}
+		}
+
+		LLVMValueRef ret = LLVMBuildCall2(p->builder, call_type, fn, args, arg_count, "");
 
 		LLVMSetInstructionCallConv(ret, lb_calling_convention_kind(proc_type->Proc.calling_convention));
 
@@ -2482,6 +2539,9 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 		lbValue res = {};
 		res.value = ret;
 		res.type = abi_rt;
+		if (LLVMGetReturnType(call_type) != LLVMGetReturnType(fnp)) {
+			res.value = LLVMBuildBitCast(p->builder, ret, LLVMGetReturnType(fnp), "");
+		}
 		return res;
 	}
 }
