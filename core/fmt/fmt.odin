@@ -304,6 +304,33 @@ bprintf :: proc(buf: []byte, fmt: string, args: ..any, newline := false) -> stri
 bprintfln :: proc(buf: []byte, fmt: string, args: ..any) -> string {
 	return bprintf(buf, fmt, ..args, newline=true)
 }
+
+// Runtime assertion with a formatted message
+//
+// Inputs:
+// - condition: The boolean condition to be asserted
+// - args: A variadic list of arguments to be formatted
+// - loc: The location of the caller
+//
+@(disabled=ODIN_DISABLE_ASSERT)
+assert :: proc(condition: bool, args: ..any, loc := #caller_location) {
+	if !condition {
+		// NOTE(dragos): We are using the same trick as in builtin.assert
+		// to improve performance to make the CPU not
+		// execute speculatively, making it about an order of
+		// magnitude faster
+		@(cold)
+		internal :: proc(loc: runtime.Source_Code_Location, args: ..any) {
+			p := context.assertion_failure_proc
+			if p == nil {
+				p = runtime.default_assertion_failure_proc
+			}
+			message := tprint(..args)
+			p("runtime assertion", message, loc)
+		}
+		internal(loc, ..args)
+	}
+}
 // Runtime assertion with a formatted message
 //
 // Inputs:
@@ -335,6 +362,27 @@ assertf :: proc(condition: bool, fmt: string, args: ..any, loc := #caller_locati
 //
 // Inputs:
 // - condition: The boolean condition to be asserted
+// - args: A variadic list of arguments to be formatted
+// - loc: The location of the caller
+//
+ensure :: proc(condition: bool, args: ..any, loc := #caller_location) {
+	if !condition {
+		@(cold)
+		internal :: proc(loc: runtime.Source_Code_Location, args: ..any) {
+			p := context.assertion_failure_proc
+			if p == nil {
+				p = runtime.default_assertion_failure_proc
+			}
+			message := tprint(..args)
+			p("unsatisfied ensure", message, loc)
+		}
+		internal(loc, ..args)
+	}
+}
+// Runtime ensure with a formatted message
+//
+// Inputs:
+// - condition: The boolean condition to be asserted
 // - fmt: A format string with placeholders for the provided arguments
 // - args: A variadic list of arguments to be formatted
 // - loc: The location of the caller
@@ -352,6 +400,20 @@ ensuref :: proc(condition: bool, fmt: string, args: ..any, loc := #caller_locati
 		}
 		internal(loc, fmt, ..args)
 	}
+}
+// Runtime panic with a formatted message
+//
+// Inputs:
+// - args: A variadic list of arguments to be formatted
+// - loc: The location of the caller
+//
+panic :: proc(args: ..any, loc := #caller_location) -> ! {
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = runtime.default_assertion_failure_proc
+	}
+	message := tprint(..args)
+	p("panic", message, loc)
 }
 // Runtime panic with a formatted message
 //
