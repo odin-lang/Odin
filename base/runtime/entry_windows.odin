@@ -46,6 +46,7 @@ when ODIN_BUILD_MODE == .Dynamic {
 			intrinsics.__entry_point()
 			when !ODIN_BEDROCK       { #force_no_inline _cleanup_runtime() }
 			when ODIN_CODEPAGE_MAGIC { SetConsoleOutputCP(old_console_codepage) }
+			_windows_delete_args()
 			return 0
 		}
 	} else {
