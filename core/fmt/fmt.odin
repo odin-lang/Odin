@@ -99,7 +99,7 @@ _user_formatters: ^map[typeid]User_Formatter
 // NOTE: Must be called before using register_user_formatter.
 //
 set_user_formatters :: proc(m: ^map[typeid]User_Formatter) {
-	assert(_user_formatters == nil, "set_user_formatters must not be called more than once.")
+	runtime.assert(_user_formatters == nil, "set_user_formatters must not be called more than once.")
 	_user_formatters = m
 }
 // Registers a user-defined formatter for a specific typeid
@@ -667,7 +667,7 @@ wprintln :: proc(w: io.Writer, args: ..any, sep := " ", flush := true) -> (bytes
 //
 wprintf :: proc(w: io.Writer, fmt: string, args: ..any, flush := true, newline := false) -> (bytes_written: int) #no_bounds_check {
 	MAX_CHECKED_ARGS :: 64
-	assert(len(args) <= MAX_CHECKED_ARGS, "number of args > 64 is unsupported")
+	runtime.assert(len(args) <= MAX_CHECKED_ARGS, "number of args > 64 is unsupported")
 
 	parse_options :: proc(fi: ^Info, fmt: string, index: int, unused_args: ^bit_set[0..<MAX_CHECKED_ARGS], args: ..any) -> int #no_bounds_check {
 		i   := index
@@ -1332,7 +1332,7 @@ _fmt_int :: proc(fi: ^Info, u: u64, base: int, is_signed: bool, bit_size: int, d
 	case 2, 8, 10, 12, 16:
 		break
 	case:
-		panic("_fmt_int: unknown base, whoops")
+		runtime.panic("_fmt_int: unknown base, whoops")
 	}
 
 	flags: strconv.Int_Flags
@@ -1400,7 +1400,7 @@ _fmt_int_128 :: proc(fi: ^Info, u: u128, base: int, is_signed: bool, bit_size: i
 	case 2, 8, 10, 12, 16:
 		break
 	case:
-		panic("_fmt_int: unknown base, whoops")
+		runtime.panic("_fmt_int: unknown base, whoops")
 	}
 
 	flags: strconv.Int_Flags
@@ -1732,7 +1732,7 @@ _fmt_float_as_hex :: proc(fi: ^Info, v: f64, bit_size: int, verb: rune, prefix_p
 	case 16: u = u64(transmute(u16)f16(v))
 	case 32: u = u64(transmute(u32)f32(v))
 	case 64: u = transmute(u64)v
-	case: panic("Unhandled float size")
+	case: runtime.panic("Unhandled float size")
 	}
 
 	if prefix_plus {
@@ -2185,7 +2185,7 @@ fmt_bit_set :: proc(fi: ^Info, v: any, name: string = "", verb: rune = 'v') {
 				return
 			}
 			bits = x
-		case: panic("unknown bit_size size")
+		case: runtime.panic("unknown bit_size size")
 		}
 
 		et := runtime.type_info_base(info.elem)
@@ -3206,9 +3206,9 @@ fmt_union :: proc(fi: ^Info, v: any, verb: rune, info: runtime.Type_Info_Union, 
 	case i32:  tag = i64(i)
 	case u64:  tag = i64(i)
 	case i64:  tag = i
-	case: panic("Invalid union tag type")
+	case: runtime.panic("Invalid union tag type")
 	}
-	assert(tag >= 0)
+	runtime.assert(tag >= 0)
 
 	if v.data == nil {
 		_write_string(fi, "nil")
