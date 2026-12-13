@@ -411,7 +411,7 @@ class WebGPUInterface {
 			return undefined;
 		}
 
-		return this.Limits(start + 8);
+		return this.Limits(start);
 	}
 
 	/**
