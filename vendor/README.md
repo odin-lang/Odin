@@ -14,7 +14,7 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [box3d](https://pkg.odin-lang.org/vendor/box3d/) | 3D physics engine | master snapshot | MIT | https://github.com/erincatto/box3d |
 | [cgltf](https://pkg.odin-lang.org/vendor/cgltf/) | glTF 2.0 loader and writer | 1.15 | MIT | https://github.com/jkuhlmann/cgltf |
 | [commonmark](https://pkg.odin-lang.org/vendor/commonmark/) | CommonMark (Markdown) parser and renderer | 0.31.2 | BSD-2-Clause | https://github.com/commonmark/cmark |
-| [compress/lz4](https://pkg.odin-lang.org/vendor/compress/lz4/) | Fast lossless compression | 1.10.0 | BSD-2-Clause | https://github.com/lz4/lz4 |
+| [compress/lz4](https://pkg.odin-lang.org/vendor/compress/lz4/) | Fast lossless compression | 1.11.1 | BSD-2-Clause | https://github.com/lz4/lz4 |
 | [curl](https://pkg.odin-lang.org/vendor/curl/) | URL transfers over HTTP(S) and more, with libcurl | 8.24.0 | curl[^curl] | https://curl.se |
 | [darwin](https://pkg.odin-lang.org/vendor/darwin/) | macOS and iOS frameworks, such as AppKit and Metal | macOS 26.2 and iOS 26.2 SDKs | [Odin's](../LICENSE), platform bindings only | https://developer.apple.com/documentation/ |
 | [directx/dxc](https://pkg.odin-lang.org/vendor/directx/dxc/) | DirectX shader compiler | 1.10.2611 | LLVM Release License (UIUC/NCSA)[^dxc] | https://github.com/microsoft/DirectXShaderCompiler |
@@ -24,7 +24,7 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [fontstash](https://pkg.odin-lang.org/vendor/fontstash/) | Font texture atlas builder | Port | zlib | https://github.com/memononen/fontstash |
 | [ggpo](https://pkg.odin-lang.org/vendor/ggpo/) | Rollback networking for peer-to-peer games | 7ddadef (no releases) | MIT | https://github.com/pond3r/ggpo |
 | [glfw](https://pkg.odin-lang.org/vendor/glfw/) | Windows, input, and OpenGL and Vulkan contexts | 3.5.1 | zlib | https://github.com/glfw/glfw |
-| [kb_text_shape](https://pkg.odin-lang.org/vendor/kb_text_shape/) | Unicode text segmentation and OpenType shaping | 2.31 | zlib | https://github.com/JimmyLefevre/kb |
+| [kb_text_shape](https://pkg.odin-lang.org/vendor/kb_text_shape/) | Unicode text segmentation and OpenType shaping | 2.34a | zlib | https://github.com/JimmyLefevre/kb |
 | [libc](https://pkg.odin-lang.org/vendor/libc/) | C standard library |  | [Odin's](../LICENSE), platform bindings only | https://en.cppreference.com/w/c/header |
 | [libc-shim](https://pkg.odin-lang.org/vendor/libc-shim/) | Minimal libc for building C libraries to WASM |  | [Odin's](../LICENSE), platform bindings only |  |
 | [lua/5.1](https://pkg.odin-lang.org/vendor/lua/5.1/) | Lua 5.1 scripting language | 5.1.5 | MIT | https://www.lua.org |
@@ -35,7 +35,7 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [microui](https://pkg.odin-lang.org/vendor/microui/) | Tiny immediate-mode UI library | Port | MIT | https://github.com/rxi/microui |
 | [miniaudio](https://pkg.odin-lang.org/vendor/miniaudio/) | Audio playback and capture | 0.11.26 | Public domain or MIT-0 | https://github.com/mackron/miniaudio |
 | [nanovg](https://pkg.odin-lang.org/vendor/nanovg/) | Antialiased 2D vector graphics | Port | zlib | https://github.com/memononen/nanovg |
-| [OpenEXRCore](https://pkg.odin-lang.org/vendor/OpenEXRCore/) | Reading and writing EXR images | 3.5.3 | BSD-3-Clause[^exr] | https://github.com/AcademySoftwareFoundation/openexr |
+| [OpenEXRCore](https://pkg.odin-lang.org/vendor/OpenEXRCore/) | Reading and writing EXR images | 3.5.5 | BSD-3-Clause[^exr] | https://github.com/AcademySoftwareFoundation/openexr |
 | [OpenGL](https://pkg.odin-lang.org/vendor/OpenGL/) | OpenGL bindings with a loader and helpers | Generated with glad | MIT | https://github.com/Dav1dde/glad |
 | [portmidi](https://pkg.odin-lang.org/vendor/portmidi/) | Real-time MIDI input and output | 2.0.8 | MIT | https://github.com/PortMidi/portmidi |
 | [raylib](https://pkg.odin-lang.org/vendor/raylib/) (with raygui) | Simple library for making games, with raygui | 6.2 (raygui 5.0) | zlib | https://github.com/raysan5/raylib |
@@ -50,11 +50,11 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [sdl3/net](https://pkg.odin-lang.org/vendor/sdl3/net/) | SDL3 networking | 3.2.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl3/ttf](https://pkg.odin-lang.org/vendor/sdl3/ttf/) | SDL3 TrueType font rendering | 3.2.2 | zlib[^sdl3-ttf] | https://github.com/libsdl-org/SDL_ttf |
 | [stb/easy_font](https://pkg.odin-lang.org/vendor/stb/easy_font/) | Quick bitmap font for debug text | Port | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/image](https://pkg.odin-lang.org/vendor/stb/image/) | Image loading, writing and resizing | stb_image 2.30, stb_image_write 1.16, stb_image_resize2 2.50 | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/rect_pack](https://pkg.odin-lang.org/vendor/stb/rect_pack/) | 2D rectangle packing | 1.01 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/image](https://pkg.odin-lang.org/vendor/stb/image/) | Image loading, writing and resizing | stb_image 2.34, stb_image_write 1.19, stb_image_resize2 2.51 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/rect_pack](https://pkg.odin-lang.org/vendor/stb/rect_pack/) | 2D rectangle packing | 1.02 | Public domain or MIT | https://github.com/nothings/stb |
 | [stb/sprintf](https://pkg.odin-lang.org/vendor/stb/sprintf/) | Fast snprintf replacement | 1.10 | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/truetype](https://pkg.odin-lang.org/vendor/stb/truetype/) | TrueType font parsing and rasterizing | 1.26 | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/vorbis](https://pkg.odin-lang.org/vendor/stb/vorbis/) | Ogg Vorbis decoder | 1.22 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/truetype](https://pkg.odin-lang.org/vendor/stb/truetype/) | TrueType font parsing and rasterizing | 1.28 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/vorbis](https://pkg.odin-lang.org/vendor/stb/vorbis/) | Ogg Vorbis decoder | 1.25 | Public domain or MIT | https://github.com/nothings/stb |
 | [vulkan](https://pkg.odin-lang.org/vendor/vulkan/) | Vulkan graphics and compute API | Headers 1.4.354 | Apache-2.0 | https://github.com/KhronosGroup/Vulkan-Headers |
 | [wasm/WebGL](https://pkg.odin-lang.org/vendor/wasm/WebGL/) | Browser graphics API for js_wasm32 | WebGL 1 and 2 | [Odin's](../LICENSE), platform bindings only | https://registry.khronos.org/webgl/specs/latest/ |
 | [wgpu](https://pkg.odin-lang.org/vendor/wgpu/) | WebGPU graphics API | 29.0.1.1 | Apache-2.0 or MIT | https://github.com/gfx-rs/wgpu-native |
