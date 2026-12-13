@@ -183,7 +183,7 @@ foreign lib {
 	GetVariationInstance      :: proc(Font: ^font, InstanceIndex: c.int, Info: ^variation_instance_info, VariationVector: [^]f32) -> b32 ---
 
 	// A shape_config is a bag of pre-computed data for a specific shaping setup.
-	SizeOfShapeConfig  :: proc(Font: ^font, Script: script, Language: language) -> b32 ---
+	SizeOfShapeConfig  :: proc(Font: ^font, Script: script, Language: language) -> c.int ---
 	SizeOfShapeConfig2 :: proc(Font: ^font, Script: script, Language: language, VariationVector: [^]f32) -> c.int ---
 	PlaceShapeConfig2  :: proc(Font: ^font, Script: script, Language: language, VariationVector: [^]f32, Memory: rawptr, Uid: ^uid) -> ^shape_config ---
 	CreateShapeConfig2 :: proc(Font: ^font, Script: script, Language: language, VariationVector: [^]f32, Allocator: allocator_function, AllocatorData: rawptr, Uid: ^uid) -> ^shape_config ---
@@ -209,10 +209,40 @@ foreign lib {
 	// A shape_scratchpad holds all transient runtime shaping data.
 	// While the shape_config is immutable and can be trivially shared among threads, a shape_scratchpad is mutable and needs to be per-thread.
 	SizeOfShapeScratchpad           :: proc(Config: ^shape_config) -> un ---
-	PlaceShapeScratchpad            :: proc(Config: ^shape_config, Memory: rawptr, Allocator: allocator_function, AllocatorData: rawptr) -> shape_scratchpad ---
-	PlaceShapeScratchpadFixedMemory :: proc(Config: ^shape_config, Memory: rawptr, Size: c.int) -> shape_scratchpad ---
-	CreateShapeScratchpad           :: proc(Config: ^shape_config, Allocator: allocator_function, AllocatorData: rawptr) -> shape_scratchpad ---
+	PlaceShapeScratchpad            :: proc(Config: ^shape_config, Memory: rawptr, Allocator: allocator_function, AllocatorData: rawptr) -> ^shape_scratchpad ---
+	PlaceShapeScratchpadFixedMemory :: proc(Config: ^shape_config, Memory: rawptr, Size: c.int) -> ^shape_scratchpad ---
+	CreateShapeScratchpad           :: proc(Config: ^shape_config, Allocator: allocator_function, AllocatorData: rawptr) -> ^shape_scratchpad ---
 	DestroyShapeScratchpad          :: proc(Scratchpad: ^shape_scratchpad) ---
+}
+
+@(require_results)
+ShapeConfigUid :: proc "contextless" (Config: ^shape_config) -> (Uid: uid) {
+	@(default_calling_convention="c")
+	foreign lib {
+		kbts_ShapeConfigUid :: proc(Config: ^shape_config, Uid: ^uid) ---
+	}
+	kbts_ShapeConfigUid(Config, &Uid)
+	return
+}
+
+@(require_results)
+CompressShapeConfigBufferSizes :: proc "contextless" (Config: ^shape_config) -> (MaximumOutputSize, ScratchSize: c.int) {
+	@(default_calling_convention="c")
+	foreign lib {
+		kbts_CompressShapeConfigBufferSizes :: proc(Config: ^shape_config, MaximumOutputSize: ^c.int, ScratchSize: ^c.int) ---
+	}
+	kbts_CompressShapeConfigBufferSizes(Config, &MaximumOutputSize, &ScratchSize)
+	return
+}
+
+@(require_results)
+CompressShapeConfig :: proc "contextless" (Config: ^shape_config, ScratchMemory: rawptr, Output: []byte) -> (Compressed: ^shape_config, OutputSize: c.int) {
+	@(default_calling_convention="c", require_results)
+	foreign lib {
+		kbts_CompressShapeConfig :: proc(Config: ^shape_config, ScratchMemory: rawptr, OutputMemory: rawptr, OutputCapacity: c.int, OutputSize: ^c.int) -> ^shape_config ---
+	}
+	Compressed = kbts_CompressShapeConfig(Config, ScratchMemory, raw_data(Output), c.int(len(Output)), &OutputSize)
+	return
 }
 
 @(require_results)

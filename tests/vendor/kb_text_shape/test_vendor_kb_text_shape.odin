@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:encoding/endian"
 import "core:log"
 import "core:os"
+import "core:reflect"
 import "core:slice"
 import "core:testing"
 import kb "vendor:kb_text_shape"
@@ -219,17 +220,44 @@ shape_in :: proc(t: ^testing.T, shape_context: ^kb.shape_context, text: string, 
 	out := make([dynamic]Shaped_Glyph, context.temp_allocator)
 	for run in kb.ShapeRun(shape_context) {
 		run := run
-		for glyph in kb.GlyphIteratorNext(&run.Glyphs) {
-			append(&out, Shaped_Glyph{
-				id        = glyph.Id,
-				codepoint = glyph.Codepoint,
-				cluster   = int(glyph.UserIdOrCodepointIndex),
-				offset_x  = glyph.OffsetX,
-				offset_y  = glyph.OffsetY,
-				advance   = glyph.AdvanceX,
-			})
-		}
+		collect_glyphs(&out, &run.Glyphs)
 	}
+	return out[:], true
+}
+
+collect_glyphs :: proc(out: ^[dynamic]Shaped_Glyph, it: ^kb.glyph_iterator) {
+	for glyph in kb.GlyphIteratorNext(it) {
+		append(out, Shaped_Glyph{
+			id        = glyph.Id,
+			codepoint = glyph.Codepoint,
+			cluster   = int(glyph.UserIdOrCodepointIndex),
+			offset_x  = glyph.OffsetX,
+			offset_y  = glyph.OffsetY,
+			advance   = glyph.AdvanceX,
+		})
+	}
+}
+
+shape_direct :: proc(t: ^testing.T, font: ^kb.font, config: ^kb.shape_config, text: string, allocator: ^runtime.Allocator) -> (glyphs: []Shaped_Glyph, ok: bool) {
+	scratchpad := kb.CreateShapeScratchpad(config, kb.AllocatorFromOdinAllocator(allocator))
+	if !testing.expect(t, scratchpad != nil, "CreateShapeScratchpad failed") { return }
+	defer kb.DestroyShapeScratchpad(scratchpad)
+
+	storage: kb.glyph_storage
+	if !testing.expect(t, bool(kb.InitializeGlyphStorage(&storage, kb.AllocatorFromOdinAllocator(allocator))), "InitializeGlyphStorage failed") { return }
+	defer kb.FreeAllGlyphs(&storage)
+
+	index: i32
+	for codepoint in text {
+		if !testing.expect(t, kb.PushGlyph(&storage, font, codepoint, nil, index) != nil, "PushGlyph failed") { return }
+		index += 1
+	}
+
+	it, err := kb.ShapeDirect(scratchpad, &storage, .KBTS_DIRECTION_LTR)
+	if !testing.expect_value(t, err, kb.shape_error.NONE) { return }
+
+	out := make([dynamic]Shaped_Glyph, context.temp_allocator)
+	collect_glyphs(&out, &it)
 	return out[:], true
 }
 
@@ -484,7 +512,54 @@ invalid_font_glyph_ids :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+script_tags_map_to_scripts :: proc(t: ^testing.T) {
+	for tag in kb.script_tag {
+		name := reflect.enum_string(tag)
+		script, found := reflect.enum_from_name(kb.script, name)
+		if testing.expectf(t, found, "no `script` named %v", name) {
+			testing.expectf(t, kb.ScriptTagToScript(tag) == script, "%v: got %v", name, kb.ScriptTagToScript(tag))
+		}
+	}
+}
+
 CACHE_TEXT :: "AVATAR Toyota Wave fi"
+
+@(test)
+direct_shaping :: proc(t: ^testing.T) {
+	data, found := read_font(t, NOTO_SANS)
+	if !found { return }
+
+	expected, ok := shape(t, data, CACHE_TEXT)
+	if !ok { return }
+
+	allocator := context.allocator
+	font: kb.font
+	if !open_font(t, data, &font, &allocator) { return }
+	defer kb.FreeFont(&font)
+
+	testing.expect(t, kb.SizeOfShapeConfig(&font, .LATIN, .DONT_KNOW) > 1, "a shape config is larger than a boolean")
+
+	uid: kb.uid
+	config := kb.CreateShapeConfig2(&font, .LATIN, .DONT_KNOW, nil, kb.AllocatorFromOdinAllocator(&allocator), &uid)
+	if !testing.expect(t, config != nil, "CreateShapeConfig2 failed") { return }
+	defer kb.DestroyShapeConfig(config)
+	testing.expect_value(t, kb.ShapeConfigUid(config), uid)
+
+	glyphs, shaped := shape_direct(t, &font, config, CACHE_TEXT, &allocator)
+	testing.expect(t, shaped && slice.equal(glyphs, expected), "direct shaping differs from the shape context")
+
+	output_size, scratch_size := kb.CompressShapeConfigBufferSizes(config)
+	scratch := make([]byte, scratch_size, context.temp_allocator)
+	output  := make([]byte, output_size, context.temp_allocator)
+	compressed, compressed_size := kb.CompressShapeConfig(config, raw_data(scratch), output)
+	if !testing.expect(t, compressed != nil, "Noto Sans's shape config compresses") { return }
+	log.infof("shape config compressed from at most %v to %v bytes", output_size, compressed_size)
+	testing.expect(t, compressed_size > 0 && compressed_size <= output_size, "the compressed config fits its buffer")
+
+	glyphs, shaped = shape_direct(t, &font, compressed, CACHE_TEXT, &allocator)
+	testing.expect(t, shaped && slice.equal(glyphs, expected), "shaping with the compressed config differs")
+}
 
 check_cached_variations :: proc(t: ^testing.T, weights: []f32) {
 	data, found := read_font(t, NOTO_SANS_VARIABLE)

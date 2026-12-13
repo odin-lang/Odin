@@ -1521,7 +1521,7 @@ line_break_class :: enum u8 {
 	/* 29 */ B2,
 	/* 30 */ CB,
 	/* 31 */ HY,
-	/* 32 */ HYPHEN,
+	/* 32 */ HH,
 	/* 33 */ INnea,
 	/* 34 */ INea,
 	/* 35 */ BB,
@@ -1551,19 +1551,20 @@ line_break_class :: enum u8 {
 	/* 59 */ VF,
 	/* 60 */ VI,
 	/* 61 */ RI,
+	/* 62 */ ALpe,
 
-	/* 62 */ COUNT,
+	/* 63 */ COUNT,
 
-	/* 63 */ CM,
-	/* 64 */ ZWJ,
+	/* 64 */ CM,
+	/* 65 */ ZWJ,
 
 	// CJ resolves to either NS or ID depending on the (Japanese) line break style.
 	// NS is strict line breaking, used for long lines.
 	// ID is normal line breaking, used for normal body text.
-	/* 65 */ CJ,
+	/* 66 */ CJ,
 
-	/* 66 */ SOT,
-	/* 67 */ EOT,
+	/* 67 */ SOT,
+	/* 68 */ EOT,
 }
 
 // @Cleanup: Merge EX and FO.
@@ -1797,6 +1798,14 @@ script_tag :: enum u32 {
 	YEZIDI                    = 'y' | 'e'<<8 | 'z'<<16 | 'i'<<24,
 	YI                        = 'y' | 'i'<<8 | ' '<<16 | ' '<<24,
 	ZANABAZAR_SQUARE          = 'z' | 'a'<<8 | 'n'<<16 | 'b'<<24,
+	BRAILLE                   = 'b' | 'r'<<8 | 'a'<<16 | 'i'<<24,
+	SIDETIC                   = 's' | 'i'<<8 | 'd'<<16 | 't'<<24,
+	TOLONG_SIKI               = 't' | 'o'<<8 | 'l'<<16 | 's'<<24,
+	BERIA_ERFE                = 'b' | 'e'<<8 | 'r'<<16 | 'f'<<24,
+	TAI_YO                    = 't' | 'a'<<8 | 'y'<<16 | 'o'<<24,
+	JURCHEN                   = 'j' | 'u'<<8 | 'r'<<16 | 'c'<<24,
+	SEAL                      = 's' | 'e'<<8 | 'a'<<16 | 'l'<<24,
+	PROTO_CUNEIFORM           = 'p' | 'c'<<8 | 'u'<<16 | 'n'<<24,
 }
 
 script :: enum u32 {
@@ -1970,6 +1979,14 @@ script :: enum u32 {
 	YEZIDI,
 	YI,
 	ZANABAZAR_SQUARE,
+	BRAILLE,
+	SIDETIC,
+	TOLONG_SIKI,
+	BERIA_ERFE,
+	TAI_YO,
+	JURCHEN,
+	SEAL,
+	PROTO_CUNEIFORM,
 }
 
 feature_tag :: enum u32 {
