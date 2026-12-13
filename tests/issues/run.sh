@@ -1237,6 +1237,17 @@ elif command -v readelf > /dev/null; then
 	[[ $(readelf -d needed/lib/app | grep -c -F '[libtpneeded.so]') -eq 1 ]]
 fi
 
+# With separate modules, an ELF executable must not replace the runtime of a shared library it links.
+# Odin's own symbols are named `pkg::name`. Neither binary exports any (as with a single module).
+if [[ $(uname) != Darwin ]] && command -v readelf > /dev/null; then
+	rm -rf issue_4273
+	cp -R ../test_issue_4273 issue_4273
+	$ODIN build issue_4273/lib $COMMON -use-separate-modules -build-mode:dll -out:issue_4273/lib/libissue4273.so
+	$ODIN build issue_4273/app $COMMON -use-separate-modules -out:issue_4273/lib/app
+	./issue_4273/lib/app
+	[[ $(readelf --dyn-syms -W issue_4273/lib/libissue4273.so issue_4273/lib/app | grep -c -F '::') -eq 0 ]]
+fi
+
 SYMBOLIZER=""
 for candidate in llvm-symbolizer-22 llvm-symbolizer-21 llvm-symbolizer-20 llvm-symbolizer-19 llvm-symbolizer; do
 	if command -v $candidate > /dev/null; then

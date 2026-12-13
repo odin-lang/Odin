@@ -2481,6 +2481,7 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 		LLVMSetDLLStorageClass(g.value, LLVMDLLExportStorageClass);
 	} else if (!is_foreign) {
 		LLVM_SET_INTERNAL_WEAK_LINKAGE(g.value);
+		lb_set_separate_modules_visibility(g.value, e);
 	}
 	lb_set_linkage_from_entity_flags(m, g.value, e->flags, !is_foreign);
 	LLVMSetAlignment(g.value, alignment);
@@ -4081,6 +4082,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			value.type = alloc_type_pointer(t);
 
 			lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
+			lb_set_separate_modules_visibility(g, lb_global_type_info_data_entity);
 			lb_add_entity(m, lb_global_type_info_data_entity, value);
 
 		}
