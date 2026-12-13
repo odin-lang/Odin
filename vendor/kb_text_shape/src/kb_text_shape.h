@@ -1,4 +1,4 @@
-/*  kb_text_shape - v2.34 - text segmentation and shaping
+/*  kb_text_shape - v2.34a - text segmentation and shaping
     by Jimmy Lefevre
 
     SECURITY
@@ -1587,6 +1587,12 @@
      .                       .                  .                    .
 
    VERSION HISTORY
+     2.34a - Fix last block initialization when compressing shape_configs.
+             Add several out-of-memory checks.
+             Add an empty-lookup check in shape_config compression.
+             Extend bit-tests to 64-bit for Indic Unicode data (this is needed since Unicode 18).
+             Add a null-pointer check in Indic clustering.
+             Improve glyph class handling; assign glyphs with invalid classes to class 0.
      2.34  - Fix MSVC warnings.
              Fix UTF-16 decoding of surrogate pairs.
              Fix GPOS sequence lookups not short-circuiting like the other lookup types.
@@ -4946,7 +4952,7 @@ KBTS_EXPORT kbts_script kbts_ScriptTagToScript(kbts_script_tag Tag);
 #define KBTS__SET64_1(Arg) | (1ull << (Arg)) KBTS__SET64_0
 #define KBTS__SET64_0End
 #define KBTS__SET64_1End
-#define KBTS__SET64(Args) (0u KBTS__PASTE(KBTS__SET64_0 Args, End))
+#define KBTS__SET64(Args) (0ull KBTS__PASTE(KBTS__SET64_0 Args, End))
 #define KBTS__U32BE(X) kbts__ByteSwap32((X))
 #define KBTS__U32LE(X) (X)
 #define KBTS__BIT_WIDTH(Type) (sizeof(Type)*8)
@@ -17848,7 +17854,8 @@ static kbts_b32 kbts__GlyphPassesLookupFilter(kbts_glyph *Glyph, kbts__unpacked_
   kbts_b32 Result = 1;
   kbts_u16 Class = Glyph->Classes.Class;
 
-  if(Class && (Lookup->Flags & (1 << Class)))
+  if(Class && (Class < KBTS__GLYPH_CLASS_COMPONENT) &&
+     (Lookup->Flags & (1 << Class)))
   {
     Result = 0;
   }
@@ -18752,6 +18759,11 @@ static kbts_glyph_classes kbts__GlyphClasses(kbts_font *Font, kbts_u32 Id)
     {
       kbts_u16 *ClassDefBase = KBTS__POINTER_OFFSET(kbts_u16, Gdef, Gdef_ClassDefinitionOffset);
       Result.Class = kbts__GlyphClassFromTable(ClassDefBase, Id).Class;
+
+      if(Result.Class > KBTS__GLYPH_CLASS_COMPONENT)
+      {
+        Result.Class = 0;
+      }
     }
 
     if(Gdef_MarkAttachmentClassDefinitionOffset &&
@@ -19673,7 +19685,10 @@ KBTS_EXPORT kbts_shape_scratchpad *kbts_CreateShapeScratchpad(kbts_shape_config 
 {
   kbts_un Size = kbts_SizeOfShapeScratchpad(Config);
   kbts_shape_scratchpad *Result = kbts_PlaceShapeScratchpad(Config, kbts__AllocatorAllocate(Allocator, AllocatorData, Size), Allocator, AllocatorData);
-  Result->SelfAllocated = 1;
+  if(Result)
+  {
+    Result->SelfAllocated = 1;
+  }
   return Result;
 }
 
@@ -19721,15 +19736,6 @@ static kbts__bucketed_glyph_block *kbts__NewBucketedGlyphBlock(kbts_shape_scratc
 
   kbts__bucketed_glyph_block *Result = (kbts__bucketed_glyph_block *)New;
   Result->Count = 0;
-
-  return Result;
-}
-
-static kbts_shape_scratchpad *kbts__CreateShapeScratchpad(kbts_shape_config *Config, kbts_allocator_function *Allocator, void *AllocatorData)
-{
-  kbts_un ScratchpadSize = kbts_SizeOfShapeScratchpad(Config);
-  kbts_shape_scratchpad *Result = kbts_PlaceShapeScratchpad(Config, kbts__AllocatorAllocate(Allocator, AllocatorData, ScratchpadSize), Allocator, AllocatorData);
-  Result->SelfAllocated = 1;
 
   return Result;
 }
@@ -21697,10 +21703,9 @@ static kbts__hangul_syllable_info kbts__HangulSyllableInfo(kbts_u32 Codepoint)
   return Result;
 }
 
-KBTS_INLINE kbts_u32 kbts__SyllabicClassIsConsonant(kbts_indic_syllabic_class Class)
+KBTS_INLINE kbts_u64 kbts__SyllabicClassIsConsonant(kbts_indic_syllabic_class Class)
 {
-  kbts_u32 Result =
-    KBTS__IN_SET(Class, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_CONSONANT)(KBTS_INDIC_SYLLABIC_CLASS_RA)(KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_WITH_STACKER)(KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL)));
+  kbts_u64 Result = KBTS__IN_SET64(Class, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_CONSONANT)(KBTS_INDIC_SYLLABIC_CLASS_RA)(KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_WITH_STACKER)(KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL)));
   return Result;
 }
 
@@ -24124,12 +24129,12 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
 
         if(Class < KBTS_INDIC_SYLLABIC_CLASS_COUNT)
         {
-          if(KBTS__IN_SET(Class, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_RA)
-                                           (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT)
-                                           (KBTS_INDIC_SYLLABIC_CLASS_VOWEL)
-                                           (KBTS_INDIC_SYLLABIC_CLASS_DOTTED_CIRCLE)
-                                           (KBTS_INDIC_SYLLABIC_CLASS_PLACEHOLDER)
-                                           (KBTS_INDIC_SYLLABIC_CLASS_SYMBOL))))
+          if(KBTS__IN_SET64(Class, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_RA)
+                                               (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT)
+                                               (KBTS_INDIC_SYLLABIC_CLASS_VOWEL)
+                                               (KBTS_INDIC_SYLLABIC_CLASS_DOTTED_CIRCLE)
+                                               (KBTS_INDIC_SYLLABIC_CLASS_PLACEHOLDER)
+                                               (KBTS_INDIC_SYLLABIC_CLASS_SYMBOL))))
           {
             Broken = 0;
           }
@@ -24225,14 +24230,9 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
         case KBTS__REPH_ENCODING_IMPLICIT:
           // With implicit rephs, Ra + Virama becomes reph only if they are followed by a consonant.
           // Usually, they are followed by a consonant, but it is allowed to put a joiner after, in which case we do not want to merge.
-          #if 1
           if((ScanGlyphIndex >= 3) &&
              (Second->SyllabicClass == KBTS_INDIC_SYLLABIC_CLASS_HALANT) &&
-             !KBTS__IN_SET(Third->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)(KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
-          #else
-          if((ScanGlyphIndex >= 2) &&
-             (Second->SyllabicClass == KBTS_INDIC_SYLLABIC_CLASS_HALANT))
-          #endif
+             !KBTS__IN_SET64(Third->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)(KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
           {
             kbts_glyph Scratch[2];
             Scratch[0] = *FirstGlyphs[0];
@@ -24268,8 +24268,8 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
         {
           OnePastReph = FirstGlyphs[OnePastRephIndex - 1]->Next;
           while(kbts__GlyphIsValid(Storage, OnePastReph) &&
-                KBTS__IN_SET(OnePastReph->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
-                                                                   (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
+                KBTS__IN_SET64(OnePastReph->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
+                                                                       (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
           {
             OnePastReph = OnePastReph->Next;
           }
@@ -24445,8 +24445,8 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
             kbts_glyph *Prev = ReorderGlyph->Prev;
 
             while((Prev != OneBeforeSyllableGlyph) &&
-                  KBTS__IN_SET(Prev->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_HALANT)
-                                                              (KBTS_INDIC_SYLLABIC_CLASS_VEDIC_SIGN))))
+                  KBTS__IN_SET64(Prev->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_HALANT)
+                                                                  (KBTS_INDIC_SYLLABIC_CLASS_VEDIC_SIGN))))
             {
               kbts_glyph *NextPrev = Prev->Prev;
 
@@ -24667,7 +24667,11 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
         Scratch[1] = *Glyph;
         if(kbts__WouldSubstitute(Scratchpad, Config, Storage, LookupList, Frames, Pref, 0, Scratch, 2))
         {
-          LastGlyph->Flags |= KBTS_GLYPH_FLAG_PREF;
+          if(LastGlyph)
+          {
+            LastGlyph->Flags |= KBTS_GLYPH_FLAG_PREF;
+          }
+
           Glyph->Flags |= KBTS_GLYPH_FLAG_PREF;
         }
 
@@ -24815,10 +24819,10 @@ static kbts_glyph *kbts__BeginCluster(kbts_shape_scratchpad *Scratchpad, kbts_gl
 
       if(Config->DottedCircle.Id &&
          !KBTS__IN_SET64(FirstGlyph->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_CONSONANT)
-                                                              (KBTS_INDIC_SYLLABIC_CLASS_RA)
-                                                              (KBTS_INDIC_SYLLABIC_CLASS_VOWEL)
-                                                              (KBTS_INDIC_SYLLABIC_CLASS_DOTTED_CIRCLE)
-                                                              (KBTS_INDIC_SYLLABIC_CLASS_PLACEHOLDER))))
+                                                                (KBTS_INDIC_SYLLABIC_CLASS_RA)
+                                                                (KBTS_INDIC_SYLLABIC_CLASS_VOWEL)
+                                                                (KBTS_INDIC_SYLLABIC_CLASS_DOTTED_CIRCLE)
+                                                                (KBTS_INDIC_SYLLABIC_CLASS_PLACEHOLDER))))
       {
         // Broken cluster.
         // Insert a dotted circle.
@@ -25045,8 +25049,8 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
           while(kbts__GlyphIsValid(Storage, AtGlyph))
           {
             while(kbts__GlyphIsValid(Storage, AtGlyph) &&
-                  KBTS__IN_SET(AtGlyph->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
-                                                                 (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
+                  KBTS__IN_SET64(AtGlyph->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
+                                                                     (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
             {
               AtGlyph = AtGlyph->Next;
             }
@@ -25062,8 +25066,8 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
             }
 
             while(kbts__GlyphIsValid(Storage, AtGlyph) &&
-                  KBTS__IN_SET(AtGlyph->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
-                                                                 (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
+                  KBTS__IN_SET64(AtGlyph->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
+                                                                     (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
             {
               AtGlyph = AtGlyph->Next;
             }
@@ -25098,8 +25102,8 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
       if(kbts__GlyphIsValid(Storage, BaseGlyph))
       {
         while(kbts__GlyphIsValid(Storage, BaseGlyph->Prev) &&
-              KBTS__IN_SET(BaseGlyph->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_NUKTA)
-                                                               (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
+              KBTS__IN_SET64(BaseGlyph->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_NUKTA)
+                                                                   (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
         {
           BaseGlyph = BaseGlyph->Prev;
         }
@@ -25125,9 +25129,9 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
         for(;;)
         {
           while((To != FirstGlyph) &&
-                !KBTS__IN_SET(To->SyllabicClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
-                                                           (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
-                                                           (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
+                !KBTS__IN_SET64(To->SyllabicClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
+                                                               (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
+                                                               (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
           {
             LastGlyph = To;
             To = To->Prev;
@@ -25277,9 +25281,9 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
           {
             kbts_u8 Class = Matra->SyllabicClass;
 
-            if(KBTS__IN_SET(Class, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
-                                             (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
-                                             (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL))))
+            if(KBTS__IN_SET64(Class, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
+                                                 (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
+                                                 (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL))))
             {
               To = To->Prev;
             }
@@ -25330,10 +25334,10 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
           {
             kbts_u8 Class = Glyph->SyllabicClass;
 
-            if(KBTS__IN_SET(Class, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
-                                             (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
-                                             (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL)
-                                             (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
+            if(KBTS__IN_SET64(Class, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_MATRA)
+                                                 (KBTS_INDIC_SYLLABIC_CLASS_MATRA_POST)
+                                                 (KBTS_INDIC_SYLLABIC_CLASS_CONSONANT_MEDIAL)
+                                                 (KBTS_INDIC_SYLLABIC_CLASS_HALANT))))
             {
               To = Last;
 
@@ -25349,8 +25353,8 @@ static void kbts__EndCluster(kbts_shape_scratchpad *Scratchpad, kbts_glyph_stora
             kbts_u8 CurrentClass = To->SyllabicClass;
 
             if((Prev->SyllabicClass == KBTS_INDIC_SYLLABIC_CLASS_HALANT) &&
-               KBTS__IN_SET(CurrentClass, KBTS__SET32((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
-                                                    (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
+               KBTS__IN_SET64(CurrentClass, KBTS__SET64((KBTS_INDIC_SYLLABIC_CLASS_ZWJ)
+                                                        (KBTS_INDIC_SYLLABIC_CLASS_ZWNJ))))
             {
               To = To->Next;
             }
@@ -26412,157 +26416,162 @@ KBTS_EXPORT kbts_shape_config *kbts_CompressShapeConfig(kbts_shape_config *Confi
     kbts_un FeatureStageCount = Config->OpList.FeatureStageCount;
     kbts_u32 *Matrix = kbts__shape_config_IdSequentialLookupMatrix(Config);
 
-    enum {
-      WordsPerBlock = 1 << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK,
-      BytesPerBlock = WordsPerBlock * sizeof(kbts_u32)
-    };
-
-    kbts_un BlockCount = ((MatrixWordCount + WordsPerBlock - 1) >> KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
-
-    // The matrix does not have to end on a block boundary, so the last block is deduplicated from a zero-padded copy.
-    kbts_u32 LastBlock[WordsPerBlock];
-
-    kbts_un UniqueBlockIndexCapacity = 16;
-    while(UniqueBlockIndexCapacity < BlockCount * 2)
+    if(MatrixWordCount)
     {
-      UniqueBlockIndexCapacity *= 2;
-    }
-    kbts_u32 *UniqueBlockIndicesPlusOne = (kbts_u32 *)ScratchMemory;
-    kbts_u32 *BlockEquivalenceClasses = UniqueBlockIndicesPlusOne + UniqueBlockIndexCapacity;
+      enum {
+        WordsPerBlock = 1 << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK,
+        BytesPerBlock = WordsPerBlock * sizeof(kbts_u32)
+      };
 
-    kbts_un DistinctCount = 0;
-    kbts_un BlockIndexCount = BlockCount;
+      kbts_un BlockCount = ((MatrixWordCount + WordsPerBlock - 1) >> KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
 
-    { // kbts__Dedup(&Dedup, (kbts_u8 *)Matrix, BlockCount, BytesPerBlock, (kbts_u8 *)LastBlock);
-      KBTS_MEMSET(UniqueBlockIndicesPlusOne, 0, sizeof(kbts_u32) * UniqueBlockIndexCapacity);
-
-      kbts_un UniqueIndexMask = UniqueBlockIndexCapacity - 1;
-
-      KBTS__FOR(BlockIndex, 0, BlockCount)
+      // The matrix does not have to end on a block boundary, so the last block is deduplicated from a zero-padded copy.
+      kbts_u32 LastBlock[WordsPerBlock] = KBTS__ZERO;
+      if(BlockCount)
       {
-        kbts_u8 *Block = ((BlockIndex + 1) == BlockCount) ? (kbts_u8 *)LastBlock : ((kbts_u8 *)Matrix + BlockIndex * BytesPerBlock);
-        kbts_un Lookup = kbts__HashBytes(Block, BytesPerBlock) & UniqueIndexMask;
+        kbts_un LastBlockFirstWord = (BlockCount - 1) << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK;
+        KBTS_MEMCPY(LastBlock, Matrix + LastBlockFirstWord, (MatrixWordCount - LastBlockFirstWord) * sizeof(kbts_u32));
+      }
 
-        for(;;)
+      kbts_un UniqueBlockIndexCapacity = 16;
+      while(UniqueBlockIndexCapacity < BlockCount * 2)
+      {
+        UniqueBlockIndexCapacity *= 2;
+      }
+      kbts_u32 *UniqueBlockIndicesPlusOne = (kbts_u32 *)ScratchMemory;
+      kbts_u32 *BlockEquivalenceClasses = UniqueBlockIndicesPlusOne + UniqueBlockIndexCapacity;
+
+      kbts_un DistinctCount = 0;
+      kbts_un BlockIndexCount = BlockCount;
+
+      { // kbts__Dedup(&Dedup, (kbts_u8 *)Matrix, BlockCount, BytesPerBlock, (kbts_u8 *)LastBlock);
+        KBTS_MEMSET(UniqueBlockIndicesPlusOne, 0, sizeof(kbts_u32) * UniqueBlockIndexCapacity);
+
+        kbts_un UniqueIndexMask = UniqueBlockIndexCapacity - 1;
+
+        KBTS__FOR(BlockIndex, 0, BlockCount)
         {
-          kbts_un UniqueBlockIndexPlusOne = UniqueBlockIndicesPlusOne[Lookup];
+          kbts_u8 *Block = ((BlockIndex + 1) == BlockCount) ? (kbts_u8 *)LastBlock : ((kbts_u8 *)Matrix + BlockIndex * BytesPerBlock);
+          kbts_un Lookup = kbts__HashBytes(Block, BytesPerBlock) & UniqueIndexMask;
 
-          if(!UniqueBlockIndexPlusOne)
+          for(;;)
           {
-            UniqueBlockIndicesPlusOne[Lookup] = (kbts_u32)(BlockIndex + 1);
-            BlockEquivalenceClasses[BlockIndex] = (kbts_u32)DistinctCount++;
+            kbts_un UniqueBlockIndexPlusOne = UniqueBlockIndicesPlusOne[Lookup];
 
-            break;
+            if(!UniqueBlockIndexPlusOne)
+            {
+              UniqueBlockIndicesPlusOne[Lookup] = (kbts_u32)(BlockIndex + 1);
+              BlockEquivalenceClasses[BlockIndex] = (kbts_u32)DistinctCount++;
+
+              break;
+            }
+
+            // Slots only ever hold items before this one, so UniqueBlockIndexPlusOne - 1 is never the last item.
+            kbts_un FirstIndex = UniqueBlockIndexPlusOne - 1;
+            if(kbts__BytesEqual((kbts_u8 *)Matrix + FirstIndex * BytesPerBlock, Block, BytesPerBlock))
+            {
+              BlockEquivalenceClasses[BlockIndex] = BlockEquivalenceClasses[FirstIndex];
+
+              break;
+            }
+
+            Lookup = (Lookup + 1) & UniqueIndexMask;
           }
+        }
 
-          // Slots only ever hold items before this one, so UniqueBlockIndexPlusOne - 1 is never the last item.
-          kbts_un FirstIndex = UniqueBlockIndexPlusOne - 1;
-          if(kbts__BytesEqual((kbts_u8 *)Matrix + FirstIndex * BytesPerBlock, Block, BytesPerBlock))
-          {
-            BlockEquivalenceClasses[BlockIndex] = BlockEquivalenceClasses[FirstIndex];
-
-            break;
-          }
-
-          Lookup = (Lookup + 1) & UniqueIndexMask;
+        // Accesses >= Count use the last value, so we can trim all duplicated last values.
+        while((BlockIndexCount > 1) &&
+              (BlockEquivalenceClasses[BlockIndexCount - 1] == BlockEquivalenceClasses[BlockIndexCount - 2]))
+        {
+          BlockIndexCount -= 1;
         }
       }
 
-      // Accesses >= Count use the last value, so we can trim all duplicated last values.
-      while((BlockIndexCount > 1) &&
-            (BlockEquivalenceClasses[BlockIndexCount - 1] == BlockEquivalenceClasses[BlockIndexCount - 2]))
+      // kbts_un ScratchSize = sizeof(kbts_u32) * (Dedup.SlotCount + 2 * BlockCount);
+
+
+      kbts_un DataWordCount = (DistinctCount << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
+      kbts_un BytesPerBlockIndex = 4;
+      if(DistinctCount <= 0x10000)
       {
-        BlockIndexCount -= 1;
-      }
-    }
-
-    // kbts_un ScratchSize = sizeof(kbts_u32) * (Dedup.SlotCount + 2 * BlockCount);
-
-    kbts_un LastBlockFirstWord = (BlockCount - 1) << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK;
-    KBTS_MEMSET(LastBlock, 0, sizeof(LastBlock));
-    KBTS_MEMCPY(LastBlock, Matrix + LastBlockFirstWord, (MatrixWordCount - LastBlockFirstWord) * sizeof(kbts_u32));
-
-    kbts_un DataWordCount = (DistinctCount << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
-    kbts_un BytesPerBlockIndex = 4;
-    if(DistinctCount <= 0x10000)
-    {
-      if(DistinctCount <= 0x100)
-      {
-        BytesPerBlockIndex = 1;
-      }
-      else
-      {
-        BytesPerBlockIndex = 2;
-      }
-    }
-
-    kbts_shape_config NewConfig = *Config;
-    NewConfig.Allocator = 0;
-    NewConfig.AllocatorData = 0;
-
-    kbts__pointer_bump_allocator Bump = kbts__PointerBumpAllocator(OutputMemory);
-    Result = kbts__PointerPushType(&Bump, kbts_shape_config);
-    kbts_u16 *FeatureStageFirstLookupIndices = kbts__PointerPushArray(&Bump, kbts_u16, FeatureStageCount + 1);
-    kbts__sequential_lookup *SequentialLookups = kbts__PointerPushArray(&Bump, kbts__sequential_lookup, SequentialLookupCount);
-    kbts_u32 *DedupedBlocks = kbts__PointerPushArray(&Bump, kbts_u32, DataWordCount);
-    void *BlockEquivalenceClassesPacked = kbts__PointerPush(&Bump, BlockIndexCount * BytesPerBlockIndex, BytesPerBlockIndex ? BytesPerBlockIndex : 1);
-
-    NewConfig.OffsetToFeatureStageFirstLookupIndices = KBTS__POINTER_DIFF32(FeatureStageFirstLookupIndices, Result);
-    NewConfig.OffsetToSequentialLookups = KBTS__POINTER_DIFF32(SequentialLookups, Result);
-    NewConfig.OffsetToIdSequentialLookupMatrix = KBTS__POINTER_DIFF32(DedupedBlocks, Result);
-    NewConfig.OffsetToMatrixBlockEquivalenceClassesPacked = KBTS__POINTER_DIFF32(BlockEquivalenceClassesPacked, Result);
-    NewConfig.BytesPerMatrixBlockIndex = (kbts_u32)BytesPerBlockIndex;
-    NewConfig.MatrixBlockEquivalenceClassCount = (kbts_u32)BlockIndexCount;
-    NewConfig.SizeNotCountingAlignment = (kbts_u32)(Bump.At - (kbts_uptr)Result);
-
-    if(OutputMemory &&
-       ((Bump.At - (kbts_uptr)OutputMemory) <= (kbts_un)OutputCapacity))
-    {
-      KBTS_MEMCPY(FeatureStageFirstLookupIndices, kbts__shape_config_FeatureStageFirstLookupIndices(Config), sizeof(kbts_u16) * (FeatureStageCount + 1));
-      KBTS_MEMCPY(SequentialLookups, kbts__shape_config_SequentialLookups(Config), sizeof(kbts__sequential_lookup) * SequentialLookupCount);
-
-      if(MatrixWordCount)
-      {
-        kbts_un EquivalenceClassToWrite = 0;
-        KBTS__FOR(BlockIndex, 0, BlockIndexCount)
+        if(DistinctCount <= 0x100)
         {
-          kbts_un EquivalenceClass = BlockEquivalenceClasses[BlockIndex];
-
-          if(BytesPerBlockIndex == 1)
-          {
-            ((kbts_u8 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u8)EquivalenceClass;
-          }
-          else if(BytesPerBlockIndex == 2)
-          {
-            ((kbts_u16 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u16)EquivalenceClass;
-          }
-          else
-          {
-            ((kbts_u32 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u32)EquivalenceClass;
-          }
-
-          if(EquivalenceClass == EquivalenceClassToWrite)
-          {
-            kbts_u32 *From = ((BlockIndex + 1) == BlockCount) ? LastBlock : (Matrix + (BlockIndex << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK));
-            kbts_u32 *To = DedupedBlocks + (EquivalenceClass << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
-            KBTS_MEMCPY(To, From, BytesPerBlock);
-
-            EquivalenceClassToWrite += 1;
-          }
+          BytesPerBlockIndex = 1;
+        }
+        else
+        {
+          BytesPerBlockIndex = 2;
         }
       }
+
+      kbts_shape_config NewConfig = *Config;
+      NewConfig.Allocator = 0;
+      NewConfig.AllocatorData = 0;
+
+      kbts__pointer_bump_allocator Bump = kbts__PointerBumpAllocator(OutputMemory);
+      Result = kbts__PointerPushType(&Bump, kbts_shape_config);
+      kbts_u16 *FeatureStageFirstLookupIndices = kbts__PointerPushArray(&Bump, kbts_u16, FeatureStageCount + 1);
+      kbts__sequential_lookup *SequentialLookups = kbts__PointerPushArray(&Bump, kbts__sequential_lookup, SequentialLookupCount);
+      kbts_u32 *DedupedBlocks = kbts__PointerPushArray(&Bump, kbts_u32, DataWordCount);
+      void *BlockEquivalenceClassesPacked = kbts__PointerPush(&Bump, BlockIndexCount * BytesPerBlockIndex, BytesPerBlockIndex ? BytesPerBlockIndex : 1);
+
+      NewConfig.OffsetToFeatureStageFirstLookupIndices = KBTS__POINTER_DIFF32(FeatureStageFirstLookupIndices, Result);
+      NewConfig.OffsetToSequentialLookups = KBTS__POINTER_DIFF32(SequentialLookups, Result);
+      NewConfig.OffsetToIdSequentialLookupMatrix = KBTS__POINTER_DIFF32(DedupedBlocks, Result);
+      NewConfig.OffsetToMatrixBlockEquivalenceClassesPacked = KBTS__POINTER_DIFF32(BlockEquivalenceClassesPacked, Result);
+      NewConfig.BytesPerMatrixBlockIndex = (kbts_u32)BytesPerBlockIndex;
+      NewConfig.MatrixBlockEquivalenceClassCount = (kbts_u32)BlockIndexCount;
+      NewConfig.SizeNotCountingAlignment = (kbts_u32)(Bump.At - (kbts_uptr)Result);
+
+      if(OutputMemory &&
+         ((Bump.At - (kbts_uptr)OutputMemory) <= (kbts_un)OutputCapacity))
+      {
+        KBTS_MEMCPY(FeatureStageFirstLookupIndices, kbts__shape_config_FeatureStageFirstLookupIndices(Config), sizeof(kbts_u16) * (FeatureStageCount + 1));
+        KBTS_MEMCPY(SequentialLookups, kbts__shape_config_SequentialLookups(Config), sizeof(kbts__sequential_lookup) * SequentialLookupCount);
+
+        if(MatrixWordCount)
+        {
+          kbts_un EquivalenceClassToWrite = 0;
+          KBTS__FOR(BlockIndex, 0, BlockIndexCount)
+          {
+            kbts_un EquivalenceClass = BlockEquivalenceClasses[BlockIndex];
+
+            if(BytesPerBlockIndex == 1)
+            {
+              ((kbts_u8 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u8)EquivalenceClass;
+            }
+            else if(BytesPerBlockIndex == 2)
+            {
+              ((kbts_u16 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u16)EquivalenceClass;
+            }
+            else
+            {
+              ((kbts_u32 *)BlockEquivalenceClassesPacked)[BlockIndex] = (kbts_u32)EquivalenceClass;
+            }
+
+            if(EquivalenceClass == EquivalenceClassToWrite)
+            {
+              kbts_u32 *From = ((BlockIndex + 1) == BlockCount) ? LastBlock : (Matrix + (BlockIndex << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK));
+              kbts_u32 *To = DedupedBlocks + (EquivalenceClass << KBTS__SHAPE_CONFIG_LOG2_WORDS_PER_MATRIX_BLOCK);
+              KBTS_MEMCPY(To, From, BytesPerBlock);
+
+              EquivalenceClassToWrite += 1;
+            }
+          }
+        }
+        else
+        {
+          KBTS_MEMCPY(DedupedBlocks, Matrix, DataWordCount * sizeof(kbts_u32));
+        }
+
+        *Result = NewConfig;
+        *OutputSize = (int)((Bump.At - (kbts_uptr)OutputMemory) + KBTS_ALIGNOF(kbts_shape_config));
+      }
       else
       {
-        KBTS_MEMCPY(DedupedBlocks, Matrix, DataWordCount * sizeof(kbts_u32));
+        Result = 0;
+        *OutputSize = 0;
       }
-
-      *Result = NewConfig;
-      *OutputSize = (int)((Bump.At - (kbts_uptr)OutputMemory) + KBTS_ALIGNOF(kbts_shape_config));
-    }
-    else
-    {
-      Result = 0;
-      *OutputSize = 0;
     }
   }
 
@@ -26684,8 +26693,11 @@ KBTS_EXPORT kbts_shape_context *kbts_CreateShapeContext2(kbts_allocator_function
   }
 
   kbts_shape_context *Result = kbts_PlaceShapeContext2(Allocator, AllocatorData, kbts__AllocatorAllocate(Allocator, AllocatorData, (kbts_un)kbts_SizeOfShapeContext()), Flags);
-  Result->SelfAllocator = Allocator;
-  Result->SelfAllocatorData = AllocatorData;
+  if(Result)
+  {
+    Result->SelfAllocator = Allocator;
+    Result->SelfAllocatorData = AllocatorData;
+  }
   return Result;
 }
 
@@ -26740,6 +26752,11 @@ static kbts__context_font *kbts__ShapePushFont(kbts_shape_context *Context, kbts
     if(!(Context->FontCount & (KBTS__CONTEXT_FONTS_PER_BLOCK - 1)))
     {
       kbts__context_font_block *NewBlock = kbts__PushType(&Context->FontArena, kbts__context_font_block);
+      if(!NewBlock)
+      {
+        Context->Error = KBTS_SHAPE_ERROR_OUT_OF_MEMORY;
+        return 0;
+      }
       KBTS_MEMSET(NewBlock, 0, sizeof(*NewBlock));
 
       if(NewBlock)
