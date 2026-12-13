@@ -123,3 +123,34 @@ remove_multiple_poll :: proc(t: ^testing.T) {
 		e(t, hit)
 	}
 }
+
+@(test)
+remove_unexecuted_prepared :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		fired := false
+		cb :: proc(op: ^nbio.Operation) {
+			(^bool)(op.user_data[0])^ = true
+		}
+
+		op_nt := nbio.prep_next_tick(cb)
+		op_nt.user_data[0] = &fired
+
+		op_to := nbio.prep_timeout(time.Second, cb)
+		op_to.user_data[0] = &fired
+
+		op_open := nbio.prep_open(#file, cb)
+		op_open.user_data[0] = &fired
+
+		ev(t, nbio.num_waiting(), 3)
+
+		nbio.remove(op_nt)
+		nbio.remove(op_to)
+		nbio.remove(op_open)
+
+		ev(t, nbio.num_waiting(), 0)
+		ev(t, nbio.run(), nil)
+		e(t, !fired)
+	}
+}

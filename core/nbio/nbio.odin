@@ -5,6 +5,7 @@ import "base:runtime"
 
 import "core:container/pool"
 import "core:net"
+import "core:sync"
 import "core:time"
 
 /*
@@ -44,6 +45,7 @@ Event_Loop :: struct {
 
 	timers:         Timers,
 	operation_pool: pool.Pool(Operation),
+	external_work:  int,
 }
 
 Handle :: _Handle
@@ -56,6 +58,7 @@ Operation :: struct {
 	cb:              Callback,
 	user_data:       [MAX_USER_ARGUMENTS + 1]rawptr,
 	detached:        bool,
+	_submitted:      bool `fmt:"-"`,
 	type:            Operation_Type,
 	using specifics: Specifics,
 
@@ -111,6 +114,19 @@ Initialize or increment the reference counted event loop for the current thread.
 */
 acquire_thread_event_loop :: proc() -> General_Error {
 	return _acquire_thread_event_loop()
+}
+
+/*
+Ensures the current thread has an initialized event loop without adding a reference if one
+is already active.
+
+- If the caller already acquired the loop via `acquire_thread_event_loop`, this is a no-op,
+  so their matching `release_thread_event_loop` retains full control over teardown.
+- If no loop is active yet, initializes one (refs = 1) that stays alive across calls on this
+  thread until thread exit (or an explicit `release_thread_event_loop`).
+*/
+ensure_thread_event_loop :: proc() -> General_Error {
+	return _ensure_thread_event_loop()
 }
 
 /*
@@ -190,11 +206,41 @@ Returns the number of in-progress operations to be completed on the event loop.
 num_waiting :: proc(l: Maybe(^Event_Loop) = nil) -> int {
 	l_ := l.? or_else &_tls_event_loop
 	if l_.refs == 0 { return 0 }
-	return pool.num_outstanding(&l_.operation_pool)
+	return _num_waiting(l_)
 }
 
 /*
-Returns the current time (cached at most at the beginning of the current tick).
+Registers a unit of external (non-nbio) pending work on `l` (defaults to the current
+thread's event loop), keeping `num_waiting(l) > 0` so `run`, `run_until`, and blocking
+`tick` stay alive until a matching `work_release` is called.
+
+Thread-safe; pairs with `work_release`.
+*/
+work_acquire :: proc(l: ^Event_Loop = nil) {
+	l_ := l if l != nil else _current_thread_event_loop()
+	assert(l_ != nil && l_.refs > 0, "nbio.work_acquire called without an acquired event loop")
+	sync.atomic_add_explicit(&l_.external_work, 1, .Relaxed)
+}
+
+/*
+Releases a unit of external work previously registered with `work_acquire`.
+If `l` is on another thread and the external work count reaches zero, wakes `l` so a
+blocked `run`, `run_until`, or `tick` can observe the updated `num_waiting` count.
+
+Thread-safe.
+*/
+work_release :: proc(l: ^Event_Loop = nil) {
+	l_ := l if l != nil else _current_thread_event_loop()
+	assert(l_ != nil && l_.refs > 0, "nbio.work_release called without an acquired event loop")
+	prev := sync.atomic_sub_explicit(&l_.external_work, 1, .Release)
+	assert(prev > 0, "nbio.work_release called more times than work_acquire")
+	if prev == 1 && l_ != &_tls_event_loop {
+		wake_up(l_)
+	}
+}
+
+/*
+Returns the current time (cached during an event loop tick, fresh `time.now()` outside a tick).
 */
 now :: proc() -> time.Time {
 	if _tls_event_loop.now == {} {
@@ -235,6 +281,11 @@ remove :: proc(target: ^Operation) {
 
 	if target.l != &_tls_event_loop {
 		panic("nbio.remove called on different thread")
+	}
+
+	if !target._submitted {
+		recycle(target)
+		return
 	}
 
 	_remove(target)
@@ -427,6 +478,7 @@ If the operation is attached to another thread's event loop, it is queued to be 
 optionally waking that loop up (from a blocking `tick`) with `trigger_wake_up`.
 */
 exec :: proc(op: ^Operation, trigger_wake_up := true) {
+	op._submitted = true
 	if op.l == &_tls_event_loop {
 		_exec(op)
 	} else {
@@ -459,8 +511,11 @@ exec_urgent :: proc "contextless" (op: ^Operation, trigger_wake_up := true) -> (
 	// Capture the loop pointer before the enqueue publishes `op`: the target loop can complete
 	// the operation and return it to the operation pool before `op.l` is re-read below.
 	l := op.l
+	op._submitted = true
 	ok = mpsc_enqueue(&l.queue, op)
-	if ok && trigger_wake_up {
+	if !ok {
+		op._submitted = false
+	} else if trigger_wake_up {
 		_wake_up(l)
 	}
 	return

@@ -3,7 +3,6 @@ package nbio
 
 import "base:intrinsics"
 
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:net"
@@ -277,7 +276,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 	expired_n := check_timeouts(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 { return nil }
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 { return nil }
 
 	actual_timeout := compute_timeout(l, timeout)
 	if n > 0 || oob_n > 0 || expired_n > 0 {
@@ -340,15 +339,24 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			debug(int(entries_removed), "operations were completed")
 		}
 
+		// Route out-of-band completions for other loops before running any local callbacks
+		// so a slow or blocking callback on this thread cannot starve other event loops.
+		local_ops: [len(events)]^Operation
+		n_local := 0
 		for event in events[:entries_removed] {
 			assert(event.lpOverlapped != nil)
 			op := container_of(container_of(event.lpOverlapped, _Operation, "over"), Operation, "_impl")
 
 			if op.l == l {
-				handle_completed(op, from_iocp = true)
+				local_ops[n_local] = op
+				n_local += 1
 			} else {
 				route_oob(op)
 			}
+		}
+
+		for op in local_ops[:n_local] {
+			handle_completed(op, from_iocp = true)
 		}
 
 		if entries_removed < len(events) {

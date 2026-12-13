@@ -2,7 +2,6 @@
 #+private file
 package nbio
 
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:net"
@@ -142,7 +141,7 @@ epoll_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	expired_n := check_timeouts(l)
 	flush_dirty_fds(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 {
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 {
 		return nil
 	}
 

@@ -112,7 +112,7 @@ timers_arm_timeout_op :: #force_inline proc(op: ^Operation) -> bool {
 	if op.timeout.duration <= 0 {
 		return false
 	}
-	timers_add(op.l, op, time.time_add(op.l.now, op.timeout.duration))
+	timers_add(op.l, op, time.time_add(now(), op.timeout.duration))
 	return true
 }
 

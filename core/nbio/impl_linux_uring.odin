@@ -4,7 +4,6 @@ package nbio
 
 import "base:intrinsics"
 
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:net"
@@ -164,7 +163,7 @@ uring_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	expired_n, _, sq_full := _check_timeouts(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 {
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 {
 		return nil
 	}
 

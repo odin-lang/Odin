@@ -9,17 +9,29 @@ import "core:net"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:time"
+
+@(private="file")
+_cleanup_thread_event_loop :: proc() {
+	l := &_tls_event_loop
+	if l.refs > 0 {
+		l.refs = 1
+		_release_thread_event_loop()
+	}
+}
 
 @(init, private)
 init_thread_local_cleaner :: proc "contextless" () {
-	runtime.add_thread_local_cleaner(proc() {
-		l := &_tls_event_loop
-		if l.refs > 0 {
-			l.refs = 1
-			_release_thread_event_loop()
-		}
-	})
+	runtime.add_thread_local_cleaner(_cleanup_thread_event_loop)
+}
+
+@(fini, private)
+fini_thread_event_loop :: proc "contextless" () {
+	if _tls_event_loop.refs > 0 {
+		context = runtime.default_context()
+		_cleanup_thread_event_loop()
+	}
 }
 
 @(thread_local)
@@ -52,7 +64,6 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 		defer if l.err != nil { timers_destroy(&l.timers) }
 
 		l.err = _init(l, allocator)
-		l.now = time.now()
 	}
 
 	if l.err != nil {
@@ -61,6 +72,14 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 
 	l.refs += 1
 	return nil
+}
+
+_ensure_thread_event_loop :: proc() -> General_Error {
+	l := &_tls_event_loop
+	if l.refs > 0 {
+		return l.err
+	}
+	return _acquire_thread_event_loop()
 }
 
 _release_thread_event_loop :: proc() {
@@ -93,7 +112,9 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 }
 
 _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
+	assert(l.now == {}, "cannot re-enter nbio event loop from inside a tick callback (avoid calling nbio.run/tick or http.wait/fetch inside an event-loop callback)")
 	l.now = time.now()
+	defer l.now = {}
 
 	// Receive operations queued from other threads first.
 	for {
@@ -103,6 +124,10 @@ _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	}
 
 	return __tick(l, timeout)
+}
+
+_num_waiting :: #force_inline proc(l: ^Event_Loop) -> int {
+	return pool.num_outstanding(&l.operation_pool) + sync.atomic_load_explicit(&l.external_work, .Acquire)
 }
 
 recycle :: #force_inline proc(op: ^Operation) {

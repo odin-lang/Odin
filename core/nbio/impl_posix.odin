@@ -158,7 +158,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	expired_n := check_timeouts(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 && len(l.pending) == 0 {
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 && len(l.pending) == 0 {
 		return nil
 	}
 
@@ -172,7 +172,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	wait_timeout: time.Duration
-	if completed_n == 0 && expired_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && pool.num_outstanding(&l.operation_pool) > 0 {
+	if completed_n == 0 && expired_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && _num_waiting(l) > 0 {
 		wait_timeout = timers_next_timeout(l, timeout)
 	}
 
