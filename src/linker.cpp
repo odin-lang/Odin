@@ -166,6 +166,7 @@ enum LinkTool : u8 {
 	LinkTool_msvc_link,
 	LinkTool_msvc_lib,
 	LinkTool_rc,
+	LinkTool_llvm_rc,
 	LinkTool_windows_sdk,
 	LinkTool_msvc_libs,
 	LinkTool_kernel32_lib,
@@ -222,6 +223,7 @@ struct LinkToolInfo {
 #define LINK_TOOL_LLD        LINK_TOOL_HOST(nullptr, "Install it with `brew install lld`", "Install your system's `lld` package")
 #define LINK_TOOL_LLVM_URL   "https://github.com/llvm/llvm-project/releases"
 #define LINK_TOOL_AR         LINK_TOOL_HOST("Put an `ar` on your PATH, such as LLVM's `llvm-ar`", LINK_TOOL_XCODE, "Install your system's `binutils` package")
+#define LINK_TOOL_LLVM_RC    "Put `llvm-rc` on your path, generally bundled with your LLVM distribution"
 #define LINK_TOOL_AR_URL     LINK_TOOL_HOST(LINK_TOOL_LLVM_URL, nullptr, "https://www.gnu.org/software/binutils/")
 #define LINK_TOOL_NASM       LINK_TOOL_HOST(nullptr, "Install it with `brew install nasm`", "Install your system's `nasm` package")
 
@@ -248,6 +250,8 @@ gb_global LinkToolInfo const link_tool_infos[LinkTool_COUNT] = {
 	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
 	{"`rc.exe`",                  "compile the -resource file",                LinkToolDir_Win_SDK_Bin, "rc.exe",                   nullptr,
 	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
+	{"`llvm-rc`",                 "compile the -resource file",                LinkToolDir_PATH,        "llvm-rc",                  nullptr,
+	 LINK_TOOL_LLVM_RC,                                                nullptr},
 	{"the Windows SDK",           "link",                                      LinkToolDir_Win_SDK_Lib, "",                         nullptr,
 	 LINK_TOOL_VS,                                                     LINK_TOOL_VS_URL},
 	{"the MSVC libraries",        "link",                                      LinkToolDir_VS_LIB,      "",                         nullptr,
@@ -921,7 +925,13 @@ try_cross_linking:;
 					debugf("Compiling resource %.*s\n", LIT(res_path));
 
 					String rc_exe = {};
-					if (!link_tool_require(&build_context, LinkTool_rc, &rc_exe)) {
+					LinkTool resource_compiler;
+				#if defined(GB_SYSTEM_WINDOWS)
+					resource_compiler = LinkTool_rc;
+				#else
+					resource_compiler = LinkTool_llvm_rc;
+				#endif
+					if (!link_tool_require(&build_context, resource_compiler, &rc_exe)) {
 						return 1;
 					}
 					result = system_exec_command_line_app("resource compiler",

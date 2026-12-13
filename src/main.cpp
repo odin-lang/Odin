@@ -594,10 +594,10 @@ enum BuildFlagKind {
 
 #if defined(GB_SYSTEM_WINDOWS)
 	BuildFlag_IgnoreVsSearch,
+#endif
 	BuildFlag_ResourceFile,
 	BuildFlag_WindowsPdbName,
 	BuildFlag_Subsystem,
-#endif
 
 	BuildFlag_AndroidKeystore,
 	BuildFlag_AndroidKeystoreAlias,
@@ -802,10 +802,10 @@ gb_internal bool parse_build_flags(Array<String> args) {
 
 #if defined(GB_SYSTEM_WINDOWS)
 	add_flag(&build_flags, BuildFlag_IgnoreVsSearch,          str_lit("ignore-vs-search"),          BuildFlagParam_None,    Command__does_build);
+#endif
 	add_flag(&build_flags, BuildFlag_ResourceFile,            str_lit("resource"),                  BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_WindowsPdbName,          str_lit("pdb-name"),                  BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_Subsystem,               str_lit("subsystem"),                 BuildFlagParam_String,  Command__does_build);
-#endif
 
 	add_flag(&build_flags, BuildFlag_AndroidKeystore,         str_lit("android-keystore"),          BuildFlagParam_String,  Command_bundle_android);
 	add_flag(&build_flags, BuildFlag_AndroidKeystoreAlias,    str_lit("android-keystore-alias"),    BuildFlagParam_String,  Command_bundle_android);
@@ -2023,6 +2023,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							build_context.ignore_microsoft_magic = true;
 							break;
 						}
+					#endif
 						case BuildFlag_ResourceFile: {
 							GB_ASSERT(value.kind == ExactValue_String);
 							String path = value.value_string;
@@ -2110,7 +2111,6 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							}
 							break;
 						}
-					#endif
 
 						case BuildFlag_AndroidKeystore:
 							GB_ASSERT(value.kind == ExactValue_String);
@@ -3675,7 +3675,6 @@ gb_internal int print_show_help(String const arg0, String command, String option
 			print_usage_line(2, "This enforces that all generated code uses features supported by the combination of -target, -microarch, and -target-features.");
 		}
 
-	#if defined(GB_SYSTEM_WINDOWS)
 		if (print_flag("-subsystem:<option>")) {
 			print_usage_line(2, "[Windows only]");
 			print_usage_line(2, "Defines the subsystem for the application.");
@@ -3683,7 +3682,6 @@ gb_internal int print_show_help(String const arg0, String command, String option
 				print_usage_line(3, "-subsystem:console");
 				print_usage_line(3, "-subsystem:windows");
 		}
-	#endif
 	}
 
 	if (build) {
