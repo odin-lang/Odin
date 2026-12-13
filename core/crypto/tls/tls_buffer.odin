@@ -253,7 +253,22 @@ buffer_write_recv :: proc(buf: ^Buffer, sock: net.TCP_Socket, n: int) -> (err: E
 	buffer_check_write(buf, n) or_return
 
 	for i := 0; i < n; {
-		i += net.recv_tcp(sock, buf.b[buf.off+i:buf.off+n]) or_return
+		n_read := net.recv_tcp(sock, buf.b[buf.off+i:buf.off+n]) or_return
+		if n_read == 0 {
+			// If the peer gracefully closes the socket, this will
+			// return `(0, nil)`.  Convert it to an error.
+			//
+			// Note: At the `net.TCP_Socket` level, a graceful
+			// close is not an error condition.
+			//
+			// At the TLS wire protocol level this is always erronous
+			// as this routine is called to:
+			// - Read the raw record header (RFC 9846 6.1. mandates
+			//   sending a `close_notify` alert).
+			// - Read the record payload (truncated record)
+			return net.TCP_Recv_Error.Connection_Closed
+		}
+		i += n_read
 	}
 	buf.off += n
 
