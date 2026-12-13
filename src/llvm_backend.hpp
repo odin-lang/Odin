@@ -174,6 +174,7 @@ struct lbModule {
 	AstPackage * pkg;  // possibly associated
 	AstFile *    file; // possibly associated
 	char const * module_name;
+	String       file_stem; 
 
 	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
@@ -761,6 +762,7 @@ gb_internal LLVMTypeRef OdinLLVMGetArrayElementType(LLVMTypeRef type);
 gb_internal LLVMTypeRef OdinLLVMGetVectorElementType(LLVMTypeRef type);
 
 gb_internal String lb_filepath_ll_for_module(lbModule *m);
+gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator);
 
 gb_internal LLVMTypeRef lb_type_internal_for_procedures_raw(lbModule *m, Type *type);
 

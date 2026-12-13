@@ -3052,6 +3052,73 @@ gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
 
 
 
+gb_internal i32 lb_module_kind_order(lbModule *m) {
+	lbGenerator *gen = m->gen;
+	if (m == &gen->default_module) {
+		return 0;
+	}
+	if (m == gen->equal_module) {
+		return 1;
+	}
+	for (lbModule *t : gen->type_info_modules) {
+		if (t == m) {
+			return 2;
+		}
+	}
+	return 3;
+}
+
+// NOTE(bill): a total order of the modules which never looks at timing or an address (the keys of `gen->modules`).
+gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
+	if (x == y) {
+		return 0;
+	}
+	int cmp = gb_strcmp(x->module_name, y->module_name);
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = string_compare(x->pkg ? x->pkg->fullpath : String{}, y->pkg ? y->pkg->fullpath : String{});
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = string_compare(x->file ? x->file->fullpath : String{}, y->file ? y->file->fullpath : String{});
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = i32_cmp(x->split_part, y->split_part);
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = i32_cmp(x->polymorphic_module == x, y->polymorphic_module == y);
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = i32_cmp(x->is_debug_types_module, y->is_debug_types_module);
+	if (cmp) {
+		return cmp;
+	}
+	
+	cmp = i32_cmp(lb_module_kind_order(x), lb_module_kind_order(y));
+	GB_ASSERT_MSG(cmp != 0, "Two modules cannot be told apart: %s", x->module_name);
+	return cmp;
+}
+
+gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator) {
+	auto modules = array_make<lbModule *>(allocator, 0, gen->modules.count);
+	for (auto const &entry : gen->modules) {
+		array_add(&modules, entry.value);
+	}
+	array_sort(modules, [](void const *a, void const *b) -> int {
+		return lb_module_cmp(*cast(lbModule **)a, *cast(lbModule **)b);
+	});
+	return modules;
+}
+
 gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
 	auto modules = array_make<lbModule *>(temporary_allocator(), 0, gen->modules.count);
 	for (auto const &entry : gen->modules) {
@@ -3063,7 +3130,7 @@ gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
 		if (x->estimated_cost != y->estimated_cost) {
 			return x->estimated_cost > y->estimated_cost ? -1 : +1;
 		}
-		return gb_strcmp(x->module_name, y->module_name);
+		return lb_module_cmp(x, y);
 	});
 	return modules;
 }
@@ -3214,7 +3281,7 @@ gb_internal String lb_filepath_ll_for_module(lbModule *m) {
 	);
 
 	GB_ASSERT(m->module_name != nullptr);
-	String s = make_string_c(m->module_name);
+	String s = m->file_stem;
 	String prefix = str_lit("odin_package-");
 	if (string_starts_with(s, prefix)) {
 		s.text += prefix.len;
@@ -3256,7 +3323,7 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 
 	if (USE_SEPARATE_MODULES) {
 		GB_ASSERT(m->module_name != nullptr);
-		String s = make_string_c(m->module_name);
+		String s = m->file_stem;
 		String prefix = str_lit("odin_package");
 		if (string_starts_with(s, prefix)) {
 			s.text += prefix.len;
@@ -3271,12 +3338,7 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 		}
 		path = gb_string_append_length(path, name.text, name.len);
 	}
-
-	if (use_temporary_directory) {
-		// NOTE(bill): this must be suffixed to ensure it is not conflicting with anything else in the temporary directory
-		path = gb_string_append_fmt(path, "-%p", m);
-	}
-
+	
 	String ext = {};
 
 	if (build_context.lto_kind != LTO_None) {
@@ -3327,9 +3389,13 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 	char *llvm_error = nullptr;
 	defer (LLVMDisposeMessage(llvm_error));
 
+	// NOTE(bill): the linker takes the objects in this order, and it decides the layout of the executable,
+	// so it is a total order of the modules and never the order of `gen->modules` (whose keys are addresses)
+	auto modules = lb_modules_in_order(gen, heap_allocator());
+	defer (array_free(&modules));
+
 	if (do_threading) {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : modules) {
 			if (lb_is_module_empty(m)) {
 				continue;
 			}
@@ -3350,8 +3416,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 		thread_pool_wait(&global_thread_pool);
 		lb_exit_if_worker_failed();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : modules) {
 			if (lb_is_module_empty(m)) {
 				continue;
 			}
@@ -4332,6 +4397,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (build_context.ODIN_DEBUG) {
 		for (auto const &entry : builtin_pkg->scope->elements) {
 			Entity *e = entry.value;
+			if (e == nullptr || (e->flags & EntityFlag_Used) == 0) {
+				continue;
+			}
 			lb_add_debug_info_for_global_constant_from_entity(gen, e);
 		}
 	}

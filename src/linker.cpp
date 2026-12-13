@@ -44,33 +44,44 @@ gb_internal String build_temp_file(String name) {
 		}
 		char const *sep = path_is_separator(base[base.len-1]) ? "" : "/";
 		String dir = {};
-	#if defined(GB_SYSTEM_WINDOWS)
+
+		String output = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Output]);
+		u64 output_hash = fnv64a(output.text, output.len);
+		gb_free(heap_allocator(), output.text);
+
 		for (u32 attempt = 0; attempt < 1000; attempt++) {
 			gbString candidate = gb_string_make(heap_allocator(), "");
 			candidate = gb_string_append_length(candidate, base.text, base.len);
-			candidate = gb_string_append_fmt(candidate, "%sodin-%lu-%u", sep, GetCurrentProcessId(), attempt);
+			candidate = gb_string_append_fmt(candidate, "%sodin-%016llx-%u", sep, cast(unsigned long long)output_hash, attempt);
 			String s = make_string(cast(u8 *)candidate, gb_string_length(candidate));
+		#if defined(GB_SYSTEM_WINDOWS)
 			String16 wdir = string_to_win32_path(heap_allocator(), s);
 			bool created = CreateDirectoryW(cast(wchar_t *)wdir.text, nullptr) != 0;
-			DWORD err = GetLastError();
+			bool exists  = !created && GetLastError() == ERROR_ALREADY_EXISTS;
+			gb_free(heap_allocator(), wdir.text);
+		#else
+			bool created = mkdir(candidate, 0700) == 0;
+			bool exists  = !created && errno == EEXIST;
+		#endif
 			if (created) {
 				dir = copy_string(permanent_allocator(), s);
 			}
-			gb_free(heap_allocator(), wdir.text);
 			gb_string_free(candidate);
-			if (created || err != ERROR_ALREADY_EXISTS) {
+			if (!exists) {
 				break;
 			}
 		}
-	#else
-		gbString candidate = gb_string_make(heap_allocator(), "");
-		candidate = gb_string_append_length(candidate, base.text, base.len);
-		candidate = gb_string_appendc(candidate, sep);
-		candidate = gb_string_appendc(candidate, "odin-XXXXXX");
-		if (mkdtemp(candidate) != nullptr) {
-			dir = copy_string(permanent_allocator(), make_string_c(candidate));
+	#if !defined(GB_SYSTEM_WINDOWS)
+		if (dir.len == 0) {
+			gbString candidate = gb_string_make(heap_allocator(), "");
+			candidate = gb_string_append_length(candidate, base.text, base.len);
+			candidate = gb_string_appendc(candidate, sep);
+			candidate = gb_string_appendc(candidate, "odin-XXXXXX");
+			if (mkdtemp(candidate) != nullptr) {
+				dir = copy_string(permanent_allocator(), make_string_c(candidate));
+			}
+			gb_string_free(candidate);
 		}
-		gb_string_free(candidate);
 	#endif
 		if (dir.len == 0) {
 			gb_printf_err("Failed to create a temporary directory in %.*s\n", LIT(base));
@@ -788,7 +799,9 @@ try_cross_linking:;
 							String filename = filename_without_directory(asm_file);
 							gbString obj_name = gb_string_make(temporary_allocator(), "");
 							obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-							obj_name = gb_string_append_fmt(obj_name, "-%p.obj", asm_file.text);
+							
+							// NOTE(bill): numbered in the (sorted) order of the foreign libraries and not by an address, as the path is recorded in the PDB
+							obj_name = gb_string_append_fmt(obj_name, "-%td.obj", asm_files.entries.count);
 							String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
 
 							String obj_format = str_lit("win64");
@@ -858,6 +871,9 @@ try_cross_linking:;
 				} else {
 					link_settings = gb_string_append_fmt(link_settings, " /defaultlib:libcmt");
 				}
+				
+				// radlink writes 0 (as '/RAD_TIME_STAMP:0'), lld-link and link.exe write a hash of the image.
+				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
 			}
 
 			if (build_context.windows_sdk_root.len > 0) {
@@ -1097,7 +1113,9 @@ try_cross_linking:;
 						String filename = filename_without_directory(asm_file);
 						gbString obj_name = gb_string_make(temporary_allocator(), "");
 						obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-						obj_name = gb_string_append_fmt(obj_name, "-%p.o", asm_file.text);
+						
+						// NOTE(bill): Numbered in the (sorted) order of the foreign libraries and not by an address
+						obj_name = gb_string_append_fmt(obj_name, "-%td.o", asm_files.entries.count);
 						String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
 
 						String obj_format;

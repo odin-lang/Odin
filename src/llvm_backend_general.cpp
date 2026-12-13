@@ -424,6 +424,32 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 	}
 }
 
+gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
+	auto modules = lb_modules_in_order(gen, heap_allocator());
+	defer (array_free(&modules));
+
+	StringSet taken = {};
+	string_set_init(&taken, modules.count);
+	defer (string_set_destroy(&taken));
+
+	for (lbModule *m : modules) {
+		String name = make_string_c(m->module_name);
+		String stem = name;
+		for (isize n = 2; /**/; n++) {
+			String key = copy_string(permanent_allocator(), stem);
+			string_to_lower(&key);
+			if (!string_set_update(&taken, key)) {
+				break;
+			}
+			gbString numbered = gb_string_make_length(heap_allocator(), name.text, name.len);
+			numbered = gb_string_append_fmt(numbered, "-%td", n);
+			stem = copy_string(permanent_allocator(), make_string(cast(u8 *)numbered, gb_string_length(numbered)));
+			gb_string_free(numbered);
+		}
+		m->file_stem = stem;
+	}
+}
+
 gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 	if (global_error_collector.count != 0) {
 		return false;
@@ -601,6 +627,8 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		LLVMContextRef ctx = LLVMGetModuleContext(m->mod);
 		map_set(&gen->modules_through_ctx, ctx, m);
 	}
+
+	lb_set_module_file_stems(gen);
 
 	mpsc_init(&gen->entities_to_correct_linkage, heap_allocator());
 	mpsc_init(&gen->objc_selectors, heap_allocator());
