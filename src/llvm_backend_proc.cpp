@@ -428,7 +428,9 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		lb_set_wasm_export_attributes(p->value, p->name);
 	} else if (!p->is_foreign) {
 		if (USE_SEPARATE_MODULES) {
+			// NOTE(bill): Another module's declaration gets the same visibility as the definition
 			LLVMSetLinkage(p->value, LLVMExternalLinkage);
+			lb_set_separate_modules_visibility(p->value, entity);
 		} else {
 			LLVMSetLinkage(p->value, LLVMInternalLinkage);
 

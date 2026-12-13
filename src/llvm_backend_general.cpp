@@ -4509,6 +4509,7 @@ gb_internal lbValue lb_find_ident(lbProcedure *p, lbModule *m, Entity *e, Ast *e
 			g.value = LLVMAddGlobal(m->mod, lb_type(m, e->type), alloc_cstring(permanent_allocator(), name));
 			g.type = alloc_type_pointer(e->type);
 			LLVMSetLinkage(g.value, LLVMExternalLinkage);
+			lb_set_separate_modules_visibility(g.value, e);
 
 			lb_add_entity(m, e, g);
 			lb_add_member(m, name, g);
@@ -4795,6 +4796,7 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 			lb_add_member(m, name, g);
 
 			LLVMSetLinkage(g.value, LLVMExternalLinkage);
+			lb_set_separate_modules_visibility(g.value, e);
 
 			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
 
@@ -5142,6 +5144,32 @@ gb_internal void lb_set_linkage_from_entity_flags(lbModule *m, LLVMValueRef valu
 	} else if (flags & EntityFlag_CustomLinkage_LinkOnce) {
 		LLVMSetLinkage(value, LLVMLinkOnceAnyLinkage);
 	}
+}
+
+gb_internal void lb_set_separate_modules_visibility(LLVMValueRef value, Entity *e) {
+	if (!USE_SEPARATE_MODULES) {
+		return;
+	}
+	u64 const custom_linkage = EntityFlag_CustomLinkage_Internal |
+	                           EntityFlag_CustomLinkage_Strong   |
+	                           EntityFlag_CustomLinkage_Weak     |
+	                           EntityFlag_CustomLinkage_LinkOnce;
+	if (e->flags & custom_linkage) {
+		return;
+	}
+	switch (e->kind) {
+	case Entity_Procedure:
+		if (e->Procedure.is_export || e->Procedure.is_foreign) {
+			return;
+		}
+		break;
+	case Entity_Variable:
+		if (e->Variable.is_export || e->Variable.is_foreign) {
+			return;
+		}
+		break;
+	}
+	LLVMSetVisibility(value, LLVMHiddenVisibility);
 }
 
 LLVMRelocMode get_reloc_mode() {
