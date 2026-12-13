@@ -886,6 +886,16 @@ if [[ -z ${ODIN_TESTS_NO_CLANG+x} ]]; then
 	fi
 fi
 
+if [[ -z ${ODIN_TESTS_NO_CLANG+x} && "$(uname)" != "NetBSD" ]]; then
+	$ODIN build ../test_issue_7783 -debug -sanitize:address $COMMON
+	if [[ $(./test_issue_7783 2>&1 | grep -c "ERROR: AddressSanitizer: global-buffer-overflow") -eq 1 ]]; then
+		echo "SUCCESSFUL 1/1"
+	else
+		echo "SUCCESSFUL 0/1"
+		exit 1
+	fi
+fi
+
 if [[ -z ${ODIN_TESTS_NO_CLANG+x} ]]; then
 	clang -c ../test_issue_6809_6816/test_issue_6809_6816.c -o test_issue_6809_6816_c.o -O3
 	$ODIN test ../test_issue_6809_6816 -o:speed $COMMON
@@ -934,6 +944,9 @@ $ODIN test ../test_issue_8152 -o:speed $COMMON
 
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -microarch:native
 $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -strict-style -ignore-unused-defineables -debug -microarch:native
+
+$ODIN build ../test_issue_7986/lib -build-mode:shared -out:test_issue_7986_lib $COMMON
+$ODIN test ../test_issue_7986 $COMMON
 
 $ODIN test ../test_issue_fast_isel_lowering $COMMON -o:none
 
