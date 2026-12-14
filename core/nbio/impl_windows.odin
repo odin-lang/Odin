@@ -63,7 +63,7 @@ _Event_Loop :: struct {
 	thread:        win.HANDLE,
 	completed:     queue.Queue(^Operation),
 	completed_oob: Multi_Producer_Single_Consumer,
-	removed_iocp:  int,
+	canceled_iocp: int,
 	oob_senders:   int,
 	state: enum {
 		Working,
@@ -83,7 +83,6 @@ MAX_RW :: mem.Gigabyte
 
 Operation_Flag :: enum u8 {
 	In_IOCP,
-	Removed,
 	Timed_Out,
 }
 Operation_Flags :: bit_set[Operation_Flag; u8]
@@ -141,9 +140,6 @@ _Poll :: struct {
 _Send_File :: struct {}
 
 @(private="package")
-_Remove :: struct {}
-
-@(private="package")
 _Splice :: struct {}
 
 @(private="package")
@@ -175,11 +171,11 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
-	// Drain any in-flight IOCP operations cancelled via `_remove` before
+	// Drain any in-flight IOCP operations cancelled via `_cancel`/`remove` before
 	// destroying `l.operation_pool` and `l.thread`. Otherwise another thread
 	// dequeuing a late `CancelIoEx` completion from the shared `g.iocp` would
 	// dereference freed `Operation` memory.
-	for l.removed_iocp > 0 {
+	for l.canceled_iocp > 0 {
 		sync.atomic_store_explicit(&l.state, .Sleeping, .Seq_Cst)
 
 		drained := false
@@ -229,15 +225,14 @@ _destroy :: proc(l: ^Event_Loop) {
 		assert(.In_IOCP in op._impl.flags)
 		op._impl.flags -= {.In_IOCP}
 		timers_remove(l, op)
-		if .Removed in op._impl.flags {
-			l.removed_iocp -= 1
+		if op.canceled {
+			l.canceled_iocp -= 1
 		}
 		#partial switch op.type {
 		case .Accept: win.closesocket(win.SOCKET(op.accept.client))
 		case .Dial:   win.closesocket(win.SOCKET(op.dial.socket))
-		case .Recv:   bufs_delete(&op.recv._impl.bufs, op.recv.bufs, l.allocator)
-		case .Send:   bufs_delete(&op.send._impl.bufs, op.send.bufs, l.allocator)
 		}
+		_bufs_delete_op(op)
 	}
 }
 
@@ -420,24 +415,32 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		if from_iocp {
 			assert(.In_IOCP in op._impl.flags)
 			op._impl.flags -= {.In_IOCP}
-			if .Removed in op._impl.flags {
-				op.l.removed_iocp -= 1
+			if op.canceled {
+				op.l.canceled_iocp -= 1
 			}
 		}
 
-		if .Removed in op._impl.flags {
-			debug(op.type, "was removed")
-
-			// Set an error, and call the internal callback.
-			// This way resources are cleaned up properly, for example the result socket for dial.
-			// If we just do nothing it will be leaked.
-
-			if op._impl.over.Internal == nil {
-				// There is no error from the kernel, set one ourselves.
-				// This needs to be an NTSTATUS code, not a win32 error number.
-				STATUS_REQUEST_ABORTED :: 0xC023000C
-				op._impl.over.Internal = (^win.c_ulong)(uintptr(STATUS_REQUEST_ABORTED))
+		if op.canceled {
+			timers_remove(op.l, op)
+			#partial switch op.type {
+			case .Accept:
+				if op.accept.client != 0 {
+					win.closesocket(win.SOCKET(op.accept.client))
+					op.accept.client = 0
+				}
+			case .Dial:
+				if op.dial.socket != 0 {
+					win.closesocket(win.SOCKET(op.dial.socket))
+					op.dial.socket = 0
+				}
+			case .Open:
+				if op.open.handle != 0 && op.open.handle != INVALID_HANDLE {
+					win.CloseHandle(win.HANDLE(op.open.handle))
+					op.open.handle = INVALID_HANDLE
+				}
 			}
+			_finish_op(op)
+			return
 		}
 
 		result := Op_Result.Done
@@ -446,24 +449,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			result = read_callback(op)
 		case .Recv:
 			result = recv_callback(op)
-			if result == .Done {
-				timers_remove(op.l, op)
-				maybe_callback(op)
-				bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-				recycle(op)
-				return
-			}
 		case .Write:
 			result = write_callback(op)
 		case .Send:
 			result = send_callback(op)
-			if result == .Done {
-				timers_remove(op.l, op)
-				maybe_callback(op)
-				bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-				recycle(op)
-				return
-			}
 		case .Send_File:
 			result = sendfile_callback(op)
 		case .Accept:
@@ -474,31 +463,21 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			poll_callback(op)
 		case .Timeout, .Open, .Stat, .Close:
 			// no-op.
-		case .None, ._Remove, ._Splice:
+		case .None, ._Splice:
 			fallthrough
 		case:
 			unreachable()
 		}
 
 		if result == .Pending {
-			assert(.Removed not_in op._impl.flags)
+			assert(!op.canceled)
 			op._impl.flags += {.In_IOCP}
 			debug(op.type, "pending")
 			return
 		}
 
 		timers_remove(op.l, op)
-		maybe_callback(op)
-		recycle(op)
-
-		maybe_callback :: proc(op: ^Operation) {
-			if .Removed in op._impl.flags {
-				debug(op.type, "done but removed")
-			} else {
-				debug(op.type, "done")
-				op.cb(op)
-			}
-		}
+		_finish_op(op)
 	}
 
 }
@@ -521,7 +500,7 @@ _exec :: proc(op: ^Operation) {
 	case .Poll:      result = poll_exec(op)
 	case .Open:      open_exec(op); result = .Done
 	case .Stat:      stat_exec(op); result = .Done
-	case .None, ._Remove, ._Splice:
+	case .None, ._Splice:
 		unreachable()
 	}
 
@@ -534,9 +513,13 @@ _exec :: proc(op: ^Operation) {
 		}
 	case .Done:
 		debug("exec", op.type, "done immediately")
-		_, err := queue.append(&op.l.completed, op) // Got result, handle it next tick.
-		ensure(err == nil, "allocation failure")
+		push_completed(op.l, op) // Got result, handle it next tick.
 	}
+}
+
+push_completed :: proc(l: ^Event_Loop, op: ^Operation) {
+	_, err := queue.append(&l.completed, op)
+	ensure(err == nil, "allocation failure")
 }
 
 @(private="package")
@@ -789,38 +772,36 @@ _create_socket :: proc(
 }
 
 @(private="package")
-_remove :: proc(target: ^Operation) {
-	debug("remove", target.type)
+_cancel :: proc(target: ^Operation, was_submitted: bool) {
+	debug("cancel", target.type)
 
-	if .Removed in target._impl.flags {
+	if !was_submitted {
+		push_completed(target.l, target)
 		return
 	}
 
 	was_armed := timers_remove(target.l, target)
-	target._impl.flags += {.Removed}
-	if .In_IOCP in target._impl.flags {
-		target.l.removed_iocp += 1
-	}
 
 	switch target.type {
 	case .Timeout:
 		if was_armed {
-			debug("removed timeout directly")
-			recycle(target)
-		} else {
-			debug("timeout is in completed queue, will be picked up there")
+			if target.cb == nil {
+				recycle(target)
+			} else {
+				push_completed(target.l, target)
+			}
 		}
 		return
 
 	case .Close, .Open, .Stat:
-		// Synchronous ops, picked up in handler.
+		// Synchronous ops already in `l.completed`; `handle_completed` sees `target.canceled`.
 		return
 
 	case .Poll, .Accept, .Dial, .Read, .Recv, .Send, .Write, .Send_File:
-		cancel_iocp_op(target)
-
-	case ._Remove:
-		panic("can't remove a removal")
+		if .In_IOCP in target._impl.flags {
+			target.l.canceled_iocp += 1
+			cancel_iocp_op(target)
+		}
 
 	case .None, ._Splice:
 		fallthrough
@@ -862,6 +843,10 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 
 	_, err := _associate_handle(uintptr(net.any_socket_to_socket(socket)), l)
 	return err
+}
+
+@(private="package")
+_disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) {
 }
 
 @(private="package")
@@ -979,7 +964,7 @@ operation_handle :: proc(op: ^Operation) -> win.HANDLE {
 	case .Poll:            return g.afd
 	case .Stat:            return win.HANDLE(uintptr(op.stat.handle))
 
-	case .Timeout, .Open, ._Splice, ._Remove, .None:
+	case .Timeout, .Open, ._Splice, .None:
 		return win.INVALID_HANDLE
 	case:
 		unreachable()
@@ -1659,10 +1644,10 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 
 	op.sendfile.sent += n
 	if op.sendfile.sent < op.sendfile.nbytes {
-		if op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+		if op.sendfile.progress_updates && !op.canceled {
 			op.cb(op)
 		}
-		if .Removed in op._impl.flags {
+		if op.canceled {
 			return .Done
 		}
 		if .Timed_Out in op._impl.flags {

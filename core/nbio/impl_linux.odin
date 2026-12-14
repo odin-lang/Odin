@@ -94,10 +94,6 @@ _Timeout :: struct {}
 
 _Poll :: struct {}
 
-_Remove :: struct {
-	target: ^Operation,
-}
-
 _Send_File :: struct {
 	len:    int,
 	pipe:   Handle,
@@ -203,11 +199,11 @@ _exec :: proc(op: ^Operation) {
 	}
 }
 
-_remove :: proc(target: ^Operation) {
+_cancel :: proc(target: ^Operation, was_submitted: bool) {
 	if is_uring(target.l) {
-		uring_remove(target)
+		uring_cancel(target, was_submitted)
 	} else {
-		epoll_remove(target)
+		epoll_cancel(target, was_submitted)
 	}
 }
 
@@ -292,6 +288,12 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 		}
 	}
 	return nil
+}
+
+_disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) {
+	if !is_uring(l) {
+		epoll_forget_fd(l, linux.Fd(net.any_socket_to_socket(socket)))
+	}
 }
 
 _wake_up :: proc "contextless" (l: ^Event_Loop) {

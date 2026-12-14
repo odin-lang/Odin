@@ -59,6 +59,7 @@ Operation :: struct {
 	user_data:       [MAX_USER_ARGUMENTS + 1]rawptr,
 	detached:        bool,
 	_submitted:      bool `fmt:"-"`,
+	canceled:        bool,
 	type:            Operation_Type,
 	using specifics: Specifics,
 
@@ -84,7 +85,6 @@ Specifics :: struct #raw_union {
 	open:     Open      `raw_union_tag:"type=.Open"`,
 	stat:     Stat      `raw_union_tag:"type=.Stat"`,
 
-	_remove: _Remove `raw_union_tag:"type=._Remove"`,
 	_splice: _Splice `raw_union_tag:"type=._Splice"`,
 }
 
@@ -103,7 +103,6 @@ Operation_Type :: enum i32 {
 	Open,
 	Stat,
 
-	_Remove,
 	_Splice,
 }
 
@@ -224,17 +223,17 @@ work_acquire :: proc(l: ^Event_Loop = nil) {
 
 /*
 Releases a unit of external work previously registered with `work_acquire`.
-If `l` is on another thread and the external work count reaches zero, wakes `l` so a
-blocked `run`, `run_until`, or `tick` can observe the updated `num_waiting` count.
+If `l` is on another thread, wakes `l` (from a blocking `tick`, `run`, or `run_until`) when
+`trigger_wake_up` is true, or when the external work count reaches zero.
 
 Thread-safe.
 */
-work_release :: proc(l: ^Event_Loop = nil) {
+work_release :: proc(l: ^Event_Loop = nil, trigger_wake_up := true) {
 	l_ := l if l != nil else _current_thread_event_loop()
 	assert(l_ != nil && l_.refs > 0, "nbio.work_release called without an acquired event loop")
 	prev := sync.atomic_sub_explicit(&l_.external_work, 1, .Release)
 	assert(prev > 0, "nbio.work_release called more times than work_acquire")
-	if prev == 1 && l_ != &_tls_event_loop {
+	if (trigger_wake_up || prev == 1) && l_ != &_tls_event_loop {
 		wake_up(l_)
 	}
 }
@@ -261,16 +260,15 @@ Cancellation via `remove` is *final* and silent:
 - No error is delivered
 - The operation must be considered dead after removal
 
-WARN: the operation could have already been (partially or completely) completed.
-	  A send with `all` set to true could have sent a portion already.
-	  But also, a send that could be completed without blocking could have been completed.
-	  You just won't get a callback.
+NOTE: `remove` cannot be called on submitted `.Send`, `.Recv`, `.Read`, or `.Write` operations
+(the kernel may still access caller-owned buffers until the cancellation completes asynchronously). 
+Use `cancel` for those; unsubmitted `prep_*` operations may still be removed before `exec`.
 
 WARN: once an operation's callback is called it can not be removed anymore (use after free).
 
 WARN: needs to be called from the thread of the event loop the target belongs to.
 
-Common use would be to cancel a timeout, remove a polling, or remove an `accept` before calling `close` on it's socket.
+Common use would be to cancel a timeout, remove a polling, or remove an `accept` before calling `close` on its socket.
 */
 remove :: proc(target: ^Operation) {
 	if target == nil {
@@ -283,12 +281,66 @@ remove :: proc(target: ^Operation) {
 		panic("nbio.remove called on different thread")
 	}
 
-	if !target._submitted {
-		recycle(target)
+	if target._submitted {
+		#partial switch target.type {
+		case .Send, .Recv, .Read, .Write:
+			panic("nbio.remove cannot be used on submitted send/recv/read/write operations (the kernel may still access caller buffers); use nbio.cancel instead")
+		}
+	}
+
+	target.cb = nil
+	cancel(target)
+}
+
+/*
+Cancels an in-progress operation and still invokes its callback once the kernel is finished with it.
+
+Unlike `remove` (which silently suppresses the callback), `cancel` guarantees `target.cb` will still
+be called asynchronously once any kernel I/O referencing caller-owned buffers (such as `recv`, `send`,
+`read`, or `write` slices) has finished. This makes it safe to free or reuse those buffers inside the
+callback.
+
+Semantics:
+- `target.canceled` is set to `true` before `target.cb` runs.
+- The operation's error/result field is also populated before `target.cb` runs (`.Interrupted` for
+  network error types, `FS_Error.Canceled` for file/close/stat/sendfile ops, `Poll_Result.Canceled`
+  for `poll`), so callbacks checking only `err != nil` or `result == .Ready` never mistake a
+  canceled operation for a success or EOF.
+- Any socket or file handle created by the operation (`accept`, `dial`, `open`) is closed before
+  `target.cb` runs, so teardown paths checking `if op.canceled` will not leak descriptors.
+- Calling `cancel` more than once on the same in-progress operation is a no-op.
+- If `target` was prepared (`prep_*`) but not yet submitted with `exec`, `cancel` schedules it to
+  deliver `target.cb` with `target.canceled == true` on the next tick.
+
+WARN: once an operation's callback is called it can not be canceled anymore (use after free).
+
+WARN: needs to be called from the thread of the event loop the target belongs to.
+*/
+cancel :: proc(target: ^Operation) {
+	if target == nil {
 		return
 	}
 
-	_remove(target)
+	assert(target.type != .None)
+
+	if target.l != &_tls_event_loop {
+		panic("nbio.cancel called on different thread")
+	}
+
+	if target.canceled {
+		return
+	}
+
+	was_submitted := target._submitted
+	target._submitted = true
+	target.canceled = true
+
+	if !was_submitted && target.cb == nil {
+		_finish_op(target)
+		return
+	}
+
+	_cancel(target, was_submitted)
 }
 
 /*
@@ -427,6 +479,13 @@ Consider using this package's `create_socket` directly instead.
 */
 associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop = nil, loc := #caller_location) -> Association_Error {
 	return _associate_socket(socket, l if l != nil else _current_thread_event_loop(loc))
+}
+
+/*
+Disassociate an externally-owned socket/fd from the event loop before an external library closes it.
+*/
+disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop = nil, loc := #caller_location) {
+	_disassociate_socket(socket, l if l != nil else _current_thread_event_loop(loc))
 }
 
 Read_Entire_File_Error :: struct {

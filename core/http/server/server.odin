@@ -239,6 +239,7 @@ Connection :: struct {
 	scanner:           Scanner,
 	curr_recv:         ^nbio.Operation,
 	_destroy_flag:     ^_Destroy_Flag,
+	_graceful_close:   bool,
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
@@ -738,11 +739,21 @@ CONN_CLOSE_DELAY :: time.Millisecond * 500
 
 // Sends a FIN, receives for at most CONN_CLOSE_DELAY (making sure the client gets our close / waiting for it to close too).
 // Ultimately destroying the connection.
-connection_close :: proc(c: ^Connection) {
-	c.res._state    = .Error
+connection_close :: proc {
+	connection_close_connection,
+	connection_close_ctx,
+}
+
+connection_close_ctx :: proc(ctx: ^Ctx) {
+	connection_close_connection(_connection_of_context(ctx))
+}
+
+connection_close_connection :: proc(c: ^Connection) {
+	c.res._state   = .Error
 	c.scanner.scan = {}
-	nbio.remove(c.curr_recv)
-	c.curr_recv = nil
+	if _cancel_curr_recv(c, graceful = true) {
+		return
+	}
 	if c.res._sends > 0 {
 		return
 	}
@@ -761,8 +772,8 @@ connection_close :: proc(c: ^Connection) {
 	on_recv :: proc(op: ^nbio.Operation, c: ^Connection) {
 		context.temp_allocator = temp_allocator(c)
 		c.curr_recv = nil
-		c.req.budget.timeout -= _since(c.scanner.last_recv_start)
-		if op.recv.err == nil && op.recv.received > 0 {
+		if !op.canceled && op.recv.err == nil && op.recv.received > 0 {
+			c.req.budget.timeout -= _since(c.scanner.last_recv_start)
 			if c.req.budget.timeout > 0 {
 				c.scanner.last_recv_start = _now()
 				c.curr_recv = nbio.recv_poly(c.socket, {junk[:]}, c, on_recv, all=true, timeout=c.req.budget.timeout)
@@ -771,6 +782,37 @@ connection_close :: proc(c: ^Connection) {
 		}
 
 		_connection_destroy(c)
+	}
+}
+
+// Stops `c.curr_recv` before tearing down `c`.
+// If a `.Recv` is in flight, cancels it asynchronously and returns `true` so the caller yields
+// teardown to the recv callback; otherwise removes any non-recv op synchronously and returns `false`.
+@(private="file")
+_cancel_curr_recv :: proc(c: ^Connection, graceful := false) -> (pending: bool) {
+	if c.curr_recv != nil {
+		if c.curr_recv.type == .Recv {
+			c._graceful_close = graceful
+			c.res._state      = .Error
+			c.scanner.scan    = {}
+			nbio.cancel(c.curr_recv)
+			return true
+		}
+		nbio.remove(c.curr_recv)
+		c.curr_recv = nil
+	}
+	c._graceful_close = false
+	return false
+}
+
+@(private)
+_connection_on_recv_canceled :: proc(c: ^Connection) {
+	if c.res._sends == 0 {
+		if c._graceful_close {
+			connection_close(c)
+		} else {
+			_connection_destroy(c)
+		}
 	}
 }
 
@@ -798,7 +840,9 @@ _connection_run_deferred :: proc(c: ^Connection) {
 
 @(private="file")
 _connection_release :: proc(c: ^Connection) {
-	nbio.remove(c.curr_recv)
+	if c.curr_recv != nil && c.curr_recv.type != .Recv {
+		nbio.remove(c.curr_recv)
+	}
 	c.curr_recv = nil
 	c.scanner.scan = {}
 	for flag := c._destroy_flag; flag != nil; flag = flag.prev {
@@ -828,8 +872,9 @@ _connection_abort :: proc(c: ^Connection, skip_graceful := true) {
 
 @(private)
 _connection_destroy_deferred :: proc(c: ^Connection) {
-	nbio.remove(c.curr_recv)
-	c.curr_recv = nil
+	if _cancel_curr_recv(c) {
+		return
+	}
 	if c.socket == {} {
 		_connection_destroy(c)
 		return
@@ -843,6 +888,9 @@ _connection_destroy_deferred :: proc(c: ^Connection) {
 
 _connection_destroy :: proc(c: ^Connection) {
 	assert(c.res._sends == 0, "cannot destroy connection while sends are in flight")
+	if _cancel_curr_recv(c) {
+		return
+	}
 	sock := c.socket
 	_connection_release(c)
 	if sock != {} {
@@ -869,6 +917,7 @@ in either case `ctx` must not be touched afterwards.
 connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, buffered: []byte, err: runtime.Allocator_Error) {
 	c := _connection_of_context(ctx)
 	assert(c.res._sends == 0, "cannot detach connection while sends are in flight")
+	assert(c.curr_recv == nil || c.curr_recv.type != .Recv, "cannot detach connection while a recv is in flight")
 	assert(allocator.data != &c.temp_arena && allocator.data != &c.transaction_arena, "cannot allocate detached buffer from connection's arena")
 
 	unread := c.scanner.buf[c.scanner.read_head:c.scanner.write_head]

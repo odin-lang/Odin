@@ -796,12 +796,14 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 			}
 		}
 
-		removed_called := false
-		removed_send := nbio.send_poly(client_sock, {chunk}, &removed_called, proc(_: ^nbio.Operation, called: ^bool) {
-			called^ = true
+		canceled_called := false
+		canceled_send := nbio.send_poly(client_sock, {chunk}, &canceled_called, proc(op: ^nbio.Operation, called: ^bool) {
+			if op.canceled {
+				called^ = true
+			}
 		}, all = true)
 		ev(t, nbio.tick(0), nil)
-		nbio.remove(removed_send)
+		nbio.cancel(canceled_send)
 
 		timed_out := false
 		nbio.send_poly2(client_sock, {chunk}, t, &timed_out, proc(op: ^nbio.Operation, t: ^testing.T, timed_out: ^bool) {
@@ -815,7 +817,7 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		nbio.close(sock)
 		ev(t, nbio.run(), nil)
 
-		e(t, !removed_called)
+		e(t, canceled_called)
 		e(t, timed_out)
 	}
 }
@@ -1452,17 +1454,24 @@ long_timeout_and_partial_recv_all_timeout :: proc(t: ^testing.T) {
 		}, timeout = 5 * time.Second)
 		ev(t, nbio.run(), nil)
 
-		// Keep a 5s timer armed while ticking on a short wait, then remove it.
+		// Keep a 5s timer armed while ticking on a short wait, then cancel it.
 		long_fired := false
+		long_canceled := false
 		long_recv_buf: [16]byte
-		long_recv := nbio.recv_poly(server_client, {long_recv_buf[:]}, &long_fired, proc(_: ^nbio.Operation, fired: ^bool) {
-			fired^ = true
+		long_recv := nbio.recv_poly2(server_client, {long_recv_buf[:]}, &long_fired, &long_canceled, proc(op: ^nbio.Operation, fired: ^bool, canceled: ^bool) {
+			if op.canceled {
+				canceled^ = true
+			} else {
+				fired^ = true
+			}
 		}, timeout = 5 * time.Second)
 		ev(t, nbio.tick(10 * time.Millisecond), nil)
 		e(t, !long_fired)
-		nbio.remove(long_recv)
+		e(t, !long_canceled)
+		nbio.cancel(long_recv)
 		ev(t, nbio.run(), nil)
 		e(t, !long_fired)
+		e(t, long_canceled)
 
 		// 2. Multi-chunk recv(all = true) receives partial bytes (5 of 64), then times out with original deadline.
 		Partial_State :: struct {

@@ -12,5 +12,6 @@ PLATFORM_ERR_NOT_FOUND         :: linux.Errno.ENOENT
 PLATFORM_ERR_EXISTS            :: linux.Errno.EEXIST
 PLATFORM_ERR_PERMISSION_DENIED :: linux.Errno.EPERM
 PLATFORM_ERR_EOF               :: -100 // There is no EOF errno, we use negative for our own error codes.
+PLATFORM_ERR_CANCELED          :: -101 // ECANCELED is used by PLATFORM_ERR_TIMEOUT on Linux.
 
 _Platform_Error :: linux.Errno

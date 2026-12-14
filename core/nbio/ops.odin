@@ -1554,13 +1554,15 @@ next_tick_poly3 :: #force_inline proc(p: $T, p2: $T2, p3: $T3, cb: $C/proc(op: ^
 
 Poll_Result :: enum i32 {
 	// The requested event is ready.
-	Ready,             
-    // The operation timed out before the event became ready.
+	Ready,
+	// The operation timed out before the event became ready.
 	Timeout,
 	// The socket was invalid.
 	Invalid_Argument,
-    // An unspecified error occurred.
+	// An unspecified error occurred.
 	Error,
+	// The operation was canceled via `cancel`.
+	Canceled,
 }
 
 Poll_Event :: enum {

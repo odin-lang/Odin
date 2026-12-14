@@ -137,7 +137,7 @@ test_connection_close_waits_for_pending_sends :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, c.scanner.scan.callback != nil, "expected pending scan before close")
 
-		http.connection_close(c)
+		http.connection_close(&c.ctx)
 		testing.expect_value(t, c.res._state, type_of(c.res._state).Error)
 		testing.expect(t, c.scanner.scan.callback == nil, "expected scanner scan cleared on connection_close")
 		testing.expect_value(t, active_connection_count(&env.thread), 1)

@@ -840,12 +840,13 @@ work_acquire_keeps_loop_alive :: proc(t: ^testing.T) {
 		e(t, st.ran)
 		ev(t, nbio.num_waiting(), 0)
 
-		// 2. Cross-thread `work_release(other_loop)` directly wakes a blocked `nbio.run()`.
+		// 2. Cross-thread `work_release(other_loop, trigger_wake_up = false)` still wakes a
+		//    blocked `nbio.run()` once the external work count reaches zero.
 		nbio.work_acquire()
 		start := time.tick_now()
 		th2 := thread.create_and_start_with_poly_data(st.loop, proc(l: ^nbio.Event_Loop) {
 			time.sleep(30 * time.Millisecond)
-			nbio.work_release(l)
+			nbio.work_release(l, trigger_wake_up = false)
 		})
 
 		ev(t, nbio.run(), nil)
@@ -853,6 +854,23 @@ work_acquire_keeps_loop_alive :: proc(t: ^testing.T) {
 		thread.join(th2)
 		thread.destroy(th2)
 		e(t, elapsed >= 20 * time.Millisecond)
+		ev(t, nbio.num_waiting(), 0)
+
+		// 3. Cross-thread `work_release(other_loop)` wakes a blocked `nbio.tick()` even while
+		//    other external work is still acquired (`num_waiting() > 0`).
+		nbio.work_acquire()
+		nbio.work_acquire()
+		ev(t, nbio.num_waiting(), 2)
+		th3 := thread.create_and_start_with_poly_data(st.loop, proc(l: ^nbio.Event_Loop) {
+			time.sleep(30 * time.Millisecond)
+			nbio.work_release(l)
+		})
+
+		ev(t, nbio.tick(), nil)
+		thread.join(th3)
+		thread.destroy(th3)
+		ev(t, nbio.num_waiting(), 1)
+		nbio.work_release()
 		ev(t, nbio.num_waiting(), 0)
 	}
 }
