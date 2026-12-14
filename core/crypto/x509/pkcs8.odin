@@ -30,7 +30,7 @@ Private_Key :: struct {
 // The byte buffers are the caller's: this clears their secret contents
 // in place (the public modulus / exponent / point are left untouched; only the
 // slice headers are dropped). The DER that marshal_pkcs8 returns also holds the
-// key, so wipe and free it separately. 
+// key, so wipe and free it separately.
 private_key_clear :: proc "contextless" (key: ^Private_Key) {
 	crypto.zero_explicit(raw_data(key.private), len(key.private))
 	crypto.zero_explicit(raw_data(key.rsa_d), len(key.rsa_d))

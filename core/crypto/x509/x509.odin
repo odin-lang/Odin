@@ -4,7 +4,7 @@ import "core:crypto/hash"
 import "core:time"
 
 Error :: enum {
-	None, 
+	None,
 	Malformed, // DER-level violation, structural mismatch, or trailing garbage.
 	Unsupported_Version, // Certificate version beyond v3.
 	Invalid_Validity, // notBefore/notAfter missing or unparseable.
@@ -57,7 +57,7 @@ Public_Key_Algorithm :: enum {
 	Ed25519,
 }
 
-// Key_Usage bits per RFC 5280 section 4.2.1.3 
+// Key_Usage bits per RFC 5280 section 4.2.1.3
 Key_Usage_Bit :: enum u16 {
 	Digital_Signature  = 0,
 	Content_Commitment = 1,
@@ -95,7 +95,7 @@ Extension :: struct {
 	value:    []byte,
 }
 
-// Certificate is a parsed X.509 v3 certificate. 
+// Certificate is a parsed X.509 v3 certificate.
 // Byte-slice fields are views into the input DER (which must outlive the Certificate)
 // The dns_names / ip_addresses / extensions slices are *allocated* (their elements still view the DER) and released by destroy.
 Certificate :: struct {
@@ -158,7 +158,7 @@ Certificate :: struct {
 	// True if a critical extension other than the ones interpreted
 	// here was present. RFC 5280 requires a relying party to reject
 	// such a certificate at validation time; parsing still succeeds so
-	// the caller can inspect. 
+	// the caller can inspect.
 	//
 	// The specific unhandled OIDs are recoverable by walking `extensions` 
 	// for entries with `critical = true` whose OID is none of the handled 

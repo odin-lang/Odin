@@ -147,7 +147,7 @@ verify_signature :: proc(cert: ^Certificate, issuer: ^Certificate) -> Error {
 			return .Unsupported_Algorithm
 		}
 		// The parser decodes the RSASSA-PSS-params into cert.pss_*, leaving a
-		// digest it cannot verify as .Invalid; SHA-1 is likewise rejected 
+		// digest it cannot verify as .Invalid; SHA-1 is likewise rejected
 		// (RFC 9155), for the message digest or the MGF.
 		if cert.pss_hash == .Invalid || cert.pss_mgf_hash == .Invalid {
 			return .Unsupported_Algorithm
@@ -276,10 +276,10 @@ _MAX_SIG_CHECKS :: 100
 // opts.required_eku is set the leaf AND every intermediate must permit
 // that purpose (e.g. an email-only sub-CA cannot issue a TLS server leaf).
 //
-// The trust anchor is treated as trusted input: it must be valid at 
-// opts.current_time and is name-chained + signature-checked as the issuer 
+// The trust anchor is treated as trusted input: it must be valid at
+// opts.current_time and is name-chained + signature-checked as the issuer
 // below it, but its CA authorization (basicConstraints / keyCertSign /
-// pathLenConstraint) and its own self-signature are NOT re-checked. 
+// pathLenConstraint) and its own self-signature are NOT re-checked.
 // An expired anchor is still rejected; resilience to that comes
 // from the search trying every other available anchor and intermediate.
 //
@@ -341,10 +341,10 @@ verify_chain :: proc(
 	}
 }
 
-// Performs a depth-first search for a path from `cert` up to a trust anchor. 
-// `acc` holds the chain so far, leaf-first and including `cert`; on success 
-// the matched issuers (ending at the anchor) are appended. `depth` is the 
-// recursion depth and len(acc) - 1 is the number of intermediates already 
+// Performs a depth-first search for a path from `cert` up to a trust anchor.
+// `acc` holds the chain so far, leaf-first and including `cert`; on success
+// the matched issuers (ending at the anchor) are appended. `depth` is the
+// recursion depth and len(acc) - 1 is the number of intermediates already
 // below the next issuer (used for pathLenConstraint). `budget` is the shared
 // remaining signature-verification allowance (see _MAX_SIG_CHECKS); when it is
 // exhausted the search stops. `saw_unsupported` / `saw_eku_reject` are
@@ -367,10 +367,10 @@ _build_to_anchor :: proc(
 
 	// EKU nesting: when the caller requires a purpose, the leaf and every
 	// intermediate must permit it. `cert` here is always the leaf (depth 0)
-	// or an intermediate being extended through, so anchors stay exempt. 
-	// Enforcing EKU as a usability gate lets the search backtrack and try an 
-	// alternative issuer that does permit the purpose (two same-subject/same-key 
-	// intermediates can differ in EKU); a post-build filter would instead commit 
+	// or an intermediate being extended through, so anchors stay exempt.
+	// Enforcing EKU as a usability gate lets the search backtrack and try an
+	// alternative issuer that does permit the purpose (two same-subject/same-key
+	// intermediates can differ in EKU); a post-build filter would instead commit
 	// to whichever path was found first and reject the whole verification.
 	if eku_ask, ok := opts.required_eku.?; ok {
 		if !_permits_eku(cert, eku_ask) {
@@ -449,20 +449,20 @@ _check_validity :: proc "contextless" (cert: ^Certificate, now: time.Time) -> Er
 	return .None
 }
 
-// Reports whether `issuer` could have issued `cert`: the issuer's 
+// Reports whether `issuer` could have issued `cert`: the issuer's
 // subject DN must equal cert's issuer DN (RFC 5280 section 6.1
 // name chaining, by binary DER comparison). The authority/subject key
-// identifiers are NOT used as a filter, RFC 5280 section 4.2.1.1 
+// identifiers are NOT used as a filter, RFC 5280 section 4.2.1.1
 // (and RFC 4158) make them a non-authoritative path-building hint.
 @(private)
 _is_issuer_of :: proc(issuer, cert: ^Certificate) -> bool {
 	return bytes.equal(issuer.raw_subject, cert.raw_issuer)
 }
 
-// Counts the non-self-issued intermediates already in the path below 
-// the next issuer, i.e. everything in `acc` except the leaf (index 0). 
-// A self-issued certificate (subject DN == issuer DN, used for CA key 
-// rollover) does not count against pathLenConstraint (RFC 5280 sections 
+// Counts the non-self-issued intermediates already in the path below
+// the next issuer, i.e. everything in `acc` except the leaf (index 0).
+// A self-issued certificate (subject DN == issuer DN, used for CA key
+// rollover) does not count against pathLenConstraint (RFC 5280 sections
 // 4.2.1.9 and 6.1.4(l)).
 @(private)
 _non_self_issued_below :: proc(acc: ^[dynamic]^Certificate) -> int {
@@ -477,9 +477,9 @@ _non_self_issued_below :: proc(acc: ^[dynamic]^Certificate) -> int {
 	return n
 }
 
-// Applies the RFC 5280 section 6.1.4 checks to an INTERMEDIATE issuer: 
-// a CA with (if asserted) keyCertSign, valid at `now`, within its 
-// pathLenConstraint given `below` non-self-issued intermediates beneath 
+// Applies the RFC 5280 section 6.1.4 checks to an INTERMEDIATE issuer:
+// a CA with (if asserted) keyCertSign, valid at `now`, within its
+// pathLenConstraint given `below` non-self-issued intermediates beneath
 // it, and with no uninterpreted critical extension.
 @(private)
 _issuer_usable :: proc(issuer: ^Certificate, now: time.Time, below: int) -> bool {
@@ -520,7 +520,7 @@ _anchor_usable :: proc(anchor: ^Certificate, now: time.Time) -> bool {
 	return true
 }
 
-// Reports whether `cert` allows the given Extended Key Usage purpose: 
+// Reports whether `cert` allows the given Extended Key Usage purpose:
 // no EKU extension means unrestricted, anyExtendedKeyUsage
 // permits everything, otherwise the purpose must be listed. Applied to
 // the leaf and every intermediate for EKU nesting (see verify_chain).

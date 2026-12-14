@@ -23,7 +23,7 @@ the certificate (see x509.odin).
 Certificate  ::=  SEQUENCE  {
 	tbsCertificate       TBSCertificate,
 	signatureAlgorithm   AlgorithmIdentifier,
-	signatureValue       BIT STRING  
+	signatureValue       BIT STRING
 }
 
 TBSCertificate  ::=  SEQUENCE  {
@@ -36,7 +36,7 @@ TBSCertificate  ::=  SEQUENCE  {
 	subjectPublicKeyInfo SubjectPublicKeyInfo,
 	issuerUniqueID  [1]  IMPLICIT UniqueIdentifier OPTIONAL,
 	subjectUniqueID [2]  IMPLICIT UniqueIdentifier OPTIONAL,
-	extensions      [3]  EXPLICIT Extensions OPTIONAL 
+	extensions      [3]  EXPLICIT Extensions OPTIONAL
 }
 
 Version  ::=  INTEGER  {  v1(0), v2(1), v3(2)  }
@@ -70,11 +70,11 @@ Extension  ::=  SEQUENCE  {
 
 AlgorithmIdentifier  ::=  SEQUENCE  {
 	algorithm               OBJECT IDENTIFIER,
-	parameters              ANY DEFINED BY algorithm OPTIONAL  
+	parameters              ANY DEFINED BY algorithm OPTIONAL
 }
 
 Name ::= CHOICE { -- only one possibility for now --
-     rdnSequence  RDNSequence 
+     rdnSequence  RDNSequence
 }
 
 RDNSequence ::= SEQUENCE OF RelativeDistinguishedName
@@ -83,7 +83,7 @@ RelativeDistinguishedName ::= SET SIZE (1..MAX) OF AttributeTypeAndValue
 
 AttributeTypeAndValue ::= SEQUENCE {
 	type     AttributeType,
-	value    AttributeValue 
+	value    AttributeValue
 }
 
 AttributeType ::= OBJECT IDENTIFIER
@@ -95,7 +95,7 @@ DirectoryString ::= CHOICE {
 	printableString         PrintableString (SIZE (1..MAX)),
 	universalString         UniversalString (SIZE (1..MAX)),
 	utf8String              UTF8String (SIZE (1..MAX)),
-	bmpString               BMPString (SIZE (1..MAX)) 
+	bmpString               BMPString (SIZE (1..MAX))
 }
 
 */
