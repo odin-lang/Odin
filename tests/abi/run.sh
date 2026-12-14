@@ -50,6 +50,11 @@ TIERS="-define:ABI_TIER_GNU=$(have GNU) -define:ABI_TIER_F16=$(have F16) -define
 $CLANG $CC_TARGET $ABI_CFLAGS -c abi_corpus.c -o abi_corpus_c.o -w
 $ODIN test abi_corpus.odin $COMMON $ODIN_TARGET $TIERS "$@"
 
+# The "com" calling convention, against the C++ compiler's methods. Here it is
+# "c", as the Itanium C++ ABI calls a method.
+$CLANG $CC_TARGET $ABI_CFLAGS -x c++ -std=c++20 -fno-rtti -fno-exceptions -c ../com.cpp -o com_cpp.o
+$ODIN test ../com.odin $COMMON $ODIN_TARGET "$@"
+
 set +x
 
 popd > /dev/null

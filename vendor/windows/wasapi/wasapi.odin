@@ -30,32 +30,32 @@ IMMDeviceEnumerator :: struct #raw_union {
 IMMDeviceEnumerator_VTable :: struct {
 	using iunknown_vtable:  windows.IUnknown_VTable,
 
-	EnumAudioEndpoints: proc "system" (
+	EnumAudioEndpoints: proc "com" (
 		This: ^IMMDeviceEnumerator,
 		dataFlow: EDataFlow,
 		dwStateMask: windows.DWORD,
 		ppDevices: ^[^]IMMDeviceCollection, // Out
 	) -> windows.HRESULT,
 
-	GetDefaultAudioEndpoint: proc "system" (
+	GetDefaultAudioEndpoint: proc "com" (
 		This: ^IMMDeviceEnumerator,
 		dataFlow: EDataFlow,
 		role: ERole,
 		ppEndpoint: ^^IMMDevice, // Out
 	) -> windows.HRESULT,
 
-	GetDevice: proc "system" (
+	GetDevice: proc "com" (
 		This: ^IMMDeviceEnumerator,
 		pwstrId: windows.LPCWSTR,
 		ppDevice: ^^IMMDevice, // Out
 	) -> windows.HRESULT,
 
-	RegisterEndpointNotificationCallback: proc "system" (
+	RegisterEndpointNotificationCallback: proc "com" (
 		This: ^IMMDeviceEnumerator,
 		pClient: ^IMMNotificationClient, // In
 	) -> windows.HRESULT,
 
-	UnregisterEndpointNotificationCallback: proc "system" (
+	UnregisterEndpointNotificationCallback: proc "com" (
 		This: ^IMMDeviceEnumerator,
 		pClient: ^IMMNotificationClient, // In
 	) -> windows.HRESULT,
@@ -73,12 +73,12 @@ IMMDeviceCollection :: struct #raw_union {
 IMMDeviceCollection_VTable :: struct {
 	using iunknown_vtable: windows.IUnknown_VTable,
 
-	GetCount: proc "system" (
+	GetCount: proc "com" (
 		This: ^IMMDeviceCollection,
 		pcDevices: ^windows.UINT, // Out
 	) -> windows.HRESULT,
 
-	Item: proc "system" (
+	Item: proc "com" (
 		This: ^IMMDeviceCollection,
 		nDevice: windows.UINT,
 		ppDevice: ^^IMMDevice,
@@ -95,7 +95,7 @@ IMMDevice :: struct #raw_union {
 IMMDevice_VTable :: struct {
 	using iunknown_vtable:  windows.IUnknown_VTable,
 
-	Activate: proc "system" (
+	Activate: proc "com" (
 		This: ^IMMDevice,
 		iid: windows.REFIID, // In
 		dwClsCtx: windows.DWORD, // In
@@ -103,18 +103,18 @@ IMMDevice_VTable :: struct {
 		ppInterface: [^]rawptr, // Out
 	) -> windows.HRESULT,
 
-	OpenPropertyStore: proc "system" (
+	OpenPropertyStore: proc "com" (
 		This: ^IMMDevice,
 		stgmAccess: windows.DWORD, // In
 		ppProperties: [^]^windows.IPropertyStore, // Out
 	) -> windows.HRESULT,
 
-	GetId: proc "system" (
+	GetId: proc "com" (
 		This: ^IMMDevice,
 		ppstrId: ^windows.LPWSTR, // Out
 	) -> windows.HRESULT,
 
-	GetState: proc "system" (
+	GetState: proc "com" (
 		This: ^IMMDevice,
 		pdwState: ^windows.DWORD, // Out
 	) -> windows.HRESULT,
@@ -132,30 +132,30 @@ IMMNotificationClient :: struct #raw_union {
 IMMNotificationClient_VTable :: struct {
 	using iunknown_vtable: windows.IUnknown_VTable,
 
-	OnDeviceStateChanged: proc "system" (
+	OnDeviceStateChanged: proc "com" (
 		This: ^IMMNotificationClient,
 		pwstrDeviceId: windows.LPCWSTR,
 		dwNewState: windows.DWORD,
 	) -> windows.HRESULT,
 
-	OnDeviceAdded: proc "system" (
+	OnDeviceAdded: proc "com" (
 		This: ^IMMNotificationClient,
 		pwstrDeviceId: windows.LPCWSTR,
 	) -> windows.HRESULT,
 
-	OnDeviceRemoved: proc "system" (
+	OnDeviceRemoved: proc "com" (
 		This: ^IMMNotificationClient,
 		pwstrDeviceId: windows.LPCWSTR,
 	) -> windows.HRESULT,
 
-	OnDefaultDeviceChanged: proc "system" (
+	OnDefaultDeviceChanged: proc "com" (
 		This: ^IMMNotificationClient,
 		flow: EDataFlow,
 		role: ERole,
 		pwstrDefaultDeviceId: windows.LPCWSTR, // Optional
 	) -> windows.HRESULT,
 
-	OnPropertyValueChanged: proc "system" (
+	OnPropertyValueChanged: proc "com" (
 		This: ^IMMNotificationClient,
 		pwstrDeviceId: windows.LPCWSTR,
 		key: windows.PROPERTYKEY,
@@ -173,7 +173,7 @@ IAudioClient :: struct #raw_union {
 IAudioClient_VTable :: struct {
 	using iunknown_vtable:  windows.IUnknown_VTable,
 
-	Initialize: proc "system" (
+	Initialize: proc "com" (
 		This: ^IAudioClient,
 		ShareMode: AUDCLNT_SHAREMODE,
 		StreamFlags: windows.DWORD,
@@ -183,49 +183,49 @@ IAudioClient_VTable :: struct {
 		AudioSessionGuid: windows.LPCGUID, // In Optional
 	) -> windows.HRESULT,
 
-	GetBufferSize: proc "system" (
+	GetBufferSize: proc "com" (
 		This: ^IAudioClient,
 		pNumBufferFrames: ^u32, // Out
 	) -> windows.HRESULT,
 
-	GetStreamLatency: proc "system" (
+	GetStreamLatency: proc "com" (
 		This: ^IAudioClient,
 		phnsLatency: ^REFERENCE_TIME, // Out
 	) -> windows.HRESULT,
 
-	GetCurrentPadding: proc "system" (
+	GetCurrentPadding: proc "com" (
 		This: ^IAudioClient,
 		pNumPaddingFrames: ^u32, // Out
 	) -> windows.HRESULT,
 
-	IsFormatSupported: proc "system" (
+	IsFormatSupported: proc "com" (
 		This: ^IAudioClient,
 		ShareMode: AUDCLNT_SHAREMODE, // In
 		pFormat: ^WAVEFORMATEX, // Const In
 		ppClosestMatch: ^^WAVEFORMATEX, // Out Optional
 	) -> windows.HRESULT,
 
-	GetMixFormat: proc "system" (
+	GetMixFormat: proc "com" (
 		This: ^IAudioClient,
 		ppDeviceFormat: ^^WAVEFORMATEX, // Out
 	) -> windows.HRESULT,
 
-	GetDevicePeriod: proc "system" (
+	GetDevicePeriod: proc "com" (
 		This: ^IAudioClient,
 		phnsDefaultDevicePeriod: ^REFERENCE_TIME, // Out Optional
 		phnsMinimumDevicePeriod: ^REFERENCE_TIME, // Out Optional
 	) -> windows.HRESULT,
 
-	Start: proc "system" (This: ^IAudioClient) -> windows.HRESULT,
-	Stop: proc "system" (This: ^IAudioClient) -> windows.HRESULT,
-	Reset: proc "system" (This: ^IAudioClient) -> windows.HRESULT,
+	Start: proc "com" (This: ^IAudioClient) -> windows.HRESULT,
+	Stop: proc "com" (This: ^IAudioClient) -> windows.HRESULT,
+	Reset: proc "com" (This: ^IAudioClient) -> windows.HRESULT,
 
-	SetEventHandle: proc "system" (
+	SetEventHandle: proc "com" (
 		This: ^IAudioClient,
 		eventHandle: windows.HANDLE,
 	) -> windows.HRESULT,
 
-	GetService: proc "system" (
+	GetService: proc "com" (
 		This: ^IAudioClient,
 		riid: windows.REFIID, // In
 		ppv: ^rawptr, // Out
@@ -244,18 +244,18 @@ IAudioClient2 :: struct #raw_union {
 IAudioClient2_VTable :: struct {
 	using iaudioclient_vtable:  IAudioClient_VTable,
 
-	IsOffloadCapable: proc "system" (
+	IsOffloadCapable: proc "com" (
 		This: ^IAudioClient2,
 		Category: AUDIO_STREAM_CATEGORY,
 		pbOffloadCapable: ^windows.BOOL, // Out
 	) -> windows.HRESULT,
 
-	SetClientProperties: proc "system" (
+	SetClientProperties: proc "com" (
 		This: ^IAudioClient2,
 		pProperties: ^AudioClientProperties, // Const In
 	) -> windows.HRESULT,
 
-	GetBufferSizeLimits: proc "system" (
+	GetBufferSizeLimits: proc "com" (
 		This: ^IAudioClient2,
 		pFormat: ^WAVEFORMATEX, // Const In
 		bEventDriven: windows.BOOL,
@@ -276,7 +276,7 @@ IAudioClient3 :: struct #raw_union {
 IAudioClient3_VTable :: struct {
 	using iaudioclient2_vtable: IAudioClient2_VTable,
 
-	GetSharedModeEnginePeriod: proc "system" (
+	GetSharedModeEnginePeriod: proc "com" (
 		This: ^IAudioClient3,
 		pFormat: ^WAVEFORMATEX, // Const In
 		pDefaultPeriodInFrames: ^u32, // Out
@@ -285,13 +285,13 @@ IAudioClient3_VTable :: struct {
 		pMaxPeriodInFrames: ^u32, // Out
 	) -> windows.HRESULT,
 
-	GetCurrentSharedModeEnginePeriod: proc "system" (
+	GetCurrentSharedModeEnginePeriod: proc "com" (
 		This: ^IAudioClient3,
 		ppFormat: ^^WAVEFORMATEX, // Out
 		pCurrentPeriodInFrames: ^u32, // Out
 	) -> windows.HRESULT,
 
-	InitializeSharedAudioStream: proc "system" (
+	InitializeSharedAudioStream: proc "com" (
 		This: ^IAudioClient3,
 		StreamFlags: windows.DWORD,
 		PeriodInFrames: u32,
@@ -312,13 +312,13 @@ IAudioRenderClient :: struct #raw_union {
 IAudioRenderClient_VTable :: struct {
 	using iunknown_vtable: windows.IUnknown_VTable,
 
-	GetBuffer: proc "system" (
+	GetBuffer: proc "com" (
 		This: ^IAudioRenderClient,
 		NumFramesRequested: u32,
 		ppData: ^[^]byte, // NumFramesRequested * pFormat->nBlockAlign
 	) -> windows.HRESULT,
 
-	ReleaseBuffer: proc "system" (
+	ReleaseBuffer: proc "com" (
 		This: ^IAudioRenderClient,
 		NumFramesWritten: u32,
 		dwFlags: windows.DWORD,

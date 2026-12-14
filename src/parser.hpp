@@ -346,6 +346,8 @@ enum ProcCallingConvention : i32 {
 
 	ProcCC_VectorCall   = 14,
 
+	ProcCC_COM          = 15,
+
 	ProcCC_MAX,
 
 
@@ -368,6 +370,7 @@ gb_global char const *proc_calling_convention_strings[ProcCC_MAX] = {
 	"preserve/most",
 	"preserve/all",
 	"vectorcall",
+	"com",
 };
 
 gb_internal ProcCallingConvention default_calling_convention(void) {

@@ -285,13 +285,13 @@ IXAudio2_VTable :: struct {
 	// DESCRIPTION: Adds a new client to receive XAudio2's engine callbacks.
 	// ARGUMENTS:
 	//  pCallback - Callback interface to be called during each processing pass.
-	RegisterForCallbacks: proc "system" (this: ^IXAudio2, pCallback: ^IXAudio2EngineCallback) -> HRESULT,
+	RegisterForCallbacks: proc "com" (this: ^IXAudio2, pCallback: ^IXAudio2EngineCallback) -> HRESULT,
 
 	// NAME: IXAudio2.UnregisterForCallbacks
 	// DESCRIPTION: Removes an existing receiver of XAudio2 engine callbacks.
 	// ARGUMENTS:
 	//  pCallback - Previously registered callback interface to be removed.
-	UnregisterForCallbacks: proc "system" (this: ^IXAudio2, pCallback: ^IXAudio2EngineCallback),
+	UnregisterForCallbacks: proc "com" (this: ^IXAudio2, pCallback: ^IXAudio2EngineCallback),
 
 	// NAME: IXAudio2.CreateSourceVoice
 	// DESCRIPTION: Creates and configures a source voice.
@@ -303,7 +303,7 @@ IXAudio2_VTable :: struct {
 	//  pCallback - Optional pointer to a client-provided callback interface.
 	//  pSendList - Optional list of voices this voice should send audio to.
 	//  pEffectChain - Optional list of effects to apply to the audio data.
-	CreateSourceVoice: proc "system" (this: ^IXAudio2, ppSourceVoice: ^^IXAudio2SourceVoice, pSourceFormat: ^WAVEFORMATEX, Flags: FLAGS = {}, MaxFrequencyRatio: f32 = DEFAULT_FREQ_RATIO, pCallback: ^IXAudio2VoiceCallback = nil, pSendList: [^]VOICE_SENDS = nil, pEffectChain: [^]EFFECT_CHAIN = nil) -> HRESULT,
+	CreateSourceVoice: proc "com" (this: ^IXAudio2, ppSourceVoice: ^^IXAudio2SourceVoice, pSourceFormat: ^WAVEFORMATEX, Flags: FLAGS = {}, MaxFrequencyRatio: f32 = DEFAULT_FREQ_RATIO, pCallback: ^IXAudio2VoiceCallback = nil, pSendList: [^]VOICE_SENDS = nil, pEffectChain: [^]EFFECT_CHAIN = nil) -> HRESULT,
 
 	// NAME: IXAudio2.CreateSubmixVoice
 	// DESCRIPTION: Creates and configures a submix voice.
@@ -315,7 +315,7 @@ IXAudio2_VTable :: struct {
 	//  ProcessingStage - Arbitrary number that determines the processing order.
 	//  pSendList - Optional list of voices this voice should send audio to.
 	//  pEffectChain - Optional list of effects to apply to the audio data.
-	CreateSubmixVoice: proc "system" (this: ^IXAudio2, ppSubmixVoice: ^^IXAudio2SubmixVoice, InputChannels: u32, InputSampleRate: u32, Flags: FLAGS = {}, ProcessingStage: u32 = 0, pSendList: [^]VOICE_SENDS = nil, pEffectChain: [^]EFFECT_CHAIN = nil) -> HRESULT,
+	CreateSubmixVoice: proc "com" (this: ^IXAudio2, ppSubmixVoice: ^^IXAudio2SubmixVoice, InputChannels: u32, InputSampleRate: u32, Flags: FLAGS = {}, ProcessingStage: u32 = 0, pSendList: [^]VOICE_SENDS = nil, pEffectChain: [^]EFFECT_CHAIN = nil) -> HRESULT,
 
 	// NAME: IXAudio2.CreateMasteringVoice
 	// DESCRIPTION: Creates and configures a mastering voice.
@@ -327,34 +327,34 @@ IXAudio2_VTable :: struct {
 	//  szDeviceId - Identifier of the device to receive the output audio.
 	//  pEffectChain - Optional list of effects to apply to the audio data.
 	//  StreamCategory - The audio stream category to use for this mastering voice
-	CreateMasteringVoice: proc "system" (this: ^IXAudio2, ppMasteringVoice: ^^IXAudio2MasteringVoice, InputChannels: u32 = DEFAULT_CHANNELS, InputSampleRate: u32 = DEFAULT_SAMPLERATE, Flags: FLAGS = {}, szDeviceId: win.LPCWSTR = nil, pEffectChain: [^]EFFECT_CHAIN = nil, StreamCategory: AUDIO_STREAM_CATEGORY = .GameEffects) -> HRESULT,
+	CreateMasteringVoice: proc "com" (this: ^IXAudio2, ppMasteringVoice: ^^IXAudio2MasteringVoice, InputChannels: u32 = DEFAULT_CHANNELS, InputSampleRate: u32 = DEFAULT_SAMPLERATE, Flags: FLAGS = {}, szDeviceId: win.LPCWSTR = nil, pEffectChain: [^]EFFECT_CHAIN = nil, StreamCategory: AUDIO_STREAM_CATEGORY = .GameEffects) -> HRESULT,
 
 	// NAME: IXAudio2.:StartEngine
 	// DESCRIPTION: Creates and starts the audio processing thread.
-	StartEngine: proc "system" (this: ^IXAudio2) -> HRESULT,
+	StartEngine: proc "com" (this: ^IXAudio2) -> HRESULT,
 
 	// NAME: IXAudio2.StopEngine
 	// DESCRIPTION: Stops and destroys the audio processing thread.
-	StopEngine: proc "system" (this: ^IXAudio2),
+	StopEngine: proc "com" (this: ^IXAudio2),
 
 	// NAME: IXAudio2.CommitChanges
 	// DESCRIPTION: Atomically applies a set of operations previously tagged with a given identifier.
 	// ARGUMENTS:
 	//  OperationSet - Identifier of the set of operations to be applied.
-	CommitChanges: proc "system" (this: ^IXAudio2, OperationSet: u32) -> HRESULT,
+	CommitChanges: proc "com" (this: ^IXAudio2, OperationSet: u32) -> HRESULT,
 
 	// NAME: IXAudio2.GetPerformanceData
 	// DESCRIPTION: Returns current resource usage details: memory, CPU, etc.
 	// ARGUMENTS:
 	//  pPerfData - Returns the performance data structure.
-	GetPerformanceData: proc "system" (this: ^IXAudio2, pPerfData: ^PERFORMANCE_DATA),
+	GetPerformanceData: proc "com" (this: ^IXAudio2, pPerfData: ^PERFORMANCE_DATA),
 
 	// NAME: IXAudio2.SetDebugConfiguration
 	// DESCRIPTION: Configures XAudio2's debug output (in debug builds only).
 	// ARGUMENTS:
 	//  pDebugConfiguration - Structure describing the debug output behavior.
 	//  pReserved - Optional parameter; must be nil.
-	SetDebugConfiguration: proc "system" (this: ^IXAudio2, pDebugConfiguration: ^DEBUG_CONFIGURATION, pReserved: rawptr = nil),
+	SetDebugConfiguration: proc "com" (this: ^IXAudio2, pDebugConfiguration: ^DEBUG_CONFIGURATION, pReserved: rawptr = nil),
 }
 
 // This interface extends IXAudio2 with additional functionality.
@@ -374,13 +374,13 @@ IXAudio2Extension_VTable :: struct {
 	// ARGUMENTS:
 	//  quantumNumerator - Quantum numerator
 	//  quantumDenominator - Quantum denominator
-	GetProcessingQuantum: proc "system" (this: ^IXAudio2Extension, quantumNumerator: ^u32, quantumDenominator: ^u32),
+	GetProcessingQuantum: proc "com" (this: ^IXAudio2Extension, quantumNumerator: ^u32, quantumDenominator: ^u32),
 
 	// NAME: IXAudio2Extension.GetProcessor
 	// DESCRIPTION: Returns the number of the processor used by XAudio2
 	// ARGUMENTS:
 	//  processor - Non-zero Processor number
-	GetProcessor: proc "system" (this: ^IXAudio2Extension, processor: ^PROCESSOR_FLAGS),
+	GetProcessor: proc "com" (this: ^IXAudio2Extension, processor: ^PROCESSOR_FLAGS),
 }
 
 /**************************************************************************
@@ -397,40 +397,40 @@ IXAudio2Voice_VTable :: struct {
 	// DESCRIPTION: Returns the basic characteristics of this voice.
 	// ARGUMENTS:
 	//  pVoiceDetails - Returns the voice's details.
-	GetVoiceDetails: proc "system" (this: ^IXAudio2Voice, pVoiceDetails: ^VOICE_DETAILS),
+	GetVoiceDetails: proc "com" (this: ^IXAudio2Voice, pVoiceDetails: ^VOICE_DETAILS),
 
 	// NAME: IXAudio2Voice.SetOutputVoices
 	// DESCRIPTION: Replaces the set of submix/mastering voices that receive this voice's output.
 	// ARGUMENTS:
 	//  pSendList - Optional list of voices this voice should send audio to.
-	SetOutputVoices: proc "system" (this: ^IXAudio2Voice, pSendList: [^]VOICE_SENDS) -> HRESULT,
+	SetOutputVoices: proc "com" (this: ^IXAudio2Voice, pSendList: [^]VOICE_SENDS) -> HRESULT,
 
 	// NAME: IXAudio2Voice.SetEffectChain
 	// DESCRIPTION: Replaces this voice's current effect chain with a new one.
 	// ARGUMENTS:
 	//  pEffectChain - Structure describing the new effect chain to be used.
-	SetEffectChain: proc "system" (this: ^IXAudio2Voice, pEffectChain: ^EFFECT_CHAIN) -> HRESULT,
+	SetEffectChain: proc "com" (this: ^IXAudio2Voice, pEffectChain: ^EFFECT_CHAIN) -> HRESULT,
 
 	// NAME: IXAudio2Voice.EnableEffect
 	// DESCRIPTION: Enables an effect in this voice's effect chain.
 	// ARGUMENTS:
 	//  EffectIndex - Index of an effect within this voice's effect chain.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	EnableEffect: proc "system" (this: ^IXAudio2Voice, EffectIndex: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	EnableEffect: proc "com" (this: ^IXAudio2Voice, EffectIndex: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.DisableEffect
 	// DESCRIPTION: Disables an effect in this voice's effect chain.
 	// ARGUMENTS:
 	//  EffectIndex - Index of an effect within this voice's effect chain.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	DisableEffect: proc "system" (this: ^IXAudio2Voice, EffectIndex: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	DisableEffect: proc "com" (this: ^IXAudio2Voice, EffectIndex: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetEffectState
 	// DESCRIPTION: Returns the running state of an effect.
 	// ARGUMENTS:
 	//  EffectIndex - Index of an effect within this voice's effect chain.
 	//  pEnabled - Returns the enabled/disabled state of the given effect.
-	GetEffectState: proc "system" (this: ^IXAudio2Voice, EffectIndex: u32, pEnabled: ^b32),
+	GetEffectState: proc "com" (this: ^IXAudio2Voice, EffectIndex: u32, pEnabled: ^b32),
 
 	// NAME: IXAudio2Voice.SetEffectParameters
 	// DESCRIPTION: Sets effect-specific parameters.
@@ -440,7 +440,7 @@ IXAudio2Voice_VTable :: struct {
 	//  pParameters - Pointer to an effect-specific parameters block.
 	//  ParametersByteSize - Size of the pParameters array  in bytes.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetEffectParameters: proc "system" (this: ^IXAudio2Voice, EffectIndex: u32, pParameters: rawptr, ParametersByteSize: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetEffectParameters: proc "com" (this: ^IXAudio2Voice, EffectIndex: u32, pParameters: rawptr, ParametersByteSize: u32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetEffectParameters
 	// DESCRIPTION: Obtains the current effect-specific parameters.
@@ -448,20 +448,20 @@ IXAudio2Voice_VTable :: struct {
 	//  EffectIndex - Index of an effect within this voice's effect chain.
 	//  pParameters - Returns the current values of the effect-specific parameters.
 	//  ParametersByteSize - Size of the pParameters array in bytes.
-	GetEffectParameters: proc "system" (this: ^IXAudio2Voice, EffectIndex: u32, pParameters: rawptr, ParametersByteSize: u32) -> HRESULT,
+	GetEffectParameters: proc "com" (this: ^IXAudio2Voice, EffectIndex: u32, pParameters: rawptr, ParametersByteSize: u32) -> HRESULT,
 
 	// NAME: IXAudio2Voice.SetFilterParameters
 	// DESCRIPTION: Sets this voice's filter parameters.
 	// ARGUMENTS:
 	//  pParameters - Pointer to the filter's parameter structure.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetFilterParameters: proc "system" (this: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetFilterParameters: proc "com" (this: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetFilterParameters
 	// DESCRIPTION: Returns this voice's current filter parameters.
 	// ARGUMENTS:
 	//  pParameters - Returns the filter parameters.
-	GetFilterParameters: proc "system" (this: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS),
+	GetFilterParameters: proc "com" (this: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS),
 
 	// NAME: IXAudio2Voice.SetOutputFilterParameters
 	// DESCRIPTION: Sets the filter parameters on one of this voice's sends.
@@ -469,27 +469,27 @@ IXAudio2Voice_VTable :: struct {
 	//  pDestinationVoice - Destination voice of the send whose filter parameters will be set.
 	//  pParameters - Pointer to the filter's parameter structure.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetOutputFilterParameters: proc "system" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetOutputFilterParameters: proc "com" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetOutputFilterParameters
 	// DESCRIPTION: Returns the filter parameters from one of this voice's sends.
 	// ARGUMENTS:
 	//  pDestinationVoice - Destination voice of the send whose filter parameters will be read.
 	//  pParameters - Returns the filter parameters.
-	GetOutputFilterParameters: proc "system" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS),
+	GetOutputFilterParameters: proc "com" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, pParameters: ^FILTER_PARAMETERS),
 
 	// NAME: IXAudio2Voice.SetVolume
 	// DESCRIPTION: Sets this voice's overall volume level.
 	// ARGUMENTS:
 	//  Volume - New overall volume level to be used, as an amplitude factor.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetVolume: proc "system" (this: ^IXAudio2Voice, Volume: f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetVolume: proc "com" (this: ^IXAudio2Voice, Volume: f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetVolume
 	// DESCRIPTION: Obtains this voice's current overall volume level.
 	// ARGUMENTS:
 	//  pVolume: Returns the voice's current overall volume level.
-	GetVolume: proc "system" (this: ^IXAudio2Voice, pVolume: ^f32),
+	GetVolume: proc "com" (this: ^IXAudio2Voice, pVolume: ^f32),
 
 	// NAME: IXAudio2Voice.SetChannelVolumes
 	// DESCRIPTION: Sets this voice's per-channel volume levels.
@@ -497,14 +497,14 @@ IXAudio2Voice_VTable :: struct {
 	//  Channels - Used to confirm the voice's channel count.
 	//  pVolumes - Array of per-channel volume levels to be used.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetChannelVolumes: proc "system" (this: ^IXAudio2Voice, Channels: u32, pVolumes: [^]f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetChannelVolumes: proc "com" (this: ^IXAudio2Voice, Channels: u32, pVolumes: [^]f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetChannelVolumes
 	// DESCRIPTION: Returns this voice's current per-channel volume levels.
 	// ARGUMENTS:
 	//  Channels - Used to confirm the voice's channel count.
 	//  pVolumes - Returns an array of the current per-channel volume levels.
-	GetChannelVolumes: proc "system" (this: ^IXAudio2Voice, Channels: u32, pVolumes: [^]f32),
+	GetChannelVolumes: proc "com" (this: ^IXAudio2Voice, Channels: u32, pVolumes: [^]f32),
 
 	// NAME: IXAudio2Voice.SetOutputMatrix
 	// DESCRIPTION: Sets the volume levels used to mix from each channel of this voice's output audio to each channel of a given destination voice's input audio.
@@ -514,7 +514,7 @@ IXAudio2Voice_VTable :: struct {
 	//  DestinationChannels - Confirms the destination voice's input channels.
 	//  pLevelMatrix - Array of [SourceChannels * DestinationChannels] send levels. The level used to send from source channel S to destination channel D should be in pLevelMatrix[S + SourceChannels * D].
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetOutputMatrix: proc "system" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, SourceChannels: u32, DestinationChannels: u32, pLevelMatrix: [^]f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetOutputMatrix: proc "com" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, SourceChannels: u32, DestinationChannels: u32, pLevelMatrix: [^]f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2Voice.GetOutputMatrix
 	// DESCRIPTION: Obtains the volume levels used to send each channel of this voice's output audio to each channel of a given destination voice's input audio.
@@ -523,11 +523,11 @@ IXAudio2Voice_VTable :: struct {
 	//  SourceChannels - Used to confirm this voice's output channel count (the number of channels produced by the last effect in the chain).
 	//  DestinationChannels - Confirms the destination voice's input channels.
 	//  pLevelMatrix - Array of send levels, as above.
-	GetOutputMatrix: proc "system" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, SourceChannels: u32, DestinationChannels: u32, pLevelMatrix: [^]f32),
+	GetOutputMatrix: proc "com" (this: ^IXAudio2Voice, pDestinationVoice: ^IXAudio2Voice, SourceChannels: u32, DestinationChannels: u32, pLevelMatrix: [^]f32),
 
 	// NAME: IXAudio2Voice.DestroyVoice
 	// DESCRIPTION: Destroys this voice, stopping it if necessary and removing it from the XAudio2 graph.
-	DestroyVoice: proc "system" (this: ^IXAudio2Voice),
+	DestroyVoice: proc "com" (this: ^IXAudio2Voice),
 }
 
 /**************************************************************************
@@ -548,61 +548,61 @@ IXAudio2SourceVoice_VTable :: struct {
 	// ARGUMENTS:
 	//  Flags - Flags controlling how the voice should be started.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	Start: proc "system" (this: ^IXAudio2SourceVoice, Flags: FLAGS = {}, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	Start: proc "com" (this: ^IXAudio2SourceVoice, Flags: FLAGS = {}, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.Stop
 	// DESCRIPTION: Makes this voice stop consuming audio.
 	// ARGUMENTS:
 	//  Flags - Flags controlling how the voice should be stopped.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	Stop: proc "system" (this: ^IXAudio2SourceVoice, Flags: FLAGS = {}, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	Stop: proc "com" (this: ^IXAudio2SourceVoice, Flags: FLAGS = {}, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.SubmitSourceBuffer
 	// DESCRIPTION: Adds a new audio buffer to this voice's input queue.
 	// ARGUMENTS:
 	//  pBuffer - Pointer to the buffer structure to be queued.
 	//  pBufferWMA - Additional structure used only when submitting XWMA data.
-	SubmitSourceBuffer: proc "system" (this: ^IXAudio2SourceVoice, pBuffer: ^BUFFER, pBufferWMA: ^BUFFER_WMA = nil) -> HRESULT,
+	SubmitSourceBuffer: proc "com" (this: ^IXAudio2SourceVoice, pBuffer: ^BUFFER, pBufferWMA: ^BUFFER_WMA = nil) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.FlushSourceBuffers
 	// DESCRIPTION: Removes all pending audio buffers from this voice's queue.
-	FlushSourceBuffers: proc "system" (this: ^IXAudio2SourceVoice) -> HRESULT,
+	FlushSourceBuffers: proc "com" (this: ^IXAudio2SourceVoice) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.Discontinuity
 	// DESCRIPTION: Notifies the voice of an intentional break in the stream of audio buffers (e.g. the end of a sound), to prevent XAudio2 from interpreting an empty buffer queue as a glitch.
-	Discontinuity: proc "system" (this: ^IXAudio2SourceVoice) -> HRESULT,
+	Discontinuity: proc "com" (this: ^IXAudio2SourceVoice) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.ExitLoop
 	// DESCRIPTION: Breaks out of the current loop when its end is reached.
 	// ARGUMENTS:
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	ExitLoop: proc "system" (this: ^IXAudio2SourceVoice, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	ExitLoop: proc "com" (this: ^IXAudio2SourceVoice, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.GetState
 	// DESCRIPTION: Returns the number of buffers currently queued on this voice, the pContext value associated with the currently processing buffer (if any), and other voice state information.
 	// ARGUMENTS:
 	//  pVoiceState - Returns the state information.
 	//  Flags - Flags controlling what voice state is returned.
-	GetState: proc "system" (this: ^IXAudio2SourceVoice, pVoiceState: ^VOICE_STATE, Flags: FLAGS = {}),
+	GetState: proc "com" (this: ^IXAudio2SourceVoice, pVoiceState: ^VOICE_STATE, Flags: FLAGS = {}),
 
 	// NAME: IXAudio2SourceVoice.SetFrequencyRatio
 	// DESCRIPTION: Sets this voice's frequency adjustment, i.e. its pitch.
 	// ARGUMENTS:
 	//  Ratio - Frequency change, expressed as source frequency / target frequency.
 	//  OperationSet - Used to identify this call as part of a deferred batch.
-	SetFrequencyRatio: proc "system" (this: ^IXAudio2SourceVoice, Ratio: f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
+	SetFrequencyRatio: proc "com" (this: ^IXAudio2SourceVoice, Ratio: f32, OperationSet: u32 = COMMIT_NOW) -> HRESULT,
 
 	// NAME: IXAudio2SourceVoice.GetFrequencyRatio
 	// DESCRIPTION: Returns this voice's current frequency adjustment ratio.
 	// ARGUMENTS:
 	//  pRatio - Returns the frequency adjustment.
-	GetFrequencyRatio: proc "system" (this: ^IXAudio2SourceVoice, pRatio: ^f32),
+	GetFrequencyRatio: proc "com" (this: ^IXAudio2SourceVoice, pRatio: ^f32),
 
 	// NAME: IXAudio2SourceVoice.SetSourceSampleRate
 	// DESCRIPTION: Reconfigures this voice to treat its source data as being at a different sample rate than the original one specified in CreateSourceVoice's pSourceFormat argument.
 	// ARGUMENTS:
 	//  UINT32 - The intended sample rate of further submitted source data.
-	SetSourceSampleRate: proc "system" (this: ^IXAudio2SourceVoice, NewSourceSampleRate: u32) -> HRESULT,
+	SetSourceSampleRate: proc "com" (this: ^IXAudio2SourceVoice, NewSourceSampleRate: u32) -> HRESULT,
 }
 
 /**************************************************************************
@@ -637,7 +637,7 @@ IXAudio2MasteringVoice_VTable :: struct {
 	// DESCRIPTION: Returns the channel mask for this voice
 	// ARGUMENTS:
 	//  pChannelMask - returns the channel mask for this voice.  This corresponds to the dwChannelMask member of WAVEFORMATEXTENSIBLE.
-	GetChannelMask: proc "system" (this: ^IXAudio2MasteringVoice, pChannelmask: ^win.DWORD) -> HRESULT,
+	GetChannelMask: proc "com" (this: ^IXAudio2MasteringVoice, pChannelmask: ^win.DWORD) -> HRESULT,
 }
 
 /**************************************************************************
@@ -654,13 +654,13 @@ IXAudio2EngineCallback :: struct {
 }
 IXAudio2EngineCallback_VTable :: struct {
 	// Called by XAudio2 just before an audio processing pass begins.
-	OnProcessingPassStart: proc "system" (this: ^IXAudio2EngineCallback),
+	OnProcessingPassStart: proc "com" (this: ^IXAudio2EngineCallback),
 
 	// Called just after an audio processing pass ends.
-	OnProcessingPassEnd: proc "system" (this: ^IXAudio2EngineCallback),
+	OnProcessingPassEnd: proc "com" (this: ^IXAudio2EngineCallback),
 
 	// Called in the event of a critical system error which requires XAudio2 to be closed down and restarted. The error code is given in Error.
-	OnCriticalError: proc "system" (this: ^IXAudio2EngineCallback, Error: HRESULT),
+	OnCriticalError: proc "com" (this: ^IXAudio2EngineCallback, Error: HRESULT),
 }
 
  /**************************************************************************
@@ -677,28 +677,28 @@ IXAudio2VoiceCallback :: struct {
 }
 IXAudio2VoiceCallback_VTable :: struct {
 	// Called just before this voice's processing pass begins.
-	OnVoiceProcessingPassStart: proc "system" (this: ^IXAudio2VoiceCallback, BytesRequired: u32),
+	OnVoiceProcessingPassStart: proc "com" (this: ^IXAudio2VoiceCallback, BytesRequired: u32),
 
 	// Called just after this voice's processing pass ends.
-	OnVoiceProcessingPassEnd: proc "system" (this: ^IXAudio2VoiceCallback),
+	OnVoiceProcessingPassEnd: proc "com" (this: ^IXAudio2VoiceCallback),
 
 	// Called when this voice has just finished playing a buffer stream (as marked with the END_OF_STREAM flag on the last buffer).
-	OnStreamEnd: proc "system" (this: ^IXAudio2VoiceCallback),
+	OnStreamEnd: proc "com" (this: ^IXAudio2VoiceCallback),
 
 	// Called when this voice is about to start processing a new buffer.
-	OnBufferStart: proc "system" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
+	OnBufferStart: proc "com" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
 
 	// Called when this voice has just finished processing a buffer.
 	// The buffer can now be reused or destroyed.
-	OnBufferEnd: proc "system" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
+	OnBufferEnd: proc "com" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
 
 	// Called when this voice has just reached the end position of a loop.
-	OnLoopEnd: proc "system" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
+	OnLoopEnd: proc "com" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr),
 
 	// Called in the event of a critical error during voice processing, such as a failing xAPO or an error from the hardware XMA decoder.
 	// The voice may have to be destroyed and re-created to recover from the error.
 	// The callback arguments report which buffer was being processed when the error occurred, and its HRESULT code.
-	OnVoiceError: proc "system" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr, Error: HRESULT),
+	OnVoiceError: proc "com" (this: ^IXAudio2VoiceCallback, pBufferContext: rawptr, Error: HRESULT),
 }
 
 /**************************************************************************
