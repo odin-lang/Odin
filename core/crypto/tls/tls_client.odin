@@ -200,7 +200,7 @@ _client_handshake :: proc(
 			return Protocol_Error.Decode_Error
 		}
 
-		got_sni: bool
+		got_sni, got_supported_groups: bool
 		for l = buffer_unread_len(&msg_buf); l >= 4; l = buffer_unread_len(&msg_buf) {
 			// None of the buffer_read calls here can fail because we
 			// at least have the extension type/length, and explicitly
@@ -264,6 +264,33 @@ _client_handshake :: proc(
 					buffer_send_alert(&record_buf, socket, .Illegal_Parameter)
 					return Protocol_Error.Illegal_Parameter
 				}
+			case .Supported_Groups:
+				// RFC 9846 4.7.3.
+				//
+				//   As of TLS 1.3, servers are permitted to send the
+				//   "supported_groups" extension to the client. Clients
+				//   MUST NOT act upon any information found in
+				//   "supported_groups" prior to successful completion
+				//   of the handshake but MAY use the information learned
+				//   from a successfully completed handshake to change
+				//   what groups they use in their "key_share" extension
+				//   in subsequent connections.
+				if got_supported_groups {
+					buffer_send_alert(&record_buf, socket, .Illegal_Parameter)
+					return Protocol_Error.Illegal_Parameter
+				}
+				if len(extension_data) <= 4 || len(extension_data) % 2 != 0 {
+					// We reject `4` as a length because by definition,
+					// there must be at least one entry.
+					buffer_send_alert(&record_buf, socket, .Decode_Error)
+					return Protocol_Error.Decode_Error
+                }
+				groups_len := int(endian.unchecked_get_u16be(extension_data))
+				if groups_len != len(extension_data) - 2 {
+					buffer_send_alert(&record_buf, socket, .Decode_Error)
+					return Protocol_Error.Decode_Error
+				}
+				got_supported_groups = true
 			case:
 				buffer_send_alert(&record_buf, socket, .Illegal_Parameter)
 				return Protocol_Error.Illegal_Parameter
