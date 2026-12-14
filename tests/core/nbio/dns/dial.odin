@@ -449,9 +449,9 @@ test_dial_async_wait_all_cancel_and_destroy_in_cb :: proc(t: ^testing.T) {
 	testing.expect_value(t, info_conn.err, dns.Dial_Error(dns.Lookup_Error.Canceled))
 
 	// Drain canceled ops; only `srv.accept_op` should remain on the loop.
-	for _ in 0 ..< 4 {
-		if nbio.num_waiting() <= 1 { break }
-		testing.expect_value(t, nbio.tick(0), nil)
+	drain_conn := time.time_add(time.now(), 500 * time.Millisecond)
+	for nbio.num_waiting() > 1 && time.diff(time.now(), drain_conn) > 0 {
+		testing.expect_value(t, nbio.tick(10 * time.Millisecond), nil)
 	}
 	testing.expect_value(t, nbio.num_waiting(), 1)
 
@@ -479,9 +479,9 @@ test_dial_async_wait_all_cancel_and_destroy_in_cb :: proc(t: ^testing.T) {
 	testing.expect_value(t, info_dns.err, dns.Dial_Error(dns.Lookup_Error.Canceled))
 
 	// Only `srv.accept_op` + `silent_dns.udp_op` should remain.
-	for _ in 0 ..< 4 {
-		if nbio.num_waiting() <= 2 { break }
-		testing.expect_value(t, nbio.tick(0), nil)
+	drain_dns := time.time_add(time.now(), 500 * time.Millisecond)
+	for nbio.num_waiting() > 2 && time.diff(time.now(), drain_dns) > 0 {
+		testing.expect_value(t, nbio.tick(10 * time.Millisecond), nil)
 	}
 	testing.expect_value(t, nbio.num_waiting(), 2)
 

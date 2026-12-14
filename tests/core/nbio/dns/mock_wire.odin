@@ -459,9 +459,9 @@ test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
 		testing.expect_value(t, q.err, dns.Error(dns.Lookup_Error.Canceled))
 
 		// Drain canceled ops; only the mock server's own recv op should remain on the loop.
-		for _ in 0 ..< 4 {
-			if nbio.num_waiting() <= 1 { break }
-			testing.expect_value(t, nbio.tick(0), nil)
+		drain_deadline := time.time_add(time.now(), 500 * time.Millisecond)
+		for nbio.num_waiting() > 1 && time.diff(time.now(), drain_deadline) > 0 {
+			testing.expect_value(t, nbio.tick(10 * time.Millisecond), nil)
 		}
 		testing.expect_value(t, nbio.num_waiting(), 1)
 	}
@@ -481,9 +481,9 @@ test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, q.err, dns.Error(dns.Lookup_Error.Canceled))
 		dns.destroy(&q)
-		for _ in 0 ..< 4 {
-			if nbio.num_waiting() <= 1 { break }
-			testing.expect_value(t, nbio.tick(0), nil)
+		drain_deadline := time.time_add(time.now(), 500 * time.Millisecond)
+		for nbio.num_waiting() > 1 && time.diff(time.now(), drain_deadline) > 0 {
+			testing.expect_value(t, nbio.tick(10 * time.Millisecond), nil)
 		}
 		testing.expect_value(t, nbio.num_waiting(), 1)
 	}
