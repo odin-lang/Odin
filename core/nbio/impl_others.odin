@@ -32,9 +32,7 @@ _CWD :: ~Handle(99)
 
 MAX_RW :: mem.Gigabyte
 
-_Operation :: struct {
-	removed: bool,
-}
+_Operation :: struct {}
 
 _Accept :: struct {}
 
@@ -66,8 +64,6 @@ _Stat :: struct {}
 
 _Splice :: struct {}
 
-_Remove :: struct {}
-
 _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error) {
 	l.completed.data.allocator = allocator
 	return nil
@@ -80,21 +76,11 @@ _destroy :: proc(l: ^Event_Loop) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	n := queue.len(l.completed)
 	for _ in 0 ..< n {
-		op := queue.pop_front(&l.completed)
-		if !op._impl.removed {
-			op.cb(op)
-		}
-		#partial switch op.type {
-		case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-		case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-		}
-		recycle(op)
+		_finish_op(queue.pop_front(&l.completed))
 	}
 
 	for op in timers_pop_expired(l) {
-		assert(!op._impl.removed)
-		op.cb(op)
-		recycle(op)
+		_finish_op(op)
 	}
 
 	return nil
@@ -144,23 +130,34 @@ _exec :: proc(op: ^Operation) {
 		op.open.err = FS_Error.Unsupported
 	case .Stat:
 		op.stat.err = .Unsupported
-	case .None, ._Remove, ._Splice:
+	case .None, ._Splice:
 		fallthrough
 	case:
 		unreachable()
 	}
 
-	_, err := queue.push_back(&op.l.completed, op)
+	push_completed(op.l, op)
+}
+
+push_completed :: proc(l: ^Event_Loop, op: ^Operation) {
+	_, err := queue.push_back(&l.completed, op)
 	if err != nil {
 		panic("nbio: allocation failure")
 	}
 }
 
-_remove :: proc(target: ^Operation) {
+_cancel :: proc(target: ^Operation, was_submitted: bool) {
+	if !was_submitted {
+		push_completed(target.l, target)
+		return
+	}
 	was_armed := timers_remove(target.l, target)
-	target._impl.removed = true
 	if target.type == .Timeout && was_armed {
-		recycle(target)
+		if target.cb == nil {
+			recycle(target)
+		} else {
+			push_completed(target.l, target)
+		}
 	}
 }
 
@@ -174,6 +171,9 @@ _associate_handle :: proc(handle: uintptr, l: ^Event_Loop) -> (Handle, Associati
 
 _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Error {
 	return nil
+}
+
+_disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) {
 }
 
 @(private="package")

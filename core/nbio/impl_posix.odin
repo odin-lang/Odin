@@ -3,7 +3,6 @@
 package nbio
 
 import    "core:c"
-import    "core:container/pool"
 import    "core:container/queue"
 import    "core:mem"
 import    "core:net"
@@ -104,9 +103,6 @@ _Stat :: struct {}
 _Splice :: struct {}
 
 @(private="package")
-_Remove :: struct {}
-
-@(private="package")
 _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error) {
 	kqueue, err := kq.kqueue()
 	if err != nil {
@@ -158,7 +154,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 
 	expired_n := check_timeouts(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 && len(l.pending) == 0 {
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 && len(l.pending) == 0 {
 		return nil
 	}
 
@@ -172,7 +168,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	wait_timeout: time.Duration
-	if completed_n == 0 && expired_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && pool.num_outstanding(&l.operation_pool) > 0 {
+	if completed_n == 0 && expired_n == 0 && queue.len(l.completed) == 0 && mpsc_count(&l.queue) == 0 && _num_waiting(l) > 0 {
 		wait_timeout = timers_next_timeout(l, timeout)
 	}
 
@@ -393,7 +389,7 @@ _exec :: proc(op: ^Operation) {
 		open_exec(op)
 	case .Stat:
 		stat_exec(op)
-	case .None, ._Remove, ._Splice:
+	case .None, ._Splice:
 		fallthrough
 	case:
 		unreachable()
@@ -406,43 +402,52 @@ _exec :: proc(op: ^Operation) {
 	case .Done:
 		debug(op.type, "done immediately")
 		op._impl.flags += {.Done}
-		_, err := queue.push_back(&op.l.completed, op) // Got result, handle it next tick.
-		ensure(err == nil, "allocation failure")
+		push_completed(op.l, op) // Got result, handle it next tick.
 	}
 }
 
+push_completed :: proc(l: ^Event_Loop, op: ^Operation) {
+	_, err := queue.push_back(&l.completed, op)
+	ensure(err == nil, "allocation failure")
+}
+
 @(private="package")
-_remove :: proc(target: ^Operation) {
+_cancel :: proc(target: ^Operation, was_submitted: bool) {
 	assert(target != nil)
 
-	debug("remove", target.type)
+	debug("cancel", target.type)
 
-	if .Removed in target._impl.flags {
-		debug("already removed")
+	if !was_submitted {
+		target._impl.flags += {.Done}
+		push_completed(target.l, target)
 		return
 	}
 
-	target._impl.flags += {.Removed}
 	was_armed := timers_remove(target.l, target)
 
 	if .For_Kernel in target._impl.flags {
 		unlink_submitted(target)
-		cleanup_op_resources(target)
-		if !target.detached {
-			pool.put(&target.l.operation_pool, target)
+		if target.cb == nil {
+			cleanup_op_handles(target)
+			_finish_op(target)
+		} else {
+			target._impl.flags += {.Done}
+			push_completed(target.l, target)
 		}
 		return
 	}
 
 	if target.type == .Timeout && was_armed {
-		if !target.detached {
-			pool.put(&target.l.operation_pool, target)
+		if target.cb == nil {
+			recycle(target)
+		} else {
+			push_completed(target.l, target)
 		}
 		return
 	}
 
-	// If in `l.completed` or in the active `handle_results` chain, cleanup and recycling
-	// happen when `handle_completed` visits `target`.
+	// If already in `l.completed` or in the active `handle_results` chain, `handle_completed`
+	// will observe `target.canceled` and clean up / invoke `target.cb` if non-nil.
 }
 
 @(private="package")
@@ -525,6 +530,10 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 }
 
 @(private="package")
+_disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) {
+}
+
+@(private="package")
 _wake_up :: proc "contextless" (l: ^Event_Loop) {
 	// TODO: only if we are sleeping (like Windows).
 	ev := [1]kq.KEvent{
@@ -568,7 +577,6 @@ Op_Result :: enum {
 
 Operation_Flag :: enum {
 	Done,
-	Removed,
 	For_Kernel,
 	EOF,
 	Error,
@@ -594,13 +602,11 @@ Submitted_Entry :: struct {
 handle_completed :: proc(op: ^Operation) {
 	debug("handling", op.type)
 
-	if .Removed in op._impl.flags {
-		debug("done but removed", op.type)
+	if op.canceled {
+		debug("done canceled", op.type)
 		timers_remove(op.l, op)
-		cleanup_op_resources(op)
-		if !op.detached {
-			pool.put(&op.l.operation_pool, op)
-		}
+		cleanup_op_handles(op)
+		_finish_op(op)
 		return
 	}
 
@@ -611,21 +617,9 @@ handle_completed :: proc(op: ^Operation) {
 	case .Dial:
 		result = dial_exec(op)
 	case .Send:
-		if send_exec(op) == .Done {
-			timers_remove(op.l, op)
-			maybe_callback(op)
-			bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-			cleanup(op)
-		}
-		return
+		result = send_exec(op)
 	case .Recv:
-		if recv_exec(op) == .Done {
-			timers_remove(op.l, op)
-			maybe_callback(op)
-			bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-			cleanup(op)
-		}
-		return
+		result = recv_exec(op)
 	case .Send_File:
 		result = sendfile_exec(op, allow_progress_cb = true)
 	case .Read:
@@ -646,48 +640,30 @@ handle_completed :: proc(op: ^Operation) {
 
 	if result == .Done {
 		timers_remove(op.l, op)
-		maybe_callback(op)
-		cleanup(op)
-	}
-
-	maybe_callback :: proc(op: ^Operation) {
-		if .Removed not_in op._impl.flags {
-			debug("done", op.type, "calling back")
-			op.cb(op)
-		} else {
-			debug("done but removed", op.type)
-		}
-	}
-
-	cleanup :: proc(op: ^Operation) {
-		recycle(op)
+		_finish_op(op)
 	}
 }
 
-cleanup_op_resources :: proc(op: ^Operation) {
+cleanup_op_handles :: proc(op: ^Operation) {
 	#partial switch op.type {
-	case .Send:
-		bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-	case .Recv:
-		bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 	case .Dial:
 		if .Owns_Fd in op._impl.flags && op.dial.err == nil {
 			op._impl.flags -= {.Owns_Fd}
 			posix.close(posix.FD(op.dial.socket))
-			op.dial.socket = 0
 		}
+		op.dial.socket = 0
 	case .Accept:
 		if .Owns_Fd in op._impl.flags && op.accept.err == nil {
 			op._impl.flags -= {.Owns_Fd}
 			posix.close(posix.FD(op.accept.client))
-			op.accept.client = 0
 		}
+		op.accept.client = 0
 	case .Open:
 		if .Owns_Fd in op._impl.flags && op.open.err == nil {
 			op._impl.flags -= {.Owns_Fd}
 			posix.close(op.open.handle)
-			op.open.handle = 0
 		}
+		op.open.handle = 0
 	case .Send_File:
 		if op.sendfile._impl.mapping != nil {
 			posix.munmap(raw_data(op.sendfile._impl.mapping), len(op.sendfile._impl.mapping))
@@ -1030,10 +1006,10 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 					if op.sendfile.nbytes != SEND_ENTIRE_FILE && op.sendfile.sent >= op.sendfile.nbytes {
 						return .Done
 					}
-					if allow_progress_cb && op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+					if allow_progress_cb && op.sendfile.progress_updates && !op.canceled {
 						op.cb(op)
 					}
-					if .Removed in op._impl.flags {
+					if op.canceled {
 						return .Done
 					}
 					add_pending(op, .Write, uintptr(op.sendfile.socket))
@@ -1098,10 +1074,10 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 		op.sendfile.sent += n
 
 		if op.sendfile.sent < op.sendfile.nbytes {
-			if allow_progress_cb && op.sendfile.progress_updates && .Removed not_in op._impl.flags {
+			if allow_progress_cb && op.sendfile.progress_updates && !op.canceled {
 				op.cb(op)
 			}
-			if .Removed in op._impl.flags {
+			if op.canceled {
 				return .Done
 			}
 			return sendfile_exec_emulated(op, allow_progress_cb)

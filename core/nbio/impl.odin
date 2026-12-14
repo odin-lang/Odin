@@ -9,17 +9,29 @@ import "core:net"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:time"
+
+@(private="file")
+_cleanup_thread_event_loop :: proc() {
+	l := &_tls_event_loop
+	if l.refs > 0 {
+		l.refs = 1
+		_release_thread_event_loop()
+	}
+}
 
 @(init, private)
 init_thread_local_cleaner :: proc "contextless" () {
-	runtime.add_thread_local_cleaner(proc() {
-		l := &_tls_event_loop
-		if l.refs > 0 {
-			l.refs = 1
-			_release_thread_event_loop()
-		}
-	})
+	runtime.add_thread_local_cleaner(_cleanup_thread_event_loop)
+}
+
+@(fini, private)
+fini_thread_event_loop :: proc "contextless" () {
+	if _tls_event_loop.refs > 0 {
+		context = runtime.default_context()
+		_cleanup_thread_event_loop()
+	}
 }
 
 @(thread_local)
@@ -52,7 +64,6 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 		defer if l.err != nil { timers_destroy(&l.timers) }
 
 		l.err = _init(l, allocator)
-		l.now = time.now()
 	}
 
 	if l.err != nil {
@@ -61,6 +72,14 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 
 	l.refs += 1
 	return nil
+}
+
+_ensure_thread_event_loop :: proc() -> General_Error {
+	l := &_tls_event_loop
+	if l.refs > 0 {
+		return l.err
+	}
+	return _acquire_thread_event_loop()
 }
 
 _release_thread_event_loop :: proc() {
@@ -93,7 +112,9 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 }
 
 _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
+	assert(l.now == {}, "cannot re-enter nbio event loop from inside a tick callback (avoid calling nbio.run/tick inside an event-loop callback)")
 	l.now = time.now()
+	defer l.now = {}
 
 	// Receive operations queued from other threads first.
 	for {
@@ -105,10 +126,66 @@ _tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	return __tick(l, timeout)
 }
 
+_num_waiting :: #force_inline proc(l: ^Event_Loop) -> int {
+	return pool.num_outstanding(&l.operation_pool) + sync.atomic_load_explicit(&l.external_work, .Acquire)
+}
+
 recycle :: #force_inline proc(op: ^Operation) {
 	if !op.detached {
 		pool.put(&op.l.operation_pool, op)
 	}
+}
+
+_bufs_delete_op :: #force_inline proc(op: ^Operation) {
+	#partial switch op.type {
+	case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
+	case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
+	}
+}
+
+_set_canceled_err :: proc(op: ^Operation) {
+	switch op.type {
+	case .Accept:
+		op.accept.err = .Interrupted
+	case .Close:
+		op.close.err = .Canceled
+	case .Dial:
+		op.dial.err = Dial_Error.Interrupted
+	case .Read:
+		op.read.err = .Canceled
+	case .Recv:
+		switch _ in op.recv.socket {
+		case TCP_Socket: op.recv.err = TCP_Recv_Error.Interrupted
+		case UDP_Socket: op.recv.err = UDP_Recv_Error.Interrupted
+		}
+	case .Send:
+		switch _ in op.send.socket {
+		case TCP_Socket: op.send.err = TCP_Send_Error.Interrupted
+		case UDP_Socket: op.send.err = UDP_Send_Error.Interrupted
+		}
+	case .Write:
+		op.write.err = .Canceled
+	case .Poll:
+		op.poll.result = .Canceled
+	case .Send_File:
+		op.sendfile.err = FS_Error.Canceled
+	case .Open:
+		op.open.err = .Canceled
+	case .Stat:
+		op.stat.err = .Canceled
+	case .Timeout, ._Splice, .None:
+	}
+}
+
+_finish_op :: proc(op: ^Operation) {
+	if op.cb != nil {
+		if op.canceled {
+			_set_canceled_err(op)
+		}
+		op.cb(op)
+	}
+	_bufs_delete_op(op)
+	recycle(op)
 }
 
 _listen_tcp :: proc(

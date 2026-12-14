@@ -513,6 +513,10 @@ _scanner_pump :: proc(s: ^Scanner) {
 	scanner_on_recv :: proc(op: ^nbio.Operation, s: ^Scanner) {
 		context.temp_allocator = temp_allocator(s.c)
 		s.c.curr_recv = nil
+		if op.canceled {
+			_connection_on_recv_canceled(s.c)
+			return
+		}
 		if op.recv.err != nil {
 			switch op.recv.err.(nbio.TCP_Recv_Error) {
 			case .Timeout:

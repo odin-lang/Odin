@@ -758,3 +758,159 @@ cross_thread_timeout_and_next_tick_isolation :: proc(t: ^testing.T) {
 		e(t, time.diff(start, ctx.fired_at) >= 20 * time.Millisecond)
 	}
 }
+
+@(test)
+cross_thread_concurrent_ops :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		THREADS :: 4
+		PER_THREAD :: 200
+		TOTAL :: THREADS * PER_THREAD
+
+		State :: struct {
+			loop:        ^nbio.Event_Loop,
+			remote_seen: int,
+			local_seen:  int,
+			done:        bool,
+		}
+		state := State{loop = nbio.current_thread_event_loop()}
+
+		// Keep local operation_pool actively churning while worker threads submit remote ops.
+		churn :: proc(op: ^nbio.Operation, s: ^State) {
+			s.local_seen += 1
+			if !s.done {
+				nbio.next_tick_poly(s, churn)
+			}
+		}
+		nbio.next_tick_poly(&state, churn)
+
+		threads: [THREADS]^thread.Thread
+		for i in 0 ..< THREADS {
+			threads[i] = thread.create_and_start_with_poly_data(&state, proc(s: ^State) {
+				for _ in 0 ..< PER_THREAD {
+					nbio.next_tick_poly(s, proc(_: ^nbio.Operation, s: ^State) {
+						s.remote_seen += 1
+						if s.remote_seen == TOTAL {
+							s.done = true
+						}
+					}, l = s.loop)
+				}
+			})
+		}
+
+		ev(t, nbio.run_until(&state.done), nil)
+		for th in threads {
+			thread.join(th)
+			thread.destroy(th)
+		}
+		ev(t, nbio.run(), nil)
+		ev(t, state.remote_seen, TOTAL)
+		e(t, state.local_seen > 0)
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+work_acquire_keeps_loop_alive :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		// 1. `work_acquire` keeps `nbio.run()` parked with zero nbio ops until another
+		//    thread posts a `next_tick` callback that calls `work_release`.
+		State :: struct {
+			loop: ^nbio.Event_Loop,
+			ran:  bool,
+		}
+		st := State{loop = nbio.current_thread_event_loop()}
+		nbio.work_acquire()
+		ev(t, nbio.num_waiting(), 1)
+
+		th1 := thread.create_and_start_with_poly_data(&st, proc(s: ^State) {
+			time.sleep(30 * time.Millisecond)
+			nbio.next_tick_poly(s, proc(_: ^nbio.Operation, s: ^State) {
+				s.ran = true
+				nbio.work_release()
+			}, l = s.loop)
+		})
+
+		ev(t, nbio.run(), nil)
+		thread.join(th1)
+		thread.destroy(th1)
+		e(t, st.ran)
+		ev(t, nbio.num_waiting(), 0)
+
+		// 2. Cross-thread `work_release(other_loop, trigger_wake_up = false)` still wakes a
+		//    blocked `nbio.run()` once the external work count reaches zero.
+		nbio.work_acquire()
+		start := time.tick_now()
+		th2 := thread.create_and_start_with_poly_data(st.loop, proc(l: ^nbio.Event_Loop) {
+			time.sleep(30 * time.Millisecond)
+			nbio.work_release(l, trigger_wake_up = false)
+		})
+
+		ev(t, nbio.run(), nil)
+		elapsed := time.tick_since(start)
+		thread.join(th2)
+		thread.destroy(th2)
+		e(t, elapsed >= 20 * time.Millisecond)
+		ev(t, nbio.num_waiting(), 0)
+
+		// 3. Cross-thread `work_release(other_loop)` wakes a blocked `nbio.tick()` even while
+		//    other external work is still acquired (`num_waiting() > 0`).
+		nbio.work_acquire()
+		nbio.work_acquire()
+		ev(t, nbio.num_waiting(), 2)
+		th3 := thread.create_and_start_with_poly_data(st.loop, proc(l: ^nbio.Event_Loop) {
+			time.sleep(30 * time.Millisecond)
+			nbio.work_release(l)
+		})
+
+		ev(t, nbio.tick(), nil)
+		thread.join(th3)
+		thread.destroy(th3)
+		ev(t, nbio.num_waiting(), 1)
+		nbio.work_release()
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+ensure_thread_event_loop_and_fresh_now :: proc(t: ^testing.T) {
+	if !nbio.FULLY_SUPPORTED { return }
+
+	// 1. Hands-off `ensure` acquires once (refs = 1); repeated calls don't bump refs,
+	//    and a single `release` tears it down cleanly.
+	ev(t, nbio.backend(), nbio.Backend.None)
+	err := nbio.ensure_thread_event_loop()
+	if err == .Unsupported { return }
+	ev(t, err, nil)
+	e(t, nbio.backend() != .None)
+
+	ev(t, nbio.ensure_thread_event_loop(), nil)
+	ev(t, nbio.ensure_thread_event_loop(), nil)
+	nbio.release_thread_event_loop()
+	ev(t, nbio.backend(), nbio.Backend.None)
+
+	// 2. Explicit `acquire`/`release` keeps full control: `ensure` is a no-op when refs > 0.
+	ev(t, nbio.acquire_thread_event_loop(), nil)
+	ev(t, nbio.ensure_thread_event_loop(), nil)
+
+	// 3. `nbio.now()` and newly armed timers stay fresh after sleeping outside a tick.
+	t0 := nbio.now()
+	time.sleep(25 * time.Millisecond)
+	t1 := nbio.now()
+	e(t, time.diff(t0, t1) >= 20 * time.Millisecond)
+
+	fired_at: time.Time
+	arm_start := time.tick_now()
+	nbio.timeout_poly(25 * time.Millisecond, &fired_at, proc(_: ^nbio.Operation, out: ^time.Time) {
+		out^ = nbio.now()
+	})
+	ev(t, nbio.run(), nil)
+	e(t, time.tick_since(arm_start) >= 20 * time.Millisecond)
+	e(t, time.diff(t1, fired_at) >= 15 * time.Millisecond)
+
+	nbio.release_thread_event_loop()
+	ev(t, nbio.backend(), nbio.Backend.None)
+}

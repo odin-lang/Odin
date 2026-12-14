@@ -2,7 +2,6 @@
 #+private file
 package nbio
 
-import "core:container/pool"
 import "core:container/queue"
 import "core:mem"
 import "core:net"
@@ -31,7 +30,6 @@ Epoll_Op_Flag :: enum u32 {
 	Owns_Fd,
 	In_Readers,
 	In_Writers,
-	Removed,
 }
 Epoll_Op_Flags :: bit_set[Epoll_Op_Flag; u32]
 
@@ -97,14 +95,17 @@ epoll_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 @(private="package")
 epoll_destroy :: proc(l: ^Event_Loop) {
 	for op in queue.pop_front_safe(&l.epoll.completed) {
-		cleanup_op_resources(op, destroy = true)
+		cleanup_op_handles(op, destroy = true)
+		_bufs_delete_op(op)
 	}
 	for _, state in l.epoll.fds {
 		for op := state.readers.head; op != nil; op = op._impl.epoll.next {
-			cleanup_op_resources(op, destroy = true)
+			cleanup_op_handles(op, destroy = true)
+			_bufs_delete_op(op)
 		}
 		for op := state.writers.head; op != nil; op = op._impl.epoll.next {
-			cleanup_op_resources(op, destroy = true)
+			cleanup_op_handles(op, destroy = true)
+			_bufs_delete_op(op)
 		}
 	}
 
@@ -124,9 +125,9 @@ epoll_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		for _ in 0 ..< completed_n {
 			op := queue.pop_front(&l.epoll.completed)
 
-			if .Removed in op._impl.epoll.flags {
-				cleanup_op_resources(op)
-				recycle(op)
+			if op.canceled {
+				cleanup_op_handles(op)
+				_finish_op(op)
 				continue
 			}
 
@@ -135,14 +136,14 @@ epoll_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			case .Close: close_exec(op)
 			}
 
-			finish_op(op)
+			_finish_op(op)
 		}
 	}
 
 	expired_n := check_timeouts(l)
 	flush_dirty_fds(l)
 
-	if pool.num_outstanding(&l.operation_pool) == 0 && mpsc_count(&l.queue) == 0 {
+	if _num_waiting(l) == 0 && mpsc_count(&l.queue) == 0 {
 		return nil
 	}
 
@@ -233,7 +234,7 @@ epoll_exec :: proc(op: ^Operation) {
 	case .Stat, .Close:
 		// Executed in completed drain on the next tick so immediate remove() skips the syscall.
 		result = .Done
-	case .None, ._Remove, ._Splice:
+	case .None, ._Splice:
 		unreachable()
 	}
 
@@ -253,30 +254,38 @@ push_completed :: proc(l: ^Event_Loop, op: ^Operation) {
 }
 
 @(private="package")
-epoll_remove :: proc(target: ^Operation) {
+epoll_cancel :: proc(target: ^Operation, was_submitted: bool) {
 	assert(target != nil)
-	debug("remove", target.type)
+	debug("cancel", target.type)
 
-	if .Removed in target._impl.epoll.flags {
+	if !was_submitted {
+		push_completed(target.l, target)
 		return
 	}
 
-	target._impl.epoll.flags += {.Removed}
 	was_armed := timers_remove(target.l, target)
 
 	if .In_Readers in target._impl.epoll.flags || .In_Writers in target._impl.epoll.flags {
 		unwatch_op(target.l, target)
-		cleanup_op_resources(target)
-		recycle(target)
+		if target.cb == nil {
+			cleanup_op_handles(target)
+			_finish_op(target)
+		} else {
+			push_completed(target.l, target)
+		}
 		return
 	}
 
 	if target.type == .Timeout && was_armed {
-		recycle(target)
+		if target.cb == nil {
+			recycle(target)
+		} else {
+			push_completed(target.l, target)
+		}
 		return
 	}
 
-	// If in completed queue or currently executing, cleanup and recycling happen when the consumer finishes.
+	// If in completed queue or currently executing, `epoll_tick` / `run_ready_list` will finish it.
 }
 
 epoll_wait_timeout :: proc(l: ^Event_Loop, events: []linux.EPoll_Event, timeout: time.Duration) -> (i32, linux.Errno) {
@@ -386,6 +395,11 @@ unwatch_op :: proc(l: ^Event_Loop, op: ^Operation) {
 			mark_dirty(l, fd, state)
 		}
 	}
+}
+
+@(private="package")
+epoll_forget_fd :: proc(l: ^Event_Loop, fd: linux.Fd) {
+	forget_fd(l, fd)
 }
 
 forget_fd :: proc(l: ^Event_Loop, fd: linux.Fd) {
@@ -543,18 +557,13 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 			unreachable()
 		}
 
-		if result == .Pending && .Removed not_in op._impl.epoll.flags {
+		if result == .Pending && !op.canceled {
 			watch_fd(l, fd, is_write, op, push_front = true)
 			break
 		}
 
 		timers_remove(l, op)
-		if .Removed in op._impl.epoll.flags {
-			cleanup_op_resources(op)
-			recycle(op)
-		} else {
-			finish_op(op)
-		}
+		_finish_op(op)
 	}
 }
 
@@ -570,30 +579,18 @@ check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
 				close_dial_socket(op)
 			}
 		}
-		finish_op(op)
+		_finish_op(op)
 	}
 	return
 }
 
-finish_op :: proc(op: ^Operation) {
-	op.cb(op)
+cleanup_op_handles :: proc(op: ^Operation, destroy := false) {
 	#partial switch op.type {
-	case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-	case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
-	}
-	recycle(op)
-}
-
-cleanup_op_resources :: proc(op: ^Operation, destroy := false) {
-	#partial switch op.type {
-	case .Send:
-		bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
-	case .Recv:
-		bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
 	case .Dial:
 		if op.dial.err == nil {
 			close_dial_socket(op, destroy)
 		}
+		op.dial.socket = 0
 	case .Accept:
 		if .Owns_Fd in op._impl.epoll.flags && op.accept.err == nil {
 			op._impl.epoll.flags -= {.Owns_Fd}
@@ -602,8 +599,8 @@ cleanup_op_resources :: proc(op: ^Operation, destroy := false) {
 			} else {
 				_ = close_fd(op.l, linux.Fd(op.accept.client))
 			}
-			op.accept.client = 0
 		}
+		op.accept.client = 0
 	case .Open:
 		if .Owns_Fd in op._impl.epoll.flags && op.open.err == nil {
 			op._impl.epoll.flags -= {.Owns_Fd}
@@ -612,8 +609,8 @@ cleanup_op_resources :: proc(op: ^Operation, destroy := false) {
 			} else {
 				_ = close_fd(op.l, op.open.handle)
 			}
-			op.open.handle = 0
 		}
+		op.open.handle = 0
 	}
 }
 
@@ -887,9 +884,9 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> Op_Result {
 		}
 
 		op.sendfile.sent += n
-		if op.sendfile.sent < op.sendfile.nbytes && allow_progress_cb && op.sendfile.progress_updates && .Removed not_in op._impl.epoll.flags {
+		if op.sendfile.sent < op.sendfile.nbytes && allow_progress_cb && op.sendfile.progress_updates && !op.canceled {
 			op.cb(op)
-			if .Removed in op._impl.epoll.flags {
+			if op.canceled {
 				return .Done
 			}
 		}
