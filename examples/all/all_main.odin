@@ -88,7 +88,6 @@ package all
 
 @(require) import "core:dynlib"
 @(require) import "core:net"
-@(require) import "core:net/dns"
 @(require) import "core:http/server"
 
 @(require) import "core:encoding/base32"
@@ -138,6 +137,7 @@ package all
 @(require) import "core:mem/virtual"
 
 @(require) import "core:nbio"
+@(require) import "core:nbio/dns"
 
 @(require) import "core:odin/ast"
 @(require) import doc_format "core:odin/doc-format"

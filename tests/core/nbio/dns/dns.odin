@@ -1,8 +1,8 @@
-package test_core_net_dns
+package test_core_nbio_dns
 
 import "core:nbio"
 import "core:net"
-import "core:net/dns"
+import "core:nbio/dns"
 import "core:sync"
 import "core:testing"
 import "core:thread"
