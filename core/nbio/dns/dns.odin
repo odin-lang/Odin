@@ -64,7 +64,6 @@ Options :: struct {
 	negative_ttl:      time.Duration,
 	// Maximum cached hostnames (LRU eviction); <= 0 defaults to `DEFAULT_MAX_CACHE_ENTRIES`.
 	max_cache_entries: int,
-	// Disable caching completely.
 	disable_cache:     bool,
 	// Skip consulting the OS hosts file (`/etc/hosts` on Unix, `%WINDIR%\system32\drivers\etc\hosts` on Windows).
 	ignore_hosts:      bool,
@@ -161,10 +160,7 @@ destroy :: proc {
 	dial_destroy,
 }
 
-/*
-Configures `c` with custom `opts` and `allocator`. Not required when using default options
-(a zero-initialized `Client{}` works directly).
-*/
+// Configures `c` with custom `opts` and `allocator` (not needed when using zero-init `Client{}`).
 client_init :: proc(c: ^Client, opts: Options = {}, allocator := context.allocator) {
 	assert(c != nil)
 
@@ -375,10 +371,7 @@ _query_in_flight :: #force_inline proc(q: ^Query) -> bool {
 	return q._op != nil || q._inflight != nil
 }
 
-/*
-Cancels an in-flight `Query`. Safe to call multiple times or after completion.
-Must be called on the same thread as `start`.
-*/
+// Safe to call multiple times or after completion.
 query_cancel :: proc(q: ^Query) {
 	if q == nil || q._done || !_query_in_flight(q) {
 		return
@@ -410,11 +403,6 @@ query_cancel :: proc(q: ^Query) {
 	}
 }
 
-/*
-Blocks the current thread's `nbio` event loop until the given query or queries finish.
-Resolved addresses are stored on `q.addrs` (and any error on `q.err`) until `destroy(q)`.
-Must be called on the same thread as `start`.
-*/
 wait_one :: proc(q: ^Query) {
 	assert(q != nil && (q._done || _query_in_flight(q)), "dns.wait called on nil or unstarted dns.Query")
 	_wait_one(q)
@@ -458,6 +446,7 @@ _wait_all :: proc(hs: []^$T) {
 	}
 }
 
+// Cancels `q` silently (without invoking `q.cb`) if still in flight.
 query_destroy :: proc(q: ^Query) {
 	if q == nil {
 		return
@@ -470,10 +459,7 @@ query_destroy :: proc(q: ^Query) {
 	clear(&q.addrs)
 }
 
-/*
-Blocking one-shot DNS resolution convenience wrapper.
-Returns addresses interleaved IPv6/IPv4 per RFC 8305 Happy Eyeballs.
-*/
+// Addresses are interleaved IPv6-first per RFC 8305.
 @(require_results)
 resolve :: proc(
 	c:        ^Client,

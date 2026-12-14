@@ -136,6 +136,7 @@ _win_sub_start :: proc(
 	_win_sub_collect(sub, status)
 }
 
+// Invoked on a Windows threadpool thread; posts completion back to the owning `nbio` event loop.
 _win_dns_completion :: proc "system" (ctx: win.PVOID, _: ^win.DNS_QUERY_RESULT) {
 	context = runtime.default_context()
 	sub := (^_Win_Sub)(ctx)

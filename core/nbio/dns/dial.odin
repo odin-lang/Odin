@@ -61,15 +61,7 @@ Dial :: struct {
 	_done:       bool,
 }
 
-/*
-Blocking one-shot RFC 8305 Happy Eyeballs TCP dial.
-
-Overloaded to accept either `(c: ^Client, hostname: string, port: int, opts := Dial_Options{})`
-or pre-resolved `(addrs: []net.Address, port: int, opts := Dial_Options{})`.
-
-Returns a non-blocking, `nbio`-associated `nbio.TCP_Socket` owned by the caller (close with
-`nbio.close(sock)`).
-*/
+// Caller owns the returned `nbio.TCP_Socket` and must close it with `nbio.close`.
 dial :: proc {
 	dial_host,
 	dial_addrs,
@@ -211,10 +203,7 @@ _dial_in_flight :: #force_inline proc(d: ^Dial) -> bool {
 	return d._stagger_op != nil || d._timeout_op != nil || _query_in_flight(&d._query) || _dial_has_active_op(d)
 }
 
-/*
-Cancels an in-flight `Dial`. Safe to call multiple times or after completion.
-Must be called on the same thread as `dial_start` / `dial_addrs_start`.
-*/
+// Safe to call multiple times or after completion.
 dial_cancel :: proc(d: ^Dial) {
 	if d == nil || d._done || !_dial_in_flight(d) {
 		return
@@ -229,10 +218,6 @@ dial_cancel :: proc(d: ^Dial) {
 	_dial_finish(d, 0, {}, Lookup_Error.Canceled)
 }
 
-/*
-Blocks the current thread's `nbio` event loop until the given `Dial` finishes.
-Must be called on the same thread as `dial_start` / `dial_addrs_start`.
-*/
 dial_wait_one :: proc(d: ^Dial) {
 	assert(d != nil && (d._done || _dial_in_flight(d)), "dns.wait called on nil or unstarted dns.Dial")
 	_wait_one(d)
@@ -245,11 +230,7 @@ dial_wait_all :: proc(ds: ..^Dial) {
 	_wait_all(ds)
 }
 
-/*
-Destroys `d`, silently canceling any in-flight DNS or TCP connect operations without invoking `d.cb`.
-Does NOT close `d.socket` if dialing already succeeded (caller owns the returned socket and closes
-it with `nbio.close`).
-*/
+// Cancels in-flight work silently (without invoking `d.cb`). Does not close an already-connected `d.socket`.
 dial_destroy :: proc(d: ^Dial) {
 	if d == nil {
 		return
@@ -438,6 +419,7 @@ _dial_on_stagger :: proc(_: ^nbio.Operation, d: ^Dial) {
 	}
 }
 
+// Distinguishes DNS-phase timeout (or orphaned `Client` destroy) from connect-phase timeout via `_next_idx == 0`.
 _dial_on_timeout :: proc(_: ^nbio.Operation, d: ^Dial) {
 	d._timeout_op = nil
 	if d._done {
@@ -490,6 +472,7 @@ _dial_finish :: proc(d: ^Dial, sock: nbio.TCP_Socket, ep: net.Endpoint, err: Dia
 	}
 }
 
+// Installs `cb` after start finishes, deferring synchronous failures to `next_tick` to avoid re-entrancy.
 _dial_install_callback :: proc(d: ^Dial, cb: Dial_Callback) {
 	d.cb = cb
 	if !d._done || cb == nil {

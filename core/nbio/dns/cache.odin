@@ -34,6 +34,7 @@ cache_clear :: proc(c: ^Client) {
 	lru.clear(&c._cache, true)
 }
 
+// Evicts `hostname` across all address preferences.
 cache_evict :: proc(c: ^Client, hostname: string) {
 	if c == nil { return }
 	norm_buf: [net.NAME_MAX]byte
