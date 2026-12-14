@@ -629,6 +629,11 @@ scan_number :: proc(t: ^Tokenizer, seen_decimal_point: bool) -> (Token_Kind, str
 						error(t, t.offset, "invalid hexadecimal floating-point number, expected 4, 8, or 16 digits, got %d", digit_count)
 					}
 				}
+				switch t.ch {
+				case 'i', 'j', 'k':
+					kind = .Imag
+					advance_rune(t)
+				}
 
 			case:
 				seen_point = false
