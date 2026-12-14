@@ -55,8 +55,9 @@ _get_dns_records_os :: proc(hostname: string, type: DNS_Record_Type, allocator :
 	}
 
 	host_overrides := make([dynamic]DNS_Record)
+	clean_hostname := strings.trim_suffix(hostname, ".")
 	for host in hosts {
-		if host.name != hostname {
+		if !strings.equal_fold(strings.trim_suffix(host.name, "."), clean_hostname) {
 			continue
 		}
 

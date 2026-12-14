@@ -422,9 +422,12 @@ parse_hosts :: proc(stream: io.Stream, allocator := context.allocator) -> (hosts
 
 // www.google.com -> 3www6google3com0
 encode_hostname :: proc(b: ^strings.Builder, hostname: string) -> (ok: bool) {
-	_hostname := hostname
+	_hostname := strings.trim_suffix(hostname, ".")
+	if len(_hostname) == 0 || _hostname[len(_hostname)-1] == '.' {
+		return
+	}
 	for section in strings.split_iterator(&_hostname, ".") {
-		if len(section) > LABEL_MAX {
+		if len(section) == 0 || len(section) > LABEL_MAX {
 			return
 		}
 
@@ -437,48 +440,50 @@ encode_hostname :: proc(b: ^strings.Builder, hostname: string) -> (ok: bool) {
 }
 
 skip_hostname :: proc(packet: []u8, start_idx: int) -> (encode_size: int, ok: bool) {
-	out_size := 0
+	if start_idx < 0 || start_idx >= len(packet) {
+		return
+	}
 
+	out_size := 0
 	cur_idx := start_idx
 	iteration_max := 0
-	top: for cur_idx < len(packet) {
-		if packet[cur_idx] == 0 {
+	for cur_idx < len(packet) {
+		b := packet[cur_idx]
+		if b == 0 {
 			out_size += 1
-			break
+			return out_size, true
 		}
 
 		if iteration_max > 255 {
 			return
 		}
 
-		if packet[cur_idx] > 63 && packet[cur_idx] != 0xC0 {
+		// A compression pointer has the top two bits set (0xC0..0xFF) and terminates the name.
+		if b & 0xC0 == 0xC0 {
+			if cur_idx + 2 > len(packet) {
+				return
+			}
+			out_size += 2
+			return out_size, true
+		}
+
+		if b > LABEL_MAX {
 			return
 		}
 
-		switch packet[cur_idx] {
-		case 0xC0:
-			out_size += 2
-			break top
-		case:
-			label_size := int(packet[cur_idx]) + 1
-			idx2 := cur_idx + label_size
-
-			if idx2 < cur_idx + 1 || idx2 > len(packet) {
-				return
-			}
-
-			out_size += label_size
-			cur_idx = idx2
+		label_size := int(b) + 1
+		idx2 := cur_idx + label_size
+		if idx2 > len(packet) {
+			return
 		}
 
+		out_size += label_size
+		cur_idx = idx2
 		iteration_max += 1
 	}
 
-	if start_idx + out_size > len(packet) {
-		return
-	}
-
-	return out_size, true
+	// Reached end of packet without a root label (0) or compression pointer.
+	return
 }
 
 decode_hostname :: proc(packet: []u8, start_idx: int, allocator := context.allocator) -> (hostname: string, encode_size: int, ok: bool) {
@@ -574,17 +579,17 @@ decode_hostname :: proc(packet: []u8, start_idx: int, allocator := context.alloc
 	return strings.clone(strings.to_string(b), allocator), out_size, true
 }
 
-// Uses RFC 952 & RFC 1123
+// Uses RFC 952 & RFC 1123 (accepts an optional single trailing root dot).
 validate_hostname :: proc(hostname: string) -> (ok: bool) {
-	if len(hostname) > NAME_MAX || len(hostname) == 0 {
+	_hostname := strings.trim_suffix(hostname, ".")
+	if len(_hostname) > NAME_MAX || len(_hostname) == 0 || _hostname[len(_hostname)-1] == '.' {
 		return
 	}
 
-	if hostname[0] == '-' {
+	if _hostname[0] == '-' {
 		return
 	}
 
-	_hostname := hostname
 	for label in strings.split_iterator(&_hostname, ".") {
 		if len(label) > LABEL_MAX || len(label) == 0 {
 			return
@@ -783,94 +788,147 @@ parse_record :: proc(packet: []u8, cur_off: ^int, filter: DNS_Record_Type = nil,
 	- Data[]
 */
 
+_DNS_Response_Iterator :: struct {
+	packet:           []u8,
+	header:           DNS_Header,
+	off:              int,
+	answer_remaining: int,
+}
+
+_DNS_Raw_Record :: struct {
+	name_off: int,
+	header:   DNS_Record_Header,
+	data_off: int,
+	data:     []u8,
+}
+
+/*
+Low-level, non-allocating DNS response parser initializer.
+
+Validates the 12-byte header (requiring `is_response == true`) and skips the question section.
+Inspect `it.header` (`id`, `is_truncated`, `response_code`), then call `_dns_response_iter_next`
+to iterate Answer-section records without allocating.
+*/
+_dns_response_iter_init :: proc(packet: []u8, allow_zero_questions := false) -> (it: _DNS_Response_Iterator, ok: bool) {
+	HEADER_SIZE_BYTES :: 12
+	if len(packet) < HEADER_SIZE_BYTES {
+		return
+	}
+
+	id := transmute(u16be)[2]u8{packet[0], packet[1]}
+	bits := transmute(u16be)[2]u8{packet[2], packet[3]}
+	hdr := unpack_dns_header(id, bits)
+	if !hdr.is_response {
+		return
+	}
+
+	qdcount := int(transmute(u16be)[2]u8{packet[4], packet[5]})
+	ancount := int(transmute(u16be)[2]u8{packet[6], packet[7]})
+	if qdcount > 1 || (!allow_zero_questions && qdcount != 1) {
+		return
+	}
+
+	off := HEADER_SIZE_BYTES
+	for _ in 0 ..< qdcount {
+		dq_sz :: 4
+		hn_sz := skip_hostname(packet, off) or_return
+		if off + hn_sz + dq_sz > len(packet) {
+			return
+		}
+		off += hn_sz + dq_sz
+	}
+
+	return _DNS_Response_Iterator{
+		packet           = packet,
+		header           = hdr,
+		off              = off,
+		answer_remaining = ancount,
+	}, true
+}
+
+/*
+Advances `it` to the next Answer-section record without allocating.
+
+Returns `(rec, true, true)` for each record, `({}, false, true)` once all answer records have
+been consumed, or `({}, false, false)` if the packet is malformed or truncated.
+*/
+_dns_response_iter_next :: proc(it: ^_DNS_Response_Iterator) -> (rec: _DNS_Raw_Record, more: bool, ok: bool) {
+	if it.answer_remaining <= 0 {
+		return {}, false, true
+	}
+	it.answer_remaining -= 1
+
+	name_off := it.off
+	hn_sz, hok := skip_hostname(it.packet, it.off)
+	if !hok || it.off + hn_sz + size_of(DNS_Record_Header) > len(it.packet) {
+		return {}, false, false
+	}
+	it.off += hn_sz
+
+	rhdr: DNS_Record_Header
+	mem.copy(&rhdr, &it.packet[it.off], size_of(rhdr))
+	it.off += size_of(rhdr)
+
+	data_len := int(rhdr.length)
+	if it.off + data_len > len(it.packet) {
+		return {}, false, false
+	}
+	data_off := it.off
+	data := it.packet[data_off : data_off + data_len]
+	it.off += data_len
+
+	return _DNS_Raw_Record{
+		name_off = name_off,
+		header   = rhdr,
+		data_off = data_off,
+		data     = data,
+	}, true, true
+}
+
 parse_response :: proc(response: []u8, filter: DNS_Record_Type = nil, allocator := context.allocator) -> (records: []DNS_Record, xid: u16be, ok: bool) {
 	context.allocator = allocator
 
-	HEADER_SIZE_BYTES :: 12
-	if len(response) < HEADER_SIZE_BYTES {
-		return
+	it := _dns_response_iter_init(response, allow_zero_questions = true) or_return
+	xid = it.header.id
+
+	#partial switch it.header.response_code {
+	case .No_Error:
+	case .Name_Error:
+		return nil, xid, true
+	case:
+		return nil, xid, false
 	}
 
-	_records := make([dynamic]DNS_Record, 0)
+	_records := make([dynamic]DNS_Record, 0, allocator)
 
-	dns_hdr_chunks := mem.slice_data_cast([]u16be, response[:HEADER_SIZE_BYTES])
-	hdr := unpack_dns_header(dns_hdr_chunks[0], dns_hdr_chunks[1])
-	if !hdr.is_response {
-		delete(_records)
-		return
-	}
+	for {
+		raw_rec, more, rok := _dns_response_iter_next(&it)
+		if !rok {
+			destroy_dns_records(_records[:], allocator)
+			return nil, 0, false
+		}
+		if !more {
+			break
+		}
 
-	question_count := int(dns_hdr_chunks[2])
-	if question_count != 1 {
-		delete(_records)
-		return
-	}
-	answer_count := int(dns_hdr_chunks[3])
-	authority_count := int(dns_hdr_chunks[4])
-	additional_count := int(dns_hdr_chunks[5])
-
-	cur_idx := HEADER_SIZE_BYTES
-
-	for _ in 0..<question_count {
-		if cur_idx == len(response) {
+		// Class IN (1), masking off the mDNS cache-flush top bit (0x8000).
+		if (u16(raw_rec.header.class) & 0x7FFF) != 1 {
+			continue
+		}
+		if u16be(filter) != raw_rec.header.type {
 			continue
 		}
 
-		dq_sz :: 4
-		hn_sz := skip_hostname(response, cur_idx) or_return
-
-		cur_idx += hn_sz + dq_sz
-		if cur_idx > len(response) {
-			delete(_records)
-			return
-		}
-	}
-
-	for _ in 0..<answer_count {
-		if cur_idx == len(response) {
-			continue
-		}
-
-		rec, rec_ok := parse_record(response, &cur_idx, filter)
+		cur_off := raw_rec.name_off
+		rec, rec_ok := parse_record(response, &cur_off, filter, allocator)
 		if !rec_ok {
-			destroy_dns_records(_records[:])
-			return
+			destroy_dns_records(_records[:], allocator)
+			return nil, 0, false
 		}
 		if rec != nil {
 			append(&_records, rec)
 		}
 	}
-
-	for _ in 0..<authority_count {
-		if cur_idx == len(response) {
-			continue
-		}
-
-		rec, rec_ok := parse_record(response, &cur_idx, filter)
-		if !rec_ok {
-			destroy_dns_records(_records[:])
-			return
-		}
-		if rec != nil {
-			append(&_records, rec)
-		}
-	}
-
-	for _ in 0..<additional_count {
-		if cur_idx == len(response) {
-			continue
-		}
-
-		rec, rec_ok := parse_record(response, &cur_idx, filter)
-		if !rec_ok {
-			destroy_dns_records(_records[:])
-			return
-		}
-		if rec != nil {
-			append(&_records, rec)
-		}
-	}
-	xid = hdr.id
 
 	return _records[:], xid, true
 }

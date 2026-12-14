@@ -4,22 +4,182 @@ package dns
 
 import "base:runtime"
 
-import "core:nbio"
 import "core:net"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:time"
+import "core:slice"
 
 _Raw_Result :: struct {
-	ip6:  []net.IP6_Address,
-	ip4:  []net.IP4_Address,
-	ttl6: time.Duration,
-	ttl4: time.Duration,
-	err6: Lookup_Error,
-	err4: Lookup_Error,
+	addrs: []net.Address,
+	ttl:   time.Duration,
+	err6:  Lookup_Error,
+	err4:  Lookup_Error,
+}
+
+_raw_set_sub :: proc(
+	raw:      ^_Raw_Result,
+	rec_type: net.DNS_Record_Type,
+	err:      Lookup_Error,
+	prev_len: int = 0,
+	new_len:  int = 0,
+	ttl:      time.Duration = 0,
+) {
+	if rec_type == .IP6 {
+		raw.err6 = err
+	} else {
+		raw.err4 = err
+	}
+	if new_len > prev_len {
+		raw.ttl = ttl if prev_len == 0 else min(raw.ttl, ttl)
+	}
+}
+
+_Hosts_Cache :: struct {
+	mtime:   time.Time, // Zero means not yet loaded.
+	entries: []net.DNS_Host_Entry,
 }
 
 _effective_timeout :: #force_inline proc(c: ^Client) -> time.Duration {
 	return c.opts.timeout if c.opts.timeout > 0 else DEFAULT_TIMEOUT
+}
+
+_hosts_free_entries :: proc(entries: []net.DNS_Host_Entry, alloc: runtime.Allocator) {
+	if len(entries) == 0 {
+		return
+	}
+	for h in entries {
+		delete(h.name, alloc)
+	}
+	delete(entries, alloc)
+}
+
+// Consults the mtime-cached OS hosts file without holding `c._mutex` across filesystem I/O.
+_hosts_lookup :: proc(
+	c:        ^Client,
+	hostname: string,
+	pref:     Address_Preference,
+	alloc:    runtime.Allocator,
+) -> (addrs: []net.Address, matched: bool, err: runtime.Allocator_Error) {
+	if c.opts.ignore_hosts {
+		return nil, false, nil
+	}
+
+	net.init_dns_configuration()
+	path := net.dns_configuration.hosts_file
+	if len(path) == 0 {
+		return nil, false, nil
+	}
+
+	// Stat outside the lock so disk/FS syscalls never stall concurrent cache hits.
+	mtime, serr := os.modification_time_by_path(path)
+	if serr != nil {
+		// Missing or unreadable hosts file: clear any stale cached entries.
+		old: []net.DNS_Host_Entry
+		c_alloc: runtime.Allocator
+		sync.mutex_lock(&c._mutex)
+		if c._hosts.mtime != {} {
+			old = c._hosts.entries
+			c_alloc = c.allocator
+			c._hosts = {}
+		}
+		sync.mutex_unlock(&c._mutex)
+		_hosts_free_entries(old, c_alloc)
+		return nil, false, nil
+	}
+
+	// Fast path: check mtime and scan cached entries under a brief lock.
+	need_reload := false
+	c_alloc: runtime.Allocator
+	sync.mutex_lock(&c._mutex)
+	c_alloc = c.allocator
+	if mtime != {} && c._hosts.mtime == mtime {
+		addrs, matched, err = _hosts_scan_entries(c._hosts.entries, hostname, pref, alloc)
+	} else {
+		need_reload = true
+	}
+	sync.mutex_unlock(&c._mutex)
+
+	if !need_reload {
+		return addrs, matched, err
+	}
+
+	// Reload hosts file completely outside the lock.
+	handle, oerr := os.open(path)
+	if oerr != nil {
+		return nil, false, nil
+	}
+	parsed, ok := net.parse_hosts(os.to_stream(handle), c_alloc)
+	os.close(handle)
+	if !ok {
+		return nil, false, nil
+	}
+
+	// Swap in refreshed entries and scan under a brief lock, then free old entries unlocked.
+	old: []net.DNS_Host_Entry
+	sync.mutex_lock(&c._mutex)
+	old = c._hosts.entries
+	c._hosts.entries = parsed
+	c._hosts.mtime   = mtime
+	addrs, matched, err = _hosts_scan_entries(c._hosts.entries, hostname, pref, alloc)
+	sync.mutex_unlock(&c._mutex)
+
+	_hosts_free_entries(old, c_alloc)
+	return addrs, matched, err
+}
+
+_hosts_scan_entries :: proc(
+	entries:  []net.DNS_Host_Entry,
+	hostname: string,
+	pref:     Address_Preference,
+	alloc:    runtime.Allocator,
+) -> (addrs: []net.Address, matched: bool, err: runtime.Allocator_Error) {
+	want_ip6 := (pref == .Any || pref == .IP6)
+	want_ip4 := (pref == .Any || pref == .IP4)
+
+	n6, n4 := 0, 0
+	for h in entries {
+		if !strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
+			continue
+		}
+		switch _ in h.addr {
+		case net.IP6_Address:
+			if want_ip6 { n6 += 1 }
+		case net.IP4_Address:
+			if want_ip4 { n4 += 1 }
+		}
+	}
+	if n6 + n4 == 0 {
+		return nil, false, nil
+	}
+
+	addrs, err = make([]net.Address, n6 + n4, alloc)
+	if err != nil {
+		return nil, true, err
+	}
+
+	// Partition IPv6 before IPv4 so `_interleave_addresses_in_place` can interleave directly.
+	i6, i4 := 0, n6
+	for h in entries {
+		if !strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
+			continue
+		}
+		switch a in h.addr {
+		case net.IP6_Address:
+			if want_ip6 {
+				addrs[i6] = a
+				i6 += 1
+			}
+		case net.IP4_Address:
+			if want_ip4 {
+				addrs[i4] = a
+				i4 += 1
+			}
+		}
+	}
+
+	return addrs, true, nil
 }
 
 _try_resolve_ip_literal :: proc(
@@ -65,118 +225,15 @@ _try_resolve_ip_literal :: proc(
 	return list, nil, true
 }
 
-_builtin_resolve :: proc(
-	c:         ^Client,
-	hostname:  string,
-	pref:      Address_Preference,
-	allocator: runtime.Allocator,
-) -> (raw: _Raw_Result, err: Error) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
-
-	ip6_list: [dynamic]net.IP6_Address
-	ip4_list: [dynamic]net.IP4_Address
-	ip6_list.allocator = allocator
-	ip4_list.allocator = allocator
-	defer if err != nil {
-		delete(ip6_list)
-		delete(ip4_list)
+_finalize_raw_result :: proc(pref: Address_Preference, raw: _Raw_Result) -> Error {
+	if len(raw.addrs) > 0 {
+		return nil
 	}
-
-	query_one :: proc(
-		c: ^Client,
-		hostname: string,
-		rec_type: net.DNS_Record_Type,
-		timeout: time.Duration,
-		alloc: runtime.Allocator,
-	) -> ([]net.DNS_Record, Lookup_Error) {
-		// TODO: use timeout when we switch to nbio.
-
-		recs, qerr := net.get_dns_records_from_os(hostname, rec_type, alloc)
-		if qerr != nil {
-			return recs, _map_net_dns_error(qerr)
-		}
-		return recs, .None
+	raw_err := raw.err4 if pref == .IP4 else (raw.err6 if pref == .IP6 else (raw.err4 if raw.err4 != .None else raw.err6))
+	if raw_err == .None {
+		raw_err = .No_Addresses
 	}
-
-	timeout := _effective_timeout(c)
-	overall_deadline := time.time_add(nbio.now(), timeout)
-
-	if pref == .Any || pref == .IP6 {
-		q_timeout := timeout
-		if pref == .Any {
-			q_timeout = max(timeout / 2, time.Millisecond)
-		}
-		recs, qerr := query_one(c, hostname, .IP6, q_timeout, allocator)
-		raw.err6 = qerr
-		defer net.destroy_dns_records(recs, allocator)
-		min_ttl6: u32 = max(u32)
-		has_ttl6 := false
-		for r in recs {
-			if r6, ok := r.(net.DNS_Record_IP6); ok {
-				if _, aerr := append(&ip6_list, r6.address); aerr != nil {
-					return {}, aerr
-				}
-				if !has_ttl6 || r6.ttl_seconds < min_ttl6 {
-					min_ttl6 = r6.ttl_seconds
-					has_ttl6 = true
-				}
-			}
-		}
-		if has_ttl6 {
-			raw.ttl6 = time.Duration(min_ttl6) * time.Second
-		}
-	}
-
-	if pref == .Any || pref == .IP4 {
-		q_timeout := timeout
-		if pref == .Any {
-			q_timeout = max(time.diff(nbio.now(), overall_deadline), time.Millisecond)
-		}
-		recs, qerr := query_one(c, hostname, .IP4, q_timeout, allocator)
-		raw.err4 = qerr
-		defer net.destroy_dns_records(recs, allocator)
-		min_ttl4: u32 = max(u32)
-		has_ttl4 := false
-		for r in recs {
-			if r4, ok := r.(net.DNS_Record_IP4); ok {
-				if _, aerr := append(&ip4_list, r4.address); aerr != nil {
-					return {}, aerr
-				}
-				if !has_ttl4 || r4.ttl_seconds < min_ttl4 {
-					min_ttl4 = r4.ttl_seconds
-					has_ttl4 = true
-				}
-			}
-		}
-		if has_ttl4 {
-			raw.ttl4 = time.Duration(min_ttl4) * time.Second
-		}
-	}
-
-	if len(ip6_list) == 0 && len(ip4_list) == 0 {
-		raw_err := raw.err4 if pref == .IP4 else (raw.err6 if pref == .IP6 else (raw.err4 if raw.err4 != .None else raw.err6))
-		if raw_err == .None {
-			raw_err = .No_Addresses
-		}
-		return {}, raw_err
-	}
-
-	raw.ip6 = ip6_list[:]
-	raw.ip4 = ip4_list[:]
-	return raw, nil
-}
-
-_map_net_dns_error :: proc(e: net.DNS_Error) -> Lookup_Error {
-	switch e {
-	case .None:                        return .No_Addresses
-	case .Invalid_Hostname_Error:      return .Invalid_Hostname
-	case .Invalid_Hosts_Config_Error:  return .Invalid_Config
-	case .Invalid_Resolv_Config_Error: return .Invalid_Config
-	case .Connection_Error:            return .Connection_Error
-	case .Server_Error:                return .Server_Error
-	case .System_Error:                return .Connection_Error
-	}
-	return .No_Addresses
+	return raw_err
 }
 
 _normalize_hostname :: proc(hostname: string, buf: ^[net.NAME_MAX]byte) -> (norm: string, ok: bool) {
@@ -194,28 +251,64 @@ _normalize_hostname :: proc(hostname: string, buf: ^[net.NAME_MAX]byte) -> (norm
 	return string(buf[:len(s)]), true
 }
 
-_interleave_addresses :: proc(
-	ip6:       []net.IP6_Address,
-	ip4:       []net.IP4_Address,
+_is_ip6 :: #force_inline proc(a: net.Address) -> bool {
+	_, ok := a.(net.IP6_Address)
+	return ok
+}
+
+// Stably interleaves a partitioned slice (`[IP6..., IP4...]` or `[IP4..., IP6...]`)
+// in place per RFC 8305 (IPv6 first). Also a no-op on already-interleaved slices.
+_interleave_addresses_in_place :: proc(addrs: []net.Address) {
+	if len(addrs) < 2 {
+		return
+	}
+	first_ip6 := _is_ip6(addrs[0])
+	split := 1
+	for split < len(addrs) && _is_ip6(addrs[split]) == first_ip6 {
+		split += 1
+	}
+	if split == len(addrs) {
+		return
+	}
+
+	for i := 1 if first_ip6 else 0; i < split && split < len(addrs); i += 2 {
+		val := addrs[split]
+		copy(addrs[i+1 : split+1], addrs[i : split])
+		addrs[i] = val
+		split += 1
+	}
+}
+
+_filter_addresses :: proc(
+	addrs:     []net.Address,
+	pref:      Address_Preference,
 	allocator: runtime.Allocator,
-) -> (addrs: []net.Address, err: runtime.Allocator_Error) {
-	total := len(ip6) + len(ip4)
-	if total == 0 {
+) -> (res: []net.Address, err: runtime.Allocator_Error) {
+	if len(addrs) == 0 {
 		return nil, nil
 	}
-	addrs = make([]net.Address, total, allocator) or_return
-	i, i6, i4 := 0, 0, 0
-	for i6 < len(ip6) || i4 < len(ip4) {
-		if i6 < len(ip6) {
-			addrs[i] = ip6[i6]
-			i  += 1
-			i6 += 1
-		}
-		if i4 < len(ip4) {
-			addrs[i] = ip4[i4]
-			i  += 1
-			i4 += 1
+	if pref == .Any {
+		return slice.clone(addrs, allocator)
+	}
+
+	want_ip6 := (pref == .IP6)
+	count := 0
+	for a in addrs {
+		if _is_ip6(a) == want_ip6 {
+			count += 1
 		}
 	}
-	return addrs, nil
+	if count == 0 {
+		return nil, nil
+	}
+
+	res = make([]net.Address, count, allocator) or_return
+	i := 0
+	for a in addrs {
+		if _is_ip6(a) == want_ip6 {
+			res[i] = a
+			i += 1
+		}
+	}
+	return res, nil
 }
