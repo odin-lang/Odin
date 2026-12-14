@@ -61,6 +61,141 @@ gb_internal bool contains_deferred_call(Ast *node) {
 	return false;
 }
 
+// Stop searching for an unreachable defer at the first statement that might leave
+// the scope. Control flow is not inspected; or_return/or_break/or_continue are.
+gb_internal bool exprs_have_or_exit(Slice<Ast *> const &exprs);
+
+gb_internal bool expr_has_or_exit(Ast *e) {
+	if (e == nullptr) {
+		return false;
+	}
+
+	Ast *a = nullptr;
+	Ast *b = nullptr;
+	Ast *c = nullptr;
+	Slice<Ast *> many = {};
+	switch (e->kind) {
+	case Ast_ProcLit:
+		return false;
+	case Ast_OrReturnExpr:
+		return true;
+	case Ast_OrBranchExpr:
+		return true;
+	case Ast_TagExpr:
+		a = e->TagExpr.expr;
+		break;
+	case Ast_UnaryExpr:
+		a = e->UnaryExpr.expr;
+		break;
+	case Ast_ParenExpr:
+		a = e->ParenExpr.expr;
+		break;
+	case Ast_DerefExpr:
+		a = e->DerefExpr.expr;
+		break;
+	case Ast_AutoCast:
+		a = e->AutoCast.expr;
+		break;
+	case Ast_Ellipsis:
+		a = e->Ellipsis.expr;
+		break;
+	case Ast_TypeAssertion:
+		a = e->TypeAssertion.expr;
+		break;
+	case Ast_TypeCast:
+		a = e->TypeCast.expr;
+		break;
+	case Ast_BinaryExpr:
+		a = e->BinaryExpr.left;
+		b = e->BinaryExpr.right;
+		break;
+	case Ast_OrElseExpr:
+		a = e->OrElseExpr.x;
+		b = e->OrElseExpr.y;
+		break;
+	case Ast_SelectorExpr:
+		a = e->SelectorExpr.expr;
+		b = e->SelectorExpr.selector;
+		break;
+	case Ast_SelectorCallExpr:
+		a = e->SelectorCallExpr.expr;
+		b = e->SelectorCallExpr.call;
+		break;
+	case Ast_IndexExpr:
+		a = e->IndexExpr.expr;
+		b = e->IndexExpr.index;
+		break;
+	case Ast_FieldValue:
+		a = e->FieldValue.field;
+		b = e->FieldValue.value;
+		break;
+	case Ast_SliceExpr:
+		a = e->SliceExpr.expr;
+		b = e->SliceExpr.low;
+		c = e->SliceExpr.high;
+		break;
+	case Ast_MatrixIndexExpr:
+		a = e->MatrixIndexExpr.expr;
+		b = e->MatrixIndexExpr.row_index;
+		c = e->MatrixIndexExpr.column_index;
+		break;
+	case Ast_TernaryIfExpr:
+		a = e->TernaryIfExpr.x;
+		b = e->TernaryIfExpr.cond;
+		c = e->TernaryIfExpr.y;
+		break;
+	case Ast_TernaryWhenExpr:
+		a = e->TernaryWhenExpr.x;
+		b = e->TernaryWhenExpr.cond;
+		c = e->TernaryWhenExpr.y;
+		break;
+	case Ast_CallExpr:
+		a = e->CallExpr.proc;
+		many = e->CallExpr.args;
+		break;
+	case Ast_CompoundLit:
+		a = e->CompoundLit.type;
+		many = e->CompoundLit.elems;
+		break;
+	default:
+		return false;
+	}
+	return expr_has_or_exit(a) || expr_has_or_exit(b) || expr_has_or_exit(c) || exprs_have_or_exit(many);
+}
+
+gb_internal bool exprs_have_or_exit(Slice<Ast *> const &exprs) {
+	for_array(i, exprs) {
+		if (expr_has_or_exit(exprs[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+gb_internal bool stmt_stops_defer_search(Ast *stmt) {
+	switch (stmt->kind) {
+	case Ast_BlockStmt:
+	case Ast_IfStmt:
+	case Ast_WhenStmt:
+	case Ast_ReturnStmt:
+	case Ast_ForStmt:
+	case Ast_RangeStmt:
+	case Ast_SwitchStmt:
+	case Ast_TypeSwitchStmt:
+	case Ast_BranchStmt:
+		return true;
+	case Ast_ExprStmt:
+		return expr_has_or_exit(stmt->ExprStmt.expr);
+	case Ast_AssignStmt:
+		return exprs_have_or_exit(stmt->AssignStmt.lhs) || exprs_have_or_exit(stmt->AssignStmt.rhs);
+	case Ast_ValueDecl:
+		return exprs_have_or_exit(stmt->ValueDecl.values);
+	case Ast_UsingStmt:
+		return exprs_have_or_exit(stmt->UsingStmt.list);
+	}
+	return false;
+}
+
 gb_internal void check_stmt_list(CheckerContext *ctx, Slice<Ast *> const &stmts, u32 flags) {
 	if (stmts.count == 0) {
 		return;
@@ -127,10 +262,16 @@ gb_internal void check_stmt_list(CheckerContext *ctx, Slice<Ast *> const &stmts,
 			}
 		} else if (i+1 == max_non_constant_declaration) {
 			if (is_diverging_stmt(n)) {
-				for (isize j = 0; j < i; j++) {
+				for (isize j = i-1; j >= 0; j--) {
 					Ast *stmt = stmts[j];
+					if (stmt->kind == Ast_EmptyStmt) {
+						continue;
+					}
+					if (stmt_stops_defer_search(stmt)) {
+						break;
+					}
 					if (stmt->kind == Ast_ValueDecl && !stmt->ValueDecl.is_mutable) {
-
+						continue;
 					} else if (stmt->kind == Ast_DeferStmt) {
 						error(stmt, "Unreachable defer statement due to diverging procedure call at the end of the current scope");
 					} else if (contains_deferred_call(stmt)) {
