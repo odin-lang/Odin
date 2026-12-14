@@ -947,9 +947,7 @@ gb_internal void syntax_error_with_verbose_va(TokenPos const &pos, TokenPos end,
 		} else {
 			error_out_pos(pos);
 		}
-		if (has_ansi_terminal_colours()) {
-			error_out_coloured("Syntax Error: ", TerminalStyle_Normal, TerminalColour_Red);
-		}
+		error_out_coloured("Syntax Error: ", TerminalStyle_Normal, TerminalColour_Red);
 		error_out_va(fmt, va);
 		error_out("\n");
 		show_error_on_line(pos, end);

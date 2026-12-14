@@ -1113,7 +1113,8 @@ gb_internal bool unquote_char(String s, u8 quote, Rune *rune, bool *multiple_byt
 	case 'x':
 	case 'u':
 	case 'U': {
-		Rune r = 0;
+		// Unsigned: as a signed value, `\UFFFFFFFF` overflows to -1 and passes the range check below
+		u32 r = 0;
 		isize i, count = 0;
 		switch (c) {
 		case 'x': count = 2; break;
@@ -1129,17 +1130,17 @@ gb_internal bool unquote_char(String s, u8 quote, Rune *rune, bool *multiple_byt
 			if (d < 0) {
 				return false;
 			}
-			r = (r<<4) | d;
+			r = (r<<4) | cast(u32)d;
 		}
 		s = make_string(s.text+count, s.len-count);
 		if (c == 'x') {
-			*rune = r;
+			*rune = cast(Rune)r;
 			break;
 		}
-		if (r > GB_RUNE_MAX) {
+		if (r > cast(u32)GB_RUNE_MAX) {
 			return false;
 		}
-		*rune = r;
+		*rune = cast(Rune)r;
 		if (multiple_bytes) *multiple_bytes = true;
 	} break;
 	}

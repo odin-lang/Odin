@@ -965,6 +965,9 @@ gb_internal ExactValue exact_value_from_token(AstFile *f, Token const &token) {
 				syntax_error(token, "Invalid float literal");
 			}
 			break;
+		case Token_Imag:
+			syntax_error(token, "Invalid imaginary literal");
+			break;
 		default:
 			syntax_error(token, "Invalid token literal");
 			break;
@@ -2347,8 +2350,21 @@ gb_internal bool ast_on_same_line(Token const &x, Ast *yp) {
 	return x.pos.line == y.pos.line;
 }
 
+// `parse_atom_expr` returns nothing when `allow_type` is set and there is no operand, e.g. the length in `[or_else 8]int`. 
+// `ast_binary_expr` checks the operands of the other binary operators.
+gb_internal Ast *parse_expect_operand(AstFile *f, Ast *expr, Token const &token) {
+	if (expr == nullptr) {
+		syntax_error(token, "Expected an operand");
+		expr = ast_bad_expr(f, token, token);
+	}
+	return expr;
+}
+
 gb_internal Ast *parse_inlining_or_tailing_operand(AstFile *f, Token token) {
 	Ast *expr = parse_unary_expr(f, false);
+	if (expr == nullptr) {
+		return parse_expect_operand(f, expr, f->curr_token);
+	}
 	Ast *e = strip_or_return_expr(expr);
 	if (e == nullptr) {
 		return expr;
@@ -3943,7 +3959,7 @@ gb_internal void parse_check_or_return(Ast *operand, char const *msg) {
 		syntax_error_with_verbose(operand, "'or_return' use within %s is not wrapped in parentheses (...)", msg);
 		break;
 	case Ast_OrBranchExpr:
-		syntax_error_with_verbose(operand, "'%.*s' use within %s is not wrapped in parentheses (...)", msg, LIT(operand->OrBranchExpr.token.string));
+		syntax_error_with_verbose(operand, "'%.*s' use within %s is not wrapped in parentheses (...)", LIT(operand->OrBranchExpr.token.string), msg);
 		break;
 	}
 }
@@ -4295,17 +4311,21 @@ gb_internal Ast *parse_binary_expr(AstFile *f, bool lhs, i32 prec_in) {
 		f->nesting_peak = f->nesting_depth;
 
 		if (op.kind == Token_Question) {
-			Ast *cond = expr;
+			Ast *cond = parse_expect_operand(f, expr, op);
 			// Token_Question
 			Ast *x = parse_expr(f, lhs);
+			x = parse_expect_operand(f, x, f->curr_token);
 			Token token_c = expect_token(f, Token_Colon);
 			Ast *y = parse_expr(f, lhs);
+			y = parse_expect_operand(f, y, f->curr_token);
 			expr = ast_ternary_if_expr(f, x, cond, y);
 		} else if (op.kind == Token_if || op.kind == Token_when) {
-			Ast *x = expr;
+			Ast *x = parse_expect_operand(f, expr, op);
 			Ast *cond = parse_expr(f, lhs);
+			cond = parse_expect_operand(f, cond, f->curr_token);
 			Token tok_else = expect_token(f, Token_else);
 			Ast *y = parse_expr(f, lhs);
+			y = parse_expect_operand(f, y, f->curr_token);
 
 			switch (op.kind) {
 			case Token_if:
@@ -4322,6 +4342,7 @@ gb_internal Ast *parse_binary_expr(AstFile *f, bool lhs, i32 prec_in) {
 			}
 			if (op.kind == Token_or_else) {
 				// NOTE(bill): easier to handle its logic different with its own AST kind
+				expr = parse_expect_operand(f, expr, op);
 				expr = ast_or_else_expr(f, expr, op, right);
 			} else {
 				expr = ast_binary_expr(f, op, expr, right);
