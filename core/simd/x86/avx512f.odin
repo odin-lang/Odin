@@ -7218,37 +7218,1482 @@ _mm512_sllv_epi64 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m5
 	return llvm_vpsllvq(a, count)
 }
 
-// Compute the bitwise AND of 512 bits (representing integer data) in `a` and `b`, and store the result in `dst`.
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
 //
-// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_and_si512)
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rol_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_and_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
-	return simd.bit_and(a, b)
+_mm512_rol_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return _mm512_rolv_epi32(a, _mm512_set1_epi32(IMM8))
 }
 
-// Compute the bitwise NOT of 512 bits (representing integer data) in `a` and then AND with `b`, and store the result in `dst`.
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
 //
-// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_andnot_si512)
-@(require_results, enable_target_feature="avx512f")
-_mm512_andnot_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
-	c := __m512i(-1)
-	return simd.bit_and(simd.bit_xor(a, c), b)
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rol_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_rol_epi32 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return _mm256_rolv_epi32(a, _mm256_set1_epi32(IMM8))
 }
 
-// Compute the bitwise OR of 512 bits (representing integer data) in `a` and `b`, and store the result in `dst`.
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
 //
-// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_or_si512)
-@(require_results, enable_target_feature="avx512f")
-_mm512_or_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
-	return simd.bit_or(a, b)
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rol_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl,sse2")
+_mm_rol_epi32 :: #force_inline proc "c" (a: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	return _mm_rolv_epi32(a, _mm_set1_epi32(IMM8))
 }
 
-// Compute the bitwise XOR of 512 bits (representing integer data) in `a` and `b`, and store the result in `dst`.
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
 //
-// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_xor_si512)
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_ror_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_xor_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
-	return simd.bit_xor(a, b)
+_mm512_ror_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return _mm512_rorv_epi32(a, _mm512_set1_epi32(IMM8))
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_ror_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_ror_epi32 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return _mm256_rorv_epi32(a, _mm256_set1_epi32(IMM8))
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_ror_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl,sse2")
+_mm_ror_epi32 :: #force_inline proc "c" (a: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	return _mm_rorv_epi32(a, _mm_set1_epi32(IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rol_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_rol_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return _mm512_rolv_epi64(a, _mm512_set1_epi64(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rol_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_rol_epi64 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return _mm256_rolv_epi64(a, _mm256_set1_epi64x(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rol_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl,sse2")
+_mm_rol_epi64 :: #force_inline proc "c" (a: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	return _mm_rolv_epi64(a, _mm_set1_epi64x(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_ror_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_ror_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return _mm512_rorv_epi64(a, _mm512_set1_epi64(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_ror_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_ror_epi64 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return _mm256_rorv_epi64(a, _mm256_set1_epi64x(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_ror_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl,sse2")
+_mm_ror_epi64 :: #force_inline proc "c" (a: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	return _mm_rorv_epi64(a, _mm_set1_epi64x(cast(i64)IMM8))
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rolv_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_rolv_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	c := transmute(simd.u32x16)a
+	d := transmute(simd.u32x16)b
+	m := simd.u32x16(8 * size_of(u32))
+	return transmute(__m512i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rolv_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_rolv_epi32 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	c := transmute(simd.u32x8)a
+	d := transmute(simd.u32x8)b
+	m := simd.u32x8(8 * size_of(u32))
+	return transmute(__m256i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rolv_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_rolv_epi32 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	c := transmute(simd.u32x4)a
+	d := transmute(simd.u32x4)b
+	m := simd.u32x4(8 * size_of(u32))
+	return transmute(__m128i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rorv_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_rorv_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	c := transmute(simd.u32x16)a
+	d := transmute(simd.u32x16)b
+	m := simd.u32x16(8 * size_of(u32))
+	return transmute(__m512i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rorv_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_rorv_epi32 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	c := transmute(simd.u32x8)a
+	d := transmute(simd.u32x8)b
+	m := simd.u32x8(8 * size_of(u32))
+	return transmute(__m256i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Rotate the bits in each packed 32-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rorv_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_rorv_epi32 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	c := transmute(simd.u32x4)a
+	d := transmute(simd.u32x4)b
+	m := simd.u32x4(8 * size_of(u32))
+	return transmute(__m128i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rolv_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_rolv_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	c := transmute(simd.u64x8)a
+	d := transmute(simd.u64x8)b
+	m := simd.u64x8(8 * size_of(u64))
+	return transmute(__m512i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rolv_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_rolv_epi64 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	c := transmute(simd.u64x4)a
+	d := transmute(simd.u64x4)b
+	m := simd.u64x4(8 * size_of(u64))
+	return transmute(__m256i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the left by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rolv_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_rolv_epi64 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	c := transmute(simd.u64x2)a
+	d := transmute(simd.u64x2)b
+	m := simd.u64x2(8 * size_of(u64))
+	return transmute(__m128i)simd.bit_or(
+		simd.shl_masked(c, d),
+		simd.shr_masked(c, simd.sub(m, d)),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_rorv_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_rorv_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	c := transmute(simd.u64x8)a
+	d := transmute(simd.u64x8)b
+	m := simd.u64x8(8 * size_of(u64))
+	return transmute(__m512i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_rorv_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_rorv_epi64 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	c := transmute(simd.u64x4)a
+	d := transmute(simd.u64x4)b
+	m := simd.u64x4(8 * size_of(u64))
+	return transmute(__m256i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Rotate the bits in each packed 64-bit integer in `a`
+// to the right by the number of bits specified in the corresponding element of `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rorv_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_rorv_epi64 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	c := transmute(simd.u64x2)a
+	d := transmute(simd.u64x2)b
+	m := simd.u64x2(8 * size_of(u64))
+	return transmute(__m128i)simd.bit_or(
+		simd.shl_masked(c, simd.sub(m, d)),
+		simd.shr_masked(c, d),
+	)
+}
+
+// Shift packed 32-bit integers in `a` left by `imm8` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_slli_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_slli_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	when IMM8 >= 32 {
+		return __m512i(0)
+	} else {
+		return transmute(__m512i)simd.shl(transmute(simd.u32x16)a, simd.u32x16(IMM8))
+	}
+}
+
+// Shift packed 64-bit integers in `a` left by `imm8` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_slli_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_slli_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	when IMM8 >= 64 {
+		return __m512i(0)
+	} else {
+		return transmute(__m512i)simd.shl(transmute(simd.u64x8)a, simd.u64x8(IMM8))
+	}
+}
+
+// Shift packed 32-bit integers in `a` right by `imm8` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srli_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srli_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	when IMM8 >= 32 {
+		return __m512i(0)
+	} else {
+		return transmute(__m512i)simd.shr(transmute(simd.u32x16)a, simd.u32x16(IMM8))
+	}
+}
+
+// Shift packed 64-bit integers in `a` right by `imm8` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srli_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srli_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	when IMM8 >= 64 {
+		return __m512i(0)
+	} else {
+		return transmute(__m512i)simd.shr(transmute(simd.u64x8)a, simd.u64x8(IMM8))
+	}
+}
+
+// Shift packed 32-bit integers in `a` left by `count` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sll_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_sll_epi32 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return transmute(__m512i)llvm_vpslld(transmute(simd.i32x16)a, transmute(simd.i32x4)count)
+}
+
+// Shift packed 64-bit integers in `a` left by `count` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sll_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_sll_epi64 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return llvm_vpsllq(a, count)
+}
+
+// Shift packed 32-bit integers in `a` right by `count` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srl_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srl_epi32 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return transmute(__m512i)llvm_vpsrld(transmute(simd.i32x16)a, transmute(simd.i32x4)count)
+}
+
+// Shift packed 64-bit integers in `a` right by `count` while shifting in zeros, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srl_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srl_epi64 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return llvm_vpsrlq(a, count)
+}
+
+// Shift packed 32-bit integers in `a` right by `count` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sra_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_sra_epi32 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return transmute(__m512i)llvm_vpsrad(transmute(simd.i32x16)a, transmute(simd.i32x4)count)
+}
+
+// Shift packed 64-bit integers in `a` right by `count` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_sra_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_sra_epi64 :: #force_inline proc "c" (a: __m512i, count: __m128i) -> __m512i {
+	return llvm_vpsraq(a, count)
+}
+
+// Shift packed 64-bit integers in `a` right by `count` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_sra_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_sra_epi64 :: #force_inline proc "c" (a: __m256i, count: __m128i) -> __m256i {
+	return llvm_vpsraq256(a, count)
+}
+
+// Shift packed 64-bit integers in `a` right by `count` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sra_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_sra_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
+	return llvm_vpsraq128(a, count)
+}
+
+// Shift packed 32-bit integers in `a` right by `imm8` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srai_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srai_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return transmute(__m512i)simd.shr(transmute(simd.i32x16)a, simd.u32x16(min(IMM8, 31)))
+}
+
+// Shift packed 64-bit integers in `a` right by `imm8` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srai_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srai_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shr(a, simd.u64x8(min(IMM8, 63)))
+}
+
+// Shift packed 64-bit integers in `a` right by `imm8` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_srai_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_srai_epi64 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shr(a, simd.u64x4(min(IMM8, 63)))
+}
+
+// Shift packed 64-bit integers in `a` right by `imm8` while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_srai_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_srai_epi64 :: #force_inline proc "c" (a: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shr(a, simd.u64x2(min(IMM8, 63)))
+}
+
+// Shift packed 32-bit integers in `a` right by the amount specified by the corresponding element in `count`
+// while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srav_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srav_epi32 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
+	return transmute(__m512i)llvm_vpsravd(transmute(simd.i32x16)a, transmute(simd.i32x16)count)
+}
+
+// Shift packed 64-bit integers in `a` right by the amount specified by the corresponding element in `count`
+// while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_srav_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_srav_epi64 :: #force_inline proc "c" (a: __m512i, count: __m512i) -> __m512i {
+	return llvm_vpsravq(a, count)
+}
+
+// Shift packed 64-bit integers in `a` right by the amount specified by the corresponding element in `count`
+// while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_srav_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_srav_epi64 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
+	return llvm_vpsravq256(a, count)
+}
+
+// Shift packed 64-bit integers in `a` right by the amount specified by the corresponding element in `count`
+// while shifting in sign bits, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_srav_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_srav_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
+	return llvm_vpsravq128(a, count)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a`
+// within 128-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permute_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permute_ps :: #force_inline proc "c" (a: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+		((u32(IMM8) & 0b11) + 4),
+		((u32(IMM8) >> 2) & 0b11) + 4,
+		((u32(IMM8) >> 4) & 0b11) + 4,
+		((u32(IMM8) >> 6) & 0b11) + 4,
+		((u32(IMM8) & 0b11) + 8),
+		((u32(IMM8) >> 2) & 0b11) + 8,
+		((u32(IMM8) >> 4) & 0b11) + 8,
+		((u32(IMM8) >> 6) & 0b11) + 8,
+		((u32(IMM8) & 0b11) + 12),
+		((u32(IMM8) >> 2) & 0b11) + 12,
+		((u32(IMM8) >> 4) & 0b11) + 12,
+		((u32(IMM8) >> 6) & 0b11) + 12,
+	)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// within 128-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permute_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permute_pd :: #force_inline proc "c" (a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b1),
+		((u32(IMM8) >> 1) & 0b1),
+		((u32(IMM8) >> 2) & 0b1) + 2,
+		((u32(IMM8) >> 3) & 0b1) + 2,
+		((u32(IMM8) >> 4) & 0b1) + 4,
+		((u32(IMM8) >> 5) & 0b1) + 4,
+		((u32(IMM8) >> 6) & 0b1) + 6,
+		((u32(IMM8) >> 7) & 0b1) + 6,
+	)
+}
+
+// Shuffle 64-bit integers in `a`
+// within 256-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+		((u32(IMM8) & 0b11) + 4),
+		((u32(IMM8) >> 2) & 0b11) + 4,
+		((u32(IMM8) >> 4) & 0b11) + 4,
+		((u32(IMM8) >> 6) & 0b11) + 4,
+	)
+}
+
+// Shuffle 64-bit integers in `a`
+// within 256-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex_epi64 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+	)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// within 256-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex_pd :: #force_inline proc "c" (a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+		((u32(IMM8) & 0b11) + 4),
+		((u32(IMM8) >> 2) & 0b11) + 4,
+		((u32(IMM8) >> 4) & 0b11) + 4,
+		((u32(IMM8) >> 6) & 0b11) + 4,
+	)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// within 256-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex_pd)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex_pd :: #force_inline proc "c" (a: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+	)
+}
+
+// Shuffle 32-bit integers in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutevar_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutevar_epi32 :: #force_inline proc "c" (idx: __m512i, a: __m512i) -> __m512i {
+	return transmute(__m512i)llvm_vpermd(transmute(simd.i32x16)a, transmute(simd.i32x16)idx)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a`
+// within 128-bit lanes using the control in `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutevar_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutevar_ps :: #force_inline proc "c" (a: __m512, b: __m512i) -> __m512 {
+	return llvm_vpermilps(a, transmute(simd.i32x16)b)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// within 128-bit lanes using the control in `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutevar_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutevar_pd :: #force_inline proc "c" (a: __m512d, b: __m512i) -> __m512d {
+	return llvm_vpermilpd(a, b)
+}
+
+// Shuffle 32-bit integers in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutevar_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutexvar_epi32 :: #force_inline proc "c" (idx: __m512i, a: __m512i) -> __m512i {
+	return transmute(__m512i)llvm_vpermd(transmute(simd.i32x16)a, transmute(simd.i32x16)idx)
+}
+
+// Shuffle 32-bit integers in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutexvar_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutexvar_epi32 :: #force_inline proc "c" (idx: __m256i, a: __m256i) -> __m256i {
+	return transmute(__m256i)llvm_permd256(transmute(simd.u32x8)a, transmute(simd.u32x8)idx)
+}
+
+// Shuffle 64-bit integers in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutexvar_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutexvar_epi64 :: #force_inline proc "c" (idx: __m512i, a: __m512i) -> __m512i {
+	return llvm_vpermq(a, idx)
+}
+
+// Shuffle 64-bit integers in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutexvar_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutexvar_epi64 :: #force_inline proc "c" (idx: __m256i, a: __m256i) -> __m256i {
+	return llvm_vpermq256(a, idx)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutexvar_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutexvar_ps :: #force_inline proc "c" (idx: __m512i, a: __m512) -> __m512 {
+	return llvm_vpermps(a, transmute(simd.i32x16)idx)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutexvar_ps)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutexvar_ps :: #force_inline proc "c" (idx: __m256i, a: __m256) -> __m256 {
+	return llvm_permps256(a, transmute(simd.i32x8)idx)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutexvar_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutexvar_pd :: #force_inline proc "c" (idx: __m512i, a: __m512d) -> __m512d {
+	return llvm_vpermpd(a, idx)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a`
+// across lanes using the corresponding index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutexvar_pd)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutexvar_pd :: #force_inline proc "c" (idx: __m256i, a: __m256d) -> __m256d {
+	return llvm_vpermpd256(a, idx)
+}
+
+// Shuffle 32-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex2var_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex2var_epi32 :: #force_inline proc "c" (a: __m512i, idx: __m512i, b: __m512i) -> __m512i {
+	return transmute(__m512i)llvm_vpermi2d(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)idx,
+		transmute(simd.i32x16)b,
+	)
+}
+
+// Shuffle 32-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex2var_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex2var_epi32 :: #force_inline proc "c" (a: __m256i, idx: __m256i, b: __m256i) -> __m256i {
+	return transmute(__m256i)llvm_vpermi2d256(
+		transmute(simd.i32x8)a,
+		transmute(simd.i32x8)idx,
+		transmute(simd.i32x8)b,
+	)
+}
+
+// Shuffle 32-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_permutex2var_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_permutex2var_epi32 :: #force_inline proc "c" (a: __m128i, idx: __m128i, b: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpermi2d128(
+		transmute(simd.i32x4)a,
+		transmute(simd.i32x4)idx,
+		transmute(simd.i32x4)b,
+	)
+}
+
+// Shuffle 64-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex2var_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex2var_epi64 :: #force_inline proc "c" (a: __m512i, idx: __m512i, b: __m512i) -> __m512i {
+	return llvm_vpermi2q(a, idx, b)
+}
+
+// Shuffle 64-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex2var_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex2var_epi64 :: #force_inline proc "c" (a: __m256i, idx: __m256i, b: __m256i) -> __m256i {
+	return llvm_vpermi2q256(a, idx, b)
+}
+
+// Shuffle 64-bit integers in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_permutex2var_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_permutex2var_epi64 :: #force_inline proc "c" (a: __m128i, idx: __m128i, b: __m128i) -> __m128i {
+	return llvm_vpermi2q128(a, idx, b)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex2var_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex2var_ps :: #force_inline proc "c" (a: __m512, idx: __m512i, b: __m512) -> __m512 {
+	return llvm_vpermi2ps(a, transmute(simd.i32x16)idx, b)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex2var_ps)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex2var_ps :: #force_inline proc "c" (a: __m256, idx: __m256i, b: __m256) -> __m256 {
+	return llvm_vpermi2ps256(a, transmute(simd.i32x8)idx, b)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_permutex2var_ps)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_permutex2var_ps :: #force_inline proc "c" (a: __m128, idx: __m128i, b: __m128) -> __m128 {
+	return llvm_vpermi2ps128(a, transmute(simd.i32x4)idx, b)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_permutex2var_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_permutex2var_pd :: #force_inline proc "c" (a: __m512d, idx: __m512i, b: __m512d) -> __m512d {
+	return llvm_vpermi2pd(a, idx, b)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_permutex2var_pd)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_permutex2var_pd :: #force_inline proc "c" (a: __m256d, idx: __m256i, b: __m256d) -> __m256d {
+	return llvm_vpermi2pd256(a, idx, b)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements in `a` and `b`
+// across lanes using the corresponding selector and index in `idx`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_permutex2var_pd)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_permutex2var_pd :: #force_inline proc "c" (a: __m128d, idx: __m128i, b: __m128d) -> __m128d {
+	return llvm_vpermi2pd128(a, idx, b)
+}
+
+// Shuffle 32-bit integers in `a`
+// within 128-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: _MM_PERM_ENUM) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)a,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11),
+		((u32(IMM8) >> 6) & 0b11),
+		((u32(IMM8) & 0b11) + 4),
+		((u32(IMM8) >> 2) & 0b11) + 4,
+		((u32(IMM8) >> 4) & 0b11) + 4,
+		((u32(IMM8) >> 6) & 0b11) + 4,
+		((u32(IMM8) & 0b11) + 8),
+		((u32(IMM8) >> 2) & 0b11) + 8,
+		((u32(IMM8) >> 4) & 0b11) + 8,
+		((u32(IMM8) >> 6) & 0b11) + 8,
+		((u32(IMM8) & 0b11) + 12),
+		((u32(IMM8) >> 2) & 0b11) + 12,
+		((u32(IMM8) >> 4) & 0b11) + 12,
+		((u32(IMM8) >> 6) & 0b11) + 12,
+	)
+}
+
+// Shuffle single-precision (32-bit) floating-point elements
+// within 128-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_ps :: #force_inline proc "c" (a, b: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		(u32(IMM8) & 0b11),
+		((u32(IMM8) >> 2) & 0b11),
+		((u32(IMM8) >> 4) & 0b11) + 16,
+		((u32(IMM8) >> 6) & 0b11) + 16,
+		((u32(IMM8) & 0b11) + 4),
+		((u32(IMM8) >> 2) & 0b11) + 4,
+		((u32(IMM8) >> 4) & 0b11) + 20,
+		((u32(IMM8) >> 6) & 0b11) + 20,
+		((u32(IMM8) & 0b11) + 8),
+		((u32(IMM8) >> 2) & 0b11) + 8,
+		((u32(IMM8) >> 4) & 0b11) + 24,
+		((u32(IMM8) >> 6) & 0b11) + 24,
+		((u32(IMM8) & 0b11) + 12),
+		((u32(IMM8) >> 2) & 0b11) + 12,
+		((u32(IMM8) >> 4) & 0b11) + 28,
+		((u32(IMM8) >> 6) & 0b11) + 28,
+	)
+}
+
+// Shuffle double-precision (64-bit) floating-point elements
+// within 128-bit lanes using the control in `imm8`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_pd :: #force_inline proc "c" (a, b: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		(u32(IMM8) & 0b1),
+		((u32(IMM8) >> 1) & 0b1) + 8,
+		((u32(IMM8) >> 2) & 0b1) + 2,
+		((u32(IMM8) >> 3) & 0b1) + 10,
+		((u32(IMM8) >> 4) & 0b1) + 4,
+		((u32(IMM8) >> 5) & 0b1) + 12,
+		((u32(IMM8) >> 6) & 0b1) + 6,
+		((u32(IMM8) >> 7) & 0b1) + 14,
+	)
+}
+
+// Shuffle 128-bits (composed of 4 32-bit integers) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_i32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_i32x4 :: #force_inline proc "c" (a, b: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)b,
+		((u32(IMM8) & 0b11) * 4 + 0),
+		((u32(IMM8) & 0b11) * 4 + 1),
+		((u32(IMM8) & 0b11) * 4 + 2),
+		((u32(IMM8) & 0b11) * 4 + 3),
+		((u32(IMM8) >> 2) & 0b11) * 4 + 0,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 1,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 2,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 3,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 0 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 1 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 2 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 3 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 0 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 1 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 2 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 3 + 16,
+	)
+}
+
+// Shuffle 128-bits (composed of 4 32-bit integers) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_shuffle_i32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_shuffle_i32x4 :: #force_inline proc "c" (a, b: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return transmute(__m256i)simd.shuffle(
+		transmute(simd.i32x8)a,
+		transmute(simd.i32x8)b,
+		((u32(IMM8) & 0b1) * 4 + 0),
+		((u32(IMM8) & 0b1) * 4 + 1),
+		((u32(IMM8) & 0b1) * 4 + 2),
+		((u32(IMM8) & 0b1) * 4 + 3),
+		((u32(IMM8) >> 1) & 0b1) * 4 + 0 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 1 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 2 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 3 + 8,
+	)
+}
+
+// Shuffle 128-bits (composed of 2 64-bit integers) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_i64x2)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_i64x2 :: #force_inline proc "c" (a, b: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b11) * 2 + 0),
+		((u32(IMM8) & 0b11) * 2 + 1),
+		((u32(IMM8) >> 2) & 0b11) * 2 + 0,
+		((u32(IMM8) >> 2) & 0b11) * 2 + 1,
+		((u32(IMM8) >> 4) & 0b11) * 2 + 0 + 8,
+		((u32(IMM8) >> 4) & 0b11) * 2 + 1 + 8,
+		((u32(IMM8) >> 6) & 0b11) * 2 + 0 + 8,
+		((u32(IMM8) >> 6) & 0b11) * 2 + 1 + 8,
+	)
+}
+
+// Shuffle 128-bits (composed of 2 64-bit integers) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_shuffle_i64x2)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_shuffle_i64x2 :: #force_inline proc "c" (a, b: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b1) * 2 + 0),
+		((u32(IMM8) & 0b1) * 2 + 1),
+		((u32(IMM8) >> 1) & 0b1) * 2 + 0 + 4,
+		((u32(IMM8) >> 1) & 0b1) * 2 + 1 + 4,
+	)
+}
+
+// Shuffle 128-bits (composed of 4 single-precision (32-bit) floating-point elements) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_f32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_f32x4 :: #force_inline proc "c" (a, b: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b11) * 4 + 0),
+		((u32(IMM8) & 0b11) * 4 + 1),
+		((u32(IMM8) & 0b11) * 4 + 2),
+		((u32(IMM8) & 0b11) * 4 + 3),
+		((u32(IMM8) >> 2) & 0b11) * 4 + 0,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 1,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 2,
+		((u32(IMM8) >> 2) & 0b11) * 4 + 3,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 0 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 1 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 2 + 16,
+		((u32(IMM8) >> 4) & 0b11) * 4 + 3 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 0 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 1 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 2 + 16,
+		((u32(IMM8) >> 6) & 0b11) * 4 + 3 + 16,
+	)
+}
+
+// Shuffle 128-bits (composed of 4 single-precision (32-bit) floating-point elements) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_shuffle_f32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_shuffle_f32x4 :: #force_inline proc "c" (a, b: __m256, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b1) * 4 + 0),
+		((u32(IMM8) & 0b1) * 4 + 1),
+		((u32(IMM8) & 0b1) * 4 + 2),
+		((u32(IMM8) & 0b1) * 4 + 3),
+		((u32(IMM8) >> 1) & 0b1) * 4 + 0 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 1 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 2 + 8,
+		((u32(IMM8) >> 1) & 0b1) * 4 + 3 + 8,
+	)
+}
+
+// Shuffle 128-bits (composed of 2 double-precision (64-bit) floating-point elements) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_shuffle_f64x2)
+@(require_results, enable_target_feature="avx512f")
+_mm512_shuffle_f64x2 :: #force_inline proc "c" (a, b: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b11) * 2 + 0),
+		((u32(IMM8) & 0b11) * 2 + 1),
+		((u32(IMM8) >> 2) & 0b11) * 2 + 0,
+		((u32(IMM8) >> 2) & 0b11) * 2 + 1,
+		((u32(IMM8) >> 4) & 0b11) * 2 + 0 + 8,
+		((u32(IMM8) >> 4) & 0b11) * 2 + 1 + 8,
+		((u32(IMM8) >> 6) & 0b11) * 2 + 0 + 8,
+		((u32(IMM8) >> 6) & 0b11) * 2 + 1 + 8,
+	)
+}
+
+// Shuffle 128-bits (composed of 2 double-precision (64-bit) floating-point elements) selected by `imm8` from `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_shuffle_f64x2)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_shuffle_f64x2 :: #force_inline proc "c" (a, b: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return simd.shuffle(
+		a,
+		b,
+		((u32(IMM8) & 0b1) * 2 + 0),
+		((u32(IMM8) & 0b1) * 2 + 1),
+		((u32(IMM8) >> 1) & 0b1) * 2 + 0 + 4,
+		((u32(IMM8) >> 1) & 0b1) * 2 + 1 + 4,
+	)
+}
+
+// Extract 128 bits (composed of 4 packed single-precision (32-bit) floating-point elements) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_extractf32x4_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_extractf32x4_ps :: #force_inline proc "c" (a: __m512, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 4 {
+	return simd.shuffle(
+		a,
+		__m512(0),
+		[4]int {0, 4,  8, 12}[u32(IMM8)],
+		[4]int {1, 5,  9, 13}[u32(IMM8)],
+		[4]int {2, 6, 10, 14}[u32(IMM8)],
+		[4]int {3, 7, 11, 15}[u32(IMM8)],
+	)
+}
+
+// Extract 128 bits (composed of 4 packed single-precision (32-bit) floating-point elements) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_extractf32x4_ps)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_extractf32x4_ps :: #force_inline proc "c" (a: __m256, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		__m256(0),
+		[2]int {0, 4}[u32(IMM8)],
+		[2]int {1, 5}[u32(IMM8)],
+		[2]int {2, 6}[u32(IMM8)],
+		[2]int {3, 7}[u32(IMM8)],
+	)
+}
+
+// Extract 256 bits (composed of 4 packed 64-bit integers) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_extracti64x4_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_extracti64x4_epi64 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		__m512i(0),
+		[2]int {0, 4}[u32(IMM8)],
+		[2]int {1, 5}[u32(IMM8)],
+		[2]int {2, 6}[u32(IMM8)],
+		[2]int {3, 7}[u32(IMM8)],
+	)
+}
+
+// Extract 256 bits (composed of 4 packed double-precision (64-bit) floating-point elements) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_extractf64x4_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_extractf64x4_pd :: #force_inline proc "c" (a: __m512d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		__m512d(0),
+		[2]int {0, 4}[u32(IMM8)],
+		[2]int {1, 5}[u32(IMM8)],
+		[2]int {2, 6}[u32(IMM8)],
+		[2]int {3, 7}[u32(IMM8)],
+	)
+}
+
+// Extract 128 bits (composed of 4 packed 32-bit integers) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_extracti32x4_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_extracti32x4_epi32 :: #force_inline proc "c" (a: __m512i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 4 {
+	return transmute(__m128i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		simd.i32x16(0),
+		[4]int {0, 4,  8, 12}[u32(IMM8)],
+		[4]int {1, 5,  9, 13}[u32(IMM8)],
+		[4]int {2, 6, 10, 14}[u32(IMM8)],
+		[4]int {3, 7, 11, 15}[u32(IMM8)],
+	)
+}
+
+// Extract 128 bits (composed of 4 packed 32-bit integers) from `a`,
+// selected with `imm8`, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_extracti32x4_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_extracti32x4_epi32 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 2 {
+	return transmute(__m128i)simd.shuffle(
+		transmute(simd.i32x8)a,
+		simd.i32x8(0),
+		[2]int {0, 4}[u32(IMM8)],
+		[2]int {1, 5}[u32(IMM8)],
+		[2]int {2, 6}[u32(IMM8)],
+		[2]int {3, 7}[u32(IMM8)],
+	)
+}
+
+// Duplicate even-indexed single-precision (32-bit) floating-point elements from `a`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_moveldup_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_moveldup_ps :: #force_inline proc "c" (a: __m512) -> __m512 {
+	return simd.shuffle(a, a, 0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14)
+}
+
+// Duplicate odd-indexed single-precision (32-bit) floating-point elements from `a`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_movehdup_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_movehdup_ps :: #force_inline proc "c" (a: __m512) -> __m512 {
+	return simd.shuffle(a, a, 1, 1, 3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15)
+}
+
+// Duplicate even-indexed double-precision (64-bit) floating-point elements from `a`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_movedup_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_movedup_pd :: #force_inline proc "c" (a: __m512d) -> __m512d {
+	return simd.shuffle(a, a, 0, 0, 2, 2, 4, 4, 6, 6)
+}
+
+// Copy `a` to `dst`, then insert 128 bits (composed of 4 packed 32-bit integers) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_inserti32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_inserti32x4 :: #force_inline proc "c" (a: __m512i, b: __m128i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 4 {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)_mm512_castsi128_si512(b),
+		[4]int {16,  0,  0,  0}[u32(IMM8)],
+		[4]int {17,  1,  1,  1}[u32(IMM8)],
+		[4]int {18,  2,  2,  2}[u32(IMM8)],
+		[4]int {19,  3,  3,  3}[u32(IMM8)],
+		[4]int { 4, 16,  4,  4}[u32(IMM8)],
+		[4]int { 5, 17,  5,  5}[u32(IMM8)],
+		[4]int { 6, 18,  6,  6}[u32(IMM8)],
+		[4]int { 7, 19,  7,  7}[u32(IMM8)],
+		[4]int { 8,  8, 16,  8}[u32(IMM8)],
+		[4]int { 9,  9, 17,  9}[u32(IMM8)],
+		[4]int {10, 10, 18, 10}[u32(IMM8)],
+		[4]int {11, 11, 19, 11}[u32(IMM8)],
+		[4]int {12, 12, 12, 16}[u32(IMM8)],
+		[4]int {13, 13, 13, 17}[u32(IMM8)],
+		[4]int {14, 14, 14, 18}[u32(IMM8)],
+		[4]int {15, 15, 15, 19}[u32(IMM8)],
+	)
+}
+
+// Copy `a` to `dst`, then insert 128 bits (composed of 4 packed 32-bit integers) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_inserti32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_inserti32x4 :: #force_inline proc "c" (a: __m256i, b: __m128i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 2 {
+	return transmute(__m256i)simd.shuffle(
+		transmute(simd.i32x8)a,
+		transmute(simd.i32x8)_mm256_castsi128_si256(b),
+		[2]int { 8,  0}[u32(IMM8)],
+		[2]int { 9,  1}[u32(IMM8)],
+		[2]int {10,  2}[u32(IMM8)],
+		[2]int {11,  3}[u32(IMM8)],
+		[2]int { 4,  8}[u32(IMM8)],
+		[2]int { 5,  9}[u32(IMM8)],
+		[2]int { 6, 10}[u32(IMM8)],
+		[2]int { 7, 11}[u32(IMM8)],
+	)
+}
+
+// Copy `a` to `dst`, then insert 256 bits (composed of 4 packed 64-bit integers) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_inserti64x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_inserti64x4 :: #force_inline proc "c" (a: __m512i, b: __m256i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		_mm512_castsi256_si512(b),
+		[2]int { 8,  0}[u32(IMM8)],
+		[2]int { 9,  1}[u32(IMM8)],
+		[2]int {10,  2}[u32(IMM8)],
+		[2]int {11,  3}[u32(IMM8)],
+		[2]int { 4,  8}[u32(IMM8)],
+		[2]int { 5,  9}[u32(IMM8)],
+		[2]int { 6, 10}[u32(IMM8)],
+		[2]int { 7, 11}[u32(IMM8)],
+	)
+}
+
+// Copy `a` to `dst`, then insert 128 bits (composed of 4 packed single-precision (32-bit) floating-point elements) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_insertf32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_insertf32x4 :: #force_inline proc "c" (a: __m512, b: __m128, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 4 {
+	return simd.shuffle(
+		a,
+		_mm512_castps128_ps512(b),
+		[4]int {16,  0,  0,  0}[u32(IMM8)],
+		[4]int {17,  1,  1,  1}[u32(IMM8)],
+		[4]int {18,  2,  2,  2}[u32(IMM8)],
+		[4]int {19,  3,  3,  3}[u32(IMM8)],
+		[4]int { 4, 16,  4,  4}[u32(IMM8)],
+		[4]int { 5, 17,  5,  5}[u32(IMM8)],
+		[4]int { 6, 18,  6,  6}[u32(IMM8)],
+		[4]int { 7, 19,  7,  7}[u32(IMM8)],
+		[4]int { 8,  8, 16,  8}[u32(IMM8)],
+		[4]int { 9,  9, 17,  9}[u32(IMM8)],
+		[4]int {10, 10, 18, 10}[u32(IMM8)],
+		[4]int {11, 11, 19, 11}[u32(IMM8)],
+		[4]int {12, 12, 12, 16}[u32(IMM8)],
+		[4]int {13, 13, 13, 17}[u32(IMM8)],
+		[4]int {14, 14, 14, 18}[u32(IMM8)],
+		[4]int {15, 15, 15, 19}[u32(IMM8)],
+	)
+}
+
+// Copy `a` to `dst`, then insert 128 bits (composed of 4 packed single-precision (32-bit) floating-point elements) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_insertf32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl,avx")
+_mm256_insertf32x4 :: #force_inline proc "c" (a: __m256, b: __m128, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		_mm256_castps128_ps256(b),
+		[2]int { 8,  0}[u32(IMM8)],
+		[2]int { 9,  1}[u32(IMM8)],
+		[2]int {10,  2}[u32(IMM8)],
+		[2]int {11,  3}[u32(IMM8)],
+		[2]int { 4,  8}[u32(IMM8)],
+		[2]int { 5,  9}[u32(IMM8)],
+		[2]int { 6, 10}[u32(IMM8)],
+		[2]int { 7, 11}[u32(IMM8)],
+	)
+}
+
+// Copy `a` to `dst`, then insert 256 bits (composed of 4 packed double-precision (64-bit) floating-point elements) from `b`
+// into `dst` at the location specified by `imm8`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_insertf64x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_insertf64x4 :: #force_inline proc "c" (a: __m512d, b: __m256d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 2 {
+	return simd.shuffle(
+		a,
+		_mm512_castpd256_pd512(b),
+		[2]int { 8,  0}[u32(IMM8)],
+		[2]int { 9,  1}[u32(IMM8)],
+		[2]int {10,  2}[u32(IMM8)],
+		[2]int {11,  3}[u32(IMM8)],
+		[2]int { 4,  8}[u32(IMM8)],
+		[2]int { 5,  9}[u32(IMM8)],
+		[2]int { 6, 10}[u32(IMM8)],
+		[2]int { 7, 11}[u32(IMM8)],
+	)
+}
+
+// Unpack and interleave 32-bit integers
+// from the high half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpackhi_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpackhi_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)b,
+		2 +  0, 18 +  0, 3 +  0, 19 +  0,
+		2 +  4, 18 +  4, 3 +  4, 19 +  4,
+		2 +  8, 18 +  8, 3 +  8, 19 +  8,
+		2 + 12, 18 + 12, 3 + 12, 19 + 12,
+	)
+}
+
+// Unpack and interleave 64-bit integers
+// from the high half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpackhi_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpackhi_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return simd.shuffle(
+		a,
+		b,
+		1 + 0, 9 + 0,
+		1 + 2, 9 + 2,
+		1 + 4, 9 + 4,
+		1 + 6, 9 + 6,
+	)
+}
+
+// Unpack and interleave single-precision (32-bit) floating-point elements
+// from the high half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpackhi_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpackhi_ps :: #force_inline proc "c" (a, b: __m512) -> __m512 {
+	return simd.shuffle(
+		a,
+		b,
+		2 +  0, 18 +  0, 3 +  0, 19 +  0,
+		2 +  4, 18 +  4, 3 +  4, 19 +  4,
+		2 +  8, 18 +  8, 3 +  8, 19 +  8,
+		2 + 12, 18 + 12, 3 + 12, 19 + 12,
+	)
+}
+
+// Unpack and interleave double-precision (64-bit) floating-point elements
+// from the high half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpackhi_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpackhi_pd :: #force_inline proc "c" (a, b: __m512d) -> __m512d {
+	return simd.shuffle(
+		a,
+		b,
+		1 + 0, 9 + 0,
+		1 + 2, 9 + 2,
+		1 + 4, 9 + 4,
+		1 + 6, 9 + 6,
+	)
+}
+
+// Unpack and interleave 32-bit integers
+// from the low half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpacklo_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpacklo_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)b,
+		0 +  0, 16 +  0, 1 +  0, 17 +  0,
+		0 +  4, 16 +  4, 1 +  4, 17 +  4,
+		0 +  8, 16 +  8, 1 +  8, 17 +  8,
+		0 + 12, 16 + 12, 1 + 12, 17 + 12,
+	)
+}
+
+// Unpack and interleave 64-bit integers
+// from the low half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpacklo_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpacklo_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return simd.shuffle(
+		a,
+		b,
+		0 + 0, 8 + 0,
+		0 + 2, 8 + 2,
+		0 + 4, 8 + 4,
+		0 + 6, 8 + 6,
+	)
+}
+
+// Unpack and interleave single-precision (32-bit) floating-point elements
+// from the low half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpacklo_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpacklo_ps :: #force_inline proc "c" (a, b: __m512) -> __m512 {
+	return simd.shuffle(
+		a,
+		b,
+		0 +  0, 16 +  0, 1 +  0, 17 +  0,
+		0 +  4, 16 +  4, 1 +  4, 17 +  4,
+		0 +  8, 16 +  8, 1 +  8, 17 +  8,
+		0 + 12, 16 + 12, 1 + 12, 17 + 12,
+	)
+}
+
+// Unpack and interleave double-precision (64-bit) floating-point elements
+// from the low half of each 128-bit lane in `a` and `b`, and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_unpacklo_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_unpacklo_pd :: #force_inline proc "c" (a, b: __m512d) -> __m512d {
+	return simd.shuffle(
+		a,
+		b,
+		0 + 0, 8 + 0,
+		0 + 2, 8 + 2,
+		0 + 4, 8 + 4,
+		0 + 6, 8 + 6,
+	)
+}
+
+// Cast vector of type `__m128` to type `__m512`; the upper 384 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castps128_ps512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castps128_ps512 :: #force_inline proc "c" (a: __m128) -> __m512 {
+	return simd.shuffle(a, __m128(0), 0, 1, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m256` to type `__m512`; the upper 256 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castps256_ps512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castps256_ps512 :: #force_inline proc "c" (a: __m256) -> __m512 {
+	return simd.shuffle(a, __m256(0), 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8)
+}
+
+// Cast vector of type `__m128` to type `__m512`; the upper 384 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextps128_ps512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextps128_ps512 :: #force_inline proc "c" (a: __m128) -> __m512 {
+	return simd.shuffle(a, __m128(0), 0, 1, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m256` to type `__m512`; the upper 256 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextps256_ps512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextps256_ps512 :: #force_inline proc "c" (a: __m256) -> __m512 {
+	return simd.shuffle(a, __m256(0), 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8)
+}
+
+// Cast vector of type `__m512` to type `__m128`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castps512_ps128)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castps512_ps128 :: #force_inline proc "c" (a: __m512) -> __m128 {
+	return simd.shuffle(a, a, 0, 1, 2, 3)
 }
 
 // Cast vector of type `__m512` to type `__m256`.
@@ -7259,6 +8704,126 @@ _mm512_castps512_ps256 :: #force_inline proc "c" (a: __m512) -> __m256 {
 	return simd.shuffle(a, a, 0, 1, 2, 3, 4, 5, 6, 7)
 }
 
+// Cast vector of type `__m512` to type `__m512d`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castps_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castps_pd :: #force_inline proc "c" (a: __m512) -> __m512d {
+	return transmute(__m512d)a
+}
+
+// Cast vector of type `__m512` to type `__m512i`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castps_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castps_si512 :: #force_inline proc "c" (a: __m512) -> __m512i {
+	return transmute(__m512i)a
+}
+
+// Cast vector of type `__m128d` to type `__m512d`; the upper 384 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd128_pd512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd128_pd512 :: #force_inline proc "c" (a: __m128d) -> __m512d {
+	return simd.shuffle(a, __m128d(0), 0, 1, 2, 2, 2, 2, 2, 2)
+}
+
+// Cast vector of type `__m256d` to type `__m512d`; the upper 256 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd256_pd512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd256_pd512 :: #force_inline proc "c" (a: __m256d) -> __m512d {
+	return simd.shuffle(a, __m256d(0), 0, 1, 2, 3, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m128d` to type `__m512d`; the upper 384 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextpd128_pd512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextpd128_pd512 :: #force_inline proc "c" (a: __m128d) -> __m512d {
+	return simd.shuffle(a, __m128d(0), 0, 1, 2, 2, 2, 2, 2, 2)
+}
+
+// Cast vector of type `__m256d` to type `__m512d`; the upper 256 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextpd256_pd512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextpd256_pd512 :: #force_inline proc "c" (a: __m256d) -> __m512d {
+	return simd.shuffle(a, __m256d(0), 0, 1, 2, 3, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m512d` to type `__m128d`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd512_pd128)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd512_pd128 :: #force_inline proc "c" (a: __m512d) -> __m128d {
+	return simd.shuffle(a, a, 0, 1)
+}
+
+// Cast vector of type `__m512d` to type `__m256d`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd512_pd256)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd512_pd256 :: #force_inline proc "c" (a: __m512d) -> __m256d {
+	return simd.shuffle(a, a, 0, 1, 2, 3)
+}
+
+// Cast vector of type `__m512d` to type `__m512`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd_ps :: #force_inline proc "c" (a: __m512d) -> __m512 {
+	return transmute(__m512)a
+}
+
+// Cast vector of type `__m512d` to type `__m512i`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castpd_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castpd_si512 :: #force_inline proc "c" (a: __m512d) -> __m512i {
+	return transmute(__m512i)a
+}
+
+// Cast vector of type `__m128i` to type `__m512i`; the upper 384 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi128_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castsi128_si512 :: #force_inline proc "c" (a: __m128i) -> __m512i {
+	return simd.shuffle(a, __m128i(0), 0, 1, 2, 2, 2, 2, 2, 2)
+}
+
+// Cast vector of type `__m256i` to type `__m512i`; the upper 256 bits of the result are undefined.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi256_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castsi256_si512 :: #force_inline proc "c" (a: __m256i) -> __m512i {
+	return simd.shuffle(a, __m256i(0), 0, 1, 2, 3, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m128i` to type `__m512i`; the upper 384 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextsi128_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextsi128_si512 :: #force_inline proc "c" (a: __m128i) -> __m512i {
+	return simd.shuffle(a, __m128i(0), 0, 1, 2, 2, 2, 2, 2, 2)
+}
+
+// Cast vector of type `__m256i` to type `__m512i`; the upper 256 bits of the result are zeroed.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_zextsi256_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_zextsi256_si512 :: #force_inline proc "c" (a: __m256i) -> __m512i {
+	return simd.shuffle(a, __m256i(0), 0, 1, 2, 3, 4, 4, 4, 4)
+}
+
+// Cast vector of type `__m512i` to type `__m128i`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi512_si128)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castsi512_si128 :: #force_inline proc "c" (a: __m512i) -> __m128i {
+	return simd.shuffle(a, a, 0, 1)
+}
+
 // Cast vector of type `__m512i` to type `__m256i`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi512_si256)
@@ -7267,7 +8832,703 @@ _mm512_castsi512_si256 :: #force_inline proc "c" (a: __m512i) -> __m256i {
 	return simd.shuffle(a, a, 0, 1, 2, 3)
 }
 
+// Cast vector of type `__m512i` to type `__m512`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi512_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castsi512_ps :: #force_inline proc "c" (a: __m512i) -> __m512 {
+	return transmute(__m512)a
+}
+
+// Cast vector of type `__m512i` to type `__m512d`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_castsi512_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_castsi512_pd :: #force_inline proc "c" (a: __m512i) -> __m512d {
+	return transmute(__m512d)a
+}
+
+// Copy the lower 32-bit integer in `a` to `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_cvtsi512_si32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_cvtsi512_si32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.extract(transmute(simd.i32x16)a, 0)
+}
+
+// Copy the lower single-precision (32-bit) floating-point element of `a` to `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_cvtss_f32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_cvtss_f32 :: #force_inline proc "c" (a: __m512) -> f32 {
+	return simd.extract(a, 0)
+}
+
+// Copy the lower double-precision (64-bit) floating-point element of `a` to `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_cvtsd_f64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_cvtsd_f64 :: #force_inline proc "c" (a: __m512d) -> f64 {
+	return simd.extract(a, 0)
+}
+
+// Broadcast the low packed 32-bit integer from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcastd_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcastd_epi32 :: #force_inline proc "c" (a: __m128i) -> __m512i {
+	b := transmute(simd.i32x16)_mm512_castsi128_si512(a)
+	return transmute(__m512i)simd.shuffle(b, b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// Broadcast the low packed 64-bit integer from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcastq_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcastq_epi64 :: #force_inline proc "c" (a: __m128i) -> __m512i {
+	return simd.shuffle(a, a, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// Broadcast the low single-precision (32-bit) floating-point element from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcastss_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcastss_ps :: #force_inline proc "c" (a: __m128) -> __m512 {
+	return simd.shuffle(a, a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// Broadcast the low double-precision (64-bit) floating-point element from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcastsd_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcastsd_pd :: #force_inline proc "c" (a: __m128d) -> __m512d {
+	return simd.shuffle(a, a, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// Broadcast the 4 packed 32-bit integers from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcast_i32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcast_i32x4 :: #force_inline proc "c" (a: __m128i) -> __m512i {
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x4)a,
+		transmute(simd.i32x4)a,
+		0, 1, 2, 3,
+		0, 1, 2, 3,
+		0, 1, 2, 3,
+		0, 1, 2, 3,
+	)
+}
+
+// Broadcast the 4 packed 32-bit integers from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_broadcast_i32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_broadcast_i32x4 :: #force_inline proc "c" (a: __m128i) -> __m256i {
+	return transmute(__m256i)simd.shuffle(
+		transmute(simd.i32x4)a,
+		transmute(simd.i32x4)a,
+		0, 1, 2, 3,
+		0, 1, 2, 3,
+	)
+}
+
+// Broadcast the 4 packed 64-bit integers from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcast_i64x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcast_i64x4 :: #force_inline proc "c" (a: __m256i) -> __m512i {
+	return simd.shuffle(a, a, 0, 1, 2, 3, 0, 1, 2, 3)
+}
+
+// Broadcast the 4 packed single-precision (32-bit) floating-point elements from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcast_f32x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcast_f32x4 :: #force_inline proc "c" (a: __m128) -> __m512 {
+	return simd.shuffle(a, a, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3)
+}
+
+// Broadcast the 4 packed single-precision (32-bit) floating-point elements from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_broadcast_f32x4)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_broadcast_f32x4 :: #force_inline proc "c" (a: __m128) -> __m256 {
+	return simd.shuffle(a, a, 0, 1, 2, 3, 0, 1, 2, 3)
+}
+
+// Broadcast the 4 packed double-precision (64-bit) floating-point elements from `a` to all elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_broadcast_f64x4)
+@(require_results, enable_target_feature="avx512f")
+_mm512_broadcast_f64x4 :: #force_inline proc "c" (a: __m256d) -> __m512d {
+	return simd.shuffle(a, a, 0, 1, 2, 3, 0, 1, 2, 3)
+}
+
+// Concatenate `a` and `b` into a 128-byte immediate result, shift the result right by `imm8` 32-bit elements,
+// and store the low 64 bytes (16 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_alignr_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_alignr_epi32 :: #force_inline proc "c" (a, b: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 16
+	return transmute(__m512i)simd.shuffle(
+		transmute(simd.i32x16)a,
+		transmute(simd.i32x16)b,
+		[16]int {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}[shift],
+		[16]int {17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0}[shift],
+		[16]int {18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1}[shift],
+		[16]int {19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2}[shift],
+		[16]int {20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3}[shift],
+		[16]int {21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4}[shift],
+		[16]int {22, 23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5}[shift],
+		[16]int {23, 24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6}[shift],
+		[16]int {24, 25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7}[shift],
+		[16]int {25, 26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8}[shift],
+		[16]int {26, 27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9}[shift],
+		[16]int {27, 28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10}[shift],
+		[16]int {28, 29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11}[shift],
+		[16]int {29, 30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12}[shift],
+		[16]int {30, 31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13}[shift],
+		[16]int {31,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14}[shift],
+	)
+}
+
+// Concatenate `a` and `b` into a 64-byte immediate result, shift the result right by `imm8` 32-bit elements,
+// and store the low 32 bytes (8 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_alignr_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_alignr_epi32 :: #force_inline proc "c" (a, b: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 8
+	return transmute(__m256i)simd.shuffle(
+		transmute(simd.i32x8)a,
+		transmute(simd.i32x8)b,
+		[8]int { 8,  9, 10, 11, 12, 13, 14, 15}[shift],
+		[8]int { 9, 10, 11, 12, 13, 14, 15,  0}[shift],
+		[8]int {10, 11, 12, 13, 14, 15,  0,  1}[shift],
+		[8]int {11, 12, 13, 14, 15,  0,  1,  2}[shift],
+		[8]int {12, 13, 14, 15,  0,  1,  2,  3}[shift],
+		[8]int {13, 14, 15,  0,  1,  2,  3,  4}[shift],
+		[8]int {14, 15,  0,  1,  2,  3,  4,  5}[shift],
+		[8]int {15,  0,  1,  2,  3,  4,  5,  6}[shift],
+	)
+}
+
+// Concatenate `a` and `b` into a 32-byte immediate result, shift the result right by `imm8` 32-bit elements,
+// and store the low 16 bytes (4 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_alignr_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_alignr_epi32 :: #force_inline proc "c" (a, b: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 4
+	return transmute(__m128i)simd.shuffle(
+		transmute(simd.i32x4)a,
+		transmute(simd.i32x4)b,
+		[4]int {4, 5, 6, 7}[shift],
+		[4]int {5, 6, 7, 0}[shift],
+		[4]int {6, 7, 0, 1}[shift],
+		[4]int {7, 0, 1, 2}[shift],
+	)
+}
+
+// Concatenate `a` and `b` into a 128-byte immediate result, shift the result right by `imm8` 64-bit elements,
+// and store the low 64 bytes (8 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_alignr_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_alignr_epi64 :: #force_inline proc "c" (a, b: __m512i, $IMM8: i32) -> __m512i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 8
+	return simd.shuffle(
+		a,
+		b,
+		[8]int { 8,  9, 10, 11, 12, 13, 14, 15}[shift],
+		[8]int { 9, 10, 11, 12, 13, 14, 15,  0}[shift],
+		[8]int {10, 11, 12, 13, 14, 15,  0,  1}[shift],
+		[8]int {11, 12, 13, 14, 15,  0,  1,  2}[shift],
+		[8]int {12, 13, 14, 15,  0,  1,  2,  3}[shift],
+		[8]int {13, 14, 15,  0,  1,  2,  3,  4}[shift],
+		[8]int {14, 15,  0,  1,  2,  3,  4,  5}[shift],
+		[8]int {15,  0,  1,  2,  3,  4,  5,  6}[shift],
+	)
+}
+
+// Concatenate `a` and `b` into a 64-byte immediate result, shift the result right by `imm8` 64-bit elements,
+// and store the low 32 bytes (4 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_alignr_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_alignr_epi64 :: #force_inline proc "c" (a, b: __m256i, $IMM8: i32) -> __m256i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 4
+	return simd.shuffle(
+		a,
+		b,
+		[4]int {4, 5, 6, 7}[shift],
+		[4]int {5, 6, 7, 0}[shift],
+		[4]int {6, 7, 0, 1}[shift],
+		[4]int {7, 0, 1, 2}[shift],
+	)
+}
+
+// Concatenate `a` and `b` into a 32-byte immediate result, shift the result right by `imm8` 64-bit elements,
+// and store the low 16 bytes (2 elements) in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_alignr_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_alignr_epi64 :: #force_inline proc "c" (a, b: __m128i, $IMM8: i32) -> __m128i where 0 <= IMM8, IMM8 < 256 {
+	shift :: u32(IMM8) % 2
+	return simd.shuffle(
+		a,
+		b,
+		[2]int {2, 3}[shift],
+		[2]int {3, 0}[shift],
+	)
+}
+
+// Compute the bitwise AND of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_and_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_and_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_and(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise AND of 512 bits (composed of packed 64-bit integers) in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_and_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_and_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return simd.bit_and(a, b)
+}
+
+// Compute the bitwise AND of 512 bits (representing integer data) in `a` and `b`,
+// and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_and_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_and_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_and(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise OR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_or_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_or_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_or(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise OR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_or_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_or_epi32 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	return transmute(__m256i)simd.bit_or(transmute(simd.i32x8)a, transmute(simd.i32x8)b)
+}
+
+// Compute the bitwise OR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_or_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_or_epi32 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	return transmute(__m128i)simd.bit_or(transmute(simd.i32x4)a, transmute(simd.i32x4)b)
+}
+
+// Compute the bitwise OR of packed 64-bit integers in `a` and `b`,
+// and store the resut in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_or_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_or_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return simd.bit_or(a, b)
+}
+
+// Compute the bitwise OR of packed 64-bit integers in `a` and `b`,
+// and store the resut in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_or_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_or_epi64 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	return simd.bit_or(a, b)
+}
+
+// Compute the bitwise OR of packed 64-bit integers in `a` and `b`,
+// and store the resut in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_or_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_or_epi64 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	return simd.bit_or(a, b)
+}
+
+// Compute the bitwise OR of 512 bits (representing integer data) in `a` and `b`,
+// and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_or_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_or_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_or(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise XOR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_xor_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_xor_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_xor(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise XOR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_xor_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_xor_epi32 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	return transmute(__m256i)simd.bit_xor(transmute(simd.i32x8)a, transmute(simd.i32x8)b)
+}
+
+// Compute the bitwise XOR of packed 32-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_xor_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_xor_epi32 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	return transmute(__m128i)simd.bit_xor(transmute(simd.i32x4)a, transmute(simd.i32x4)b)
+}
+
+// Compute the bitwise XOR of packed 64-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_xor_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_xor_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return simd.bit_xor(a, b)
+}
+
+// Compute the bitwise XOR of packed 64-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_xor_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_xor_epi64 :: #force_inline proc "c" (a, b: __m256i) -> __m256i {
+	return simd.bit_xor(a, b)
+}
+
+// Compute the bitwise XOR of packed 64-bit integers in `a` and `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_xor_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_xor_epi64 :: #force_inline proc "c" (a, b: __m128i) -> __m128i {
+	return simd.bit_xor(a, b)
+}
+
+// Compute the bitwise XOR of 512 bits (representing integer data) in `a` and `b`,
+// and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_xor_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_xor_si512 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return transmute(__m512i)simd.bit_xor(transmute(simd.i32x16)a, transmute(simd.i32x16)b)
+}
+
+// Compute the bitwise NOT of packed 32-bit integers in `a` and then AND with `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_andnot_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_andnot_epi32 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return _mm512_and_epi32(_mm512_xor_epi32(a, _mm512_set1_epi32(-1)), b)
+}
+
+// Compute the bitwise NOT of 512 bits (composed of packed 64-bit integers) in `a` and then AND with `b`,
+// and store the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_andnot_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_andnot_epi64 :: #force_inline proc "c" (a, b: __m512i) -> __m512i {
+	return _mm512_and_epi64(_mm512_xor_epi64(a, _mm512_set1_epi64(-1)), b)
+}
+
+// Compute the bitwise NOT of 512 bits (representing integer data) in `a` and then AND with `b`,
+// and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_andnot_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_andnot_si512 :: #force_inline proc "c" (a: __m512i, b: __m512i) -> __m512i {
+	return _mm512_and_epi64(_mm512_xor_epi64(a, _mm512_set1_epi64(-1)), b)
+}
+
+// Convert 16-bit mask `a` into an integer value, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_cvtmask16_u32)
+@(require_results, enable_target_feature="avx512f")
+_cvtmask16_u32 :: #force_inline proc "c" (a: __mmask16) -> u32 {
+	return cast(u32)a
+}
+
+// Convert integer value `a` into an 16-bit mask, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_cvtu32_mask16)
+@(require_results, enable_target_feature="avx512f")
+_cvtu32_mask16 :: #force_inline proc "c" (a: u32) -> __mmask16 {
+	return cast(__mmask16)a
+}
+
+// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kand_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kand_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a & b
+}
+
+// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kand)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kand :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a & b
+}
+
+// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kor_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a | b
+}
+
+// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kor)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kor :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a | b
+}
+
+// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kxor_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kxor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a ~ b
+}
+
+// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kxor)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kxor :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return a ~ b
+}
+
+// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_knot_mask16)
+@(require_results, enable_target_feature="avx512f")
+_knot_mask16 :: #force_inline proc "c" (a: __mmask16) -> __mmask16 {
+	return a ~ max(__mmask16)
+}
+
+// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_knot)
+@(require_results, enable_target_feature="avx512f")
+_mm512_knot :: #force_inline proc "c" (a: __mmask16) -> __mmask16 {
+	return a ~ max(__mmask16)
+}
+
+// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kandn_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kandn_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return _mm512_kand(_mm512_knot(a), b)
+}
+
+// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kandn)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kandn :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return _mm512_kand(_mm512_knot(a), b)
+}
+
+// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kxnor_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kxnor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return _mm512_knot(_mm512_kxor(a, b))
+}
+
+// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kxnor)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kxnor :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return _mm512_knot(_mm512_kxor(a, b))
+}
+
+// Compute the bitwise OR of 16-bit masks `a` and `b`. If the result is all zeros, store 1 in `dst`,
+// otherwise store 0 in `dst`. If the result is all ones, store 1 in `all_ones`, otherwise store 0 in `all_ones`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kortest_mask16_u8)
+@(require_results, enable_target_feature="avx512f")
+_kortest_mask16_u8 :: #force_inline proc "c" (a, b: __mmask16, all_ones: ^u8) -> u8 {
+	dst := _kor_mask16(a, b)
+	all_ones^ = u8(dst == max(__mmask16))
+	return u8(dst == 0)
+}
+
+// Compute the bitwise OR of 16-bit masks `a` and `b`. If the result is all ones, store 1 in `dst`,
+// otherwise store 0 in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kortestc_mask16_u8)
+@(require_results, enable_target_feature="avx512f")
+_kortestc_mask16_u8 :: #force_inline proc "c" (a, b: __mmask16) -> u8 {
+	return u8(_kor_mask16(a, b) == max(__mmask16))
+}
+
+// Compute the bitwise OR of 16-bit masks `a` and `b`. If the result is all zeroes, store 1 in `dst`,
+// otherwise store 0 in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kortestz_mask16_u8)
+@(require_results, enable_target_feature="avx512f")
+_kortestz_mask16_u8 :: #force_inline proc "c" (a, b: __mmask16) -> u8 {
+	return u8(_kor_mask16(a, b) == 0)
+}
+
+// Shift the bits of 16-bit mask `a` left by `count` while shifting in zeros,
+// and store the least significant 16 bits of the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kshiftli_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kshiftli_mask16 :: #force_inline proc "c" (a: __mmask16, $COUNT: u32) -> __mmask16 {
+	return a << COUNT
+}
+
+// Shift the bits of 16-bit mask `a` right by `count` while shifting in zeros,
+// and store the least significant 16 bits of the result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kshiftri_mask16)
+@(require_results, enable_target_feature="avx512f")
+_kshiftri_mask16 :: #force_inline proc "c" (a: __mmask16, $COUNT: u32) -> __mmask16 {
+	return a >> COUNT
+}
+
+// Load 16-bit mask from memory into `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_load_mask16)
+@(require_results, enable_target_feature="avx512f")
+_load_mask16 :: #force_inline proc "c" (mem_addr: ^__mmask16) -> __mmask16 {
+	return mem_addr^
+}
+
+// Store 16-bit mask from `a` into memory.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_store_mask16)
+@(enable_target_feature="avx512f")
+_store_mask16 :: #force_inline proc "c" (mem_addr: ^__mmask16, a: __mmask16) {
+	mem_addr^ = a
+}
+
+// Copy 16-bit mask `a` to `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kmov)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kmov :: #force_inline proc "c" (a: __mmask16) -> __mmask16 {
+	return a
+}
+
+// Converts integer `mask` into bitmask, storing the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_int2mask)
+@(require_results, enable_target_feature="avx512f")
+_mm512_int2mask :: #force_inline proc "c" (mask: i32) -> __mmask16 {
+	return cast(__mmask16)mask
+}
+
+// Converts bit mask `mask` into an integer value, storing the results in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask2int)
+@(require_results, enable_target_feature="avx512f")
+_mm512_mask2int :: #force_inline proc "c" (mask: __mmask16) -> i32 {
+	return cast(i32)mask
+}
+
+// Unpack and interleave 8 bits from masks `a` and `b`, and store the 16-bit result in `k`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kunpackb)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kunpackb :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
+	return ((a & cast(__mmask16)max(u8)) << 8) | (b & cast(__mmask16)max(u8))
+}
+
+// Performs bitwise OR between `a` and `b`, storing the result in `dst`.
+// CF flag is set if `dst` consists of all 1's.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kortestc)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kortestc :: #force_inline proc "c" (a, b: __mmask16) -> i32 {
+	return i32((a | b) == max(__mmask16))
+}
+
+// Performs bitwise OR between `a` and `b`, storing the result in `dst`.
+// ZF flag is set if `dst` is 0.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kortestz)
+@(require_results, enable_target_feature="avx512f")
+_mm512_kortestz :: #force_inline proc "c" (a, b: __mmask16) -> i32 {
+	return i32((a | b) == 0)
+}
+
 when ODIN_ARCH == .amd64 {
+	// Store 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from `a`
+	// into memory using a non-temporal memory hint. `mem_addr` must be aligned on a 64-byte boundary
+	// or a general-protection exception may be generated.
+	//
+	// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_stream_ps)
+	// @(enable_target_feature="avx512f")
+	// _mm512_stream_ps :: asm (mem_addr: ^f32, a: __m512) {
+	// 	vmovntps [mem_addr], a
+	// }
+
+	// Store 512-bits (composed of 8 packed double-precision (64-bit) floating-point elements) from `a`
+	// into memory using a non-temporal memory hint. `mem_addr` must be aligned on a 64-byte boundary
+	// or a general-protection exception may be generated.
+	//
+	// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_stream_pd)
+	// @(enable_target_feature="avx512f")
+	// _mm512_stream_pd :: asm (mem_addr: ^f64, a: __m512d) {
+	// 	vmovntpd [mem_addr], a
+	// }
+
+	// Store 512-bits of integer data from `a` into memory using a non-temporal memory hint.
+	// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+	//
+	// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_stream_si512)
+	// @(enable_target_feature="avx512f")
+	// _mm512_stream_si512 :: asm (mem_addr: ^__m512i, a: __m512i) {
+	// 	vmovntdq [mem_addr], a
+	// }
+
+	// Load 512-bits of integer data from memory into `dst` using a non-temporal memory hint.
+	// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+	//
+	// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_stream_load_si512)
+	// @(require_results, enable_target_feature="avx512f")
+	// _mm512_stream_load_si512 :: asm (mem_addr: ^__m512i) -> (dst: __m512i) {
+	// 	vmovntdqa dst, [mem_addr]
+	// }
+
 	// Convert the lower double-precision (64-bit) floating-point element in `a` to a 64-bit integer,
 	// and store the result in `dst`.
 	//
@@ -8178,6 +10439,12 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.psrlv.d.512")                llvm_vpsrlvd             :: proc(a: simd.i32x16, b: simd.i32x16) -> simd.i32x16 ---
 	@(link_name="llvm.x86.avx512.psllv.q.512")                llvm_vpsllvq             :: proc(a: simd.i64x8, b: simd.i64x8) -> simd.i64x8 ---
 	@(link_name="llvm.x86.avx512.psrlv.q.512")                llvm_vpsrlvq             :: proc(a: simd.i64x8, b: simd.i64x8) -> simd.i64x8 ---
+	@(link_name="llvm.x86.avx2.permd")                        llvm_permd256            :: proc(a: simd.u32x8, b: simd.u32x8) -> simd.u32x8 ---
+	@(link_name="llvm.x86.avx2.permps")                       llvm_permps256           :: proc(a: simd.f32x8, b: simd.i32x8) -> simd.f32x8 ---
+	@(link_name="llvm.x86.avx512.psrav.d.512")                llvm_vpsravd             :: proc(a: simd.i32x16, count: simd.i32x16) -> simd.i32x16 ---
+	@(link_name="llvm.x86.avx512.psrav.q.512")                llvm_vpsravq             :: proc(a: simd.i64x8, count: simd.i64x8) -> simd.i64x8 ---
+	@(link_name="llvm.x86.avx512.psrav.q.256")                llvm_vpsravq256          :: proc(a: simd.i64x4, count: simd.i64x4) -> simd.i64x4 ---
+	@(link_name="llvm.x86.avx512.psrav.q.128")                llvm_vpsravq128          :: proc(a: simd.i64x2, count: simd.i64x2) -> simd.i64x2 ---
 	@(link_name="llvm.x86.avx512.vpermilvar.ps.512")          llvm_vpermilps           :: proc(a: simd.f32x16, b: simd.i32x16) -> simd.f32x16 ---
 	@(link_name="llvm.x86.avx512.vpermilvar.pd.512")          llvm_vpermilpd           :: proc(a: simd.f64x8, b: simd.i64x8) -> simd.f64x8 ---
 	@(link_name="llvm.x86.avx512.permvar.si.512")             llvm_vpermd              :: proc(a: simd.i32x16, idx: simd.i32x16) -> simd.i32x16 ---
