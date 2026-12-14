@@ -14,7 +14,8 @@ number of trailing padding characters (`"QQ====="` decodes to `A`), and it
 doesn't check the trailing padding bits. Decode options can enable strict
 (RFC 4648 section 3.5) canonical decoding: `{.Strict}` requires correct
 padding and zero trailing bits, while `{.Strict, .No_Padding}` accepts only
-canonical unpadded input.
+canonical unpadded input, and `{.Strict, .Optional_Padding}` accepts either
+(as Matrix's "Unpadded Base64" asks of decoders).
 */
 package encoding_base64
 
@@ -144,6 +145,10 @@ Decode_Option :: enum {
 	Strict,
 	// No_Padding rejects the padding character, requiring unpadded input.
 	No_Padding,
+	// Optional_Padding accepts unpadded input as well as padded input. With
+	// Strict, padding that is present must still be exact ("Zg" and "Zg=="
+	// are accepted, "Zg=" is not). No_Padding takes precedence.
+	Optional_Padding,
 }
 
 // Decode_Options is a set of Decode_Option values.
@@ -307,7 +312,7 @@ validate_strict_decode :: proc(data: string, dec_tbl: [256]i8, options: Decode_O
 	}
 
 	if .Strict in options {
-		if .No_Padding not_in options {
+		if .No_Padding not_in options && !(.Optional_Padding in options && pad == 0) {
 			if n % 4 != 0 {
 				// "QQ"  ||  "QUI"
 				//  -> MUST be "QQ=="  ||  "QUI="
