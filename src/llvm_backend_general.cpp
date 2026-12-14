@@ -1277,7 +1277,7 @@ gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenP
 		file = path_prefix_map_apply(file);
 		break;
 	case SourceCodeLocationInfo_Obfuscated:
-		file = obfuscate_string(file, "F");
+		file = obfuscate_string(path_prefix_map_apply(file), "F");
 		line = obfuscate_i32(line);
 		col  = obfuscate_i32(col);
 		break;
