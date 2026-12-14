@@ -34,9 +34,9 @@ IUnknown :: struct {
 	using _iunknown_vtable: ^IUnknown_VTable,
 }
 IUnknown_VTable :: struct {
-	QueryInterface: proc "system" (This: ^IUnknown, riid: REFIID, ppvObject: ^rawptr) -> HRESULT,
-	AddRef:         proc "system" (This: ^IUnknown) -> ULONG,
-	Release:        proc "system" (This: ^IUnknown) -> ULONG,
+	QueryInterface: proc "com" (This: ^IUnknown, riid: REFIID, ppvObject: ^rawptr) -> HRESULT,
+	AddRef:         proc "com" (This: ^IUnknown) -> ULONG,
+	Release:        proc "com" (This: ^IUnknown) -> ULONG,
 }
 
 LPUNKNOWN :: ^IUnknown

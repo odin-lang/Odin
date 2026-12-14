@@ -17,8 +17,8 @@ ID3D10Blob :: struct #raw_union {
 }
 ID3D10Blob_VTable :: struct {
 	using iunknown_vtable: IUnknown_VTable,
-	GetBufferPointer: proc "system" (this: ^ID3D10Blob) -> rawptr,
-	GetBufferSize:    proc "system" (this: ^ID3D10Blob) -> SIZE_T,
+	GetBufferPointer: proc "com" (this: ^ID3D10Blob) -> rawptr,
+	GetBufferSize:    proc "com" (this: ^ID3D10Blob) -> SIZE_T,
 }
 
 ID3DBlob :: ID3D10Blob
