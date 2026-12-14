@@ -92,7 +92,6 @@ Query :: struct {
 	user_data: rawptr,
 	cb:        Query_Callback,
 
-	_loop:        ^nbio.Event_Loop,
 	_op:          ^nbio.Operation, // Only non-nil when deferring a sync completion's callback to next_tick.
 	_inflight:    ^_In_Flight,
 	_next_waiter: ^Query,
@@ -138,9 +137,28 @@ Client :: struct {
 	_os_config: _OS_Config,
 }
 
+start :: proc {
+	query_start,
+	dial_start,
+	dial_addrs_start,
+}
+
+cancel :: proc {
+	query_cancel,
+	dial_cancel,
+}
+
+wait :: proc {
+	wait_one,
+	wait_all,
+	dial_wait_one,
+	dial_wait_all,
+}
+
 destroy :: proc {
 	client_destroy,
 	query_destroy,
+	dial_destroy,
 }
 
 /*
@@ -225,7 +243,7 @@ Work begins immediately (without an extra tick). If the query completes synchron
 (IP literal, cache hit, hosts-file hit, or synchronous OS hit) and `cb != nil`, `cb` is
 deferred to the next event-loop tick so `start` never re-enters callbacks.
 */
-start :: proc(
+query_start :: proc(
 	c:         ^Client,
 	q:         ^Query,
 	hostname:  string,
@@ -285,16 +303,16 @@ start :: proc(
 		_query_finish(q, {}, err)
 		return
 	}
-	q._loop = nbio.current_thread_event_loop()
+	loop := nbio.current_thread_event_loop()
 
 	// Join a same-loop in-flight resolution or register a new one. In-flight keys are per-loop
 	// (and so per-thread), so no other thread can register this key since the cache miss; another
 	// thread committing to the cache in that window only costs a redundant resolution.
 	// An in-flight `.Any` resolution satisfies `.Any`, `.IP4`, and `.IP6`; otherwise match exact pref.
-	key := _Inflight_Key{loop = q._loop, hostname = norm, pref = pref}
+	key := _Inflight_Key{loop = loop, hostname = norm, pref = pref}
 
 	sync.mutex_lock(&c._mutex)
-	inf, joined := c._inflight[{loop = q._loop, hostname = norm, pref = .Any}]
+	inf, joined := c._inflight[{loop = loop, hostname = norm, pref = .Any}]
 	if !joined && pref != .Any {
 		inf, joined = c._inflight[key]
 	}
@@ -349,23 +367,22 @@ _start_install_callback :: proc(q: ^Query, cb: Query_Callback) {
 		cb(q, nil, lerr)
 		return
 	}
-	q._loop = nbio.current_thread_event_loop()
 	q._done = false
 	q._op   = nbio.next_tick_poly(q, _deliver_sync_cb)
+}
+
+_query_in_flight :: #force_inline proc(q: ^Query) -> bool {
+	return q._op != nil || q._inflight != nil
 }
 
 /*
 Cancels an in-flight `Query`. Safe to call multiple times or after completion.
 Must be called on the same thread as `start`.
 */
-cancel :: proc(q: ^Query) {
-	if q == nil || q._done || q._loop == nil {
+query_cancel :: proc(q: ^Query) {
+	if q == nil || q._done || !_query_in_flight(q) {
 		return
 	}
-	assert(
-		q._loop == nbio.current_thread_event_loop(),
-		"dns.cancel must be called on the same thread as dns.start",
-	)
 
 	if q._op != nil {
 		nbio.remove(q._op)
@@ -398,38 +415,31 @@ Blocks the current thread's `nbio` event loop until the given query or queries f
 Resolved addresses are stored on `q.addrs` (and any error on `q.err`) until `destroy(q)`.
 Must be called on the same thread as `start`.
 */
-wait :: proc {
-	wait_one,
-	wait_all,
-}
-
 wait_one :: proc(q: ^Query) {
-	assert(q != nil && (q._done || q._loop != nil), "dns.wait called on nil or unstarted dns.Query")
-	if !q._done {
-		assert(
-			q._loop == nbio.current_thread_event_loop(),
-			"dns.wait must be called on the same thread as dns.start",
-		)
-		loop_err := nbio.run_until(&q._done)
-		if q.err == nil && loop_err != nil {
-			q.err = loop_err
-		}
-	}
+	assert(q != nil && (q._done || _query_in_flight(q)), "dns.wait called on nil or unstarted dns.Query")
+	_wait_one(q)
 }
 
 wait_all :: proc(qs: ..^Query) {
-	l := nbio.current_thread_event_loop()
 	for q in qs {
-		assert(q != nil && (q._done || q._loop != nil), "dns.wait called on nil or unstarted dns.Query")
-		if !q._done {
-			assert(q._loop == l, "dns.wait must be called on the same thread as dns.start")
+		assert(q != nil && (q._done || _query_in_flight(q)), "dns.wait called on nil or unstarted dns.Query")
+	}
+	_wait_all(qs)
+}
+
+_wait_one :: proc(h: ^$T) {
+	if !h._done {
+		if loop_err := nbio.run_until(&h._done); !h._done && loop_err != nil {
+			h.err = loop_err
 		}
 	}
+}
 
+_wait_all :: proc(hs: []^$T) {
 	for {
 		all_done := true
-		for q in qs {
-			if !q._done {
+		for h in hs {
+			if !h._done {
 				all_done = false
 				break
 			}
@@ -438,9 +448,9 @@ wait_all :: proc(qs: ..^Query) {
 			return
 		}
 		if err := nbio.tick(); err != nil {
-			for q in qs {
-				if !q._done && q.err == nil {
-					q.err = err
+			for h in hs {
+				if !h._done {
+					h.err = err
 				}
 			}
 			return
@@ -458,7 +468,6 @@ query_destroy :: proc(q: ^Query) {
 		cancel(q)
 	}
 	clear(&q.addrs)
-	q._loop = nil
 }
 
 /*

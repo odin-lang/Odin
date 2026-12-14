@@ -348,7 +348,7 @@ test_wire_parallel_aaaa_and_a_and_interleaving :: proc(t: ^testing.T) {
 
 	// Second call must hit the cache (no additional UDP queries).
 	count_before := srv.udp_count
-	addrs2, err2 := dns.resolve(&c, "DUAL.TEST.", .Any)
+	_, err2 := dns.resolve(&c, "DUAL.TEST.", .Any)
 	testing.expect_value(t, err2, nil)
 	testing.expect_value(t, srv.udp_count, count_before)
 }
@@ -410,10 +410,9 @@ test_wire_inflight_coalescing_and_partial_cancel :: proc(t: ^testing.T) {
 	dns.start(&c, &q_ip6, "coalesce.test", .IP6)
 	defer dns.destroy(&q_ip6)
 
-	// Tick once so all three hit _query_tick and coalesce onto the single `.Any` in-flight op.
+	// Tick once so UDP sends flush before canceling one coalesced waiter; the other two must still finish.
 	testing.expect_value(t, nbio.tick(0), nil)
 
-	// Cancel one coalesced waiter while in flight; the other two must still finish cleanly.
 	dns.cancel(&q_ip4)
 	testing.expect_value(t, q_ip4.err, dns.Error(dns.Lookup_Error.Canceled))
 
@@ -449,21 +448,22 @@ test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
 		dns.client_init(&c, {timeout = 5 * time.Second, nameservers = ns[:]})
 		defer dns.destroy(&c)
 
-		start := time.tick_now()
 		q: dns.Query
 		dns.start(&c, &q, "blackhole.test", .Any)
 		defer dns.destroy(&q)
 
-		// Tick twice so `_query_tick` runs and arms UDP send+recv in kernel.
-		testing.expect_value(t, nbio.tick(0), nil)
+		// Tick once so UDP sends complete and only recv + timeout ops remain armed.
 		testing.expect_value(t, nbio.tick(0), nil)
 
 		dns.cancel(&q)
 		testing.expect_value(t, q.err, dns.Error(dns.Lookup_Error.Canceled))
 
-		// Drain canceled nbio ops; must finish well under the 5s timeout.
-		testing.expect_value(t, nbio.tick(100 * time.Millisecond), nil)
-		testing.expect(t, time.tick_since(start) < time.Second, "cancel took too long to abort in-flight recv")
+		// Drain canceled ops; only the mock server's own recv op should remain on the loop.
+		for _ in 0 ..< 4 {
+			if nbio.num_waiting() <= 1 { break }
+			testing.expect_value(t, nbio.tick(0), nil)
+		}
+		testing.expect_value(t, nbio.num_waiting(), 1)
 	}
 
 	// 2. Destroying Client directly while an async query is in flight must not UAF or leak.
@@ -475,14 +475,17 @@ test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
 
 			dns.start(&c, &q, "destroy-inflight.test", .Any)
 			testing.expect_value(t, nbio.tick(0), nil)
-			testing.expect_value(t, nbio.tick(0), nil)
 
 			dns.destroy(&c)
 			// `c` goes out of scope immediately while canceled nbio ops drain below.
 		}
 		testing.expect_value(t, q.err, dns.Error(dns.Lookup_Error.Canceled))
 		dns.destroy(&q)
-		testing.expect_value(t, nbio.tick(100 * time.Millisecond), nil)
+		for _ in 0 ..< 4 {
+			if nbio.num_waiting() <= 1 { break }
+			testing.expect_value(t, nbio.tick(0), nil)
+		}
+		testing.expect_value(t, nbio.num_waiting(), 1)
 	}
 }
 
@@ -546,7 +549,7 @@ test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
 		defer dns.destroy(&c)
 
 		start := time.tick_now()
-		addrs, err := dns.resolve(&c, "failover-servfail.test", .IP4)
+		_, err := dns.resolve(&c, "failover-servfail.test", .IP4)
 		testing.expect_value(t, err, nil)
 		testing.expect(t, time.tick_since(start) < 500 * time.Millisecond)
 		testing.expect_value(t, srv_servfail.udp_count, 1)
@@ -619,12 +622,18 @@ test_wire_nxdomain_stops_failover_and_negative_caches :: proc(t: ^testing.T) {
 test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
+	defer _ = nbio.run()
 
 	spoofer_sock, serr := nbio.create_udp_socket(.IP4)
 	testing.expect_value(t, serr, nil)
 	testing.expect_value(t, nbio.bind(spoofer_sock, {address = net.IP4_Loopback, port = 0}), nil)
 	defer nbio.close(spoofer_sock)
-	defer _ = nbio.run()
+
+	Delayed_Reply :: struct {
+		srv: ^_Mock_DNS,
+		pkt: []byte,
+		dst: net.Endpoint,
+	}
 
 	srv: _Mock_DNS
 	_mock_dns_start(t, &srv, proc(srv: ^_Mock_DNS, req: []byte, src: net.Endpoint, is_tcp: bool, tcp_conn: net.TCP_Socket) {
@@ -654,14 +663,26 @@ test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
 			_mock_send_reply(srv, b[:], src, false, 0)
 		}
 
-		// 3. Legitimate reply from right source with right xid.
+		// 3. Delay legitimate reply briefly so both spoofed packets arrive and are actively rejected first.
 		{
 			b: [dynamic]byte
 			defer delete(b)
 			_mock_build_header(&b, xid, .No_Error, false, 1, 1)
 			append(&b, ..q)
 			_mock_append_a(&b, 12, 60, net.IP4_Address{203, 0, 113, 55})
-			_mock_send_reply(srv, b[:], src, false, 0)
+
+			d := new(Delayed_Reply)
+			d.srv = srv
+			d.pkt = make([]byte, len(b))
+			copy(d.pkt, b[:])
+			d.dst = src
+			nbio.timeout_poly(15 * time.Millisecond, d, proc(_: ^nbio.Operation, d: ^Delayed_Reply) {
+				if !d.srv.stopped {
+					_mock_send_reply(d.srv, d.pkt, d.dst, false, 0)
+				}
+				delete(d.pkt)
+				free(d)
+			})
 		}
 	}, &spoofer_sock)
 	defer _mock_dns_stop(&srv)
@@ -702,39 +723,44 @@ test_wire_truncated_tcp_fallback_cname_and_glue_ignored :: proc(t: ^testing.T) {
 			return
 		}
 
-		// TCP reply: 1 CNAME + 18 A records (> 256 bytes, testing compression pointer >= 256!)
+		// TCP reply: 2 CNAME hops (> 256 bytes total so the final CNAME target sits at offset >= 256!)
+		// + 12 A records (exceeding default MAX_ADDRS=8, exercising cap + compression pointer >= 256 on record #1!)
 		// + 1 decoy A record in the Additional section (must be ignored).
-		N_ADDRS :: 18
-		_mock_build_header(&b, xid, .No_Error, false, 1, 1 + N_ADDRS, arcount = 1)
+		N_ADDRS :: 12
+		_mock_build_header(&b, xid, .No_Error, false, 1, 2 + N_ADDRS, arcount = 1)
 		append(&b, ..q)
 
-		// Answer 1: CNAME pointing to "target.example" (embedded uncompressed in rdata).
+		// Answer 1: CNAME with long labels (> 220 bytes) to push Answer 2's target past offset 256.
+		long_cname: [dynamic]byte
+		defer delete(long_cname)
+		for _ in 0 ..< 4 {
+			append(&long_cname, 55)
+			for _ in 0 ..< 55 { append(&long_cname, 'a') }
+		}
+		append(&long_cname, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0)
+
 		_mock_append_u16be(&b, 0xC000 | 12)
+		_mock_append_u16be(&b, u16(net.DNS_Record_Type.CNAME))
+		_mock_append_u16be(&b, 1)
+		_mock_append_u32be(&b, 300)
+		_mock_append_u16be(&b, u16(len(long_cname)))
+		long_cname_off := u16(len(b))
+		append(&b, ..long_cname[:])
+
+		// Answer 2: CNAME pointing to "target.example" at offset >= 256 (tests 0xC1xx pointer!).
+		_mock_append_u16be(&b, 0xC000 | long_cname_off)
 		_mock_append_u16be(&b, u16(net.DNS_Record_Type.CNAME))
 		_mock_append_u16be(&b, 1)
 		_mock_append_u32be(&b, 300)
 		cname_rdata := [?]byte{6, 't', 'a', 'r', 'g', 'e', 't', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0}
 		_mock_append_u16be(&b, u16(len(cname_rdata)))
-		cname_off := u16(len(b))
+		high_name_off := u16(len(b))
+		assert(high_name_off >= 256)
 		append(&b, ..cname_rdata[:])
 
-		// Answers 2..19: 18 A records. The 17th record uses an uncompressed name at offset >= 256,
-		// and the 18th points to it via a compression pointer with high byte 0xC1 (>= 256)!
-		high_name_off: u16 = cname_off
+		// Answers 3..14: 12 A records referencing `high_name_off` (>= 256) via 0xC1xx compression pointer.
 		for i in 0 ..< N_ADDRS {
-			if i == N_ADDRS - 2 {
-				high_name_off = u16(len(b))
-				append(&b, ..cname_rdata[:])
-				_mock_append_u16be(&b, u16(net.DNS_Record_Type.IP4))
-				_mock_append_u16be(&b, 1)
-				_mock_append_u32be(&b, 60)
-				_mock_append_u16be(&b, 4)
-				append(&b, 203, 0, 113, u8(i + 1))
-			} else if i == N_ADDRS - 1 {
-				_mock_append_a(&b, high_name_off, 60, net.IP4_Address{203, 0, 113, u8(i + 1)})
-			} else {
-				_mock_append_a(&b, cname_off, 60, net.IP4_Address{203, 0, 113, u8(i + 1)})
-			}
+			_mock_append_a(&b, high_name_off, 60, net.IP4_Address{203, 0, 113, u8(i + 1)})
 		}
 
 		// Additional section decoy glue A record (must NOT be returned as an answer).
@@ -754,7 +780,7 @@ test_wire_truncated_tcp_fallback_cname_and_glue_ignored :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, srv.udp_count, 1)
 	testing.expect_value(t, srv.tcp_count, 1)
-	expected_len := min(18, dns.MAX_ADDRS)
+	expected_len := min(12, dns.MAX_ADDRS)
 	testing.expect_value(t, len(addrs), expected_len)
 	if len(addrs) == expected_len {
 		testing.expect_value(t, addrs[0], net.Address(net.IP4_Address{203, 0, 113, 1}))
@@ -885,60 +911,6 @@ test_wire_resolution_delay_cancels_blackholed_family :: proc(t: ^testing.T) {
 
 	_, _, hany := _test_cache_lookup(&c, "v6-blackhole.test", .Any)
 	testing.expect(t, !hany, "partial result must not be cached under .Any")
-}
-
-@(test)
-test_sync_start_defers_cb_and_cancel_frees_addrs :: proc(t: ^testing.T) {
-	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
-	defer nbio.release_thread_event_loop()
-	defer _ = nbio.run()
-
-	c: dns.Client
-	defer dns.destroy(&c)
-
-	// 1. With cb == nil, IP literal completes synchronously in 0 ticks.
-	q_sync: dns.Query
-	dns.start(&c, &q_sync, "127.0.0.1")
-	defer dns.destroy(&q_sync)
-	testing.expect_value(t, q_sync.err, nil)
-	testing.expect_value(t, len(q_sync.addrs), 1)
-	testing.expect_value(t, nbio.num_waiting(), 0)
-
-	// 2. With cb != nil, IP literal does NOT fire re-entrantly inside start(); delivers on next tick.
-	Cb_State :: struct {
-		called: int,
-		err:    dns.Error,
-		naddrs: int,
-	}
-	st1: Cb_State
-	q_cb: dns.Query
-	dns.start(&c, &q_cb, "127.0.0.1", .Any, proc(q: ^dns.Query, addrs: []net.Address, err: dns.Error) {
-		st := (^Cb_State)(q.user_data)
-		st.called += 1
-		st.err     = err
-		st.naddrs  = len(addrs)
-	}, &st1)
-	defer dns.destroy(&q_cb)
-	testing.expect_value(t, st1.called, 0)
-	dns.wait(&q_cb)
-	testing.expect_value(t, st1.called, 1)
-	testing.expect_value(t, st1.err, nil)
-	testing.expect_value(t, st1.naddrs, 1)
-
-	// 3. Canceling a deferred sync callback before next tick cancels cleanly without leaking addrs.
-	st2: Cb_State
-	q_cancel: dns.Query
-	dns.start(&c, &q_cancel, "127.0.0.1", .Any, proc(q: ^dns.Query, addrs: []net.Address, err: dns.Error) {
-		st := (^Cb_State)(q.user_data)
-		st.called += 1
-		st.err     = err
-		st.naddrs  = len(addrs)
-	}, &st2)
-	defer dns.destroy(&q_cancel)
-	dns.cancel(&q_cancel)
-	testing.expect_value(t, st2.called, 1)
-	testing.expect_value(t, st2.err, dns.Error(dns.Lookup_Error.Canceled))
-	testing.expect_value(t, st2.naddrs, 0)
 }
 
 @(test)

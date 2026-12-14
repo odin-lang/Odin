@@ -255,6 +255,9 @@ _interleave_addresses_in_place :: proc(addrs: []net.Address) {
 
 _filter_addresses :: proc(addrs: []net.Address, pref: Address_Preference) -> (res: Addresses) {
 	for a in addrs {
+		if a == nil {
+			continue
+		}
 		if len(res) >= MAX_ADDRS {
 			break
 		}

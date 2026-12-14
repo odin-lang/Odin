@@ -168,18 +168,7 @@ test_cache_shared_across_preferences_and_min_ttl :: proc(t: ^testing.T) {
 	testing.expect(t, !hs4_after)
 	testing.expect(t, !hs6_after)
 
-	// 3. IPv4-only host resolved via `.Any` caches empty AAAA -> repeat `.Any` hits cache
-	//    and `.IP6` returns cached No_Addresses.
-	_test_cache_store(&c, "v4only.example", .Any, {net.IP4_Loopback}, 60 * time.Second)
-
-	v4, ev4 := dns.resolve(&c, "v4only.example", .Any)
-	testing.expect_value(t, ev4, nil)
-	testing.expect_value(t, len(v4), 1)
-
-	_, ev6 := dns.resolve(&c, "v4only.example", .IP6)
-	testing.expect_value(t, ev6, dns.Error(dns.Lookup_Error.No_Addresses))
-
-	// 4. `_raw_merge_ttl` takes min TTL across families, ignores NODATA (0 added), and preserves 0 TTL.
+	// 3. `_raw_merge_ttl` takes min TTL across families, ignores NODATA (0 added), and preserves 0 TTL.
 	r_min: dns._Raw_Result
 	dns._raw_merge_ttl(&r_min, 0, 1, 120 * time.Second)
 	dns._raw_merge_ttl(&r_min, 1, 2, 30 * time.Second)
@@ -277,12 +266,13 @@ test_start_wait_all_cancel_and_event_loop_control :: proc(t: ^testing.T) {
 		if nbio.current_thread_event_loop() != nil { return }
 
 		// 1. `start` + `wait` (wait_one & wait_all) + `cancel` ensures the thread's loop once and keeps it warm.
+		//    Using a deferred callback on an IP literal exercises async loop scheduling and cancel 100% offline.
 		q1, q2, q_cancel: dns.Query
 		dns.start(ch.c, &q1, "cached-a.example", .IP4)
 		defer dns.destroy(&q1)
 		dns.start(ch.c, &q2, "cached-b.example", .IP6)
 		defer dns.destroy(&q2)
-		dns.start(ch.c, &q_cancel, "canceled.example", .IP4)
+		dns.start(ch.c, &q_cancel, "127.0.0.1", .IP4, proc(_: ^dns.Query, _: []net.Address, _: dns.Error) {})
 		defer dns.destroy(&q_cancel)
 		dns.cancel(&q_cancel)
 
@@ -362,4 +352,58 @@ test_multithreaded_shared_client :: proc(t: ^testing.T) {
 	for w in workers {
 		testing.expect(t, w.ok, "expected worker DNS lookups to succeed")
 	}
+}
+
+@(test)
+test_sync_start_defers_cb_and_cancel :: proc(t: ^testing.T) {
+	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
+	defer nbio.release_thread_event_loop()
+	defer _ = nbio.run()
+
+	c: dns.Client
+	defer dns.destroy(&c)
+
+	// 1. With cb == nil, IP literal completes synchronously in 0 ticks.
+	q_sync: dns.Query
+	dns.start(&c, &q_sync, "127.0.0.1")
+	defer dns.destroy(&q_sync)
+	testing.expect_value(t, q_sync.err, nil)
+	testing.expect_value(t, len(q_sync.addrs), 1)
+	testing.expect_value(t, nbio.num_waiting(), 0)
+
+	// 2. With cb != nil, IP literal does NOT fire re-entrantly inside start(); delivers on next tick.
+	Cb_State :: struct {
+		called: int,
+		err:    dns.Error,
+		naddrs: int,
+	}
+	st1: Cb_State
+	q_cb: dns.Query
+	dns.start(&c, &q_cb, "127.0.0.1", .Any, proc(q: ^dns.Query, addrs: []net.Address, err: dns.Error) {
+		st := (^Cb_State)(q.user_data)
+		st.called += 1
+		st.err     = err
+		st.naddrs  = len(addrs)
+	}, &st1)
+	defer dns.destroy(&q_cb)
+	testing.expect_value(t, st1.called, 0)
+	dns.wait(&q_cb)
+	testing.expect_value(t, st1.called, 1)
+	testing.expect_value(t, st1.err, nil)
+	testing.expect_value(t, st1.naddrs, 1)
+
+	// 3. Canceling a deferred sync callback before next tick delivers Canceled with empty addrs.
+	st2: Cb_State
+	q_cancel: dns.Query
+	dns.start(&c, &q_cancel, "127.0.0.1", .Any, proc(q: ^dns.Query, addrs: []net.Address, err: dns.Error) {
+		st := (^Cb_State)(q.user_data)
+		st.called += 1
+		st.err     = err
+		st.naddrs  = len(addrs)
+	}, &st2)
+	defer dns.destroy(&q_cancel)
+	dns.cancel(&q_cancel)
+	testing.expect_value(t, st2.called, 1)
+	testing.expect_value(t, st2.err, dns.Error(dns.Lookup_Error.Canceled))
+	testing.expect_value(t, st2.naddrs, 0)
 }

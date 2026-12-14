@@ -1107,6 +1107,10 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		e(t, server_client != 0)
 		e(t, client_sock != 0)
 
+		// Explicitly shrink both socket buffers. Otherwise a 1 MiB send can drain into
+		// large, auto-tuned OS buffers and complete before the 15 ms timeout.
+		_ = net.set_option(client_sock, .Send_Buffer_Size, 32 * 1024)
+		_ = net.set_option(server_client, .Receive_Buffer_Size, 32 * 1024)
 		net.set_blocking(client_sock, false)
 		// Saturate both client send buffer and server recv buffer (loopback drains asynchronously on macOS).
 		for _ in 0 ..< 16 {
