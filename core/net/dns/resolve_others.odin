@@ -29,6 +29,6 @@ _resolve_start :: proc(inf: ^_In_Flight) {
 		_wire_resolve_start(inf, c.opts.nameservers, timeout)
 		return
 	}
-	// Synchronous completion: `_in_start` in `start()` defers `q.cb` to next_tick if non-nil.
-	_on_resolve_done(inf, {}, Lookup_Error.Invalid_Config)
+	// Synchronous completion: `start()` defers `q.cb` to next_tick if non-nil.
+	_on_resolve_done(inf, Lookup_Error.Invalid_Config)
 }

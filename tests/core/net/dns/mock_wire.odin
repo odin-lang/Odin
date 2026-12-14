@@ -337,7 +337,6 @@ test_wire_parallel_aaaa_and_a_and_interleaving :: proc(t: ^testing.T) {
 
 	addrs, err := dns.resolve(&c, "dual.test", .Any)
 	testing.expect_value(t, err, nil)
-	defer delete(addrs)
 
 	testing.expect(t, st.both_before_send, "expected AAAA and A queries to be issued concurrently")
 	testing.expect_value(t, len(addrs), 3)
@@ -351,7 +350,6 @@ test_wire_parallel_aaaa_and_a_and_interleaving :: proc(t: ^testing.T) {
 	count_before := srv.udp_count
 	addrs2, err2 := dns.resolve(&c, "DUAL.TEST.", .Any)
 	testing.expect_value(t, err2, nil)
-	defer delete(addrs2)
 	testing.expect_value(t, srv.udp_count, count_before)
 }
 
@@ -532,7 +530,6 @@ test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
 
 		addrs, err := dns.resolve(&c, "failover-timeout.test", .IP4)
 		testing.expect_value(t, err, nil)
-		defer delete(addrs)
 		testing.expect_value(t, len(addrs), 1)
 		if len(addrs) == 1 {
 			testing.expect_value(t, addrs[0], net.Address(net.IP4_Address{198, 51, 100, 7}))
@@ -551,7 +548,6 @@ test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
 		start := time.tick_now()
 		addrs, err := dns.resolve(&c, "failover-servfail.test", .IP4)
 		testing.expect_value(t, err, nil)
-		defer delete(addrs)
 		testing.expect(t, time.tick_since(start) < 500 * time.Millisecond)
 		testing.expect_value(t, srv_servfail.udp_count, 1)
 		testing.expect_value(t, srv_good.udp_count, 2)
@@ -567,7 +563,7 @@ test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
 		_, err := dns.resolve(&c, "only-silent.test", .IP4)
 		testing.expect_value(t, err, dns.Error(dns.Lookup_Error.Timeout))
 
-		_, _, cached := dns._cache_lookup(&c, "only-silent.test", .IP4, context.allocator)
+		_, _, cached := _test_cache_lookup(&c, "only-silent.test", .IP4)
 		testing.expect(t, !cached, "timeout must not be negatively cached")
 	}
 }
@@ -677,7 +673,6 @@ test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
 
 	addrs, err := dns.resolve(&c, "spoof.test", .IP4)
 	testing.expect_value(t, err, nil)
-	defer delete(addrs)
 	testing.expect_value(t, len(addrs), 1)
 	if len(addrs) == 1 {
 		testing.expect_value(t, addrs[0], net.Address(net.IP4_Address{203, 0, 113, 55}))
@@ -756,14 +751,14 @@ test_wire_truncated_tcp_fallback_cname_and_glue_ignored :: proc(t: ^testing.T) {
 
 	addrs, err := dns.resolve(&c, "large.test", .IP4)
 	testing.expect_value(t, err, nil)
-	defer delete(addrs)
 
 	testing.expect_value(t, srv.udp_count, 1)
 	testing.expect_value(t, srv.tcp_count, 1)
-	testing.expect_value(t, len(addrs), 18)
-	if len(addrs) == 18 {
+	expected_len := min(18, dns.MAX_ADDRS)
+	testing.expect_value(t, len(addrs), expected_len)
+	if len(addrs) == expected_len {
 		testing.expect_value(t, addrs[0], net.Address(net.IP4_Address{203, 0, 113, 1}))
-		testing.expect_value(t, addrs[17], net.Address(net.IP4_Address{203, 0, 113, 18}))
+		testing.expect_value(t, addrs[expected_len - 1], net.Address(net.IP4_Address{203, 0, 113, u8(expected_len)}))
 	}
 }
 
@@ -823,24 +818,20 @@ test_wire_separate_prefs_inflight_and_nodata_cache :: proc(t: ^testing.T) {
 
 	c4, ce4 := dns.resolve(&c, "split.test", .IP4)
 	testing.expect_value(t, ce4, nil)
-	defer delete(c4)
 	testing.expect_value(t, len(c4), 1)
 	c6, ce6 := dns.resolve(&c, "split.test", .IP6)
 	testing.expect_value(t, ce6, nil)
-	defer delete(c6)
 	testing.expect_value(t, len(c6), 1)
 	testing.expect_value(t, srv.udp_count, 2) // Both cached!
 
 	// 2. IPv4-only host (NODATA on AAAA, A present) resolves via `.Any` and caches empty AAAA.
 	v4_addrs, v4_err := dns.resolve(&c, "v4only.test", .Any)
 	testing.expect_value(t, v4_err, nil)
-	defer delete(v4_addrs)
 	testing.expect_value(t, len(v4_addrs), 1)
 	testing.expect_value(t, srv.udp_count, 4)
 
-	v4_cached, v4_cerr := dns.resolve(&c, "v4only.test", .Any)
+	_, v4_cerr := dns.resolve(&c, "v4only.test", .Any)
 	testing.expect_value(t, v4_cerr, nil)
-	defer delete(v4_cached)
 	testing.expect_value(t, srv.udp_count, 4)
 
 	_, v6_cached_err := dns.resolve(&c, "v4only.test", .IP6)
@@ -878,7 +869,6 @@ test_wire_resolution_delay_cancels_blackholed_family :: proc(t: ^testing.T) {
 	elapsed := time.tick_since(start)
 
 	testing.expect_value(t, err, nil)
-	defer delete(addrs)
 	testing.expect(t, elapsed < time.Second, "expected 50ms resolution delay to cut off blackholed AAAA well before 5s timeout")
 	testing.expect_value(t, len(addrs), 1)
 	if len(addrs) == 1 {
@@ -886,15 +876,14 @@ test_wire_resolution_delay_cancels_blackholed_family :: proc(t: ^testing.T) {
 	}
 
 	// A side is cached, but timed-out AAAA side must NOT be falsely cached as empty.
-	a4, e4, h4 := dns._cache_lookup(&c, "v6-blackhole.test", .IP4, context.allocator)
+	_, e4, h4 := _test_cache_lookup(&c, "v6-blackhole.test", .IP4)
 	testing.expect(t, h4)
 	testing.expect_value(t, e4, nil)
-	delete(a4)
 
-	_, _, h6 := dns._cache_lookup(&c, "v6-blackhole.test", .IP6, context.allocator)
+	_, _, h6 := _test_cache_lookup(&c, "v6-blackhole.test", .IP6)
 	testing.expect(t, !h6, "timed-out AAAA family must not be cached as empty")
 
-	_, _, hany := dns._cache_lookup(&c, "v6-blackhole.test", .Any, context.allocator)
+	_, _, hany := _test_cache_lookup(&c, "v6-blackhole.test", .Any)
 	testing.expect(t, !hany, "partial result must not be cached under .Any")
 }
 
@@ -986,7 +975,6 @@ test_nameservers_respect_hosts_and_ignore_hosts_opt :: proc(t: ^testing.T) {
 
 		addrs, err := dns.resolve(&c, "localhost", .IP4)
 		testing.expect_value(t, err, nil)
-		defer delete(addrs)
 		testing.expect_value(t, srv.udp_count, 1)
 		testing.expect_value(t, len(addrs), 1)
 		if len(addrs) == 1 {
@@ -1004,7 +992,6 @@ test_nameservers_respect_hosts_and_ignore_hosts_opt :: proc(t: ^testing.T) {
 
 		addrs, err := dns.resolve(&c, "localhost", .IP4)
 		testing.expect_value(t, err, nil)
-		defer delete(addrs)
 		testing.expect_value(t, srv.udp_count, count_before)
 		testing.expect(t, len(addrs) >= 1 && addrs[0] == net.IP4_Loopback)
 	}

@@ -9,28 +9,29 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "core:slice"
 
 _Raw_Result :: struct {
-	addrs: []net.Address,
+	addrs: Addresses,
 	ttl:   time.Duration,
 	err6:  Lookup_Error,
 	err4:  Lookup_Error,
 }
 
-_raw_set_sub :: proc(
-	raw:      ^_Raw_Result,
-	rec_type: net.DNS_Record_Type,
-	err:      Lookup_Error,
-	prev_len: int = 0,
-	new_len:  int = 0,
-	ttl:      time.Duration = 0,
-) {
+_max_addrs_for_pref :: #force_inline proc(pref: Address_Preference) -> int {
+	return MAX_ADDRS / 2 if pref == .Any else MAX_ADDRS
+}
+
+_raw_set_err :: proc(raw: ^_Raw_Result, rec_type: net.DNS_Record_Type, err: Lookup_Error) {
 	if rec_type == .IP6 {
 		raw.err6 = err
 	} else {
 		raw.err4 = err
 	}
+}
+
+// Merges the TTL of a family whose answers grew the shared address list from `prev_len` to
+// `new_len`: the result TTL is the minimum across families that returned addresses.
+_raw_merge_ttl :: proc(raw: ^_Raw_Result, prev_len, new_len: int, ttl: time.Duration) {
 	if new_len > prev_len {
 		raw.ttl = ttl if prev_len == 0 else min(raw.ttl, ttl)
 	}
@@ -60,16 +61,11 @@ _hosts_lookup :: proc(
 	c:        ^Client,
 	hostname: string,
 	pref:     Address_Preference,
-	alloc:    runtime.Allocator,
-) -> (addrs: []net.Address, matched: bool, err: runtime.Allocator_Error) {
-	if c.opts.ignore_hosts {
-		return nil, false, nil
-	}
-
+) -> (addrs: Addresses, matched: bool) {
 	net.init_dns_configuration()
 	path := net.dns_configuration.hosts_file
 	if len(path) == 0 {
-		return nil, false, nil
+		return {}, false
 	}
 
 	// Stat outside the lock so disk/FS syscalls never stall concurrent cache hits.
@@ -86,7 +82,7 @@ _hosts_lookup :: proc(
 		}
 		sync.mutex_unlock(&c._mutex)
 		_hosts_free_entries(old, c_alloc)
-		return nil, false, nil
+		return {}, false
 	}
 
 	// Fast path: check mtime and scan cached entries under a brief lock.
@@ -95,25 +91,25 @@ _hosts_lookup :: proc(
 	sync.mutex_lock(&c._mutex)
 	c_alloc = c.allocator
 	if mtime != {} && c._hosts.mtime == mtime {
-		addrs, matched, err = _hosts_scan_entries(c._hosts.entries, hostname, pref, alloc)
+		addrs, matched = _hosts_scan_entries(c._hosts.entries, hostname, pref)
 	} else {
 		need_reload = true
 	}
 	sync.mutex_unlock(&c._mutex)
 
 	if !need_reload {
-		return addrs, matched, err
+		return addrs, matched
 	}
 
 	// Reload hosts file completely outside the lock.
 	handle, oerr := os.open(path)
 	if oerr != nil {
-		return nil, false, nil
+		return {}, false
 	}
 	parsed, ok := net.parse_hosts(os.to_stream(handle), c_alloc)
 	os.close(handle)
 	if !ok {
-		return nil, false, nil
+		return {}, false
 	}
 
 	// Swap in refreshed entries and scan under a brief lock, then free old entries unlocked.
@@ -122,110 +118,88 @@ _hosts_lookup :: proc(
 	old = c._hosts.entries
 	c._hosts.entries = parsed
 	c._hosts.mtime   = mtime
-	addrs, matched, err = _hosts_scan_entries(c._hosts.entries, hostname, pref, alloc)
+	addrs, matched = _hosts_scan_entries(c._hosts.entries, hostname, pref)
 	sync.mutex_unlock(&c._mutex)
 
 	_hosts_free_entries(old, c_alloc)
-	return addrs, matched, err
+	return addrs, matched
 }
 
+// Partition IPv6 before IPv4 so `_interleave_addresses_in_place` can interleave directly.
 _hosts_scan_entries :: proc(
 	entries:  []net.DNS_Host_Entry,
 	hostname: string,
 	pref:     Address_Preference,
-	alloc:    runtime.Allocator,
-) -> (addrs: []net.Address, matched: bool, err: runtime.Allocator_Error) {
-	want_ip6 := (pref == .Any || pref == .IP6)
-	want_ip4 := (pref == .Any || pref == .IP4)
-
-	n6, n4 := 0, 0
-	for h in entries {
-		if !strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
-			continue
-		}
-		switch _ in h.addr {
-		case net.IP6_Address:
-			if want_ip6 { n6 += 1 }
-		case net.IP4_Address:
-			if want_ip4 { n4 += 1 }
-		}
-	}
-	if n6 + n4 == 0 {
-		return nil, false, nil
-	}
-
-	addrs, err = make([]net.Address, n6 + n4, alloc)
-	if err != nil {
-		return nil, true, err
-	}
-
-	// Partition IPv6 before IPv4 so `_interleave_addresses_in_place` can interleave directly.
-	i6, i4 := 0, n6
-	for h in entries {
-		if !strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
-			continue
-		}
-		switch a in h.addr {
-		case net.IP6_Address:
-			if want_ip6 {
-				addrs[i6] = a
-				i6 += 1
-			}
-		case net.IP4_Address:
-			if want_ip4 {
-				addrs[i4] = a
-				i4 += 1
+) -> (addrs: Addresses, matched: bool) {
+	limit := _max_addrs_for_pref(pref)
+	if pref == .Any || pref == .IP6 {
+		n6 := 0
+		for h in entries {
+			if a, ok := h.addr.(net.IP6_Address); ok && strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
+				if n6 >= limit {
+					_debugf("[dns] hosts truncated %q pref=%v at %d (MAX_ADDRS=%d)", hostname, pref, limit, MAX_ADDRS)
+					break
+				}
+				append(&addrs, a)
+				n6 += 1
 			}
 		}
 	}
-
-	return addrs, true, nil
+	if pref == .Any || pref == .IP4 {
+		n4 := 0
+		for h in entries {
+			if a, ok := h.addr.(net.IP4_Address); ok && strings.equal_fold(strings.trim_suffix(h.name, "."), hostname) {
+				if n4 >= limit {
+					_debugf("[dns] hosts truncated %q pref=%v at %d (MAX_ADDRS=%d)", hostname, pref, limit, MAX_ADDRS)
+					break
+				}
+				append(&addrs, a)
+				n4 += 1
+			}
+		}
+	}
+	return addrs, len(addrs) > 0
 }
 
 _try_resolve_ip_literal :: proc(
-	hostname:  string,
-	pref:      Address_Preference,
-	allocator: runtime.Allocator,
-) -> (addrs: []net.Address, err: Error, is_literal: bool) {
+	hostname: string,
+	pref:     Address_Preference,
+) -> (addrs: Addresses, err: Error, is_literal: bool) {
 	bracketed := len(hostname) >= 2 && hostname[0] == '[' && hostname[len(hostname)-1] == ']'
 	if !bracketed && (strings.has_prefix(hostname, "[") || strings.has_suffix(hostname, "]")) {
-		return nil, Lookup_Error.Invalid_Hostname, true
+		return {}, Lookup_Error.Invalid_Hostname, true
 	}
 	lit_str := hostname[1:len(hostname)-1] if bracketed else hostname
 	if strings.has_suffix(lit_str, ".") {
-		return nil, nil, false
+		return {}, nil, false
 	}
 	addr := net.parse_address(lit_str)
 	if addr == nil {
-		return nil, nil, false
+		return {}, nil, false
 	}
 
 	// Brackets are only valid around IPv6 literals (RFC 3986), not IPv4 like "[127.0.0.1]".
 	// Also reject IPv4-with-port (e.g. "127.0.0.1:80") since `net.parse_address` accepts ports.
 	if _, is_ip4 := addr.(net.IP4_Address); is_ip4 && (bracketed || strings.index_byte(lit_str, ':') >= 0) {
-		return nil, Lookup_Error.Invalid_Hostname, true
+		return {}, Lookup_Error.Invalid_Hostname, true
 	}
 
 	switch _ in addr {
 	case net.IP4_Address:
 		if pref == .IP6 {
-			return nil, Lookup_Error.No_Addresses, true
+			return {}, Lookup_Error.No_Addresses, true
 		}
 	case net.IP6_Address:
 		if pref == .IP4 {
-			return nil, Lookup_Error.No_Addresses, true
+			return {}, Lookup_Error.No_Addresses, true
 		}
 	}
 
-	list, aerr := make([]net.Address, 1, allocator)
-	if aerr != nil {
-		return nil, aerr, true
-	}
-	list[0] = addr
-	return list, nil, true
+	append(&addrs, addr)
+	return addrs, nil, true
 }
 
-_finalize_raw_result :: proc(pref: Address_Preference, raw: _Raw_Result) -> Error {
+_finalize_raw_result :: proc(pref: Address_Preference, raw: ^_Raw_Result) -> Error {
 	if len(raw.addrs) > 0 {
 		return nil
 	}
@@ -279,36 +253,14 @@ _interleave_addresses_in_place :: proc(addrs: []net.Address) {
 	}
 }
 
-_filter_addresses :: proc(
-	addrs:     []net.Address,
-	pref:      Address_Preference,
-	allocator: runtime.Allocator,
-) -> (res: []net.Address, err: runtime.Allocator_Error) {
-	if len(addrs) == 0 {
-		return nil, nil
-	}
-	if pref == .Any {
-		return slice.clone(addrs, allocator)
-	}
-
-	want_ip6 := (pref == .IP6)
-	count := 0
+_filter_addresses :: proc(addrs: []net.Address, pref: Address_Preference) -> (res: Addresses) {
 	for a in addrs {
-		if _is_ip6(a) == want_ip6 {
-			count += 1
+		if len(res) >= MAX_ADDRS {
+			break
+		}
+		if pref == .Any || _is_ip6(a) == (pref == .IP6) {
+			append(&res, a)
 		}
 	}
-	if count == 0 {
-		return nil, nil
-	}
-
-	res = make([]net.Address, count, allocator) or_return
-	i := 0
-	for a in addrs {
-		if _is_ip6(a) == want_ip6 {
-			res[i] = a
-			i += 1
-		}
-	}
-	return res, nil
+	return res
 }

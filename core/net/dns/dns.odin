@@ -25,6 +25,13 @@ DEFAULT_MAX_TTL           :: time.Hour
 DEFAULT_NEGATIVE_TTL      :: 5 * time.Second
 DEFAULT_MAX_CACHE_ENTRIES :: 1024
 
+MAX_ADDRS :: #config(DNS_MAX_ADDRS, 8)
+#assert(MAX_ADDRS >= 2, "DNS_MAX_ADDRS must be at least 2")
+
+// Bounded inline address list returned by DNS lookups (up to `MAX_ADDRS` addresses,
+// capped at `MAX_ADDRS / 2` per address family when resolving with `.Any`).
+Addresses :: [dynamic; MAX_ADDRS]net.Address
+
 Lookup_Error :: enum {
 	None,
 	Canceled,
@@ -80,12 +87,11 @@ called on the same thread (its originating `nbio` event loop).
 Query :: struct {
 	hostname:  string,
 	pref:      Address_Preference,
-	addrs:     []net.Address, // Owned by `q` until `destroy(q)`, interleaved IPv6/IPv4 per RFC 8305.
+	addrs:     Addresses, // Interleaved IPv6/IPv4 per RFC 8305.
 	err:       Error,
 	user_data: rawptr,
 	cb:        Query_Callback,
 
-	_allocator:   runtime.Allocator,
 	_loop:        ^nbio.Event_Loop,
 	_op:          ^nbio.Operation, // Only non-nil when deferring a sync completion's callback to next_tick.
 	_inflight:    ^_In_Flight,
@@ -108,7 +114,6 @@ _In_Flight :: struct {
 	// Shared resolution state across all backends.
 	deadline:  time.Time,
 	timer_op:  ^nbio.Operation, // RFC 8305 50ms grace timer (wire/Android) or overall/grace timeout (Windows).
-	addrs:     [dynamic]net.Address,
 	raw:       _Raw_Result,
 	alloc_err: runtime.Allocator_Error,
 	pending:   u8,
@@ -164,7 +169,6 @@ client_destroy :: proc(c: ^Client) {
 	sync.mutex_lock(&c._mutex)
 	alloc = c.allocator
 	if c._cache.capacity > 0 {
-		c._cache.on_remove_user_data = c
 		lru.destroy(&c._cache, true)
 	}
 	orphaned = c._inflight
@@ -209,9 +213,6 @@ client_destroy :: proc(c: ^Client) {
 	c.allocator = {}
 }
 
-@(thread_local)
-_in_start: bool
-
 /*
 Starts an asynchronous DNS resolution query on the current thread's `nbio` event loop
 using the caller-provided `q: ^Query`.
@@ -231,25 +232,22 @@ start :: proc(
 	pref      := Address_Preference.Any,
 	cb:        Query_Callback = nil,
 	user_data: rawptr = nil,
-	allocator := context.allocator,
 ) {
 	assert(c != nil)
 	assert(q != nil)
 
-	prev_in_start := _in_start
-	_in_start = true
-	defer _in_start = prev_in_start
-
+	// `cb` is installed only once `start` is done: the only query that can complete while
+	// `start` is on the stack is `q` itself, so leaving `q.cb` nil keeps every synchronous
+	// completion path from re-entering user code.
 	q^ = Query{
-		hostname   = hostname,
-		pref       = pref,
-		user_data  = user_data,
-		cb         = cb,
-		_allocator = allocator,
+		hostname  = hostname,
+		pref      = pref,
+		user_data = user_data,
 	}
+	defer _start_install_callback(q, cb)
 
 	// Fast path: IP literal (including bracketed IPv6 like "[::1]").
-	if lit_addrs, lit_err, is_lit := _try_resolve_ip_literal(hostname, pref, allocator); is_lit {
+	if lit_addrs, lit_err, is_lit := _try_resolve_ip_literal(hostname, pref); is_lit {
 		_query_finish(q, lit_addrs, lit_err)
 		return
 	}
@@ -257,19 +255,14 @@ start :: proc(
 	norm_buf: [net.NAME_MAX]byte
 	norm, ok := _normalize_hostname(hostname, &norm_buf)
 	if !ok {
-		_query_finish(q, nil, Lookup_Error.Invalid_Hostname)
+		_query_finish(q, {}, Lookup_Error.Invalid_Hostname)
 		return
 	}
 
 	// Fast path: shared LRU cache lookup under brief lock (no event loop needed if cb == nil).
-	cache_hit := false
-	cached_addrs: []net.Address
-	cached_err: Error
-
 	sync.mutex_lock(&c._mutex)
 	_ensure_ready_locked(c)
-	alloc := c.allocator
-	cached_addrs, cached_err, cache_hit = _cache_lookup_locked(c, norm, pref, allocator)
+	cached_addrs, cached_err, cache_hit := _cache_lookup_locked(c, norm, pref)
 	sync.mutex_unlock(&c._mutex)
 
 	if cache_hit {
@@ -281,87 +274,84 @@ start :: proc(
 	// Fast path: OS hosts file (0 `_In_Flight` allocations, 0 ticks when cb == nil).
 	// On Windows with default OS resolution, `DnsQueryEx` consults the hosts file natively.
 	if !c.opts.ignore_hosts && (ODIN_OS != .Windows || len(c.opts.nameservers) > 0) {
-		if hosts_addrs, matched, herr := _hosts_lookup(c, norm, pref, allocator); matched {
-			if herr != nil {
-				_query_finish(q, nil, herr)
-			} else {
-				_interleave_addresses_in_place(hosts_addrs)
-				_query_finish(q, hosts_addrs, nil)
-			}
+		if hosts_addrs, matched := _hosts_lookup(c, norm, pref); matched {
+			_interleave_addresses_in_place(hosts_addrs[:])
+			_query_finish(q, hosts_addrs, nil)
 			return
 		}
 	}
 
 	if err := nbio.ensure_thread_event_loop(); err != nil {
-		_query_finish(q, nil, err)
+		_query_finish(q, {}, err)
 		return
 	}
 	q._loop = nbio.current_thread_event_loop()
 
-	any_key := _Inflight_Key{loop = q._loop, hostname = norm, pref = .Any}
-	exact_key := _Inflight_Key{loop = q._loop, hostname = norm, pref = pref}
-
-	// Re-check cache / join same-loop in-flight resolution or register a new one under brief lock.
-	joined_inflight := false
-	inflight: ^_In_Flight
+	// Join a same-loop in-flight resolution or register a new one. In-flight keys are per-loop
+	// (and so per-thread), so no other thread can register this key since the cache miss; another
+	// thread committing to the cache in that window only costs a redundant resolution.
+	// An in-flight `.Any` resolution satisfies `.Any`, `.IP4`, and `.IP6`; otherwise match exact pref.
+	key := _Inflight_Key{loop = q._loop, hostname = norm, pref = pref}
 
 	sync.mutex_lock(&c._mutex)
-	cached_addrs, cached_err, cache_hit = _cache_lookup_locked(c, norm, pref, allocator)
-	if !cache_hit {
-		// An in-flight `.Any` resolution satisfies `.Any`, `.IP4`, and `.IP6`; otherwise match exact pref.
-		existing, found := c._inflight[any_key]
-		if !found && pref != .Any {
-			existing, found = c._inflight[exact_key]
-		}
-
-		if found {
-			q._inflight      = existing
-			q._next_waiter   = existing.waiters
-			existing.waiters = q
-			joined_inflight  = true
-		} else {
-			if rerr := reserve(&c._inflight, len(c._inflight) + 1); rerr != nil {
-				sync.mutex_unlock(&c._mutex)
-				_query_finish(q, nil, rerr)
-				return
-			}
-			inf, inf_err := new(_In_Flight, alloc)
-			if inf_err != nil {
-				sync.mutex_unlock(&c._mutex)
-				_query_finish(q, nil, inf_err)
-				return
-			}
-			key_copy, kerr := strings.clone(norm, alloc)
-			if kerr != nil {
-				free(inf, alloc)
-				sync.mutex_unlock(&c._mutex)
-				_query_finish(q, nil, kerr)
-				return
-			}
-			inf.client       = c
-			inf.allocator    = alloc
-			inf.key          = {loop = q._loop, hostname = key_copy, pref = pref}
-			inf.waiters      = q
-			q._inflight      = inf
-			q._next_waiter   = nil
-			c._inflight[inf.key] = inf
-			inflight = inf
-		}
+	inf, joined := c._inflight[{loop = q._loop, hostname = norm, pref = .Any}]
+	if !joined && pref != .Any {
+		inf, joined = c._inflight[key]
+	}
+	err: Error
+	if !joined {
+		inf, err = _inflight_new_locked(c, key)
+	}
+	if err == nil {
+		q._inflight    = inf
+		q._next_waiter = inf.waiters
+		inf.waiters    = q
 	}
 	sync.mutex_unlock(&c._mutex)
 
-	if cache_hit {
-		_debugf("[dns] cache hit %q pref=%v addrs=%d err=%v", norm, pref, len(cached_addrs), cached_err)
-		_query_finish(q, cached_addrs, cached_err)
-		return
-	}
-	if joined_inflight {
+	switch {
+	case err != nil:
+		_query_finish(q, {}, err)
+	case joined:
 		_debugf("[dns] coalesced %q pref=%v", norm, pref)
+	case:
+		_debugf("[dns] resolve miss %q pref=%v", norm, pref)
+		_resolve_start(inf)
+	}
+}
+
+// Allocates and registers a new `_In_Flight` for `key` (cloning `key.hostname`). Caller holds `c._mutex`.
+_inflight_new_locked :: proc(c: ^Client, key: _Inflight_Key) -> (inf: ^_In_Flight, err: runtime.Allocator_Error) {
+	reserve(&c._inflight, len(c._inflight) + 1) or_return
+	inf = new(_In_Flight, c.allocator) or_return
+	inf.client    = c
+	inf.allocator = c.allocator
+	inf.key       = key
+	inf.key.hostname, err = strings.clone(key.hostname, c.allocator)
+	if err != nil {
+		free(inf, c.allocator)
+		return nil, err
+	}
+	c._inflight[inf.key] = inf
+	return
+}
+
+// Installs `cb` at the end of `start`. If `q` already completed synchronously, its callback is
+// deferred to the next tick so `start` never re-enters user code.
+_start_install_callback :: proc(q: ^Query, cb: Query_Callback) {
+	q.cb = cb
+	if !q._done || cb == nil {
 		return
 	}
-
-	_debugf("[dns] resolve miss %q pref=%v", norm, pref)
-	_resolve_start(inflight)
+	if lerr := nbio.ensure_thread_event_loop(); lerr != nil {
+		clear(&q.addrs)
+		q.err = lerr
+		cb(q, nil, lerr)
+		return
+	}
+	q._loop = nbio.current_thread_event_loop()
+	q._done = false
+	q._op   = nbio.next_tick_poly(q, _deliver_sync_cb)
 }
 
 /*
@@ -380,8 +370,7 @@ cancel :: proc(q: ^Query) {
 	if q._op != nil {
 		nbio.remove(q._op)
 		q._op = nil
-		delete(q.addrs, q._allocator)
-		q.addrs = nil
+		clear(&q.addrs)
 	} else if inf := q._inflight; inf != nil {
 		q._inflight = nil
 		_unlink_waiter(inf, q)
@@ -468,44 +457,37 @@ query_destroy :: proc(q: ^Query) {
 		q.cb = nil
 		cancel(q)
 	}
-	delete(q.addrs, q._allocator)
-	q.addrs = nil
+	clear(&q.addrs)
 	q._loop = nil
 }
 
 /*
 Blocking one-shot DNS resolution convenience wrapper.
 Returns addresses interleaved IPv6/IPv4 per RFC 8305 Happy Eyeballs.
-Caller must free the returned slice with `delete(addrs, allocator)`.
 */
 @(require_results)
 resolve :: proc(
-	c:         ^Client,
-	hostname:  string,
-	pref      := Address_Preference.Any,
-	allocator := context.allocator,
-) -> (addrs: []net.Address, err: Error) {
+	c:        ^Client,
+	hostname: string,
+	pref     := Address_Preference.Any,
+) -> (addrs: Addresses, err: Error) {
 	assert(c != nil)
 
 	q: Query
-	start(c, &q, hostname, pref, allocator = allocator)
+	start(c, &q, hostname, pref)
 	defer query_destroy(&q)
 
 	wait(&q)
-	err = q.err
-	if err == nil {
-		// Transfer slice ownership to caller.
+	if q.err == nil {
 		addrs = q.addrs
-		q.addrs = nil
 	}
-	return addrs, err
+	return addrs, q.err
 }
 
 // --- Internal completion & waiter management ---
 
 _inflight_begin :: proc(inf: ^_In_Flight, timeout: time.Duration) -> (want_ip6, want_ip4: bool) {
-	inf.deadline        = time.time_add(nbio.now(), timeout)
-	inf.addrs.allocator = inf.allocator
+	inf.deadline = time.time_add(nbio.now(), timeout)
 	want_ip6 = inf.key.pref == .Any || inf.key.pref == .IP6
 	want_ip4 = inf.key.pref == .Any || inf.key.pref == .IP4
 	// Start guard (+1) prevents synchronous sub-query completion from finishing `inf` before both start.
@@ -521,11 +503,17 @@ _inflight_arm_grace_timer :: proc(
 ) {
 	// RFC 8305 §3 Resolution Delay: once one family yields at least one address, wait at most
 	// `DEFAULT_RESOLUTION_DELAY` (50ms) for the other family before canceling it and returning.
-	if inf.pending == 1 && inf.client != nil && inf.timer_op == nil && len(inf.addrs) > 0 {
-		if time.diff(nbio.now(), inf.deadline) > DEFAULT_RESOLUTION_DELAY {
-			inf.timer_op = nbio.timeout_poly(DEFAULT_RESOLUTION_DELAY, inf, on_timeout)
-		}
+	// Replaces an already armed (overall) timer, but never extends past `inf.deadline`.
+	if inf.pending != 1 || inf.client == nil || len(inf.raw.addrs) == 0 {
+		return
 	}
+	if time.diff(nbio.now(), inf.deadline) <= DEFAULT_RESOLUTION_DELAY {
+		return
+	}
+	if inf.timer_op != nil {
+		nbio.remove(inf.timer_op)
+	}
+	inf.timer_op = nbio.timeout_poly(DEFAULT_RESOLUTION_DELAY, inf, on_timeout)
 }
 
 _inflight_cancel :: proc(inf: ^_In_Flight) {
@@ -542,57 +530,46 @@ _inflight_finish :: proc(inf: ^_In_Flight) {
 		inf.timer_op = nil
 	}
 	if inf.client == nil {
-		delete(inf.addrs)
-		_on_resolve_done(inf, {}, Lookup_Error.Canceled)
+		_on_resolve_done(inf, Lookup_Error.Canceled)
 		return
 	}
 	if inf.alloc_err != nil {
-		aerr := inf.alloc_err
-		delete(inf.addrs)
-		_on_resolve_done(inf, {}, aerr)
+		_on_resolve_done(inf, inf.alloc_err)
 		return
 	}
 
-	raw := inf.raw
-	raw.addrs = inf.addrs[:]
-	err := _finalize_raw_result(inf.key.pref, raw)
+	err := _finalize_raw_result(inf.key.pref, &inf.raw)
 	if err != nil {
-		delete(raw.addrs, inf.allocator)
-		raw.addrs = nil
+		clear(&inf.raw.addrs)
 	}
-	_on_resolve_done(inf, raw, err)
+	_on_resolve_done(inf, err)
 }
 
-_on_resolve_done :: proc(inf: ^_In_Flight, raw: _Raw_Result, err: Error) {
-	raw := raw
+_on_resolve_done :: proc(inf: ^_In_Flight, err: Error) {
 	alloc := inf.allocator
 	c := inf.client
 
 	if c == nil {
 		// All waiters were canceled or Client was destroyed while this resolution was in flight.
-		delete(raw.addrs, alloc)
 		delete(inf.key.hostname, alloc)
 		free(inf, alloc)
 		return
 	}
 
 	if err == nil {
-		_interleave_addresses_in_place(raw.addrs)
+		_interleave_addresses_in_place(inf.raw.addrs[:])
 	}
 
-	// Prepare cache clones outside `c._mutex`, then remove from `_inflight` and commit cache
+	// Prepare cache key outside `c._mutex`, then remove from `_inflight` and commit cache
 	// in a single brief lock acquisition.
-	prep := _cache_prepare_put(c, inf.key.hostname, inf.key.pref, raw, err, alloc)
+	prep := _cache_prepare_put(c, inf.key.hostname, inf.key.pref, &inf.raw, err, alloc)
 
 	sync.mutex_lock(&c._mutex)
 	if cur, ok := c._inflight[inf.key]; ok && cur == inf {
 		delete_key(&c._inflight, inf.key)
 	}
 	inf.client = nil
-	if len(prep.key.hostname) > 0 && c._cache.capacity > 0 {
-		c._cache.on_remove_user_data = c
-		_cache_commit_locked(c, &prep)
-	}
+	_cache_commit_locked(c, &prep)
 	sync.mutex_unlock(&c._mutex)
 
 	_cache_free_prepared(&prep, alloc)
@@ -606,58 +583,31 @@ _on_resolve_done :: proc(inf: ^_In_Flight, raw: _Raw_Result, err: Error) {
 		w._next_waiter = nil
 		w._inflight    = nil
 
-		w_addrs: []net.Address
+		w_addrs: Addresses
 		w_err := err
 		if w_err == nil {
-			// Transfer ownership directly to the final matching waiter to avoid an extra clone.
-			if inf.waiters == nil && w.pref == inf.key.pref && w._allocator == alloc && len(raw.addrs) > 0 {
-				w_addrs = raw.addrs
-				raw.addrs = nil
-			} else {
-				addrs, aerr := _filter_addresses(raw.addrs, w.pref, w._allocator)
-				if aerr != nil {
-					w_err = aerr
-				} else if len(addrs) == 0 {
-					w_err = Lookup_Error.No_Addresses
-				} else {
-					w_addrs = addrs
-				}
+			w_addrs = _filter_addresses(inf.raw.addrs[:], w.pref)
+			if len(w_addrs) == 0 {
+				w_err = Lookup_Error.No_Addresses
 			}
 		}
 
 		_query_finish(w, w_addrs, w_err)
 	}
 
-	delete(raw.addrs, alloc)
 	delete(inf.key.hostname, alloc)
 	free(inf, alloc)
 }
 
-_query_finish :: proc(q: ^Query, addrs: []net.Address, err: Error) {
+_query_finish :: proc(q: ^Query, addrs: Addresses, err: Error) {
 	if q._done {
-		delete(addrs, q._allocator)
-		return
-	}
-	if _in_start && q.cb != nil {
-		if lerr := nbio.ensure_thread_event_loop(); lerr != nil {
-			delete(addrs, q._allocator)
-			q.addrs = nil
-			q.err   = lerr
-			q._done = true
-			q.cb(q, nil, lerr)
-			return
-		}
-		q._loop = nbio.current_thread_event_loop()
-		q.addrs = addrs
-		q.err   = err
-		q._op   = nbio.next_tick_poly(q, _deliver_sync_cb)
 		return
 	}
 	q.addrs = addrs
 	q.err   = err
 	q._done = true
 	if q.cb != nil {
-		q.cb(q, q.addrs, q.err)
+		q.cb(q, q.addrs[:], q.err)
 	}
 }
 
@@ -668,7 +618,7 @@ _deliver_sync_cb :: proc(_: ^nbio.Operation, q: ^Query) {
 	}
 	q._done = true
 	if q.cb != nil {
-		q.cb(q, q.addrs, q.err)
+		q.cb(q, q.addrs[:], q.err)
 	}
 }
 

@@ -67,7 +67,7 @@ _win_resolve_start :: proc(inf: ^_In_Flight, timeout: time.Duration, ignore_host
 
 	wname := win.utf8_to_wstring_buf(res.host_buf[:], inf.key.hostname)
 	if wname == nil {
-		_on_resolve_done(inf, {}, Lookup_Error.Invalid_Hostname)
+		_on_resolve_done(inf, Lookup_Error.Invalid_Hostname)
 		return
 	}
 
@@ -94,10 +94,12 @@ _win_resolve_start :: proc(inf: ^_In_Flight, timeout: time.Duration, ignore_host
 		return
 	}
 
-	// If one family already returned addresses synchronously while the other is async,
-	// cap the remaining wait to the 50ms RFC 8305 Resolution Delay.
-	dur := min(timeout, DEFAULT_RESOLUTION_DELAY) if (inf.pending == 1 && len(inf.addrs) > 0) else timeout
-	inf.timer_op = nbio.timeout_poly(dur, inf, _on_win_timeout)
+	// DnsQueryEx has no timeout of its own: arm the RFC 8305 Resolution Delay if one family already
+	// returned addresses synchronously, otherwise the overall timeout.
+	_inflight_arm_grace_timer(inf, _on_win_timeout)
+	if inf.timer_op == nil {
+		inf.timer_op = nbio.timeout_poly(timeout, inf, _on_win_timeout)
+	}
 }
 
 _win_sub_start :: proc(
@@ -150,15 +152,7 @@ _on_win_sub_done :: proc(_: ^nbio.Operation, sub: ^_Win_Sub) {
 		_inflight_finish(inf)
 		return
 	}
-
-	// RFC 8305 §3 Resolution Delay: once one family yields addresses while the overall timer is
-	// still armed, shorten the timer to 50ms (never extending past the overall deadline).
-	if inf.pending == 1 && inf.client != nil && inf.timer_op != nil && len(inf.addrs) > 0 {
-		if time.diff(nbio.now(), inf.deadline) > DEFAULT_RESOLUTION_DELAY {
-			nbio.remove(inf.timer_op)
-			inf.timer_op = nbio.timeout_poly(DEFAULT_RESOLUTION_DELAY, inf, _on_win_timeout)
-		}
-	}
+	_inflight_arm_grace_timer(inf, _on_win_timeout)
 }
 
 _on_win_timeout :: proc(_: ^nbio.Operation, inf: ^_In_Flight) {
@@ -190,18 +184,23 @@ _win_sub_collect :: proc(sub: ^_Win_Sub, status: win.DNS_STATUS) {
 	}
 
 	if inf.client == nil {
-		_raw_set_sub(&inf.raw, rec_type, .Canceled)
+		_raw_set_err(&inf.raw, rec_type, .Canceled)
 		return
 	}
 
 	switch u32(status) {
 	case 0:
-		prev_len := len(inf.addrs)
-		has_ttl := false
-		min_ttl_s: u32 = max(u32)
+		prev_len := len(inf.raw.addrs)
+		limit := _max_addrs_for_pref(inf.key.pref)
+		added := 0
+		min_ttl_s := max(u32)
 		for r := sub.result.pQueryRecords; r != nil; r = r.pNext {
 			if r.wType != sub.request.QueryType {
 				continue
+			}
+			if added >= limit {
+				_debugf("[dns] truncated %q type=%v at %d (MAX_ADDRS=%d)", inf.key.hostname, rec_type, limit, MAX_ADDRS)
+				break
 			}
 			addr: net.Address
 			#partial switch rec_type {
@@ -210,41 +209,35 @@ _win_sub_collect :: proc(sub: ^_Win_Sub, status: win.DNS_STATUS) {
 			case .IP6:
 				addr = net.IP6_Address(transmute([8]u16be)r.Data.AAAA)
 			}
-			if _, aerr := append(&inf.addrs, addr); aerr != nil {
-				inf.alloc_err = aerr
-				return
-			}
-			ttl_s := u32(r.dwTtl)
-			if !has_ttl || ttl_s < min_ttl_s {
-				min_ttl_s = ttl_s
-				has_ttl = true
-			}
+			append(&inf.raw.addrs, addr)
+			added += 1
+			min_ttl_s = min(min_ttl_s, u32(r.dwTtl))
 		}
-		ttl := time.Duration(min_ttl_s) * time.Second if has_ttl else 0
-		_raw_set_sub(&inf.raw, rec_type, .None, prev_len, len(inf.addrs), ttl)
+		_raw_set_err(&inf.raw, rec_type, .None)
+		_raw_merge_ttl(&inf.raw, prev_len, len(inf.raw.addrs), time.Duration(min_ttl_s) * time.Second)
 
 	case win.DNS_INFO_NO_RECORDS:
-		_raw_set_sub(&inf.raw, rec_type, .None)
+		_raw_set_err(&inf.raw, rec_type, .None)
 
 	case u32(win.System_Error.DNS_ERROR_RCODE_NAME_ERROR):
-		_raw_set_sub(&inf.raw, rec_type, .No_Addresses)
+		_raw_set_err(&inf.raw, rec_type, .No_Addresses)
 
 	case win.ERROR_INVALID_NAME, u32(win.System_Error.DNS_ERROR_INVALID_NAME_CHAR):
-		_raw_set_sub(&inf.raw, rec_type, .Invalid_Hostname)
+		_raw_set_err(&inf.raw, rec_type, .Invalid_Hostname)
 
 	case win.ERROR_TIMEOUT, u32(win.System_Error.DNS_ERROR_RECORD_TIMED_OUT), u32(win.System_Error.CANCELLED):
 		// User cancellation already returned above (`inf.client == nil`), so `CANCELLED` here
 		// came from `_on_win_timeout`.
-		_raw_set_sub(&inf.raw, rec_type, .Timeout)
+		_raw_set_err(&inf.raw, rec_type, .Timeout)
 
 	case u32(win.System_Error.DNS_ERROR_RCODE_SERVER_FAILURE),
 	     u32(win.System_Error.DNS_ERROR_RCODE_FORMAT_ERROR),
 	     u32(win.System_Error.DNS_ERROR_RCODE_NOT_IMPLEMENTED),
 	     u32(win.System_Error.DNS_ERROR_RCODE_REFUSED),
 	     u32(win.System_Error.DNS_ERROR_BAD_PACKET):
-		_raw_set_sub(&inf.raw, rec_type, .Server_Error)
+		_raw_set_err(&inf.raw, rec_type, .Server_Error)
 
 	case:
-		_raw_set_sub(&inf.raw, rec_type, .Connection_Error)
+		_raw_set_err(&inf.raw, rec_type, .Connection_Error)
 	}
 }

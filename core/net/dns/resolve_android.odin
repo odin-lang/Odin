@@ -110,7 +110,7 @@ _android_sub_start :: proc(inf: ^_In_Flight, sub: ^_Android_Sub, host_cstr: cstr
 	fd := android.android_res_nquery(android.NETWORK_UNSPECIFIED, host_cstr, CLASS_IN, c.int(rec_type), {})
 	if fd < 0 {
 		err: Lookup_Error = .Timeout if linux.Errno(-fd) == .ETIMEDOUT else .Connection_Error
-		_raw_set_sub(&inf.raw, rec_type, err)
+		_raw_set_err(&inf.raw, rec_type, err)
 		inf.pending -= 1
 		return
 	}
@@ -131,79 +131,38 @@ _on_android_poll :: proc(op: ^nbio.Operation, sub: ^_Android_Sub) {
 		nbio.disassociate_socket(net.TCP_Socket(fd))
 	}
 
-	if op.canceled || inf.client == nil {
-		if fd >= 0 {
-			android.android_res_cancel(fd)
-		}
-		_raw_set_sub(&inf.raw, rec_type, .Canceled)
-		_android_sub_done(sub)
-		return
-	}
+	_raw_set_err(&inf.raw, rec_type, _android_read_result(op, inf, rec_type, fd))
+	_android_sub_done(sub)
+}
 
-	if op.poll.result != .Ready {
+// Consumes `fd` (via `android_res_nresult` or `android_res_cancel`) and appends any answers to `inf.addrs`.
+_android_read_result :: proc(op: ^nbio.Operation, inf: ^_In_Flight, rec_type: net.DNS_Record_Type, fd: i32) -> Lookup_Error {
+	if op.canceled || inf.client == nil || op.poll.result != .Ready {
 		if fd >= 0 {
 			android.android_res_cancel(fd)
 		}
-		_raw_set_sub(&inf.raw, rec_type, .Timeout if op.poll.result == .Timeout else .Connection_Error)
-		_android_sub_done(sub)
-		return
+		switch {
+		case op.canceled || inf.client == nil: return .Canceled
+		case op.poll.result == .Timeout:       return .Timeout
+		case:                                  return .Connection_Error
+		}
 	}
 
 	// `android_res_nresult` reads the DNS wire response and closes `fd`.
 	answer: [4096]u8 = ---
 	rcode: c.int
 	size := android.android_res_nresult(fd, &rcode, raw_data(answer[:]), len(answer))
-	if size < 0 {
-		_raw_set_sub(&inf.raw, rec_type, .Timeout if linux.Errno(-size) == .ETIMEDOUT else .Connection_Error)
-		_android_sub_done(sub)
-		return
-	}
-	if int(size) > len(answer) {
-		_raw_set_sub(&inf.raw, rec_type, .Server_Error)
-		_android_sub_done(sub)
-		return
-	}
-	if size == 0 {
-		_raw_set_sub(&inf.raw, rec_type, .No_Addresses if net.DNS_Response_Code(rcode) == .Name_Error else .Server_Error)
-		_android_sub_done(sub)
-		return
+	switch {
+	case size < 0:               return .Timeout if linux.Errno(-size) == .ETIMEDOUT else .Connection_Error
+	case int(size) > len(answer): return .Server_Error
+	case size == 0:              return .No_Addresses if net.DNS_Response_Code(rcode) == .Name_Error else .Server_Error
 	}
 
-	it, ok := net._dns_response_iter_init(answer[:size], allow_zero_questions = true)
-	if !ok {
-		_raw_set_sub(&inf.raw, rec_type, .Server_Error)
-		_android_sub_done(sub)
-		return
-	}
-
-	#partial switch it.header.response_code {
-	case .No_Error:
-	case .Name_Error:
-		_raw_set_sub(&inf.raw, rec_type, .No_Addresses)
-		_android_sub_done(sub)
-		return
-	case:
-		_raw_set_sub(&inf.raw, rec_type, .Server_Error)
-		_android_sub_done(sub)
-		return
-	}
-
-	prev_len := len(inf.addrs)
-	min_ttl, parse_ok, aerr := _parse_addr_answer_records(&it, rec_type, &inf.addrs)
-	if aerr != nil {
-		inf.alloc_err = aerr
-		_raw_set_sub(&inf.raw, rec_type, .Connection_Error)
-		_android_sub_done(sub)
-		return
-	}
-	if !parse_ok {
-		_raw_set_sub(&inf.raw, rec_type, .Server_Error)
-		_android_sub_done(sub)
-		return
-	}
-
-	_raw_set_sub(&inf.raw, rec_type, .None, prev_len, len(inf.addrs), min_ttl)
-	_android_sub_done(sub)
+	// netd performs TCP fallback itself, so a truncated response is treated as a server error.
+	prev_len := len(inf.raw.addrs)
+	ttl, err, _ := _parse_response(answer[:size], inf.key.hostname, rec_type, true, &inf.raw.addrs, _max_addrs_for_pref(inf.key.pref))
+	_raw_merge_ttl(&inf.raw, prev_len, len(inf.raw.addrs), ttl)
+	return err
 }
 
 _android_sub_done :: proc(sub: ^_Android_Sub) {
@@ -226,7 +185,7 @@ _on_android_grace_timeout :: proc(_: ^nbio.Operation, inf: ^_In_Flight) {
 		sub := &res.subs[i]
 		if sub.poll_op != nil {
 			_android_sub_close(sub)
-			_raw_set_sub(&inf.raw, _android_sub_type(sub), .Timeout)
+			_raw_set_err(&inf.raw, _android_sub_type(sub), .Timeout)
 			inf.pending -= 1
 		}
 	}

@@ -109,7 +109,7 @@ _resolve_start :: proc(inf: ^_In_Flight) {
 	// 3. Refresh mtime-cached `/etc/resolv.conf` without holding `c._mutex` across I/O.
 	ns_slice, nerr := _resolv_snapshot_nameservers(c, inf.allocator)
 	if nerr != nil {
-		_on_resolve_done(inf, {}, nerr)
+		_on_resolve_done(inf, nerr)
 		return
 	}
 
