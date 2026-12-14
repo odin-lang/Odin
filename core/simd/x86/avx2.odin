@@ -9,9 +9,7 @@ import "core:simd"
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_srlv_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm_srlv_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
-	b := simd.lanes_lt(transmute(simd.u32x4)count, simd.u32x4(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x4)count, simd.u32x4(0))
-	return transmute(__m128i)simd.select(b, simd.shr(transmute(simd.u32x4)a, c), simd.u32x4(0))
+	return transmute(__m128i)llvm_psrlvd(transmute(simd.i32x4)a, transmute(simd.i32x4)count)
 }
 
 // Shift packed 64-bit integers in `a` right by the amount specified by
@@ -20,9 +18,7 @@ _mm_srlv_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_srlv_epi64)
 @(require_results, enable_target_feature="avx2")
 _mm_srlv_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
-	b := simd.lanes_lt(transmute(simd.u64x2)count, simd.u64x2(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x2)count, simd.u64x2(0))
-	return transmute(__m128i)simd.select(b, simd.shr(transmute(simd.u64x2)a, c), simd.u64x2(0))
+	return llvm_psrlvq(a, count)
 }
 
 // Shift packed 32-bit integers in `a` right by the amount specified by
@@ -31,9 +27,7 @@ _mm_srlv_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_srlv_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm256_srlv_epi32 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
-	b := simd.lanes_lt(transmute(simd.u32x8)count, simd.u32x8(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x8)count, simd.u32x8(0))
-	return transmute(__m256i)simd.select(b, simd.shr(transmute(simd.u32x8)a, c), simd.u32x8(0))
+	return transmute(__m256i)llvm_psrlvd256(transmute(simd.i32x8)a, transmute(simd.i32x8)count)
 }
 
 // Shift packed 64-bit integers in `a` right by the amount specified by
@@ -42,9 +36,7 @@ _mm256_srlv_epi32 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m2
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_srlv_epi64)
 @(require_results, enable_target_feature="avx2")
 _mm256_srlv_epi64 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
-	b := simd.lanes_lt(transmute(simd.u64x4)count, simd.u64x4(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x4)count, simd.u64x4(0))
-	return transmute(__m256i)simd.select(b, simd.shr(transmute(simd.u64x4)a, c), simd.u64x4(0))
+	return llvm_psrlvq256(a, count)
 }
 
 // Shift packed 32-bit integers in `a` left by the amount specified by
@@ -53,9 +45,7 @@ _mm256_srlv_epi64 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m2
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sllv_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm_sllv_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
-	b := simd.lanes_lt(transmute(simd.u32x4)count, simd.u32x4(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x4)count, simd.u32x4(0))
-	return transmute(__m128i)simd.select(b, simd.shl(transmute(simd.u32x4)a, c), simd.u32x4(0))
+	return transmute(__m128i)llvm_psllvd(transmute(simd.i32x4)a, transmute(simd.i32x4)count)
 }
 
 // Shift packed 64-bit integers in `a` left by the amount specified by
@@ -64,9 +54,7 @@ _mm_sllv_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sllv_epi64)
 @(require_results, enable_target_feature="avx2")
 _mm_sllv_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
-	b := simd.lanes_lt(transmute(simd.u64x2)count, simd.u64x2(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x2)count, simd.u64x2(0))
-	return transmute(__m128i)simd.select(b, simd.shl(transmute(simd.u64x2)a, c), simd.u64x2(0))
+	return llvm_psllvq(a, count)
 }
 
 // Shift packed 32-bit integers in `a` left by the amount specified by
@@ -75,9 +63,7 @@ _mm_sllv_epi64 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_sllv_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm256_sllv_epi32 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
-	b := simd.lanes_lt(transmute(simd.u32x8)count, simd.u32x8(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x8)count, simd.u32x8(0))
-	return transmute(__m256i)simd.select(b, simd.shl(transmute(simd.u32x8)a, c), simd.u32x8(0))
+	return transmute(__m256i)llvm_psllvd256(transmute(simd.i32x8)a, transmute(simd.i32x8)count)
 }
 
 // Shift packed 64-bit integers in `a` left by the amount specified by
@@ -86,9 +72,7 @@ _mm256_sllv_epi32 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m2
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_sllv_epi64)
 @(require_results, enable_target_feature="avx2")
 _mm256_sllv_epi64 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
-	b := simd.lanes_lt(transmute(simd.u64x4)count, simd.u64x4(8 * size_of(u64)))
-	c := simd.select(b, transmute(simd.u64x4)count, simd.u64x4(0))
-	return transmute(__m256i)simd.select(b, simd.shl(transmute(simd.u64x4)a, c), simd.u64x4(0))
+	return llvm_psllvq256(a, count)
 }
 
 // Compute the bitwise AND of 256 bits (representing integer data) in `a` and `b`, and store the result in `dst`.
@@ -880,9 +864,7 @@ _mm256_srai_epi32 :: #force_inline proc "c" (a: __m256i, $IMM8: i32) -> __m256i 
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_srav_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm_srav_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i {
-	b := simd.lanes_lt(transmute(simd.u32x4)count, simd.u32x4(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x4)count, simd.u32x4(31))
-	return transmute(__m128i)simd.shr(transmute(simd.i32x4)a, c)
+	return transmute(__m128i)llvm_psravd(transmute(simd.i32x4)a, transmute(simd.i32x4)count)
 }
 
 // Shift packed 32-bit integers in `a` right by the amount specified by the corresponding element in `count`
@@ -891,9 +873,7 @@ _mm_srav_epi32 :: #force_inline proc "c" (a: __m128i, count: __m128i) -> __m128i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_srav_epi32)
 @(require_results, enable_target_feature="avx2")
 _mm256_srav_epi32 :: #force_inline proc "c" (a: __m256i, count: __m256i) -> __m256i {
-	b := simd.lanes_lt(transmute(simd.u32x8)count, simd.u32x8(8 * size_of(u32)))
-	c := simd.select(b, transmute(simd.u32x8)count, simd.u32x8(31))
-	return transmute(__m256i)simd.shr(transmute(simd.i32x8)a, c)
+	return transmute(__m256i)llvm_psravd256(transmute(simd.i32x8)a, transmute(simd.i32x8)count)
 }
 
 // Blend packed 32-bit integers from `a` and `b` using control mask `imm8`, and store the results in `dst`.
@@ -2480,6 +2460,16 @@ foreign _ {
 	@(link_name="llvm.x86.avx2.psrl.q")          llvm_psrlq       :: proc(a: simd.i64x4, count: simd.i64x2) -> simd.i64x4 ---
 	@(link_name="llvm.x86.avx2.psra.w")          llvm_psraw       :: proc(a: simd.i16x16, count: simd.i16x8) -> simd.i16x16 ---
 	@(link_name="llvm.x86.avx2.psra.d")          llvm_psrad       :: proc(a: simd.i32x8, count: simd.i32x4) -> simd.i32x8 ---
+	@(link_name="llvm.x86.avx2.psllv.d")         llvm_psllvd      :: proc(a: simd.i32x4, count: simd.i32x4) -> simd.i32x4 ---
+	@(link_name="llvm.x86.avx2.psllv.d.256")     llvm_psllvd256   :: proc(a: simd.i32x8, count: simd.i32x8) -> simd.i32x8 ---
+	@(link_name="llvm.x86.avx2.psllv.q")         llvm_psllvq      :: proc(a: simd.i64x2, count: simd.i64x2) -> simd.i64x2 ---
+	@(link_name="llvm.x86.avx2.psllv.q.256")     llvm_psllvq256   :: proc(a: simd.i64x4, count: simd.i64x4) -> simd.i64x4 ---
+	@(link_name="llvm.x86.avx2.psrav.d")         llvm_psravd      :: proc(a: simd.i32x4, count: simd.i32x4) -> simd.i32x4 ---
+	@(link_name="llvm.x86.avx2.psrav.d.256")     llvm_psravd256   :: proc(a: simd.i32x8, count: simd.i32x8) -> simd.i32x8 ---
+	@(link_name="llvm.x86.avx2.psrlv.d")         llvm_psrlvd      :: proc(a: simd.i32x4, count: simd.i32x4) -> simd.i32x4 ---
+	@(link_name="llvm.x86.avx2.psrlv.d.256")     llvm_psrlvd256   :: proc(a: simd.i32x8, count: simd.i32x8) -> simd.i32x8 ---
+	@(link_name="llvm.x86.avx2.psrlv.q")         llvm_psrlvq      :: proc(a: simd.i64x2, count: simd.i64x2) -> simd.i64x2 ---
+	@(link_name="llvm.x86.avx2.psrlv.q.256")     llvm_psrlvq256   :: proc(a: simd.i64x4, count: simd.i64x4) -> simd.i64x4 ---
 	@(link_name="llvm.x86.avx2.pmadd.wd")        llvm_pmaddwd     :: proc(a: simd.i16x16, b: simd.i16x16) -> simd.i32x8 ---
 	@(link_name="llvm.x86.avx2.pmadd.ub.sw")     llvm_pmaddubsw   :: proc(a: simd.u8x32, b: simd.i8x32) -> simd.i16x16 ---
 	@(link_name="llvm.x86.avx2.mpsadbw")         llvm_mpsadbw     :: proc(a: simd.u8x32, b: simd.u8x32, imm8: u8) -> simd.u16x16 ---
