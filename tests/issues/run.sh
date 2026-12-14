@@ -302,6 +302,37 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_issue_imaginary_literal -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Invalid imaginary literal") -eq 7 ]] &&
+   [[ $($ODIN check ../test_issue_imaginary_literal -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 7 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
+if [[ $($ODIN check ../test_issue_escape_out_of_range -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 4 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
+if [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Expected an operand") -eq 13 ]] &&
+   [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 13 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
+if [[ $($ODIN check ../test_issue_or_branch_postfix -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Syntax Error: 'or_") -eq 5 ]] &&
+   [[ $($ODIN check ../test_issue_or_branch_postfix -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 5 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_inferred_default_overflow -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Cannot convert numeric value") -eq 6 ]]; then
 	echo "SUCCESSFUL 1/1"
 else

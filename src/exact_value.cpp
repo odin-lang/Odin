@@ -498,6 +498,10 @@ gb_internal ExactValue exact_value_from_basic_literal(TokenKind kind, String con
 		// Parse the magnitude with the same exact (rational) path as an ordinary float literal so the
 		// imaginary component keeps full precision rather than being pre-rounded to f64.
 		ExactValue imag = exact_value_float_from_string(str);
+		if (imag.kind == ExactValue_Invalid) {
+			// e.g. `1ei`, `0e+j`, `12.e+k`
+			return {ExactValue_Invalid};
+		}
 		ExactValue zero = exact_value_i64(0);
 
 		switch (last_rune) {
