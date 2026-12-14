@@ -8,6 +8,8 @@ Proc_Tag :: enum {
 	No_Bounds_Check,
 	Optional_Ok,
 	Optional_Allocator_Error,
+	Type_Assert,
+	No_Type_Assert,
 }
 Proc_Tags :: distinct bit_set[Proc_Tag; u32]
 
