@@ -572,3 +572,45 @@ test_remap_clamped_integer_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, math.remap_clamped(i64(max(i64)), 0, 2, min(i64), max(i64)), max(i64))
 	testing.expect_value(t, math.remap_clamped(i64(min(i64)), 0, 2, min(i64), max(i64)), min(i64))
 }
+
+@test
+test_transcendental_edge_cases :: proc(t: ^testing.T) {
+	testing.expect(t, same(math.sin(f64(0.0)), f64(0.0)))
+	testing.expect(t, same(math.sin(f64(-0.0)), f64(-0.0)))
+	testing.expect(t, math.is_nan(math.sin(math.INF_F64)))
+	testing.expect(t, math.is_nan(math.sin(math.NEG_INF_F64)))
+	testing.expect(t, math.is_nan(math.sin(math.QNAN_F64)))
+
+	testing.expect(t, same(math.cos(f64(0.0)), f64(1.0)))
+	testing.expect(t, same(math.cos(f64(-0.0)), f64(1.0)))
+	testing.expect(t, math.is_nan(math.cos(math.INF_F64)))
+	testing.expect(t, math.is_nan(math.cos(math.NEG_INF_F64)))
+	testing.expect(t, math.is_nan(math.cos(math.QNAN_F64)))
+
+	testing.expect(t, same(math.exp(f64(0.0)), f64(1.0)))
+	testing.expect(t, same(math.exp(math.INF_F64), math.INF_F64))
+	testing.expect(t, same(math.exp(math.NEG_INF_F64), f64(0.0)))
+	testing.expect(t, math.is_nan(math.exp(math.QNAN_F64)))
+	testing.expect(t, within_ulps(math.exp(f64(-744.0)), f64(0h0000000000000002), 1))
+	testing.expect(t, within_ulps(math.exp(f64(-708.9447968055058)), f64(0h00093f05a02b6a4d), 1))
+	testing.expect(t, within_ulps(math.exp(f64(709.78271289338397)), f64(0h7fefffffffffff2a), 1))
+	testing.expect(t, same(math.exp(f64(710.0)), math.INF_F64))
+	testing.expect(t, same(math.exp(f64(-746.0)), f64(0.0)))
+
+	testing.expect(t, same(math.pow(f64(1.0), math.QNAN_F64), f64(1.0)))
+	testing.expect(t, same(math.pow(math.QNAN_F64, f64(0.0)), f64(1.0)))
+	testing.expect(t, same(math.pow(f64(-1.0), math.INF_F64), f64(1.0)))
+	testing.expect(t, same(math.pow(f64(-1.0), math.NEG_INF_F64), f64(1.0)))
+	testing.expect(t, same(math.pow(f64(-1.0), math.F64_MAX), f64(1.0)))
+	testing.expect(t, same(math.pow(f64(-1.0), -math.F64_MAX), f64(1.0)))
+	testing.expect(t, same(math.pow(f64(-0.0), f64(3.0)), f64(-0.0)))
+	testing.expect(t, same(math.pow(f64(-0.0), f64(2.0)), f64(0.0)))
+	testing.expect(t, same(math.pow(f64(-0.0), f64(-3.0)), math.NEG_INF_F64))
+	testing.expect(t, same(math.pow(f64(-0.0), f64(-2.0)), math.INF_F64))
+	testing.expect(t, math.is_nan(math.pow(f64(-2.0), f64(1.5))))
+	testing.expect(t, within_ulps(math.pow(f64(0h773e5069e2019ae5), f64(0hbff27c83ae0f5e7c)), f64(0h000bcfabf43bda49), 2))
+	when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32 || ODIN_OS == .Freestanding {
+		testing.expect(t, within_ulps(math.pow(f64(0h3feffffffffff4fb), f64(0h431ecb38a5670b12)), f64(0h02bda78c4334815e), 1))
+	}
+}
+
