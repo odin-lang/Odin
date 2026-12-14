@@ -117,8 +117,7 @@ when ODIN_NO_CRT {
 		args__ = argv[:argc]
 	}
 
-	@(fini, private="file")
-	windows_delete_args :: proc "contextless" () {
+	_windows_delete_args :: proc "contextless" () {
 		if windows_args_block != nil {
 			heap_free(windows_args_block)
 		}
