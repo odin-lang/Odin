@@ -64,6 +64,8 @@ enum u8 {
 	Preserve_All  = 13,
 
 	Vector_Call   = 14,
+
+	COM           = 15,
 }
 */
 Calling_Convention :: type_of(ODIN_DEFAULT_CALLING_CONVENTION)

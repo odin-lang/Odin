@@ -3799,11 +3799,10 @@ gb_internal void lb_build_return_stmt(lbProcedure *p, Slice<Ast *> const &return
 				result_values[i] = lb_emit_conv(p, results[i], tuple->variables[i]->type);
 			}
 
-			isize param_offset = return_by_pointer ? 1 : 0;
-			param_offset += lb_function_type_split_results_index(ft);
+			isize split_index = lb_function_type_split_results_index(ft);
 			for_array(i, result_eps) {
 				lbValue result_ep = {};
-				result_ep.value = LLVMGetParam(p->value, cast(unsigned)(param_offset+i));
+				result_ep.value = LLVMGetParam(p->value, lb_function_type_arg_param_index(ft, cast(unsigned)(split_index+i)));
 				result_ep.type = alloc_type_pointer(tuple->variables[i]->type);
 				result_eps[i] = result_ep;
 			}

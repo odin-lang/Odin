@@ -4767,6 +4767,8 @@ gb_internal ProcCallingConvention string_to_calling_convention(String const &s) 
 
 	if (s == "vectorcall")    return ProcCC_VectorCall;
 
+	if (s == "com")           return ProcCC_COM;
+
 	if (s == "system") {
 		if (build_context.metrics.os == TargetOs_windows) {
 			return ProcCC_StdCall;

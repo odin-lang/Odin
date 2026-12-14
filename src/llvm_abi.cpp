@@ -107,10 +107,27 @@ struct lbFunctionType {
 
 	LLVMTypeRef      multiple_return_original_type; // nullptr if not used
 	isize            original_arg_count;
+
+	// The hidden return pointer is the second LLVM parameter after the first argument's one instead of the first.
+	// MSVC passes it after `this` to a C++ method, see `lb_com_method_return`.
+	// Thank you Microsoft for this wonderful set of inconsistencies /s
+	bool             ret_after_first_arg;
 };
 
 gb_internal gbAllocator lb_function_type_args_allocator(void) {
 	return heap_allocator();
+}
+
+gb_internal unsigned lb_function_type_return_ptr_index(lbFunctionType *ft) {
+	GB_ASSERT(ft->ret.kind == lbArg_Indirect);
+	return ft->ret_after_first_arg ? 1 : 0;
+}
+
+gb_internal unsigned lb_function_type_arg_param_index(lbFunctionType *ft, unsigned index) {
+	if (ft->ret.kind != lbArg_Indirect || (ft->ret_after_first_arg && index == 0)) {
+		return index;
+	}
+	return index+1;
 }
 
 // The LLVM parameter, after any hidden return pointer, of the first pointer a split multiple-value result goes through.
@@ -285,15 +302,20 @@ gb_internal LLVMTypeRef lb_function_type_to_llvm_raw(lbFunctionType *ft, bool is
 		}
 	}
 	unsigned total_arg_count = arg_index;
+	if (offset == 1 && ft->ret_after_first_arg) {
+		GB_ASSERT(total_arg_count >= 2);
+		gb_swap(LLVMTypeRef, args[0], args[1]);
+	}
 	LLVMTypeRef func_type = LLVMFunctionType(ret, args, total_arg_count, is_var_arg);
 	return func_type;
 }
 
-
-// LLVMTypeRef lb_function_type_to_llvm_ptr(lbFunctionType *ft, bool is_var_arg) {
-// 	LLVMTypeRef func_type = lb_function_type_to_llvm_raw(ft, is_var_arg);
-// 	return LLVMPointerType(func_type, 0);
-// }
+gb_internal ProcCallingConvention lb_com_base_calling_convention(void) {
+	if (build_context.metrics.os == TargetOs_windows) {
+		return ProcCC_StdCall;
+	}
+	return ProcCC_CDecl;
+}
 
 gb_internal lbCallingConventionKind lb_calling_convention_kind(ProcCallingConvention cc) {
 	if (selected_subtarget == Subtarget_Playdate) {
@@ -301,6 +323,9 @@ gb_internal lbCallingConventionKind lb_calling_convention_kind(ProcCallingConven
 	}
 	if (is_arch_wasm()) {
 		return lbCallingConvention_C;
+	}
+	if (cc == ProcCC_COM) {
+		cc = lb_com_base_calling_convention();
 	}
 	return lb_calling_convention_map[cc];
 }
@@ -318,10 +343,6 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 		return;
 	}
 	unsigned arg_count = cast(unsigned)ft->args.count;
-	unsigned offset = 0;
-	if (ft->ret.kind == lbArg_Indirect) {
-		offset += 1;
-	}
 
 	LLVMContextRef c = ft->ctx;
 	LLVMAttributeRef noalias_attr   = lb_create_enum_attribute(c, "noalias");
@@ -329,7 +350,7 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 	LLVMAttributeRef nocapture_attr = lb_create_nocapture_attribute(c);
 	LLVMAttributeRef inreg_attr     = lb_create_enum_attribute(c, "inreg");
 
-	unsigned arg_index = offset;
+	unsigned arg_index = 0; // the arguments' LLVM parameter
 	for (unsigned i = 0; i < arg_count; i++) {
 		lbArgType *arg = &ft->args[i];
 		if (arg->kind == lbArg_Ignore) {
@@ -337,39 +358,41 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 		}
 		if (arg->pad_type != nullptr) {
 			if (arg->pad_in_reg) {
-				LLVMAddAttributeAtIndex(fn, arg_index+1, inreg_attr);
+				LLVMAddAttributeAtIndex(fn, lb_function_type_arg_param_index(ft, arg_index)+1, inreg_attr);
 			}
 			arg_index++;
 		}
 
+		unsigned index = lb_function_type_arg_param_index(ft, arg_index)+1;
 		if (arg->attribute) {
-			LLVMAddAttributeAtIndex(fn, arg_index+1, arg->attribute);
+			LLVMAddAttributeAtIndex(fn, index, arg->attribute);
 		}
 		if (arg->align_attribute) {
-			LLVMAddAttributeAtIndex(fn, arg_index+1, arg->align_attribute);
+			LLVMAddAttributeAtIndex(fn, index, arg->align_attribute);
 		}
 		if (arg->in_reg) {
-			LLVMAddAttributeAtIndex(fn, arg_index+1, inreg_attr);
+			LLVMAddAttributeAtIndex(fn, index, inreg_attr);
 		}
 
 		if (arg->no_capture) {
-			LLVMAddAttributeAtIndex(fn, arg_index+1, nocapture_attr);
+			LLVMAddAttributeAtIndex(fn, index, nocapture_attr);
 		}
 
 
 		if (ft->multiple_return_original_type) {
 			if (ft->original_arg_count <= i) {
-				LLVMAddAttributeAtIndex(fn, arg_index+1, noalias_attr);
-				LLVMAddAttributeAtIndex(fn, arg_index+1, nonnull_attr);
+				LLVMAddAttributeAtIndex(fn, index, noalias_attr);
+				LLVMAddAttributeAtIndex(fn, index, nonnull_attr);
 			}
 		}
 
 		arg_index += lb_arg_value_param_count(arg);
 	}
 
-	if (offset != 0 && ft->ret.kind == lbArg_Indirect && ft->ret.attribute != nullptr) {
-		LLVMAddAttributeAtIndex(fn, offset, ft->ret.attribute);
-		LLVMAddAttributeAtIndex(fn, offset, noalias_attr);
+	if (ft->ret.kind == lbArg_Indirect && ft->ret.attribute != nullptr) {
+		unsigned index = lb_function_type_return_ptr_index(ft)+1;
+		LLVMAddAttributeAtIndex(fn, index, ft->ret.attribute);
+		LLVMAddAttributeAtIndex(fn, index, noalias_attr);
 	}
 
 	lbCallingConventionKind cc_kind = lb_calling_convention_kind(calling_convention);
@@ -386,7 +409,7 @@ gb_internal void lb_add_function_type_attributes(LLVMValueRef fn, lbFunctionType
 	// }
 	LLVMSetFunctionCallConv(fn, cc_kind);
 	if (calling_convention == ProcCC_Odin) {
-		unsigned context_index = arg_index;
+		unsigned context_index = lb_function_type_arg_param_index(ft, arg_index-1)+1;
 		LLVMAddAttributeAtIndex(fn, context_index, noalias_attr);
 		LLVMAddAttributeAtIndex(fn, context_index, nonnull_attr);
 		LLVMAddAttributeAtIndex(fn, context_index, nocapture_attr);
@@ -1376,6 +1399,7 @@ gb_internal String lb_procedure_symbol_name(String const &name, Type *proc_type)
 		suffix = "@@";
 		break;
 	case ProcCC_StdCall:
+	case ProcCC_COM:
 		prefix = "_";
 		break;
 	case ProcCC_FastCall:
@@ -3930,15 +3954,34 @@ gb_internal LB_ABI_INFO(lb_get_abi_info_internal) {
 }
 
 
+gb_internal void lb_com_method_return(lbModule *m, lbFunctionType *ft, LLVMTypeRef return_type, bool return_is_defined) {
+	if (build_context.metrics.os != TargetOs_windows || !return_is_defined) {
+		return;
+	}
+	
+	if (!lb_is_type_kind(return_type, LLVMStructTypeKind) &&
+	    !lb_is_type_kind(return_type, LLVMArrayTypeKind) &&
+	    !lb_is_type_kind(return_type, LLVMVectorTypeKind)) {
+		return;
+	}
+	
+	GB_ASSERT(ft->args.count > 0 && ft->args[0].kind == lbArg_Direct && lb_arg_param_count(&ft->args[0]) == 1);
+	ft->ret = lb_arg_type_indirect(return_type, lb_create_enum_attribute_with_type(m->ctx, "sret", return_type));
+	ft->ret_after_first_arg = true;
+}
+
 gb_internal LB_ABI_INFO(lb_get_abi_info) {
 	lbFunctionType *ft = lb_get_abi_info_internal(
 		m,
 		arg_types, arg_count,
 		return_type, return_is_defined,
 		ALLOW_SPLIT_MULTI_RETURNS && return_is_tuple && is_calling_convention_odin(calling_convention),
-		calling_convention,
+		calling_convention == ProcCC_COM ? lb_com_base_calling_convention() : calling_convention,
 		base_type(original_type)
 	);
+	if (calling_convention == ProcCC_COM) {
+		lb_com_method_return(m, ft, return_type, return_is_defined);
+	}
 
 	// An `asm` template has no calling convention, and its operands are registers the template names.
 	if (is_arch_x86() && calling_convention != ProcCC_None && calling_convention != ProcCC_InlineAsm) {

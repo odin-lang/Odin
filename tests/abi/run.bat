@@ -8,9 +8,26 @@ REM argument here goes to `odin test`, e.g. `run.bat -o:speed`.
 
 REM The corpus is run once per calling convention. "vectorcall" is checked
 REM against MSVC, which defines it, and which clang disagrees with in places.
+REM "com" has its own test, against MSVC's C++ methods.
 set ODIN_ARGS=%*
 call :corpus c clang || exit /b
 call :corpus vectorcall cl || exit /b
+call :com || exit /b
+exit /b 0
+
+:com
+where cl >nul 2>nul || (echo cl not found: run this from a Visual Studio prompt & exit /b 1)
+if not exist "build\" mkdir build
+pushd build
+
+@echo on
+
+cl -nologo -c -std:c++20 -GR- -Zl -GS- %ABI_CFLAGS% ..\com.cpp -Focom_cpp.o || exit /b
+..\..\..\odin test ..\com.odin -define:ODIN_TEST_FANCY=false -file -vet -strict-style %ODIN_ARGS% || exit /b
+
+@echo off
+
+popd
 exit /b 0
 
 :corpus
