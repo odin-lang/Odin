@@ -15,6 +15,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
 import "core:compress/deflate"
+import "core:encoding/endian"
 import "core:hash"
 import "core:image"
 import "core:io"
@@ -692,14 +693,17 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if c.header.length != 2 {
 					return {}, .BKGD_Invalid_Length
 				}
-				col := u16(mem.slice_data_cast([]u16be, c.data[:])[0])
+				col := endian.unchecked_get_u16be(c.data)
 				img.background = [3]u16{col, col, col}
 			case 2, 6: // Color, with and without Alpha
 				if c.header.length != 6 {
 					return {}, .BKGD_Invalid_Length
 				}
-				col := mem.slice_data_cast([]u16be, c.data[:])
-				img.background = [3]u16{u16(col[0]), u16(col[1]), u16(col[2])}
+				img.background = [3]u16{
+					endian.unchecked_get_u16be(c.data[0:]),
+					endian.unchecked_get_u16be(c.data[2:]),
+					endian.unchecked_get_u16be(c.data[4:]),
+				}
 			}
 
 		case .tRNS:
@@ -743,7 +747,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				dsc   := depth_scale_table
 				scale := dsc[info.header.bit_depth]
 				if scale != 1 {
-					key := (^u16be)(raw_data(c.data))^ * u16be(scale)
+					key := endian.unchecked_get_u16be(c.data) * u16(scale)
 					c.data = []u8{0, u8(key & 255)}
 				}
 			}
@@ -798,15 +802,18 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	defer delete(buf)
 
 	if zlib_error == compress.General_Error.Size_Mismatch {
-		return {}, .IDAT_Corrupt
+		destroy(img)
+		return nil, .IDAT_Corrupt
 	}
 	if zlib_error != nil {
-		return {}, zlib_error
+		destroy(img)
+		return nil, zlib_error
 	}
 
 	buf_len := len(buf)
 	if expected_size != buf_len {
-		return {}, .IDAT_Corrupt
+		destroy(img)
+		return nil, .IDAT_Corrupt
 	}
 
 	/*
@@ -816,8 +823,8 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	*/
 	defilter_error := defilter(img, buf[:], &header, options)
 	if defilter_error != nil {
-		delete(img.pixels)
-		return {}, defilter_error
+		destroy(img)
+		return nil, defilter_error
 	}
 
 	if .Paletted in header.color_type && .do_not_expand_indexed in options {
@@ -949,9 +956,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		switch raw_image_channels {
 		case 1:
 			// Gray without Alpha. Might have tRNS alpha.
-			key   := u16(0)
+			key := u16(0)
 			if seen_trns {
-				key = mem.slice_data_cast([]u16, trns.data)[0]
+				key = endian.unchecked_get_u16be(trns.data)
 			}
 
 			for len(p16) > 0 {
@@ -1032,9 +1039,13 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				We may still have a tRNS chunk or `.alpha_add_if_missing`.
 			*/
 
-			key: []u16
+			key: [3]u16
 			if seen_trns {
-				key = mem.slice_data_cast([]u16, trns.data)
+				key = {
+					endian.unchecked_get_u16be(trns.data[0:]),
+					endian.unchecked_get_u16be(trns.data[2:]),
+					endian.unchecked_get_u16be(trns.data[4:]),
+				}
 			}
 
 			for len(p16) > 0 {
@@ -1148,9 +1159,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		switch raw_image_channels {
 		case 1:
 			// Gray without Alpha. Might have tRNS alpha.
-			key   := u8(0)
+			key := u8(0)
 			if seen_trns {
-				key = u8(mem.slice_data_cast([]u16be, trns.data)[0])
+				key = u8(endian.unchecked_get_u16be(trns.data))
 			}
 
 			for len(p) > 0 {
@@ -1354,10 +1365,17 @@ Filter_Params :: struct #packed {
 depth_scale_table :: []u8{0, 0xff, 0x55, 0, 0x11, 0,0,0, 0x01}
 
 defilter_8 :: proc(params: ^Filter_Params) -> (ok: bool) {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
+		return false
+	}
 
 	src, dest               := params.src, params.dest
 	width, height, channels := params.width, params.height, params.channels
-	row_stride := channels * width
+	row_stride_128          := i128(channels) * i128(width)
+	if i128(len(src)) < (row_stride_128 + 1) * i128(height) || i128(len(dest)) < row_stride_128 * i128(height) {
+		return false
+	}
+	row_stride := int(row_stride_128)
 
 	// TODO: See about doing a Duff's #unroll where practicable
 
@@ -1414,14 +1432,26 @@ defilter_8 :: proc(params: ^Filter_Params) -> (ok: bool) {
 	return
 }
 
-defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool #no_bounds_check {
+defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels != 1 {
+		return false
+	}
 
 	src, dest               := params.src, params.dest
 	width, height, channels := params.width, params.height, params.channels
 	depth, rescale          := params.depth, params.rescale
+	if depth != 1 && depth != 2 && depth != 4 {
+		return false
+	}
 
-	row_stride_in  := ((channels * width * depth) + 7) >> 3
-	row_stride_out := channels * width
+	row_stride_in_128  := (i128(channels) * i128(width) * i128(depth) + 7) >> 3
+	row_stride_out_128 := i128(channels) * i128(width)
+	if i128(len(src)) < (row_stride_in_128 + 1) * i128(height) || i128(len(dest)) < row_stride_out_128 * i128(height) {
+		return false
+	}
+
+	row_stride_in  := int(row_stride_in_128)
+	row_stride_out := int(row_stride_out_128)
 
 	// Store defiltered bytes rightmost so we can widen in-place.
 	row_offset := row_stride_out - row_stride_in
@@ -1433,9 +1463,9 @@ defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool #no_bounds_check {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	// Apron so we don't need to special case first rows.
-	up := make([]u8, row_stride_out, context.temp_allocator)
+	up := make([]u8, row_stride_in, context.temp_allocator)
 
-	#no_bounds_check for _ in 0..<height {
+	for _ in 0..<height {
 		nk := row_stride_in - channels
 
 		dest = dest[row_offset:]
@@ -1445,31 +1475,31 @@ defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool #no_bounds_check {
 		case .None:
 			copy(dest, src[:row_stride_in])
 		case .Sub:
-			for i in 0..=channels {
+			for i in 0..<channels {
 				dest[i] = src[i]
 			}
-			for k in 0..=nk {
+			for k in 0..<nk {
 				dest[channels+k] = (src[channels+k] + dest[k]) & 255
 			}
 		case .Up:
-			for k in 0..=row_stride_in {
+			for k in 0..<row_stride_in {
 				dest[k] = (src[k] + up[k]) & 255
 			}
 		case .Average:
-			for i in 0..=channels {
+			for i in 0..<channels {
 				avg := up[i] >> 1
 				dest[i] = (src[i] + avg) & 255
 			}
-			for k in 0..=nk {
+			for k in 0..<nk {
 				avg := u8((u16(up[channels+k]) + u16(dest[k])) >> 1)
 				dest[channels+k] = (src[channels+k] + avg) & 255
 			}
 		case .Paeth:
-			for i in 0..=channels {
+			for i in 0..<channels {
 				paeth := filter_paeth(0, up[i], 0)
 				dest[i] = (src[i] + paeth) & 255
 			}
-			for k in 0..=nk {
+			for k in 0..<nk {
 				paeth := filter_paeth(dest[k], up[channels+k], up[k])
 				dest[channels+k] = (src[channels+k] + paeth) & 255
 			}
@@ -1579,11 +1609,20 @@ defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool #no_bounds_check {
 }
 
 defilter_16 :: proc(params: ^Filter_Params) -> bool {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
+		return false
+	}
+
 	src, dest               := params.src, params.dest
 	width, height, channels := params.width, params.height, params.channels
 
-	stride := channels * 2
-	row_stride := width * stride
+	stride_128     := i128(channels) * 2
+	row_stride_128 := i128(width) * stride_128
+	if i128(len(src)) < (row_stride_128 + 1) * i128(height) || i128(len(dest)) < row_stride_128 * i128(height) {
+		return false
+	}
+	stride     := int(stride_128)
+	row_stride := int(row_stride_128)
 
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
@@ -1691,6 +1730,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 			y = (height - ADAM7_Y_ORIG[p] + ADAM7_Y_SPACING[p] - 1) / ADAM7_Y_SPACING[p]
 			if x > 0 && y > 0 {
 				temp: [dynamic]u8
+				defer delete(temp)
 				temp_len := compute_buffer_size(x, y, channels, depth == 16 ? 16 : 8)
 				if resize(&temp, temp_len) != nil {
 					return .Unable_To_Allocate_Or_Resize
@@ -1735,7 +1775,6 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 						t = t[channels * bytes_per_channel:]
 					}
 				}
-				delete(temp)
 				input_stride := compute_buffer_size(x, y, channels, depth, 1)
 				input = input[input_stride:]
 			}
