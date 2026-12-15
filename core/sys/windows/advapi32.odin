@@ -296,17 +296,6 @@ SID_NAME_USE :: enum c_int {
 	SidTypeLogonSession,
 }
 
-PTOKEN_USER :: ^TOKEN_USER
-TOKEN_USER :: struct {
-	User: SID_AND_ATTRIBUTES,
-}
-
-PSID_AND_ATTRIBUTES :: ^SID_AND_ATTRIBUTES
-SID_AND_ATTRIBUTES :: struct {
-	Sid:        rawptr,
-	Attributes: ULONG,
-}
-
 PTOKEN_TYPE :: ^TOKEN_TYPE
 TOKEN_TYPE :: enum {
 	TokenPrimary       = 1,
@@ -369,13 +358,4 @@ TOKEN_GROUPS_AND_PRIVILEGES :: struct {
 PTOKEN_DEFAULT_DACL :: ^TOKEN_DEFAULT_DACL
 TOKEN_DEFAULT_DACL :: struct {
 	DefaultDacl: PACL,
-}
-
-PACL :: ^ACL
-ACL :: struct {
-	AclRevision: BYTE,
-	Sbz1:        BYTE,
-	AclSize:     WORD,
-	AceCount:    WORD,
-	Sbz2:        WORD,
 }
