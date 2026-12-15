@@ -1,6 +1,8 @@
 package test_core_image
 
 import "base:runtime"
+import "core:bytes"
+import "core:compress"
 import "core:compress/deflate"
 import "core:hash"
 import "core:image"
@@ -432,7 +434,6 @@ png_test_pack_sub8 :: proc(samples: []u8, width, height, depth: int) -> (out: [d
 	return
 }
 
-@(private="file")
 png_test_build_fixture :: proc(
 	width, height: int,
 	depth:         u8,
@@ -777,4 +778,115 @@ png_trns_16bit_endianness :: proc(t: ^testing.T) {
 		{0x1234, 0x5678, 0x0000, 0xFFFF},
 		{0xABCD, 0xEF01, 0x2345, 0xFFFF},
 	}, {0x1122, 0x3344, 0x5566})
+}
+
+@(test)
+png_error_paths_no_leak_and_nil_img :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:     string,
+		data:     [dynamic]u8,
+		expected: image.Error,
+	}
+
+	make_raw_png :: proc(chunks: []Png_Test_Chunk, corrupt_last_crc := false) -> (buf: [dynamic]u8) {
+		append(&buf, "\x89PNG\r\n\x1a\n")
+		for c, i in chunks {
+			png_chunk_bytes(&buf, c.type, c.data, corrupt_last_crc && i == len(chunks) - 1)
+		}
+		return
+	}
+
+	ihdr_rgb := []u8{0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0}
+
+	bad_sig: [dynamic]u8
+	append(&bad_sig, "NOT_A_PNG")
+
+	truncated := make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}})
+
+	cases := []Case{
+		{"bad signature",      bad_sig, .Invalid_Signature},
+		{"empty IHDR",         make_raw_png({{"IHDR", {}}}), .IHDR_Corrupt},
+		{"short IHDR",         make_raw_png({{"IHDR", {0, 0, 0, 1, 0}}}), .IHDR_Corrupt},
+		{"IHDR not first",     make_raw_png({{"tEXt", {'k', 0, 'v'}}, {"IHDR", ihdr_rgb}}), .IHDR_Not_First_Chunk},
+		{"invalid bKGD",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"bKGD", {1, 2}}, {"IEND", {}}}), .BKGD_Invalid_Length},
+		{"invalid PLTE",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"PLTE", {1, 2}}, {"IEND", {}}}), .PLTE_Invalid_Length},
+		{"invalid tRNS",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"tRNS", {1, 2}}, {"IEND", {}}}), .TNRS_Invalid_Length},
+		{"unknown critical",   make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"ABCD", {1}}, {"IEND", {}}}), .Unknown_Critical_Chunk},
+		{"missing IDAT",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"IEND", {}}}), .IDAT_Missing},
+		{"bad IDAT CRC",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"IDAT", {0x78, 0x01}}}, true), compress.General_Error.Checksum_Failed},
+		{"corrupt zlib IDAT",  make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"IDAT", {0x00, 0x01, 0x02, 0x03}}, {"IEND", {}}}), compress.Error(compress.General_Error.Unknown_Compression_Method)},
+		{"truncated stream",   truncated, compress.General_Error.Stream_Too_Short},
+	}
+	defer for &c in cases {
+		delete(c.data)
+	}
+
+	kinds := []Stream_Kind{.Memory, .One_Byte_No_Seek}
+	for c in cases {
+		for kind in kinds {
+			track: mem.Tracking_Allocator
+			mem.tracking_allocator_init(&track, context.allocator)
+			track.bad_free_callback = mem.tracking_allocator_bad_free_callback_add_to_array
+			defer mem.tracking_allocator_destroy(&track)
+
+			input := c.data[:]
+			br: bytes.Reader
+			tr: Trickle_Reader
+			ctx := stream_test_context(kind, &input, &br, &tr)
+			defer compress.destroy_context(&ctx)
+
+			img, err := png.load_from_context(&ctx, {.return_metadata}, mem.tracking_allocator(&track))
+			testing.expectf(t, err == c.expected, "%v (%v): got error %v, expected %v", c.name, kind, err, c.expected)
+			testing.expectf(t, img == nil, "%v (%v): expected nil img on error %v", c.name, kind, err)
+			if img != nil {
+				png.destroy(img)
+			}
+			testing.expectf(t, len(track.allocation_map) == 0, "%v (%v): leaked %v allocations", c.name, kind, len(track.allocation_map))
+			testing.expectf(t, len(track.bad_free_array) == 0, "%v (%v): %v bad frees", c.name, kind, len(track.bad_free_array))
+		}
+	}
+}
+
+@(test)
+png_chunk_helpers_malformed_no_leak :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	track.bad_free_callback = mem.tracking_allocator_bad_free_callback_add_to_array
+	defer mem.tracking_allocator_destroy(&track)
+
+	bad_itxt := [][]u8{
+		{'k', 0, 2, 0, 0, 0},
+		{'k', 0, 1, 1, 0, 0},
+		{'k', 0, 0, 0, 'e', 'n'},
+		{'k', 0, 0, 0, 'e', 'n', 0, 't'},
+		{'k', 0, 1, 0, 'e', 'n', 0, 'k', 0, 0x00, 0x01, 0x02},
+	}
+	for payload in bad_itxt {
+		c := image.PNG_Chunk{
+			header = {length = u32be(len(payload)), type = .iTXt},
+			data   = payload,
+		}
+		context.allocator = mem.tracking_allocator(&track)
+		res, ok := png.text(c)
+		testing.expect(t, !ok, "expected malformed iTXt to fail")
+		if ok {
+			png.text_destroy(res)
+		}
+	}
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+
+	short_chrm := image.PNG_Chunk{header = {length = u32be(size_of(png.cHRM_Raw)), type = .cHRM}, data = {1, 2, 3}}
+	_, chrm_ok := png.chrm(short_chrm)
+	testing.expect(t, !chrm_ok, "expected short cHRM data to fail")
+
+	oversized_plte_data: [771]u8
+	oversized_plte := image.PNG_Chunk{header = {length = 3, type = .PLTE}, data = oversized_plte_data[:]}
+	_, plte_ok := png.plte(oversized_plte)
+	testing.expect(t, !plte_ok, "expected oversized PLTE data to fail")
+
+	oversized_hist_data: [514]u8
+	oversized_hist := image.PNG_Chunk{header = {length = 2, type = .hIST}, data = oversized_hist_data[:]}
+	_, hist_ok := png.hist(oversized_hist)
+	testing.expect(t, !hist_ok, "expected oversized hIST data to fail")
 }

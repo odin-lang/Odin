@@ -175,6 +175,76 @@ jpeg_app_segments_oom :: proc(t: ^testing.T) {
 }
 
 @(test)
+png_load_oom :: proc(t: ^testing.T) {
+	rgb_raw: [4 * (1 + 4 * 3)]u8
+	for y in 0..<4 {
+		row := y * (1 + 4 * 3)
+		rgb_raw[row] = 0
+		for i in 1..<(1 + 4 * 3) {
+			rgb_raw[row + i] = u8(y * 31 + i * 7)
+		}
+	}
+	zbuf: [dynamic]u8
+	defer delete(zbuf)
+	if !testing.expect_value(t, deflate_zlib_for_test(&zbuf, rgb_raw[:]), nil) {
+		return
+	}
+	split := len(zbuf) / 2
+	rgb_split: [dynamic]u8
+	defer delete(rgb_split)
+	append(&rgb_split, "\x89PNG\r\n\x1a\n")
+	png_chunk_bytes(&rgb_split, "IHDR", {0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0, 0, 0})
+	png_chunk_bytes(&rgb_split, "tEXt", {'k', 0, 'v'})
+	png_chunk_bytes(&rgb_split, "bKGD", {0, 1, 0, 2, 0, 3})
+	png_chunk_bytes(&rgb_split, "IDAT", zbuf[:split])
+	png_chunk_bytes(&rgb_split, "IDAT", zbuf[split:])
+	png_chunk_bytes(&rgb_split, "IEND", {})
+
+	leak_sweep_load(t, "png rgb split idat", rgb_split[:], png_context_loader, {.return_metadata, .alpha_add_if_missing})
+	leak_sweep_load(t, "png rgb split idat", rgb_split[:], png_context_loader, {})
+
+	pal_raw := []u8{0, 0, 1, 0, 1, 0}
+	pal_chunks := []Png_Test_Chunk{
+		{"PLTE", {10, 20, 30, 40, 50, 60}},
+		{"tRNS", {0x80, 0xFF}},
+		{"bKGD", {0}},
+	}
+	pal_png := png_test_build_fixture(2, 2, 8, 3, 0, pal_raw, pal_chunks)
+	defer delete(pal_png)
+	leak_sweep_load(t, "png paletted", pal_png[:], png_context_loader, {.return_metadata})
+
+	rgb16_raw := [1 + 2 * 6]u8{0, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66}
+	rgb16_chunks := []Png_Test_Chunk{
+		{"tRNS", {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC}},
+		{"bKGD", {0x01, 0x02, 0x03, 0x04, 0x05, 0x06}},
+	}
+	rgb16_png := png_test_build_fixture(2, 1, 16, 2, 0, rgb16_raw[:], rgb16_chunks)
+	defer delete(rgb16_png)
+	leak_sweep_load(t, "png rgb16", rgb16_png[:], png_context_loader, {.return_metadata})
+
+	adam7_raw := []u8{0, 10, 0, 20, 0, 30, 40}
+	adam7_png := png_test_build_fixture(2, 2, 8, 0, 1, adam7_raw, nil)
+	defer delete(adam7_png)
+	leak_sweep_load(t, "png adam7", adam7_png[:], png_context_loader, {.return_metadata})
+}
+
+@(private="file")
+deflate_zlib_for_test :: proc(dst: ^[dynamic]u8, src: []u8) -> image.Error {
+	png_bytes := png_test_build_fixture(4, 4, 8, 2, 0, src, nil)
+	defer delete(png_bytes)
+	offset := 8
+	for offset + 12 <= len(png_bytes) {
+		length := int(png_bytes[offset]) << 24 | int(png_bytes[offset + 1]) << 16 | int(png_bytes[offset + 2]) << 8 | int(png_bytes[offset + 3])
+		if string(png_bytes[offset + 4:offset + 8]) == "IDAT" {
+			append(dst, ..png_bytes[offset + 8:offset + 8 + length])
+			return nil
+		}
+		offset += 12 + length
+	}
+	return .IDAT_Missing
+}
+
+@(test)
 netpbm_pam_tupltype_temp_oom :: proc(t: ^testing.T) {
 	PAM :: "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 2\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nTUPLTYPE ALPHA\nENDHDR\n\x01\x02\x03\x04"
 

@@ -95,27 +95,31 @@ core_time :: proc(c: image.PNG_Chunk) -> (t: coretime.Time, ok: bool) {
 text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == context.allocator)
 
+	out: Text
+	defer if !ok {
+		text_destroy(out)
+	}
+
 	assert(len(c.data) == int(c.header.length))
 	#partial switch c.header.type {
 	case .tEXt:
-		ok = true
-
 		fields := bytes.split(c.data, sep=[]u8{0}, allocator=context.temp_allocator)
-		if len(fields) == 2 {
-			res.keyword = strings.clone(string(fields[0]))
-			res.text    = strings.clone(string(fields[1]))
-		} else {
-			ok = false
+		if len(fields) != 2 {
+			return {}, false
 		}
-		return
+		kw_err, text_err: runtime.Allocator_Error
+		out.keyword, kw_err   = strings.clone(string(fields[0]))
+		out.text,    text_err = strings.clone(string(fields[1]))
+		if kw_err != nil || text_err != nil {
+			return {}, false
+		}
+		return out, true
 	case .zTXt:
-		ok = true
-
 		fields := bytes.split_n(c.data, sep=[]u8{0}, n=3, allocator=context.temp_allocator)
 		if len(fields) != 3 || len(fields[1]) != 0 {
 			// Compression method must be 0=Deflate, which thanks to the split above turns
 			// into an empty slice
-			ok = false; return
+			return {}, false
 		}
 
 		// Set up ZLIB context and decompress text payload.
@@ -123,70 +127,91 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		zlib_error := deflate.decompress_zlib(&buf, fields[2])
 		defer delete(buf)
 		if zlib_error != nil {
-			ok = false; return
+			return {}, false
 		}
 
-		res.keyword = strings.clone(string(fields[0]))
-		res.text = strings.clone(string(buf[:]))
-		return
+		kw_err, text_err: runtime.Allocator_Error
+		out.keyword, kw_err   = strings.clone(string(fields[0]))
+		out.text,    text_err = strings.clone(string(buf[:]))
+		if kw_err != nil || text_err != nil {
+			return {}, false
+		}
+		return out, true
 	case .iTXt:
-		ok = true
-
 		s := string(c.data)
 		null := strings.index_byte(s, 0)
 		if null == -1 {
-			ok = false; return
+			return {}, false
 		}
 		if len(c.data) < null + 4 {
 			// At a minimum, including the \0 following the keyword, we require 5 more bytes.
-			ok = false;	return
+			return {}, false
 		}
-		res.keyword = strings.clone(string(c.data[:null]))
+		kw_err: runtime.Allocator_Error
+		out.keyword, kw_err = strings.clone(string(c.data[:null]))
+		if kw_err != nil {
+			return {}, false
+		}
 		rest := c.data[null+1:]
 
 		compression_flag := rest[:1][0]
 		if compression_flag > 1 {
-			ok = false; return
+			return {}, false
 		}
 		compression_method := rest[1:2][0]
 		if compression_flag == 1 && compression_method > 0 {
 			// Only Deflate is supported
-			ok = false; return
+			return {}, false
 		}
 		rest = rest[2:]
 
 		// We now expect an optional language keyword and translated keyword, both followed by a \0
 		null = strings.index_byte(string(rest), 0)
 		if null == -1 {
-			ok = false; return
+			return {}, false
 		}
-		res.language = strings.clone(string(rest[:null]))
+		lang_err: runtime.Allocator_Error
+		out.language, lang_err = strings.clone(string(rest[:null]))
+		if lang_err != nil {
+			return {}, false
+		}
 		rest = rest[null+1:]
 
 		null = strings.index_byte(string(rest), 0)
 		if null == -1 {
-			ok = false; return
+			return {}, false
 		}
-		res.keyword_localized = strings.clone(string(rest[:null]))
+		loc_err: runtime.Allocator_Error
+		out.keyword_localized, loc_err = strings.clone(string(rest[:null]))
+		if loc_err != nil {
+			return {}, false
+		}
 		rest = rest[null+1:]
 		if compression_flag == 0 {
-			res.text = strings.clone(string(rest))
+			text_err: runtime.Allocator_Error
+			out.text, text_err = strings.clone(string(rest))
+			if text_err != nil {
+				return {}, false
+			}
 		} else {
 			// Set up ZLIB context and decompress text payload.
 			buf: [dynamic]u8
 			zlib_error := deflate.decompress_zlib(&buf, rest)
 			defer delete(buf)
 			if zlib_error != nil {
-
-				ok = false; return
+				return {}, false
 			}
 
-			res.text = strings.clone(string(buf[:]))
+			text_err: runtime.Allocator_Error
+			out.text, text_err = strings.clone(string(buf[:]))
+			if text_err != nil {
+				return {}, false
+			}
 		}
-		return
+		return out, true
 	case:
 		// PNG text helper called with an unrecognized chunk type.
-		ok = false; return
+		return {}, false
 	}
 }
 
@@ -223,7 +248,12 @@ iccp :: proc(c: image.PNG_Chunk) -> (res: iCCP, ok: bool) {
 		return
 	}
 
-	res.name = strings.clone(string(fields[0]))
+	name, clone_err := strings.clone(string(fields[0]))
+	if clone_err != nil {
+		delete(buf)
+		return
+	}
+	res.name = name
 	res.profile = buf[:]
 	ok = true
 	return
@@ -249,7 +279,7 @@ srgb :: proc(c: image.PNG_Chunk) -> (res: sRGB, ok: bool) {
 }
 
 plte :: proc(c: image.PNG_Chunk) -> (res: PLTE, ok: bool) {
-	if c.header.type != .PLTE || c.header.length % 3 != 0 || c.header.length > 768 {
+	if c.header.type != .PLTE || len(c.data) % 3 != 0 || len(c.data) > 768 {
 		return {}, false
 	}
 
@@ -334,7 +364,7 @@ hist :: proc(c: image.PNG_Chunk) -> (res: hIST, ok: bool) {
 	if c.header.type != .hIST {
 		return {}, false
 	}
-	if c.header.length & 1 == 1 || c.header.length > 512 {
+	if len(c.data) & 1 == 1 || len(c.data) > 512 {
 		// The entries are u16be, so the length must be even.
 		// At most 256 entries must be present
 		return {}, false
@@ -354,7 +384,7 @@ hist :: proc(c: image.PNG_Chunk) -> (res: hIST, ok: bool) {
 
 chrm :: proc(c: image.PNG_Chunk) -> (res: cHRM, ok: bool) {
 	ok = true
-	if c.header.length != size_of(cHRM_Raw) {
+	if len(c.data) != size_of(cHRM_Raw) {
 		return {}, false
 	}
 	chrm := (^cHRM_Raw)(raw_data(c.data))^

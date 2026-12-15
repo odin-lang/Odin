@@ -164,7 +164,8 @@ read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, 
 	if e != .None {
 		return {}, compress.General_Error.Stream_Too_Short
 	}
-	chunk.header = ch
+	c: image.PNG_Chunk
+	c.header = ch
 
 	// Sanity check chunk size
 	#partial switch ch.type {
@@ -178,29 +179,37 @@ read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, 
 		}
 	}
 
+	allocated := false
 	if compress.is_memory_context(ctx) {
 		length := int(ch.length)
 		data := &ctx.window
 		if len(data) < length {
 			return {}, io.Error.Short_Buffer
 		}
-		chunk.data = data[:length]
+		c.data = data[:length]
 		data^ = data[length:]
 	} else {
-		chunk.data = make([]byte, int(ch.length), allocator=allocator, loc=loc) or_return
-		compress.read_slice(ctx, chunk.data) or_return
+		c.data = make([]byte, int(ch.length), allocator=allocator, loc=loc) or_return
+		allocated = true
+	}
+	defer if err != nil && allocated {
+		delete(c.data, allocator)
+	}
+
+	if allocated {
+		compress.read_slice(ctx, c.data) or_return
 	}
 
 	// Compute CRC over chunk type + data
 	type := (^[4]byte)(&ch.type)^
 	computed_crc := hash.crc32(type[:])
-	computed_crc =  hash.crc32(chunk.data, computed_crc)
-	chunk.crc    = compress.read_data(ctx, u32be) or_return
+	computed_crc =  hash.crc32(c.data, computed_crc)
+	c.crc        = compress.read_data(ctx, u32be) or_return
 
-	if chunk.crc != u32be(computed_crc) {
+	if c.crc != u32be(computed_crc) {
 		return {}, compress.General_Error.Checksum_Failed
 	}
-	return chunk, nil
+	return c, nil
 }
 
 read_ancillary_chunk :: proc(ctx: ^compress.Context, type: image.PNG_Chunk_Type, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, skip: bool, err: Error) {
@@ -243,6 +252,12 @@ read_header :: proc(ctx: ^compress.Context, allocator := context.temp_allocator)
 	c, e := read_chunk(ctx, allocator)
 	if e != nil {
 		return {}, e
+	}
+	defer if !compress.is_memory_context(ctx) {
+		delete(c.data, allocator)
+	}
+	if len(c.data) != image.PNG_IHDR_SIZE {
+		return {}, .IHDR_Corrupt
 	}
 
 	header := (^image.PNG_IHDR)(raw_data(c.data))^
@@ -448,18 +463,19 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		options += {.do_not_expand_grayscale, .do_not_expand_indexed}
 	}
 
-	if img == nil {
-		img = new(Image)
-		img.pixels.allocator = allocator
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which = .PNG
+	defer if err != nil {
+		destroy(loaded_img)
 	}
-	img.which = .PNG
 
-	info := new(image.PNG_Info)
-	img.metadata = info
+	info := new(image.PNG_Info) or_return
+	loaded_img.metadata = info
 
 	signature, io_error := compress.read_data(ctx, Signature)
 	if io_error != .None || signature != .PNG {
-		return img, .Invalid_Signature
+		return nil, .Invalid_Signature
 	}
 
 	idat: []u8
@@ -492,7 +508,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 		ch, e = compress.peek_data(ctx, image.PNG_Chunk_Header)
 		if e != .None {
-			return img, compress.General_Error.Stream_Too_Short
+			return nil, compress.General_Error.Stream_Too_Short
 		}
 		// name := chunk_type_to_name(&ch.type); // Only used for debug prints during development.
 
@@ -500,7 +516,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		if tracked {
 			if placement := check_chunk_placement(slot, seen, .Paletted in header.color_type); placement != .None {
 				if .ignore_duplicate_chunks not_in options {
-					return img, placement
+					return nil, placement
 				}
 				_, _ = read_ancillary_chunk(ctx, ch.type) or_return
 				first = false
@@ -511,7 +527,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		#partial switch ch.type {
 		case .IHDR:
 			if .IHDR in seen || !first {
-				return {}, .IHDR_Not_First_Chunk
+				return nil, .IHDR_Not_First_Chunk
 			}
 			seen += {.IHDR}
 
@@ -519,32 +535,32 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 			if .Paletted in header.color_type {
 				// Color type 3
-				img.channels = 1
+				loaded_img.channels = 1
 				final_image_channels = 3
-				img.depth    = 8
+				loaded_img.depth    = 8
 			} else if .Color in header.color_type {
 				// Color image without a palette
-				img.channels = 3
+				loaded_img.channels = 3
 				final_image_channels = 3
-				img.depth    = int(header.bit_depth)
+				loaded_img.depth    = int(header.bit_depth)
 			} else {
 				// Grayscale
-				img.channels = 1
+				loaded_img.channels = 1
 				final_image_channels = 1
-				img.depth    = int(header.bit_depth)
+				loaded_img.depth    = int(header.bit_depth)
 			}
 
 			if .Alpha in header.color_type {
-				img.channels += 1
+				loaded_img.channels += 1
 				final_image_channels += 1
 			}
 
-			if img.channels == 0 || img.depth == 0 {
-				return {}, .IHDR_Corrupt
+			if loaded_img.channels == 0 || loaded_img.depth == 0 {
+				return nil, .IHDR_Corrupt
 			}
 
-			img.width  = int(header.width)
-			img.height = int(header.height)
+			loaded_img.width  = int(header.width)
+			loaded_img.height = int(header.height)
 
 			h := image.PNG_IHDR{
 				width              = header.width,
@@ -558,7 +574,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			info.header = h
 
 			if .return_header in options && .return_metadata not_in options && .do_not_decompress_image not_in options {
-				return img, nil
+				return loaded_img, nil
 			}
 
 			/*
@@ -568,7 +584,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				Let's calcalate the expected size of the IDAT based on its dimensions, and whether or not it's interlaced.
 			*/
 			if header.interlace_method != .Adam7 {
-				expected_size = compute_buffer_size(int(header.width), int(header.height), int(img.channels), int(header.bit_depth), 1)
+				expected_size = compute_buffer_size(int(header.width), int(header.height), int(loaded_img.channels), int(header.bit_depth), 1)
 			} else {
 				/*
 					Because Adam7 divides the image up into sub-images, and each scanline must start
@@ -578,34 +594,34 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					x := (int(header.width)  - ADAM7_X_ORIG[p] + ADAM7_X_SPACING[p] - 1) / ADAM7_X_SPACING[p]
 					y := (int(header.height) - ADAM7_Y_ORIG[p] + ADAM7_Y_SPACING[p] - 1) / ADAM7_Y_SPACING[p]
 					if x > 0 && y > 0 {
-						expected_size += compute_buffer_size(int(x), int(y), int(img.channels), int(header.bit_depth), 1)
+						expected_size += compute_buffer_size(int(x), int(y), int(loaded_img.channels), int(header.bit_depth), 1)
 					}
 				}
 			}
 
 		case .PLTE:
 			if .PLTE in seen {
-				return img, .Duplicate_Chunk
+				return nil, .Duplicate_Chunk
 			}
 			if seen & {.tRNS, .bKGD, .hIST} != {} && .ignore_duplicate_chunks not_in options {
-				return img, .Chunk_Out_Of_Order
+				return nil, .Chunk_Out_Of_Order
 			}
 			seen += {.PLTE}
 			// PLTE must appear before IDAT and can't appear for color types 0, 4.
 			ct := transmute(u8)info.header.color_type
 			if .IDAT in seen || ct == 0 || ct == 4 {
-				return img, .PLTE_Encountered_Unexpectedly
+				return nil, .PLTE_Encountered_Unexpectedly
 			}
 
 			c = read_chunk(ctx) or_return
 
 			if c.header.length % 3 != 0 || c.header.length > 768 {
-				return img, .PLTE_Invalid_Length
+				return nil, .PLTE_Invalid_Length
 			}
 			plte_ok: bool
 			_plte, plte_ok = plte(c)
 			if !plte_ok {
-				return img, .PLTE_Invalid_Length
+				return nil, .PLTE_Invalid_Length
 			}
 
 			if .return_metadata in options {
@@ -615,21 +631,21 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		case .IDAT:
 			// If we only want image metadata and don't want the pixel data, we can early out.
 			if .IHDR not_in seen {
-				return {}, .IHDR_Not_First_Chunk
+				return nil, .IHDR_Not_First_Chunk
 			}
 
 			if .return_metadata not_in options && .do_not_decompress_image in options {
-				img.channels = final_image_channels
-				return img, nil
+				loaded_img.channels = final_image_channels
+				return loaded_img, nil
 			}
 
 			// There must be at least 1 IDAT, contiguous if more.
 			if .IDAT in seen {
-				return img, .IDAT_Must_Be_Contiguous
+				return nil, .IDAT_Must_Be_Contiguous
 			}
 
 			if idat_length > 0 {
-				return img, .IDAT_Must_Be_Contiguous
+				return nil, .IDAT_Must_Be_Contiguous
 			}
 
 			next := ch.type
@@ -640,26 +656,26 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					idat = c.data
 				} else {
 					if len(idat_b) == 0 {
-						append(&idat_b, ..idat)
+						append(&idat_b, ..idat) or_return
 					}
-					append(&idat_b, ..c.data)
+					append(&idat_b, ..c.data) or_return
 					idat = idat_b[:]
 				}
 				idat_length += u64(c.header.length)
 
 				if idat_length > MAX_IDAT_SIZE {
-					return {}, image.PNG_Error.IDAT_Size_Too_Large
+					return nil, image.PNG_Error.IDAT_Size_Too_Large
 				}
 
 				ch, e = compress.peek_data(ctx, image.PNG_Chunk_Header)
 				if e != .None {
-					return img, compress.General_Error.Stream_Too_Short
+					return nil, compress.General_Error.Stream_Too_Short
 				}
 				next = ch.type
 			}
 
 			if int(idat_length) != len(idat) {
-				return {}, .IDAT_Corrupt
+				return nil, .IDAT_Corrupt
 			}
 			seen += {.IDAT}
 
@@ -681,25 +697,25 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			switch ct {
 			case 3: // Indexed color
 				if c.header.length != 1 {
-					return {}, .BKGD_Invalid_Length
+					return nil, .BKGD_Invalid_Length
 				}
 				col := _plte.entries[c.data[0]]
-				img.background = [3]u16{
+				loaded_img.background = [3]u16{
 					u16(col[0]) << 8 | u16(col[0]),
 					u16(col[1]) << 8 | u16(col[1]),
 					u16(col[2]) << 8 | u16(col[2]),
 				}
 			case 0, 4: // Grayscale, with and without Alpha
 				if c.header.length != 2 {
-					return {}, .BKGD_Invalid_Length
+					return nil, .BKGD_Invalid_Length
 				}
 				col := endian.unchecked_get_u16be(c.data)
-				img.background = [3]u16{col, col, col}
+				loaded_img.background = [3]u16{col, col, col}
 			case 2, 6: // Color, with and without Alpha
 				if c.header.length != 6 {
-					return {}, .BKGD_Invalid_Length
+					return nil, .BKGD_Invalid_Length
 				}
-				img.background = [3]u16{
+				loaded_img.background = [3]u16{
 					endian.unchecked_get_u16be(c.data[0:]),
 					endian.unchecked_get_u16be(c.data[2:]),
 					endian.unchecked_get_u16be(c.data[4:]),
@@ -714,7 +730,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			seen += {.tRNS}
 
 			if .Alpha in info.header.color_type {
-				return img, .TRNS_Encountered_Unexpectedly
+				return nil, .TRNS_Encountered_Unexpectedly
 			}
 
 			if .return_metadata in options {
@@ -732,14 +748,14 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 			if .Paletted in header.color_type {
 				if len(c.data) > 256 {
-					return img, .TNRS_Invalid_Length
+					return nil, .TNRS_Invalid_Length
 				}
 			} else if .Color in header.color_type {
 				if len(c.data) != 6 {
-					return img, .TNRS_Invalid_Length
+					return nil, .TNRS_Invalid_Length
 				}
 			} else if len(c.data) != 2 {
-				return img, .TNRS_Invalid_Length
+				return nil, .TNRS_Invalid_Length
 			}
 
 			if info.header.bit_depth < 8 && .Paletted not_in info.header.color_type {
@@ -760,12 +776,12 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				We're not going to add support for it. If you have the misfortune of coming
 				across one of these files, use a utility to defry it.
 			*/
-			return img, .Image_Does_Not_Adhere_to_Spec
+			return nil, .Image_Does_Not_Adhere_to_Spec
 
 		case:
 			// Unhandled type
 			if (transmute([4]u8)ch.type)[0] & 0x20 == 0 {
-				return img, .Unknown_Critical_Chunk
+				return nil, .Unknown_Critical_Chunk
 			}
 			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
 			if skip_chunk {
@@ -783,36 +799,33 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	}
 
 	if .do_not_decompress_image in options {
-		img.channels = final_image_channels
-		return img, nil
+		loaded_img.channels = final_image_channels
+		return loaded_img, nil
 	}
 
 	if .IDAT not_in seen {
-		return img, .IDAT_Missing
+		return nil, .IDAT_Missing
 	}
 
 	if .Paletted in header.color_type && .PLTE not_in seen {
-		return img, .PLTE_Missing
+		return nil, .PLTE_Missing
 	}
 
 	buf: [dynamic]u8
+	defer delete(buf)
 	reservation := min(u64(expected_size), idat_length * compress.DEFLATE_EXPANSION_MAX, u64(MAX_IDAT_SIZE))
 	non_zero_reserve(&buf, int(reservation)) or_return
 	zlib_error := deflate.decompress_zlib(&buf, idat, expected_size)
-	defer delete(buf)
 
 	if zlib_error == compress.General_Error.Size_Mismatch {
-		destroy(img)
 		return nil, .IDAT_Corrupt
 	}
 	if zlib_error != nil {
-		destroy(img)
 		return nil, zlib_error
 	}
 
 	buf_len := len(buf)
 	if expected_size != buf_len {
-		destroy(img)
 		return nil, .IDAT_Corrupt
 	}
 
@@ -821,24 +834,20 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		So, we'll save the old value of img.channels we return to the user
 		as metadata, and set it instead to the raw number of channels.
 	*/
-	defilter_error := defilter(img, buf[:], &header, options)
-	if defilter_error != nil {
-		destroy(img)
-		return nil, defilter_error
-	}
+	defilter(loaded_img, buf[:], &header, options) or_return
 
 	if .Paletted in header.color_type && .do_not_expand_indexed in options {
-		return img, nil
+		return loaded_img, nil
 	}
 	if .Color not_in header.color_type && .do_not_expand_grayscale in options {
-		return img, nil
+		return loaded_img, nil
 	}
 
 	/*
 		Now we're going to optionally apply various post-processing stages,
 		to for example expand grayscale, apply a palette, premultiply alpha, etc.
 	*/
-	raw_image_channels := img.channels
+	raw_image_channels := loaded_img.channels
 	out_image_channels := 3
 
 	seen_bkgd := .bKGD in seen
@@ -868,30 +877,28 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	add_alpha   := (seen_trns && .alpha_drop_if_present not_in options) || (.alpha_add_if_missing in options)
 	premultiply := .alpha_premultiply in options || seen_bkgd
 
-	img.channels = out_image_channels
+	loaded_img.channels = out_image_channels
 
 	if .Paletted in header.color_type {
-		temp := img.pixels
-		defer delete(temp)
-
 		// We need to create a new image buffer
 		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
 		t := [dynamic]u8{}
-		if resize(&t, dest_raw_size) != nil {
-			return {}, .Unable_To_Allocate_Or_Resize
-		}
-		img.pixels = t
+		resize(&t, dest_raw_size) or_return
+
+		temp := loaded_img.pixels
+		defer delete(temp)
+		loaded_img.pixels = t
 
 		// If we don't have transparency or drop it without applying it, we can do this:
 		if (!seen_trns || (seen_trns && .alpha_drop_if_present in options && .alpha_premultiply not_in options)) && .alpha_add_if_missing not_in options {
-			output, _ := image.to_rgb(img)
+			output, _ := image.to_rgb(loaded_img)
 			for pal_idx, idx in temp {
 				output[idx] = _plte.entries[pal_idx]
 			}
 		} else if add_alpha || .alpha_drop_if_present in options {
 			bg := PLTE_Entry{0, 0, 0}
 			if premultiply && seen_bkgd {
-				c16 := img.background.([3]u16)
+				c16 := loaded_img.background.([3]u16)
 				bg = {u8(c16.r), u8(c16.g), u8(c16.b)}
 			}
 
@@ -899,7 +906,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			blend_background := seen_bkgd && .blend_background in options
 
 			if no_alpha {
-				output, _ := image.to_rgb(img)
+				output, _ := image.to_rgb(loaded_img)
 				for orig, idx in temp {
 					c := _plte.entries[orig]
 					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
@@ -911,7 +918,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					}
 				}
 			} else {
-				output, _ := image.to_rgba(img)
+				output, _ := image.to_rgba(loaded_img)
 				for orig, idx in temp {
 					c := _plte.entries[orig]
 					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
@@ -930,25 +937,23 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			unreachable()
 		}
 
-	} else if img.depth == 16 {
+	} else if loaded_img.depth == 16 {
 		// Check if we need to do something.
 		if raw_image_channels == out_image_channels {
 			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
 			if raw_image_channels == 4 && .alpha_premultiply not_in options && !seen_bkgd {
 				// Then we're done.
-				return img, nil
+				return loaded_img, nil
 			}
 		}
-
-		temp := img.pixels
-		defer delete(temp)
 
 		// We need to create a new image buffer
 		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 16)
 		t := [dynamic]u8{}
-		if resize(&t, dest_raw_size) != nil {
-			return {}, .Unable_To_Allocate_Or_Resize
-		}
+		resize(&t, dest_raw_size) or_return
+
+		temp := loaded_img.pixels
+		defer delete(temp)
 
 		p16 := mem.slice_data_cast([]u16, temp[:])
 		o16 := mem.slice_data_cast([]u16, t[:])
@@ -969,7 +974,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if seen_trns {
 					if r == key {
 						if seen_bkgd {
-							c := img.background.([3]u16)
+							c := loaded_img.background.([3]u16)
 							r = c[0]
 						} else {
 							alpha = 0 // Keyed transparency
@@ -998,7 +1003,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			// Gray with alpha, we shouldn't have a tRNS chunk.
 			bg := f32(0.0)
 			if seen_bkgd {
-				bg = f32(img.background.([3]u16)[0])
+				bg = f32(loaded_img.background.([3]u16)[0])
 			}
 
 			for len(p16) > 0 {
@@ -1058,7 +1063,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if seen_trns {
 					if r == key[0] && g == key[1] && b == key[2] {
 						if seen_bkgd {
-							c := img.background.([3]u16)
+							c := loaded_img.background.([3]u16)
 							r = c[0]
 							g = c[1]
 							b = c[2]
@@ -1095,7 +1100,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 				if seen_bkgd {
 					alpha := f32(a) / 65535.0
-					c  := img.background.([3]u16)
+					c  := loaded_img.background.([3]u16)
 					rb := f32(c[0]) * (1.0 - alpha)
 					gb := f32(c[1]) * (1.0 - alpha)
 					bb := f32(c[2]) * (1.0 - alpha)
@@ -1130,28 +1135,26 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			panic("We should never seen # channels other than 1-4 inclusive.")
 		}
 
-		img.pixels = t
-		img.channels = out_image_channels
+		loaded_img.pixels = t
+		loaded_img.channels = out_image_channels
 
-	} else if img.depth == 8 {
+	} else if loaded_img.depth == 8 {
 		// Check if we need to do something.
 		if raw_image_channels == out_image_channels {
 			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
 			if !premultiply {
 				// Then we're done.
-				return img, nil
+				return loaded_img, nil
 			}
 		}
-
-		temp := img.pixels
-		defer delete(temp)
 
 		// We need to create a new image buffer
 		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
 		t := [dynamic]u8{}
-		if resize(&t, dest_raw_size) != nil {
-			return {}, .Unable_To_Allocate_Or_Resize
-		}
+		resize(&t, dest_raw_size) or_return
+
+		temp := loaded_img.pixels
+		defer delete(temp)
 
 		p := temp[:]
 		o := t[:]
@@ -1171,7 +1174,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if seen_trns {
 					if r == key {
 						if seen_bkgd {
-							bc := img.background.([3]u16)
+							bc := loaded_img.background.([3]u16)
 							r = u8(bc[0])
 						} else {
 							alpha = 0 // Keyed transparency
@@ -1196,7 +1199,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			// Gray with alpha, we shouldn't have a tRNS chunk.
 			bg := f32(0.0)
 			if seen_bkgd {
-				bg = f32(img.background.([3]u16)[0])
+				bg = f32(loaded_img.background.([3]u16)[0])
 			}
 
 			for len(p) > 0 {
@@ -1252,7 +1255,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if seen_trns {
 					if r == key[0] && g == key[1] && b == key[2] {
 						if seen_bkgd {
-							c := img.background.([3]u16)
+							c := loaded_img.background.([3]u16)
 							r = u8(c[0])
 							g = u8(c[1])
 							b = u8(c[2])
@@ -1288,7 +1291,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				a     := p[3]
 				if seen_bkgd {
 					alpha := f32(a) / 255.0
-					c  := img.background.([3]u16)
+					c  := loaded_img.background.([3]u16)
 					rb := f32(c[0]) * (1.0 - alpha)
 					gb := f32(c[1]) * (1.0 - alpha)
 					bb := f32(c[2]) * (1.0 - alpha)
@@ -1323,8 +1326,8 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			panic("We should never seen # channels other than 1-4 inclusive.")
 		}
 
-		img.pixels = t
-		img.channels = out_image_channels
+		loaded_img.pixels = t
+		loaded_img.channels = out_image_channels
 
 	} else {
 		/*
@@ -1334,7 +1337,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		panic("We should never see bit depths other than 8, 16 and 'Paletted' here.")
 	}
 
-	return img, nil
+	return loaded_img, nil
 }
 
 filter_paeth :: #force_inline proc(left, up, up_left: u8) -> u8 {
@@ -1382,7 +1385,12 @@ defilter_8 :: proc(params: ^Filter_Params) -> (ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	// Apron so we don't need to special case first rows.
-	up := make([]u8, row_stride, context.temp_allocator)
+	up_buf, up_err := make([]u8, row_stride, context.temp_allocator)
+	if up_err != nil {
+		return false
+	}
+	defer delete(up_buf, context.temp_allocator)
+	up := up_buf
 	ok = true
 
 	for _ in 0..<height {
@@ -1463,7 +1471,12 @@ defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	// Apron so we don't need to special case first rows.
-	up := make([]u8, row_stride_in, context.temp_allocator)
+	up_buf, up_err := make([]u8, row_stride_in, context.temp_allocator)
+	if up_err != nil {
+		return false
+	}
+	defer delete(up_buf, context.temp_allocator)
+	up := up_buf
 
 	for _ in 0..<height {
 		nk := row_stride_in - channels
@@ -1628,7 +1641,12 @@ defilter_16 :: proc(params: ^Filter_Params) -> bool {
 
 	// TODO: See about doing a Duff's #unroll where practicable
 	// Apron so we don't need to special case first rows.
-	up := make([]u8, row_stride, context.temp_allocator)
+	up_buf, up_err := make([]u8, row_stride, context.temp_allocator)
+	if up_err != nil {
+		return false
+	}
+	defer delete(up_buf, context.temp_allocator)
+	up := up_buf
 
 	for y := 0; y < height; y += 1 {
 		nk := row_stride - stride
@@ -1689,9 +1707,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 	bytes_per_channel := depth == 16 ? 2 : 1
 
 	num_bytes := compute_buffer_size(width, height, channels, depth == 16 ? 16 : 8)
-	if resize(&img.pixels, num_bytes) != nil {
-		return .Unable_To_Allocate_Or_Resize
-	}
+	resize(&img.pixels, num_bytes) or_return
 
 	filter_ok: bool
 
@@ -1732,9 +1748,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 				temp: [dynamic]u8
 				defer delete(temp)
 				temp_len := compute_buffer_size(x, y, channels, depth == 16 ? 16 : 8)
-				if resize(&temp, temp_len) != nil {
-					return .Unable_To_Allocate_Or_Resize
-				}
+				resize(&temp, temp_len) or_return
 
 				params := Filter_Params{
 					src      = input,
