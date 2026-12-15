@@ -36,10 +36,7 @@ test_stat_junction :: proc(t: ^testing.T) {
 
 @(private)
 make_junction :: proc(link, target: string) -> bool {
-	substitute := win32.utf8_to_utf16(fmt.tprintf(`\??\%s`, target), context.temp_allocator)
-	if len(substitute) == 0 {
-		return false
-	}
+	substitute := win32.utf8_to_utf16(fmt.tprintf(`\??\%s`, target) if target != "" else "", context.temp_allocator)
 
 	buffer: [win32.MAXIMUM_REPARSE_DATA_BUFFER_SIZE]u8
 	header_size  := size_of(win32.REPARSE_DATA_BUFFER)

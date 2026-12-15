@@ -525,7 +525,7 @@ test_streaming_response_bounded_memory :: proc(t: ^testing.T) {
 test_streaming_body_backpressure_zero_copy :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 10 * time.Second)
 
-	STREAM_SIZE :: 2 * mem.Megabyte
+	STREAM_SIZE :: 8 * mem.Megabyte
 
 	server_track: mem.Tracking_Allocator
 	test_tracking_init(&server_track)
@@ -656,7 +656,7 @@ test_streaming_body_backpressure_zero_copy :: proc(t: ^testing.T) {
 
 	cl, chunked, after: Stream_Hash_Result
 
-	// 1. POST /echo-cl with Content-Length: 2 MiB.
+	// NOTE(Jeroen): 1. POST /echo-cl with Content-Length: 8 MiB.
 	{
 		up := Upload_State{total = STREAM_SIZE}
 		cl.hash = FNV1A_OFFSET
@@ -678,7 +678,7 @@ test_streaming_body_backpressure_zero_copy :: proc(t: ^testing.T) {
 		}
 	}
 
-	// 2. POST /echo-chunked with Transfer-Encoding: chunked (2 MiB).
+	// NOTE(Jeroen): 2. POST /echo-chunked with Transfer-Encoding: chunked (8 MiB).
 	{
 		up := Upload_State{total = STREAM_SIZE}
 		chunked.hash = FNV1A_OFFSET
@@ -732,7 +732,7 @@ test_streaming_body_backpressure_zero_copy :: proc(t: ^testing.T) {
 	testing.expect(t, stats.chunked_pauses > 10, "expected chunked echo to pause across many chunks")
 	testing.expect(t, stats.cl_steady_chunks > 10 && !stats.cl_unexpected_alloc, "expected zero per-chunk allocations during paused Content-Length echo")
 	testing.expect(t, stats.chunked_steady > 10 && !stats.chunked_unexpected_alloc, "expected zero per-chunk allocations during paused chunked echo")
-	testing.expect(t, server_track.peak_memory_allocated < 768 * mem.Kilobyte, "expected O(1) bounded peak server memory across 2 MiB paused zero-copy echoes")
+	testing.expect(t, server_track.peak_memory_allocated < 768 * mem.Kilobyte, "expected O(1) bounded peak server memory across 8 MiB paused zero-copy echoes")
 
 	testing.expect_value(t, server_track.current_memory_allocated, 0)
 	testing.expect_value(t, len(server_track.bad_free_array), 0)
