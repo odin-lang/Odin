@@ -5302,8 +5302,6 @@ gb_internal bool check_type_internal(CheckerContext *ctx, Ast *e, Type **type, T
 	case_ast_node(i, Ident, e);
 		Operand o = {};
 		Entity *entity = check_ident(ctx, &o, e, named_type, nullptr, false);
-		gb_unused(entity);
-
 		gbString err_str = nullptr;
 		defer (gb_string_free(err_str));
 
@@ -5328,10 +5326,28 @@ gb_internal bool check_type_internal(CheckerContext *ctx, Ast *e, Type **type, T
 			error(e, "'%s' used as a type", err_str);
 			break;
 
-		default:
+		default: {
+			ERROR_BLOCK();
 			err_str = expr_to_string(e);
 			error(e, "'%s' used as a type when not a type", err_str);
+
+			// NOTE(bill): a variable which hides a type of the same name is the usual cause, e.g. 'proc(code: code)'
+			// nested in a procedure which has its own 'code'
+			if (entity != nullptr && entity->kind == Entity_Variable &&
+			    entity->scope != nullptr && entity->scope->parent != nullptr) {
+				Entity *shadowed = scope_lookup(entity->scope->parent, e->Ident.interned, e->Ident.hash);
+				if (shadowed != nullptr && shadowed->kind == Entity_TypeName) {
+					char const *what = (entity->flags & EntityFlag_Param) ? "parameter" : "variable";
+					error_line("\tNote: '%s' is the %s declared at %s\n", err_str, what, token_pos_to_string(entity->token.pos));
+					if (shadowed->token.pos.line != 0) {
+						error_line("\t      It shadows the type '%s' declared at %s\n", err_str, token_pos_to_string(shadowed->token.pos));
+					} else {
+						error_line("\t      It shadows the type '%s'\n", err_str);
+					}
+				}
+			}
 			break;
+		}
 		}
 	case_end;
 
