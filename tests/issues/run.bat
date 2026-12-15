@@ -98,8 +98,8 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_imaginary_literal" -no-entry-point %COMMON% 2>&1 | find /c "Invalid imaginary literal" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_imaginary_literal" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_escape_out_of_range" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "4" || exit /b
-%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Expected an operand" | findstr /x "13" || exit /b
-%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "13" || exit /b
+%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Expected an operand" | findstr /x "28" || exit /b
+%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "30" || exit /b
 %ODIN% check "..\test_issue_or_branch_postfix" -no-entry-point %COMMON% 2>&1 | find /c "Syntax Error: 'or_" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_or_branch_postfix" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_inferred_default_overflow" -no-entry-point %COMMON% 2>&1 | find /c "Error: Cannot convert numeric value" | findstr /x "6" || exit /b
