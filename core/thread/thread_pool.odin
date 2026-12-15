@@ -133,15 +133,14 @@ pool_init :: proc(
 
 @(synchronizes=.Acquire)
 pool_destroy :: proc(pool: ^Pool) {
-	queue.destroy(&pool.tasks)
-	delete(pool.tasks_done)
-
 	for &t in pool.threads {
 		data := cast(^Pool_Thread_Data)t.data
-		free(data, pool.allocator)
 		destroy(t)
+		free(data, pool.allocator)
 	}
 
+	queue.destroy(&pool.tasks)
+	delete(pool.tasks_done)
 	delete(pool.threads, pool.allocator)
 	pool^ = {}
 }

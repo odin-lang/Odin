@@ -52,9 +52,9 @@ Thread :: struct {
 	// started. Should be set after the thread has been created, but before
 	// it is started.
 	data: rawptr,
-	// Thread's Name/Description that will get set during thread creation
-	// it will be set using init_context's allocator to allocate and free a cstring buffer
-	// for thread's creation only : do not refer to it, use thread.get_name instead
+	// Thread's Name/Description set when the thread starts.
+	// On Windows, names longer than 255 bytes allocate a temporary buffer with `init_context`'s
+	// allocator and are skipped on allocation failure. Do not read this field; use `get_name`.
 	name: Maybe(string),
 	// User-supplied integer, that will be available to the thread once it is
 	// started. Should be set after the thread has been created, but before
