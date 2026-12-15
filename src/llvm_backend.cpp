@@ -2994,6 +2994,42 @@ struct lbLLVMModulePassWorkerData {
 	bool do_threading;
 };
 
+// NOTE(bill): With LTO, the linker optimizes each module again once it has imported from the others.
+// Like LLVM's `thinlto-pre-link`, the compile step keeps only the simplification half of its pipeline:
+// it stops before `elim-avail-extern`, rotates loops for LTO, and leaves function specialization to the linker.
+gb_internal char const *lb_lto_pre_link_passes(char const *passes) {
+	struct Edit { String from, to; };
+	Edit const edits[] = {
+		{str_lit("loop-rotate<header-duplication;no-prepare-for-lto>"), str_lit("loop-rotate<header-duplication;prepare-for-lto>")},
+		{str_lit("\nipsccp,"),                                          str_lit("\nipsccp<no-func-spec>,")},
+	};
+
+	String s = make_string_c(passes);
+	isize seam = string_index(s, str_lit("\nelim-avail-extern,"));
+	GB_ASSERT_MSG(seam >= 0, "The optimization half of the pipeline must start with `elim-avail-extern`");
+	s.len = seam+1;
+
+	gbString out = gb_string_make_reserve(temporary_allocator(), s.len + 128);
+	for (;;) {
+		isize at = s.len;
+		Edit const *edit = nullptr;
+		for (Edit const &e : edits) {
+			isize i = string_index(s, e.from);
+			if (0 <= i && i < at) {
+				at = i;
+				edit = &e;
+			}
+		}
+		out = gb_string_append_length(out, s.text, at);
+		if (edit == nullptr) {
+			break;
+		}
+		out = gb_string_append_length(out, edit->to.text, edit->to.len);
+		s = substring(s, at + edit->from.len, s.len);
+	}
+	return gb_string_appendc(out, "function(annotation-remarks),\ncanonicalize-aliases,\nname-anon-globals,\nverify\n");
+}
+
 gb_internal bool lb_run_module_passes(lbLLVMModulePassWorkerData *wd, Array<char const *> const &passes) {
 	LLVMPassBuilderOptionsRef pb_options = LLVMCreatePassBuilderOptions();
 	defer (LLVMDisposePassBuilderOptions(pb_options));
@@ -3063,6 +3099,10 @@ gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
 	}
 
 	#include "llvm_backend_passes.cpp"
+
+	if (build_context.lto_kind != LTO_None && build_context.optimization_level >= OptimizationLevel_Size) {
+		passes[passes.count-1] = lb_lto_pre_link_passes(passes[passes.count-1]);
+	}
 
 	// asan - Linux, Darwin, Windows
 	// msan - linux
