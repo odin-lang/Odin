@@ -1,5 +1,3 @@
-#+build !freestanding
-#+build !js
 package encoding_xml
 
 import "base:runtime"

@@ -1,4 +1,4 @@
-#+build js
+#+build js, freestanding, orca
 #+private
 package timezone
 

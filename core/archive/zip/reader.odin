@@ -87,9 +87,11 @@ Inputs:
 - r: The reader; a stream given to `open_from_stream` is left open
 */
 close_reader :: proc(r: ^Reader) {
+	archive._vfs_destroy(r.vfs)
 	if r.owns_dir {
 		delete(r.directory, r.allocator)
 	}
+	delete(r.owned_data, r.allocator)
 	delete(r.records, r.allocator)
 	delete(r.order, r.allocator)
 	delete(r.names, r.allocator)

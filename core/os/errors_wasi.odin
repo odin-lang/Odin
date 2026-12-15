@@ -25,7 +25,7 @@ _error_string :: proc(errno: i32) -> string {
 
 _get_platform_error :: proc(errno: wasi.errno_t) -> Error {
 	#partial switch errno {
-	case .PERM:
+	case .PERM, .ACCESS, .NOTCAPABLE:
 		return .Permission_Denied
 	case .EXIST:
 		return .Exist

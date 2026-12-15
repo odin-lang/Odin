@@ -9,9 +9,7 @@ import win32 "core:sys/windows"
 
 _FILE_LOCKS_SUPPORTED :: true
 
-_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
-	wide := _wide_path(path, allocator) or_return
-	defer free(rawptr(wide), allocator)
+_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator, dir: ^os.File) -> (f: ^os.File, err: Error) {
 	access      := win32.GENERIC_READ
 	share       := win32.FILE_SHARE_READ
 	disposition := win32.OPEN_EXISTING
@@ -22,9 +20,21 @@ _os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: ru
 			disposition = win32.OPEN_ALWAYS
 		}
 	}
-	h := win32.CreateFileW(wide, access, share, nil, disposition, win32.FILE_ATTRIBUTE_NORMAL, nil)
+	h: win32.HANDLE
+	last_error: win32.DWORD
+	if dir != nil {
+		confined := os.open(path, {.Read}, vfs = dir) or_return
+		h = win32.ReOpenFile(win32.HANDLE(os.fd(confined)), access, share, 0)
+		last_error = win32.GetLastError()
+		os.close(confined)
+	} else {
+		wide := _wide_path(path, allocator) or_return
+		h = win32.CreateFileW(wide, access, share, nil, disposition, win32.FILE_ATTRIBUTE_NORMAL, nil)
+		last_error = win32.GetLastError()
+		free(rawptr(wide), allocator)
+	}
 	if h == win32.INVALID_HANDLE_VALUE {
-		return nil, _windows_error(win32.GetLastError())
+		return nil, _windows_error(last_error)
 	}
 	f = os.new_file(uintptr(h), path)
 	if f == nil {

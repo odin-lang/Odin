@@ -78,6 +78,22 @@ _handle :: proc "contextless" (f: ^File) -> win32.HANDLE {
 	return win32.HANDLE(_fd(f))
 }
 
+_win_access_from_flags :: proc "contextless" (flags: File_Flags) -> (access: u32) {
+	switch flags & {.Read, .Write} {
+	case {.Read}:         access = win32.FILE_GENERIC_READ
+	case {.Write}:        access = win32.FILE_GENERIC_WRITE
+	case {.Read, .Write}: access = win32.FILE_GENERIC_READ | win32.FILE_GENERIC_WRITE
+	}
+	if .Create in flags {
+		access |= win32.FILE_GENERIC_WRITE
+	}
+	if .Append in flags {
+		access &~= win32.FILE_GENERIC_WRITE
+		access |= win32.FILE_APPEND_DATA
+	}
+	return
+}
+
 _open_internal :: proc(name: string, wide: []u16, flags: File_Flags, perm: Permissions) -> (handle: uintptr, err: Error) {
 	if len(name) == 0 {
 		err = .Invalid_Path
@@ -86,20 +102,7 @@ _open_internal :: proc(name: string, wide: []u16, flags: File_Flags, perm: Permi
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 
 	path := cstring16(raw_data(_fix_long_path_wide(name, wide, temp_allocator) or_return))
-	access: u32
-	switch flags & {.Read, .Write} {
-	case {.Read}:         access = win32.FILE_GENERIC_READ
-	case {.Write}:        access = win32.FILE_GENERIC_WRITE
-	case {.Read, .Write}: access = win32.FILE_GENERIC_READ | win32.FILE_GENERIC_WRITE
-	}
-
-	if .Create in flags {
-		access |= win32.FILE_GENERIC_WRITE
-	}
-	if .Append in flags {
-		access &~= win32.FILE_GENERIC_WRITE
-		access |= win32.FILE_APPEND_DATA
-	}
+	access := _win_access_from_flags(flags)
 	// Sharing delete access lets the file be renamed or removed while it is open, as it can be on POSIX.
 	share_mode := u32(win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE)
 	sa := win32.SECURITY_ATTRIBUTES {

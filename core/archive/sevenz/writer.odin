@@ -116,6 +116,7 @@ commit :: proc(sw: ^Writer) -> (err: Error) {
 	defer if err != nil {
 		sw.err = err
 	}
+	archive._vfs_flush_writer(sw.vfs) or_return
 	switch sw.mode {
 	case .Stream:
 		_commit_archive(sw) or_return
@@ -139,6 +140,7 @@ Inputs:
 - sw: The writer; a stream given to `create_from_stream` or `update_from_stream` is left open
 */
 close_writer :: proc(sw: ^Writer) {
+	archive._vfs_destroy(sw.vfs)
 	if sw.active && !sw.committed {
 		_restore_original(sw)
 	}

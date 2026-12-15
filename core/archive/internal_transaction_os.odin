@@ -1,4 +1,3 @@
-#+build !js
 package archive
 
 import "base:runtime"
@@ -18,18 +17,18 @@ Disk :: struct {
 	no_sync:      bool,
 }
 
-_open_view :: proc(path: string, allocator: runtime.Allocator) -> (s: io.Stream, length: i64, ranges: []Range, err: Error) {
-	f := _lock_open(path, .Shared, false, allocator) or_return
+_open_view :: proc(path: string, allocator: runtime.Allocator, dir: ^os.File = nil) -> (s: io.Stream, length: i64, ranges: []Range, err: Error) {
+	f := _lock_open(path, .Shared, false, allocator, dir) or_return
 	defer if err != nil {
 		os.close(f)
 	}
 	length = os.file_size(f) or_return
 	journal_path := strings.concatenate({path, JOURNAL_SUFFIX}, allocator) or_return
 	defer delete(journal_path, allocator)
-	j, _, valid := _journal_check(journal_path, f, length) or_return
+	j, _, valid := _journal_check(journal_path, f, length, dir) or_return
 	if valid {
 		length = j.old_length
-		ranges = _journal_ranges(journal_path, &j, allocator) or_return
+		ranges = _journal_ranges(journal_path, &j, allocator, dir) or_return
 	}
 	return os.to_stream(f), length, ranges, nil
 }
@@ -193,13 +192,13 @@ _is_not_exist :: proc(err: Error) -> bool {
 }
 
 @(private)
-_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
+_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator, dir: ^os.File = nil) -> (f: ^os.File, err: Error) {
 	for _ in 0..<LOCK_ATTEMPTS {
-		f = _os_lock_open(path, kind, create, allocator) or_return
+		f = _os_lock_open(path, kind, create, allocator, dir) or_return
 		if kind == .Shared {
 			return f, nil
 		}
-		same, same_err := _same_file(f, path, allocator)
+		same, same_err := _same_file(f, path, allocator, dir)
 		if same_err == nil && same {
 			return f, nil
 		}
@@ -210,6 +209,17 @@ _lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runti
 		}
 	}
 	return nil, General_Error.Busy
+}
+
+@(private)
+_lock_open_flags :: proc "contextless" (kind: Lock_Kind, create: bool) -> os.File_Flags {
+	switch {
+	case kind == .Shared:
+		return {.Read}
+	case create:
+		return {.Read, .Write, .Create}
+	}
+	return {.Read, .Write}
 }
 
 @(private)
@@ -268,8 +278,8 @@ _sync_parent :: proc(path: string) {
 }
 
 @(private)
-_journal_check :: proc(path: string, target: ^os.File, size: i64) -> (j: Journal, present, valid: bool, err: Error) {
-	f, open_err := os.open(path, {.Read})
+_journal_check :: proc(path: string, target: ^os.File, size: i64, dir: ^os.File = nil) -> (j: Journal, present, valid: bool, err: Error) {
+	f, open_err := os.open(path, {.Read}, vfs = dir)
 	if open_err != nil {
 		if open_err == .Not_Exist {
 			return {}, false, false, nil
@@ -366,11 +376,11 @@ _journal_remove :: proc(path: string) -> (err: Error) {
 }
 
 @(private)
-_journal_ranges :: proc(path: string, j: ^Journal, allocator: runtime.Allocator) -> (ranges: []Range, err: Error) {
+_journal_ranges :: proc(path: string, j: ^Journal, allocator: runtime.Allocator, dir: ^os.File = nil) -> (ranges: []Range, err: Error) {
 	if j.range_count == 0 {
 		return nil, nil
 	}
-	f := os.open(path, {.Read}) or_return
+	f := os.open(path, {.Read}, vfs = dir) or_return
 	defer os.close(f)
 	ranges = make([]Range, j.range_count, allocator) or_return
 	defer if err != nil {
@@ -427,7 +437,7 @@ _recover :: proc(target: ^os.File, journal_path: string, allocator: runtime.Allo
 }
 
 @(private)
-_same_file :: proc(f: ^os.File, path: string, allocator: runtime.Allocator) -> (same: bool, err: Error) {
+_same_file :: proc(f: ^os.File, path: string, allocator: runtime.Allocator, dir: ^os.File) -> (same: bool, err: Error) {
 	when ODIN_OS == .Windows {
 		return true, nil
 	} else {
@@ -436,7 +446,7 @@ _same_file :: proc(f: ^os.File, path: string, allocator: runtime.Allocator) -> (
 			return false, held_err
 		}
 		defer os.file_info_delete(held, allocator)
-		named, named_err := os.stat(path, allocator)
+		named, named_err := os.stat(path, allocator, dir)
 		if named_err != nil {
 			return false, named_err
 		}
