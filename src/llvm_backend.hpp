@@ -288,6 +288,7 @@ struct lbGenerator : LinkerData {
 
 	bool modules_in_parallel;
 
+	String target_cpu;
 	String target_features;
 	String tune_cpu; // empty: tune for the target CPU
 

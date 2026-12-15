@@ -992,6 +992,11 @@ $ODIN test ../test_issue_split_globals -define:ODIN_TEST_FANCY=false -vet -stric
 
 $ODIN test ../test_issue_fast_isel_lowering $COMMON -o:none
 
+# The shuffle in this test is SSSE3 on amd64, outside the `x86-64` CPU a linker compiles LTO bitcode for by default
+if [[ $(uname) == Linux ]] && [[ "$(uname -m)" == "x86_64" ]] && command -v ld.lld > /dev/null; then
+	$ODIN test ../test_issue_lto_target_cpu $COMMON -o:speed -lto:thin -linker:lld
+fi
+
 if [[ $($ODIN test ../test_issue_equal_proc_dependencies $COMMON -build-mode:obj 2>&1 | grep -ci "missing procedure") -eq 0 ]]; then
 	echo "SUCCESSFUL 1/1"
 else

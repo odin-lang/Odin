@@ -2810,9 +2810,12 @@ gb_internal bool lb_is_module_empty(lbModule *m) {
 	return true;
 }
 
-// NOTE(bill): The C API writes bitcode without a module summary, and a linker treats a module without one as regular LTO.
+// NOTE(bill): The C API writes bitcode without a module summary and a linker treats a module without one as regular LTO.
+//
 // The `embed-bitcode` pass writes the module with a ThinLTO summary into `@llvm.embedded.object`; its bytes are the file.
+// 
 // LLVM takes the pass for ELF from LLVM 17 and for COFF from LLVM 22, and stops with a fatal error for anything else.
+//
 // Mach-O and wasm keep plain bitcode and link as regular LTO.
 gb_internal bool lb_lto_bitcode_has_summary(void) {
 	if (is_arch_wasm() || build_context.metrics.os == TargetOs_darwin) {
@@ -2824,8 +2827,30 @@ gb_internal bool lb_lto_bitcode_has_summary(void) {
 	return true;
 }
 
+// NOTE(bill): A linker compiles LTO bitcode for its own default CPU, plain `x86-64` on amd64 unless a procedure names one.
+//
+// Without these, `-lto` would ignore `-microarch` and `-target-features`, 
+// and LLVM cannot select code built for them, such as an SSSE3 shuffle inlined into a procedure that relies on the default `x86-64-v2`.
+gb_internal void lb_add_lto_target_attributes(lbModule *m) {
+	String cpu      = m->gen->target_cpu;
+	String features = m->gen->target_features;
+	for (LLVMValueRef fn = LLVMGetFirstFunction(m->mod); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
+		if (LLVMIsDeclaration(fn)) {
+			continue;
+		}
+		if (cpu.len != 0 && LLVMGetStringAttributeAtIndex(fn, LLVMAttributeIndex_FunctionIndex, "target-cpu", 10) == nullptr) {
+			lb_add_attribute_to_proc_with_string(m, fn, str_lit("target-cpu"), cpu);
+		}
+		// A procedure with `enable_target_feature` already has these, merged into its own.
+		if (features.len != 0 && LLVMGetStringAttributeAtIndex(fn, LLVMAttributeIndex_FunctionIndex, "target-features", 15) == nullptr) {
+			lb_add_attribute_to_proc_with_string(m, fn, str_lit("target-features"), features);
+		}
+	}
+}
+
 gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_machine, String filepath) {
 	char const *path = cast(char const *)filepath.text;
+	lb_add_lto_target_attributes(m);
 	if (!lb_lto_bitcode_has_summary()) {
 		return LLVMWriteBitcodeToFile(m->mod, path) == 0;
 	}
@@ -4032,6 +4057,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 
 	String llvm_cpu = get_final_microarchitecture();
+	gen->target_cpu = copy_string(permanent_allocator(), llvm_cpu);
 	gen->tune_cpu = get_tune_microarchitecture();
 
 	gbString llvm_features = gb_string_make(temporary_allocator(), "");
