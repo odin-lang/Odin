@@ -43,9 +43,10 @@ open_from_path :: proc(r: ^Reader, path: string, options := compress.Options{}, 
 	s: io.Stream
 	length: i64
 	journal: []archive.Range
-	if vfs == nil {
-		s, length, journal = archive._open_view(path, allocator) or_return
-	} else if .Random_Read not_in os.vfs_query(vfs).capabilities {
+	info := os.vfs_query(vfs)
+	if vfs == nil || info.name == "os" {
+		s, length, journal = archive._open_view(path, allocator, vfs) or_return
+	} else if .Random_Read not_in info.capabilities {
 		data := os.read_entire_file(path, allocator, vfs = vfs) or_return
 		defer if err != nil {
 			delete(data, allocator)

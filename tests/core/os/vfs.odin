@@ -804,22 +804,18 @@ test_vfs_mem_dirs_walker_and_confinement :: proc(t: ^testing.T) {
 	testing.expect_value(t, swerr, nil)
 	testing.expect_value(t, sub_count, 3)
 
+	denied := os.Error(.Permission_Denied)
 	_, esc1 := os.open("../top.txt", vfs = sub)
-	testing.expect_value(t, esc1, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc1, denied)
 	_, esc2 := os.stat("..", context.allocator, sub)
-	testing.expect_value(t, esc2, os.Error(os.General_Error.Invalid_Path))
-	testing.expect_value(t, os.remove("../top.txt", sub), os.Error(os.General_Error.Invalid_Path))
-	bad_vfs_paths := []string{
-		"/top.txt",
-		"\\top.txt",
-		"/\\top.txt",
-		"\\/top.txt",
-		"foo\x00bar",
-	}
-	for bp in bad_vfs_paths {
+	testing.expect_value(t, esc2, denied)
+	testing.expect_value(t, os.remove("../top.txt", sub), denied)
+	for bp in ([]string{"/top.txt", "\\top.txt", "/\\top.txt", "\\/top.txt"}) {
 		_, esc := os.open(bp, vfs = root)
-		testing.expect_value(t, esc, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, esc, denied)
 	}
+	_, nul_err := os.open("foo\x00bar", vfs = root)
+	testing.expect_value(t, nul_err, os.Error(os.General_Error.Invalid_Path))
 	// A VFS path never reaches the OS as is, so a `:` is just a character: no drive, no stream.
 	for name in ([]string{"C:\\Windows", "top.txt:stream"}) {
 		_, nerr := os.open(name, vfs = root)

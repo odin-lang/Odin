@@ -44,6 +44,7 @@ _VFS_Node :: struct {
 	type:      os.File_Type,
 	explicit:  bool,
 	member:    Handle,
+	archived:  bool,
 	orig_path: string,
 	size:      i64,
 	mode:      os.Permissions,
@@ -64,6 +65,7 @@ _VFS_Handle :: struct {
 	stream:      io.Reader,
 	stream_open: bool,
 	stream_pos:  i64,
+	stream_mu:   sync.Mutex,
 	prev, next:  ^_VFS_Handle,
 }
 
@@ -276,6 +278,7 @@ _vfs_node_set_member :: proc(s: ^_VFS_State, node: ^_VFS_Node, fi: File_Info) ->
 	}
 	node.explicit = true
 	node.member = fi.handle
+	node.archived = true
 	node.encrypted = fi.encrypted
 	node.size = fi.size
 	node.mtime = fi.modification_time
@@ -398,7 +401,7 @@ _vfs_materialize :: proc(s: ^_VFS_State, node: ^_VFS_Node, discard := false) -> 
 		return nil
 	}
 	_vfs_check_mutable(s, node) or_return
-	if node.orig_path != "" && !discard {
+	if node.archived && !discard {
 		if s.backend.extract_member == nil {
 			return .Unsupported
 		}
@@ -636,6 +639,8 @@ _avfs_read_at :: proc(data: rawptr, h: rawptr, p: []byte, offset: i64) -> (int, 
 			sync.rw_mutex_shared_unlock(&s.mu)
 		}
 	}
+	sync.mutex_lock(&ah.stream_mu)
+	defer sync.mutex_unlock(&ah.stream_mu)
 
 	if s.closed {
 		return 0, io.Error.Closed
@@ -644,7 +649,7 @@ _avfs_read_at :: proc(data: rawptr, h: rawptr, p: []byte, offset: i64) -> (int, 
 	if node.type == .Directory {
 		return 0, .Is_Dir
 	}
-	if node.dirty || node.orig_path == "" {
+	if node.dirty || !node.archived {
 		if offset >= i64(len(node.data)) {
 			return 0, .EOF
 		}

@@ -108,8 +108,8 @@ walker_set_error :: proc(w: ^Walker, path: string, err: Error) {
 		return
 	}
 
-	resize(&w.err.path, len(path))
-	copy(w.err.path[:], path)
+	clear(&w.err.path)
+	append(&w.err.path, path)
 
 	w.err.err = err
 }
@@ -262,7 +262,7 @@ walker_walk :: proc(w: ^Walker) -> (fi: File_Info, ok: bool) {
 				path, err = clone_string(info.fullpath, file_allocator())
 			}
 			if err != nil {
-				walker_set_error(w, "", err)
+				walker_set_error(w, info.fullpath, err)
 				return
 			}
 

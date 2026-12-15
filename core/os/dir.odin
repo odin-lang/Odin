@@ -170,8 +170,8 @@ read_directory_iterator_set_error :: proc(it: ^Read_Directory_Iterator, path: st
 		return
 	}
 
-	resize(&it.err.path, len(path))
-	copy(it.err.path[:], path)
+	clear(&it.err.path)
+	append(&it.err.path, path)
 
 	it.err.err = err
 }

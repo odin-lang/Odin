@@ -7,21 +7,9 @@ import "core:sys/linux"
 
 _FILE_LOCKS_SUPPORTED :: true
 
-_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
-	flags := os.File_Flags{.Read}
-	op    := linux.FLock_Op{.SH, .NB}
-	if kind == .Exclusive {
-		flags += {.Write}
-		op     = {.EX, .NB}
-		if create {
-			flags += {.Create}
-		}
-	}
-	open_err: os.Error
-	f, open_err = os.open(path, flags, os.Permissions_Default_File)
-	if open_err != nil {
-		return nil, open_err
-	}
+_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator, dir: ^os.File) -> (f: ^os.File, err: Error) {
+	op := linux.FLock_Op{.EX, .NB} if kind == .Exclusive else {.SH, .NB}
+	f = os.open(path, _lock_open_flags(kind, create), os.Permissions_Default_File, dir) or_return
 	errno := linux.flock(linux.Fd(os.fd(f)), op)
 	for errno == .EINTR {
 		errno = linux.flock(linux.Fd(os.fd(f)), op)

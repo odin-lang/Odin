@@ -1,4 +1,6 @@
-#+build openbsd, freebsd, netbsd
+#+build openbsd, freebsd, netbsd, freestanding
+#+build !wasm32
+#+build !wasm64p32
 package sysinfo
 
 @(private)

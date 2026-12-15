@@ -33,7 +33,7 @@ _confine_final_link :: proc(dir_fd: posix.FD, comp: string, allocator: runtime.A
 	}
 	raw := string(buf[:n])
 	if _confine_is_abs(raw) {
-		return "", false, .Invalid_Path
+		return "", false, .Permission_Denied
 	}
 	target = clone_string(raw, allocator) or_return
 	return target, true, nil

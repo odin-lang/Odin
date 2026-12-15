@@ -7,6 +7,11 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 
+Confine_Bad_Path :: struct {
+	path: string,
+	err:  os.Error,
+}
+
 @(test)
 test_confine_os_dir_basic :: proc(t: ^testing.T) {
 	tmp_dir, terr := os.make_directory_temp("", "odin-confine-basic-*", context.allocator)
@@ -146,24 +151,23 @@ test_confine_os_dir_escapes :: proc(t: ^testing.T) {
 	testing.expect_value(t, os.make_directory("sub", vfs = dir), nil)
 	testing.expect_value(t, os.write_entire_file("parent.txt", "parent data", vfs = dir), nil)
 
-	bad_paths := []string{
-		"..",
-		"../outside.txt",
-		"sub/../../outside.txt",
-		"/outside.txt",
-		"foo\x00bar",
+	bad_paths := []Confine_Bad_Path{
+		{"..",                    .Permission_Denied},
+		{"../outside.txt",        .Permission_Denied},
+		{"sub/../../outside.txt", .Permission_Denied},
+		{"/outside.txt",          .Permission_Denied},
+		{"foo\x00bar",            .Invalid_Path},
 	}
-	invalid := os.Error(os.General_Error.Invalid_Path)
 	for bp in bad_paths {
-		_, err := os.open(bp, vfs = dir)
-		testing.expect_value(t, err, invalid)
-		_, serr := os.stat(bp, context.allocator, dir)
-		testing.expect_value(t, serr, invalid)
-		testing.expect_value(t, os.remove(bp, dir), invalid)
-		testing.expect_value(t, os.make_directory(bp, vfs = dir), invalid)
-		testing.expect_value(t, os.rename("parent.txt", bp, dir, dir), invalid)
-		_, aerr := os.get_absolute_path(bp, context.allocator, dir)
-		testing.expect_value(t, aerr, invalid)
+		_, err := os.open(bp.path, vfs = dir)
+		testing.expect_value(t, err, bp.err)
+		_, serr := os.stat(bp.path, context.allocator, dir)
+		testing.expect_value(t, serr, bp.err)
+		testing.expect_value(t, os.remove(bp.path, dir), bp.err)
+		testing.expect_value(t, os.make_directory(bp.path, vfs = dir), bp.err)
+		testing.expect_value(t, os.rename("parent.txt", bp.path, dir, dir), bp.err)
+		_, aerr := os.get_absolute_path(bp.path, context.allocator, dir)
+		testing.expect_value(t, aerr, bp.err)
 	}
 	testing.expect(t, os.is_file("parent.txt", dir))
 
@@ -185,16 +189,16 @@ test_confine_os_dir_escapes :: proc(t: ^testing.T) {
 	testing.expect_value(t, create_excl_err, os.Error(os.General_Error.Exist))
 
 	when ODIN_OS == .Windows {
-		win_bad := []string{
-			"\\outside.txt",
-			"C:\\Windows\\win.ini",
-			"C:foo",
-			"\\\\localhost\\c$",
-			"parent.txt:stream",
+		win_bad := []Confine_Bad_Path{
+			{"\\outside.txt",        .Permission_Denied},
+			{"C:\\Windows\\win.ini", .Permission_Denied},
+			{"C:foo",                .Permission_Denied},
+			{"\\\\localhost\\c$",    .Permission_Denied},
+			{"parent.txt:stream",    .Invalid_Path},
 		}
 		for bp in win_bad {
-			_, err := os.open(bp, vfs = dir)
-			testing.expect_value(t, err, os.Error(os.General_Error.Invalid_Path))
+			_, err := os.open(bp.path, vfs = dir)
+			testing.expect_value(t, err, bp.err)
 		}
 	}
 
@@ -202,7 +206,7 @@ test_confine_os_dir_escapes :: proc(t: ^testing.T) {
 	testing.expect_value(t, sub_err, nil)
 	defer os.close(sub)
 	_, up_err := os.open("../parent.txt", vfs = sub)
-	testing.expect_value(t, up_err, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, up_err, os.Error(.Permission_Denied))
 
 	file_h, fh_err := os.open("parent.txt", vfs = dir)
 	testing.expect_value(t, fh_err, nil)
@@ -268,32 +272,34 @@ when ODIN_OS == .Windows {
 		testing.expect_value(t, oerr, nil)
 		defer os.close(dir)
 
+		denied := os.Error(.Permission_Denied)
+
 		_, e1 := os.open("junc/secret.txt", vfs = dir)
-		testing.expect_value(t, e1, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e1, denied)
 
 		_, e2 := os.stat("junc/secret.txt", context.allocator, dir)
-		testing.expect_value(t, e2, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e2, denied)
 
 		_, e3 := os.stat("junc", context.allocator, dir)
-		testing.expect_value(t, e3, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e3, denied)
 
 		_, e4 := os.open("junc/escape_create.txt", {.Write, .Create}, vfs = dir)
-		testing.expect_value(t, e4, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e4, denied)
 
 		// `.Excl` alone means nothing, so this follows the junction, which must be refused.
 		_, e5 := os.open("junc", {.Read, .Excl}, vfs = dir)
-		testing.expect_value(t, e5, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e5, denied)
 
 		// `.Create` + `.Excl` doesn't follow it: the name is taken.
 		_, e6 := os.open("junc", {.Write, .Create, .Excl}, vfs = dir)
 		testing.expect_value(t, e6, os.Error(os.General_Error.Exist))
 
-		testing.expect_value(t, os.make_directory("junc/newdir", vfs = dir), os.Error(os.General_Error.Invalid_Path))
-		testing.expect_value(t, os.rename("junc/secret.txt", "stolen.txt", dir, dir), os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, os.make_directory("junc/newdir", vfs = dir), denied)
+		testing.expect_value(t, os.rename("junc/secret.txt", "stolen.txt", dir, dir), denied)
 		_, e7 := os.get_absolute_path("junc/secret.txt", context.allocator, dir)
-		testing.expect_value(t, e7, os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, e7, denied)
 
-		testing.expect_value(t, os.remove("junc/secret.txt", dir), os.Error(os.General_Error.Invalid_Path))
+		testing.expect_value(t, os.remove("junc/secret.txt", dir), denied)
 		testing.expect(t, os.exists(secret_path))
 
 		testing.expect_value(t, os.remove_all("junc", dir), nil)
@@ -349,21 +355,28 @@ when ODIN_OS == .Linux || ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS =
 			delete(link_path)
 		}
 
-		invalid := os.Error(os.General_Error.Invalid_Path)
-		for e in ([]string{"abs_link/secret.txt", "rel_link/secret.txt", "file_link", "loop", "loop/x"}) {
-			_, open_err := os.open(e, vfs = dir)
-			testing.expect_value(t, open_err, invalid)
-			_, write_err := os.open(e, {.Write, .Trunc}, vfs = dir)
-			testing.expect_value(t, write_err, invalid)
-			_, stat_err := os.stat(e, context.allocator, dir)
-			testing.expect_value(t, stat_err, invalid)
-			_, abs_err := os.get_absolute_path(e, context.allocator, dir)
-			testing.expect_value(t, abs_err, invalid)
+		bad_links := []Confine_Bad_Path{
+			{"abs_link/secret.txt", .Permission_Denied},
+			{"rel_link/secret.txt", .Permission_Denied},
+			{"file_link",           .Permission_Denied},
+			{"loop",                .Invalid_Path},
+			{"loop/x",              .Invalid_Path},
 		}
-		testing.expect_value(t, os.make_directory("rel_link/new", vfs = dir), invalid)
-		testing.expect_value(t, os.rename("sub/inner.txt", "rel_link/stolen.txt", dir, dir), invalid)
-		testing.expect_value(t, os.rename("rel_link/secret.txt", "stolen.txt", dir, dir), invalid)
-		testing.expect_value(t, os.remove("rel_link/secret.txt", dir), invalid)
+		for e in bad_links {
+			_, open_err := os.open(e.path, vfs = dir)
+			testing.expect_value(t, open_err, e.err)
+			_, write_err := os.open(e.path, {.Write, .Trunc}, vfs = dir)
+			testing.expect_value(t, write_err, e.err)
+			_, stat_err := os.stat(e.path, context.allocator, dir)
+			testing.expect_value(t, stat_err, e.err)
+			_, abs_err := os.get_absolute_path(e.path, context.allocator, dir)
+			testing.expect_value(t, abs_err, e.err)
+		}
+		denied := os.Error(.Permission_Denied)
+		testing.expect_value(t, os.make_directory("rel_link/new", vfs = dir), denied)
+		testing.expect_value(t, os.rename("sub/inner.txt", "rel_link/stolen.txt", dir, dir), denied)
+		testing.expect_value(t, os.rename("rel_link/secret.txt", "stolen.txt", dir, dir), denied)
+		testing.expect_value(t, os.remove("rel_link/secret.txt", dir), denied)
 
 		// Removing a link removes the link, never what it points to.
 		testing.expect_value(t, os.remove("file_link", dir), nil)

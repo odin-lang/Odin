@@ -13,7 +13,7 @@ _Confine_Kind :: enum u8 {
 }
 
 _confine_is_sep :: proc "contextless" (c: u8) -> bool {
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		return c == '/' || c == '\\'
 	} else {
 		return c == '/'
@@ -36,19 +36,19 @@ _confine_is_abs :: proc "contextless" (path: string) -> bool {
 }
 
 _confine_validate_input :: proc "contextless" (path: string) -> Error {
+	if _confine_is_abs(path) {
+		return .Permission_Denied
+	}
 	for i in 0 ..< len(path) {
 		c := path[i]
 		if c == 0 {
 			return .Invalid_Path
 		}
-		when ODIN_OS == .Windows {
+		when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 			if c == ':' {
 				return .Invalid_Path
 			}
 		}
-	}
-	if _confine_is_abs(path) {
-		return .Invalid_Path
 	}
 	return nil
 }

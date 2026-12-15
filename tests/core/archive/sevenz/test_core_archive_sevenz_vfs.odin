@@ -187,9 +187,9 @@ test_sevenz_vfs_read_only_solid :: proc(t: ^testing.T) {
 	testing.expect_value(t, sub_err, nil)
 	defer os.close(sub)
 	_, esc1 := os.open("../hello.txt", vfs = sub)
-	testing.expect_value(t, esc1, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc1, os.Error(.Permission_Denied))
 	_, esc2 := os.stat("/hello.txt", context.allocator, sfs)
-	testing.expect_value(t, esc2, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc2, os.Error(.Permission_Denied))
 }
 
 @(test)

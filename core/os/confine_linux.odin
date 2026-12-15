@@ -42,7 +42,7 @@ _confine_final_link :: proc(dir_fd: linux.Fd, comp: string, allocator: runtime.A
 	}
 	raw := string(buf[:n])
 	if _confine_is_abs(raw) {
-		return "", false, .Invalid_Path
+		return "", false, .Permission_Denied
 	}
 	target = clone_string(raw, allocator) or_return
 	return target, true, nil
@@ -109,7 +109,9 @@ _open_at :: proc(dir: ^File, path: string, flags: File_Flags, perm: Permissions)
 			case .ENOSYS:
 				sync.atomic_store_explicit(&_linux_openat2_disabled, true, .Relaxed)
 			case .EPERM:
-			case .EXDEV, .ELOOP:
+			case .EXDEV:
+				return nil, .Permission_Denied
+			case .ELOOP:
 				return nil, .Invalid_Path
 			case:
 				return nil, _get_platform_error(errno)

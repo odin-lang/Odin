@@ -151,7 +151,8 @@ zero_range :: proc(f: ^File, offset, length: i64) -> Error {
 /*
 	Normalizes a VFS-relative path to forward-slash form and rejects paths that escape the root.
 
-	Leading `/` or `\`, NUL bytes, and `..` segments that step above the root return `.Invalid_Path`.
+	Leading `/` or `\` and `..` segments that step above the root return `.Permission_Denied`,
+	and NUL bytes `.Invalid_Path`.
 	Empty segments and `.` are collapsed; a path referring to the root itself returns `""`.
 	Other characters, such as `:`, are kept: a VFS path never reaches the OS as is.
 
@@ -163,12 +164,12 @@ zero_range :: proc(f: ^File, offset, length: i64) -> Error {
 
 	Returns:
 	- rel: The cleaned `/`-separated relative path, or `""` for the root
-	- err: `.Invalid_Path`, an allocator error, or `nil`
+	- err: `.Permission_Denied`, `.Invalid_Path`, an allocator error, or `nil`
 */
 @(require_results)
 vfs_clean_relative_path :: proc(path: string, allocator: runtime.Allocator) -> (rel: string, err: Error) {
 	if len(path) > 0 && (path[0] == '/' || path[0] == '\\') {
-		return "", .Invalid_Path
+		return "", .Permission_Denied
 	}
 	if strings.index_byte(path, 0) >= 0 {
 		return "", .Invalid_Path
@@ -190,7 +191,7 @@ vfs_clean_relative_path :: proc(path: string, allocator: runtime.Allocator) -> (
 		}
 		if seg == ".." {
 			if len(parts) == 0 {
-				return "", .Invalid_Path
+				return "", .Permission_Denied
 			}
 			pop(&parts)
 			continue
@@ -217,7 +218,7 @@ vfs_clean_relative_path :: proc(path: string, allocator: runtime.Allocator) -> (
 
 	Returns:
 	- resolved: The cleaned `/`-separated path inside the VFS, or `""` for the root
-	- err: `.Invalid_Path`, an allocator error, or `nil`
+	- err: `.Permission_Denied`, `.Invalid_Path`, an allocator error, or `nil`
 */
 @(require_results)
 vfs_resolve_subpath :: proc(base, path: string, allocator: runtime.Allocator) -> (resolved: string, err: Error) {
@@ -317,9 +318,8 @@ _vfs_file_stream_proc :: proc(
 		write_off := vf.cursor
 		if .Append in vf.flags && vt.fstat != nil {
 			temp_allocator := TEMP_ALLOCATOR_GUARD({})
-			if fi, serr := vt.fstat(vf.data, vf.handle, temp_allocator); serr == nil {
-				write_off = fi.size
-			}
+			fi := vt.fstat(vf.data, vf.handle, temp_allocator) or_return
+			write_off = fi.size
 		}
 		wn, werr := vt.write_at(vf.data, vf.handle, p, write_off)
 		vf.cursor = write_off + i64(wn)

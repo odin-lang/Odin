@@ -5,11 +5,7 @@ import "base:runtime"
 
 @(require_results)
 file_allocator :: proc() -> runtime.Allocator {
-	when ODIN_OS == .Freestanding && ODIN_ARCH != .wasm32 && ODIN_ARCH != .wasm64p32 {
-		return context.allocator
-	} else {
-		return heap_allocator()
-	}
+	return heap_allocator()
 }
 
 @(private="file")
@@ -61,7 +57,7 @@ TEMP_ALLOCATOR_GUARD :: #force_inline proc(collisions: []runtime.Allocator, loc 
 		}
 	}
 	assert(good_arena != nil)
-	if good_arena.backing_allocator.procedure == nil {
+	if good_arena.curr_block == nil {
 		good_arena.backing_allocator = heap_allocator()
 	}
 	tmp := runtime.arena_temp_begin(good_arena, loc)

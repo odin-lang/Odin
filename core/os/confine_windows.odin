@@ -139,55 +139,64 @@ _win_reopen_reparse :: proc(dir_h: win32.HANDLE, comp: string, h: win32.HANDLE, 
 }
 
 @(private="file")
-_win_reparse_target :: proc(h: win32.HANDLE, tag: u32, allocator: runtime.Allocator) -> (target: string, ok: bool) {
+_win_reparse_target :: proc(h: win32.HANDLE, tag: u32, allocator: runtime.Allocator) -> (target: string, err: Error) {
+	if tag == win32.IO_REPARSE_TAG_MOUNT_POINT {
+		return "", .Permission_Denied
+	}
 	buf: [win32.MAXIMUM_REPARSE_DATA_BUFFER_SIZE / 8]u64
 	got: win32.DWORD
-	if !win32.DeviceIoControl(h, win32.FSCTL_GET_REPARSE_POINT, nil, 0, &buf[0], size_of(buf), &got, nil) || got < 8 {
-		return "", false
+	if !win32.DeviceIoControl(h, win32.FSCTL_GET_REPARSE_POINT, nil, 0, &buf[0], size_of(buf), &got, nil) {
+		return "", _get_platform_error()
+	}
+	if got < 8 {
+		return "", .Invalid_Path
 	}
 	b := ([^]u8)(&buf[0])
-	btag := (^u32)(b)^
 	data_len := (^u16)(b[4:])^
-	if btag != tag || 8 + win32.DWORD(data_len) > got {
-		return "", false
+	if (^u32)(b)^ != tag || 8 + win32.DWORD(data_len) > got {
+		return "", .Invalid_Path
 	}
 
 	switch tag {
 	case win32.IO_REPARSE_TAG_LX_SYMLINK:
 		if data_len <= 4 {
-			return "", false
+			return "", .Invalid_Path
 		}
 		raw := string(b[12:12 + int(data_len) - 4])
 		if _confine_is_abs(raw) {
-			return "", false
+			return "", .Permission_Denied
 		}
-		cloned, aerr := clone_string(raw, allocator)
-		return cloned, aerr == nil
+		return clone_string(raw, allocator)
 
 	case win32.IO_REPARSE_TAG_SYMLINK:
 		if data_len < 12 {
-			return "", false
+			return "", .Invalid_Path
 		}
 		sub_off := (^u16)(b[8:])^
 		sub_len := (^u16)(b[10:])^
 		flags := (^u32)(b[16:])^
 		if (sub_off & 1) != 0 || (sub_len & 1) != 0 || sub_len == 0 || int(sub_off) + int(sub_len) > int(data_len) - 12 {
-			return "", false
+			return "", .Invalid_Path
 		}
 		if (flags & win32.SYMLINK_FLAG_RELATIVE) == 0 {
-			return "", false
+			return "", .Permission_Denied
 		}
 		path_buf := b[8 + 12:]
 		wslice := ([^]u16)(path_buf[sub_off:])[:sub_len / 2]
-		s, aerr := win32_utf16_to_utf8(wslice, allocator)
-		if aerr != nil || len(s) == 0 || _confine_is_abs(s) {
-			delete(s, allocator)
-			return "", false
+		target = win32_utf16_to_utf8(wslice, allocator) or_return
+		switch {
+		case len(target) == 0:
+			err = .Invalid_Path
+		case _confine_is_abs(target):
+			err = .Permission_Denied
+		case:
+			return target, nil
 		}
-		return s, true
+		delete(target, allocator)
+		return "", err
 	}
-	// Junctions (mount points) are always absolute, and other surrogates can't be followed.
-	return "", false
+	// Other surrogates can't be followed.
+	return "", .Invalid_Path
 }
 
 @(private="file")
@@ -230,13 +239,10 @@ _confine_step :: proc(dir_h: win32.HANDLE, comp: string, allocator: runtime.Allo
 
 	if (tag.FileAttributes & win32.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
 		if win32.IsReparseTagNameSurrogate(tag.ReparseTag) {
-			t, ok := _win_reparse_target(h, tag.ReparseTag, allocator)
+			t, terr := _win_reparse_target(h, tag.ReparseTag, allocator)
 			win32.CloseHandle(h)
 			h = nil
-			if !ok {
-				return nil, .File, "", .Invalid_Path
-			}
-			return nil, .Link, t, nil
+			return nil, .Link, t, terr
 		}
 		reparse := h
 		h = nil

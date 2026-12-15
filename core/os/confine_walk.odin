@@ -17,7 +17,7 @@ import "core:strings"
 	- `_confine_final_link(dir_h, comp, allocator) -> (target, is_link, err)`: the relative target
 	  if `comp` is a link
 
-	An absolute link target is always an error (`.Invalid_Path`).
+	A path or link target that leaves the root, absolute or through `..`, is `.Permission_Denied`.
 */
 
 _Confine_Parent :: struct {
@@ -57,7 +57,7 @@ _confine_resolve :: proc(dir: ^File, path: string, follow_final: bool, allocator
 		}
 		if comp == ".." {
 			if len(stack) <= 1 {
-				return {}, .Invalid_Path
+				return {}, .Permission_Denied
 			}
 			_confine_close(pop(&stack))
 			pop(&names)

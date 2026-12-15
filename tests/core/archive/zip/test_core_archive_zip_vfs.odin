@@ -139,11 +139,11 @@ test_zip_vfs_read_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, leaf_fi.size, i64(4))
 
 	_, esc1 := os.open("../hello.txt", vfs = sub)
-	testing.expect_value(t, esc1, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc1, os.Error(.Permission_Denied))
 	_, esc2 := os.stat("/hello.txt", context.allocator, zfs)
-	testing.expect_value(t, esc2, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc2, os.Error(.Permission_Denied))
 	_, esc3 := os.open("../outside", vfs = zfs)
-	testing.expect_value(t, esc3, os.Error(os.General_Error.Invalid_Path))
+	testing.expect_value(t, esc3, os.Error(.Permission_Denied))
 }
 
 @(test)
@@ -297,6 +297,114 @@ test_zip_vfs_read_only_handle_in_writable_archive :: proc(t: ^testing.T) {
 	testing.expect_value(t, rerr, nil)
 	defer delete(data)
 	testing.expect_value(t, string(data), "hello world")
+}
+
+@(test)
+test_zip_vfs_removed_while_open :: proc(t: ^testing.T) {
+	initial := _build_test_zip_bytes()
+	defer delete(initial)
+	tmp_dir, zip_path := _zip_temp_archive(t, "removed.zip", initial)
+	defer {
+		_ = os.remove_all(tmp_dir)
+		delete(tmp_dir)
+		delete(zip_path)
+	}
+
+	w: zip.Writer
+	testing.expect_value(t, zip.update(&w, zip_path), nil)
+	zfs, zerr := zip.to_file(&w)
+	testing.expect_value(t, zerr, nil)
+
+	removed, rerr := os.open("hello.txt", vfs = zfs)
+	testing.expect_value(t, rerr, nil)
+	testing.expect_value(t, os.remove("hello.txt", zfs), nil)
+	removed_data, rderr := os.read_entire_file(removed, context.allocator)
+	testing.expect_value(t, rderr, nil)
+	testing.expect_value(t, string(removed_data), "hello world")
+	delete(removed_data)
+	testing.expect_value(t, os.close(removed), nil)
+
+	replaced, perr := os.open("sub/nested.txt", vfs = zfs)
+	testing.expect_value(t, perr, nil)
+	testing.expect_value(t, os.rename("sub/deep/leaf.txt", "sub/nested.txt", zfs, zfs), nil)
+	replaced_data, pderr := os.read_entire_file(replaced, context.allocator)
+	testing.expect_value(t, pderr, nil)
+	testing.expect_value(t, string(replaced_data), "nested payload")
+	delete(replaced_data)
+	testing.expect_value(t, os.close(replaced), nil)
+
+	written, werr := os.open("sub/nested.txt", {.Read, .Write}, vfs = zfs)
+	testing.expect_value(t, werr, nil)
+	testing.expect_value(t, os.remove("sub/nested.txt", zfs), nil)
+	_, wrerr := os.write_at(written, transmute([]u8)string("L"), 0)
+	testing.expect_value(t, wrerr, nil)
+	buf: [4]u8
+	rn, rberr := os.read_at(written, buf[:], 0)
+	testing.expect_value(t, rberr, nil)
+	testing.expect_value(t, string(buf[:rn]), "Leaf")
+	testing.expect_value(t, os.close(written), nil)
+
+	testing.expect_value(t, zip.commit(&w), nil)
+	zip.close(&w)
+
+	r: zip.Reader
+	testing.expect_value(t, zip.open(&r, zip_path), nil)
+	defer zip.close(&r)
+	testing.expect_value(t, _zip_member_count(&r), 0)
+}
+
+@(private="file")
+_Zip_Shared_Reader :: struct {
+	f:      ^os.File,
+	failed: ^int,
+}
+
+@(test)
+test_zip_vfs_shared_handle_threads :: proc(t: ^testing.T) {
+	when !thread.IS_SUPPORTED {
+		return
+	}
+	data := _build_test_zip_bytes()
+	defer delete(data)
+
+	r: zip.Reader
+	testing.expect_value(t, zip.open(&r, data), nil)
+	defer zip.close(&r)
+	zfs, zerr := zip.to_file(&r)
+	testing.expect_value(t, zerr, nil)
+	f, ferr := os.open("sub/nested.txt", vfs = zfs)
+	testing.expect_value(t, ferr, nil)
+	defer os.close(f)
+
+	failed := 0
+	shared := _Zip_Shared_Reader{f = f, failed = &failed}
+	threads: [4]^thread.Thread
+
+	reader_proc :: proc(th: ^thread.Thread) {
+		sr := (^_Zip_Shared_Reader)(th.data)
+		payload := "nested payload"
+		for offset in 0 ..< len(payload) {
+			b: [1]u8
+			n, err := os.read_at(sr.f, b[:], i64(offset))
+			switch {
+			case err == nil && n == 1 && b[0] == payload[offset]:
+			case err == os.Error(io.Error.Unsupported):
+			case:
+				sync.atomic_add(sr.failed, 1)
+			}
+		}
+	}
+
+	for &th in threads {
+		th = thread.create(reader_proc)
+		th.data = &shared
+		thread.start(th)
+	}
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	testing.expect_value(t, failed, 0)
 }
 
 @(test)

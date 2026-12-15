@@ -621,6 +621,19 @@ test_update_locks :: proc(t: ^testing.T) {
 		testing.expect_value(t, zip.create(&zw, p.path), archive.General_Error.Busy)
 		zip.close(&r1)
 	}
+	dir, dir_err := os.open(root)
+	if testing.expect_value(t, dir_err, nil) {
+		if testing.expect_value(t, zip.open(&r1, "locks.zip", vfs = dir), nil) {
+			testing.expect_value(t, zip.update(&zw, p.path), archive.General_Error.Busy)
+			zip.close(&r1)
+		}
+		if testing.expect_value(t, zip.update(&zw, p.path), nil) {
+			in_dir_err := zip.open(&r1, "locks.zip", vfs = dir)
+			testing.expectf(t, in_dir_err != nil, "an open in a directory while a writer holds the archive: %v", in_dir_err)
+			zip.close(&zw)
+		}
+		os.close(dir)
+	}
 	generic, generic_err := archive.open(p.path)
 	if testing.expect_value(t, generic_err, nil) {
 		testing.expect_value(t, zip.update(&zw, p.path), archive.General_Error.Busy)
@@ -683,6 +696,9 @@ test_update_crash_states :: proc(t: ^testing.T) {
 	record := journal_record(old)
 	want   := entry_states(before)
 	p := update_paths(root, "crash.zip")
+	dir, dir_err := os.open(root)
+	testing.expect_value(t, dir_err, nil)
+	defer os.close(dir)
 
 	for k in 0..=len(tw.ops) {
 		survivor := torn_survivor(&tw, k, u64(k) * 31 + 7)
@@ -690,6 +706,8 @@ test_update_crash_states :: proc(t: ^testing.T) {
 		testing.expect_value(t, os.write_entire_file(p.journal, record[:]), nil)
 		got, comment, err := state_path(p.path)
 		testing.expectf(t, err == nil && comment == "crash" && states_equal(got, want), "crash after op %d: open %v", k, err)
+		in_dir, in_dir_comment, in_dir_err := state_path("crash.zip", dir)
+		testing.expectf(t, in_dir_err == nil && in_dir_comment == "crash" && states_equal(in_dir, want), "crash after op %d: open in a directory %v", k, in_dir_err)
 		testing.expect(t, os.exists(p.journal), "a reader leaves the journal alone")
 		generic, generic_err := archive.open(p.path)
 		if testing.expectf(t, generic_err == nil, "crash after op %d: generic open %v", k, generic_err) {
@@ -1339,9 +1357,9 @@ state_bytes :: proc(data: []u8, use_stream := false) -> (members: []Member_State
 	return read_state(&r)
 }
 
-state_path :: proc(path: string) -> (members: []Member_State, comment: string, err: zip.Error) {
+state_path :: proc(path: string, vfs: ^os.File = nil) -> (members: []Member_State, comment: string, err: zip.Error) {
 	r: zip.Reader
-	zip.open(&r, path) or_return
+	zip.open(&r, path, vfs = vfs) or_return
 	defer zip.close(&r)
 	return read_state(&r)
 }

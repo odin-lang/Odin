@@ -395,6 +395,12 @@ foreign kernel32 {
 		dwFlagsAndAttributes: DWORD,
 		hTemplateFile: HANDLE,
 	) -> HANDLE ---
+	ReOpenFile :: proc(
+		hOriginalFile: HANDLE,
+		dwDesiredAccess: DWORD,
+		dwShareMode: DWORD,
+		dwFlagsAndAttributes: DWORD,
+	) -> HANDLE ---
 
 	LockFileEx :: proc(
 		hFile: HANDLE,

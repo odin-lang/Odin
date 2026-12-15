@@ -24,21 +24,9 @@ foreign libc {
 	flock :: proc(fd: c.int, operation: c.int) -> c.int ---
 }
 
-_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator) -> (f: ^os.File, err: Error) {
-	flags := os.File_Flags{.Read}
-	op    := c.int(LOCK_SH | LOCK_NB)
-	if kind == .Exclusive {
-		flags += {.Write}
-		op     = LOCK_EX | LOCK_NB
-		if create {
-			flags += {.Create}
-		}
-	}
-	open_err: os.Error
-	f, open_err = os.open(path, flags, os.Permissions_Default_File)
-	if open_err != nil {
-		return nil, open_err
-	}
+_os_lock_open :: proc(path: string, kind: Lock_Kind, create: bool, allocator: runtime.Allocator, dir: ^os.File) -> (f: ^os.File, err: Error) {
+	op := c.int(LOCK_EX | LOCK_NB) if kind == .Exclusive else LOCK_SH | LOCK_NB
+	f = os.open(path, _lock_open_flags(kind, create), os.Permissions_Default_File, dir) or_return
 	result := flock(c.int(os.fd(f)), op)
 	errno  := posix.errno()
 	for result != 0 && errno == .EINTR {
