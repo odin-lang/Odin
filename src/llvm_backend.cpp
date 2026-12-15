@@ -2810,6 +2810,49 @@ gb_internal bool lb_is_module_empty(lbModule *m) {
 	return true;
 }
 
+// NOTE(bill): The C API writes bitcode without a module summary, and a linker treats a module without one as regular LTO.
+// The `embed-bitcode` pass writes the module with a ThinLTO summary into `@llvm.embedded.object`; its bytes are the file.
+// LLVM takes the pass for ELF from LLVM 17 and for COFF from LLVM 22, and stops with a fatal error for anything else.
+// Mach-O and wasm keep plain bitcode and link as regular LTO.
+gb_internal bool lb_lto_bitcode_has_summary(void) {
+	if (is_arch_wasm() || build_context.metrics.os == TargetOs_darwin) {
+		return false;
+	}
+	if (string_contains_string(build_context.metrics.target_triplet, str_lit("-windows"))) {
+		return LLVM_VERSION_MAJOR >= 22;
+	}
+	return true;
+}
+
+gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_machine, String filepath) {
+	char const *path = cast(char const *)filepath.text;
+	if (!lb_lto_bitcode_has_summary()) {
+		return LLVMWriteBitcodeToFile(m->mod, path) == 0;
+	}
+
+	LLVMPassBuilderOptionsRef pb_options = LLVMCreatePassBuilderOptions();
+	defer (LLVMDisposePassBuilderOptions(pb_options));
+	LLVMErrorRef llvm_err = LLVMRunPasses(m->mod, "embed-bitcode<thinlto;emit-summary>", target_machine, pb_options);
+	if (llvm_err != nullptr) {
+		char *llvm_error = LLVMGetErrorMessage(llvm_err);
+		gb_printf_err("LLVM Error: %s\n", llvm_error);
+		LLVMDisposeErrorMessage(llvm_error);
+		return false;
+	}
+
+	LLVMValueRef embedded = LLVMGetNamedGlobal(m->mod, "llvm.embedded.object");
+	GB_ASSERT(embedded != nullptr);
+	size_t size = 0;
+	char const *data = LLVMGetAsString(LLVMGetInitializer(embedded), &size);
+
+	gbFile f = {};
+	if (gb_file_create(&f, path) != gbFileError_None) {
+		return false;
+	}
+	defer (gb_file_close(&f));
+	return gb_file_write(&f, data, cast(isize)size);
+}
+
 struct lbLLVMEmitWorker {
 	LLVMTargetMachineRef target_machine;
 	LLVMCodeGenFileType code_gen_file_type;
@@ -2825,7 +2868,7 @@ gb_internal WORKER_TASK_PROC(lb_llvm_emit_worker_proc) {
 	auto wd = cast(lbLLVMEmitWorker *)data;
 
 	if (build_context.lto_kind != LTO_None) {
-		if (LLVMWriteBitcodeToFile(wd->m->mod, cast(char *)wd->filepath_obj.text)) {
+		if (!lb_write_lto_bitcode(wd->m, wd->target_machine, wd->filepath_obj)) {
 			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(wd->filepath_obj));
 			lb_record_worker_failure();
 			return 1;
@@ -3432,7 +3475,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 			TIME_SECTION_WITH_LEN(section_name, gb_string_length(section_name));
 
 			if (build_context.lto_kind != LTO_None) {
-				if (LLVMWriteBitcodeToFile(m->mod, cast(char *)filepath_obj.text)) {
+				if (!lb_write_lto_bitcode(m, m->target_machine, filepath_obj)) {
 					gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(filepath_obj));
 					exit_with_errors();
 					return false;
