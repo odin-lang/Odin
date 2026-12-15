@@ -557,6 +557,19 @@ gb_internal void linker_data_init(LinkerData *ld, CheckerInfo *info, String cons
 	ld->needs_system_library_linked = false;
 }
 
+// NOTE(bill): Under LTO, the linker does the optimizing, and lld uses O2 unless told otherwise.
+// At O0 it runs no optimization passes and generates code like `-o:none` and `-o:minimal` do.
+gb_internal i32 linker_lto_optimization_level(void) {
+	switch (build_context.optimization_level) {
+	case OptimizationLevel_None:
+	case OptimizationLevel_Minimal:
+		return 0;
+	case OptimizationLevel_Aggressive:
+		return 3;
+	}
+	return 2;
+}
+
 gb_internal i32 linker_stage(LinkerData *gen) {
 	i32 result = 0;
 	Timings *timings = &global_timings;
@@ -903,10 +916,7 @@ try_cross_linking:;
 			defer (gb_string_free(lld_lto_flags));
 			if (build_context.lto_kind != LTO_None) {
 				lld_lto_flags = gb_string_append_fmt(lld_lto_flags, "/opt:lldltojobs=%d ", build_context.thread_count);
-				// NOTE(bill): Under LTO, the linker does the optimizing, and lld uses O2 unless told otherwise.
-				if (build_context.optimization_level == OptimizationLevel_Aggressive) {
-					lld_lto_flags = gb_string_appendc(lld_lto_flags, "/opt:lldlto=3 ");
-				}
+				lld_lto_flags = gb_string_append_fmt(lld_lto_flags, "/opt:lldlto=%d ", linker_lto_optimization_level());
 			}
 
 			String res_path = {};
@@ -1583,10 +1593,7 @@ try_cross_linking:;
 			if (build_context.lto_kind != LTO_None) {
 				link_command_line = gb_string_appendc(link_command_line, " -flto=thin");
 				link_command_line = gb_string_append_fmt(link_command_line, " -flto-jobs=%d ", build_context.thread_count);
-				// NOTE(bill): Under LTO, the linker does the optimizing, and lld uses O2 unless told otherwise.
-				if (build_context.optimization_level == OptimizationLevel_Aggressive) {
-					link_command_line = gb_string_appendc(link_command_line, " -O3 ");
-				}
+				link_command_line = gb_string_append_fmt(link_command_line, " -O%d ", linker_lto_optimization_level());
 
 				if (build_context.ODIN_DEBUG) {
 					link_command_line = gb_string_appendc(link_command_line, " -g ");

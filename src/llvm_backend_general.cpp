@@ -729,6 +729,23 @@ gb_internal void lb_make_global_private_const(lbAddr const &addr) {
 	lb_make_global_private_const(addr.addr.value);
 }
 
+// NOTE(bill): A private constant for a store to copy from. It needs a name of its own:
+// ThinLTO tells globals apart by name, and every unnamed one in a module would share a single identity.
+gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, LLVMValueRef value, unsigned alignment) {
+	u32 id = m->global_array_index.fetch_add(1);
+	gbString name = gb_string_make(temporary_allocator(), "ccpy$");
+	name = gb_string_appendc(name, m->module_name);
+	name = gb_string_append_fmt(name, "$%x", id);
+
+	LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(value), name);
+	LLVMSetInitializer(global, value);
+	LLVMSetGlobalConstant(global, true);
+	LLVMSetLinkage(global, LLVMPrivateLinkage);
+	LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+	LLVMSetAlignment(global, alignment);
+	return global;
+}
+
 
 
 // This emits a GEP at 0, index
@@ -2179,12 +2196,7 @@ gb_internal void lb_store_const_leaves(lbProcedure *p, LLVMTargetDataRef td, LLV
 		// does for big constants. This prevents LLVM from splitting a single store of the whole array
 		// into per-element stores (which slows down compilation a lot).
 		unsigned global_alignment = cast(unsigned)LLVMABIAlignmentOfType(td, t);
-		LLVMValueRef global = LLVMAddGlobal(p->module->mod, t, "");
-		LLVMSetInitializer(global, c);
-		LLVMSetGlobalConstant(global, true);
-		LLVMSetLinkage(global, LLVMPrivateLinkage);
-		LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
-		LLVMSetAlignment(global, global_alignment);
+		LLVMValueRef global = lb_add_private_constant(p->module, c, global_alignment);
 		LLVMBuildMemCpy(p->builder, ptr, alignment, global, global_alignment, LLVMConstInt(i64_type, cast(u64)size, false));
 		return;
 	}

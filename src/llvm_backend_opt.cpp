@@ -880,14 +880,7 @@ gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueR
 		return;
 	}
 
-	LLVMValueRef global = LLVMAddGlobal(m->mod, type, "");
-	LLVMSetInitializer(global, value);
-	LLVMSetGlobalConstant(global, true);
-	LLVMSetAlignment(global, alignment);
-
-	LLVMSetLinkage(global, LLVMPrivateLinkage);
-	LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
-
+	LLVMValueRef global = lb_add_private_constant(m, value, alignment);
 	LLVMBuildMemCpy(s->builder, ptr, alignment, global, alignment, size);
 
 	LLVMInstructionEraseFromParent(store);
