@@ -2145,6 +2145,7 @@ gb_internal Ast *strip_or_return_expr(Ast *node) {
 
 
 gb_internal Ast *parse_value(AstFile *f);
+gb_internal Ast *parse_expect_operand(AstFile *f, Ast *expr, Token const &token);
 
 gb_internal Array<Ast *> parse_element_list(AstFile *f) {
 	auto elems = array_make<Ast *>(ast_allocator(f));
@@ -2152,9 +2153,11 @@ gb_internal Array<Ast *> parse_element_list(AstFile *f) {
 	while (f->curr_token.kind != Token_CloseBrace &&
 	       f->curr_token.kind != Token_EOF) {
 		Ast *elem = parse_value(f);
+		elem = parse_expect_operand(f, elem, f->curr_token);
 		if (f->curr_token.kind == Token_Eq) {
 			Token eq = expect_token(f, Token_Eq);
 			Ast *value = parse_value(f);
+			value = parse_expect_operand(f, value, f->curr_token);
 			elem = ast_field_value(f, elem, value, eq);
 		}
 
@@ -3126,7 +3129,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 		Token open, close;
 		// NOTE(bill): Skip the Paren Expression
 		open = expect_token(f, Token_OpenParen);
-		if (f->prev_token.kind == Token_CloseParen) {
+		if (f->curr_token.kind == Token_CloseParen) {
 			close = expect_token(f, Token_CloseParen);
 			syntax_error(open, "Invalid parentheses expression with no inside expression");
 			return ast_bad_expr(f, open, close);
@@ -3895,6 +3898,7 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 	open_paren = expect_token(f, Token_OpenParen);
 
 	bool seen_ellipsis = false;
+	Token missing_ellipsis_operand = {};
 	while (f->curr_token.kind != Token_CloseParen &&
 	       f->curr_token.kind != Token_EOF) {
 		if (f->curr_token.kind == Token_Comma) {
@@ -3910,6 +3914,13 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 		}
 
 		Ast *arg = parse_expr(f, false);
+		if (prefix_ellipsis && arg == nullptr) {
+			if (seen_ellipsis) {
+				arg = parse_expect_operand(f, arg, f->curr_token);
+			} else {
+				missing_ellipsis_operand = f->curr_token;
+			}
+		}
 		if (f->curr_token.kind == Token_Eq) {
 			Token eq = expect_token(f, Token_Eq);
 
@@ -3918,6 +3929,7 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 			}
 
 			Ast *value = parse_value(f);
+			value = parse_expect_operand(f, value, f->curr_token);
 			arg = ast_field_value(f, arg, value, eq);
 		} else if (seen_ellipsis) {
 			syntax_error(arg, "Positional arguments are not allowed after '..'");
@@ -3934,6 +3946,10 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 		if (!allow_field_separator(f)) {
 			break;
 		}
+	}
+	if (missing_ellipsis_operand.pos.line != 0 && args.count != 0) {
+		// A lone `..` is left for the checker to report but not one next to other arguments
+		syntax_error(missing_ellipsis_operand, "Expected an operand");
 	}
 	f->allow_newline = prev_allow_newline;
 	f->expr_level = prev_expr_level;
@@ -4177,12 +4193,14 @@ gb_internal Ast *parse_unary_expr(AstFile *f, bool lhs) {
 		Ast *type = parse_type(f);
 		expect_token(f, Token_CloseParen);
 		Ast *expr = parse_unary_expr(f, lhs);
+		expr = parse_expect_operand(f, expr, f->curr_token);
 		return ast_type_cast(f, token, type, expr);
 	}
 
 	case Token_auto_cast: {
 		Token token = advance_token(f);
 		Ast *expr = parse_unary_expr(f, lhs);
+		expr = parse_expect_operand(f, expr, f->curr_token);
 		return ast_auto_cast(f, token, expr);
 	}
 
@@ -4199,6 +4217,7 @@ gb_internal Ast *parse_unary_expr(AstFile *f, bool lhs) {
 			skip_possible_newline(f);
 		}
 		Ast *expr = parse_unary_expr(f, lhs);
+		expr = parse_expect_operand(f, expr, f->curr_token);
 		return ast_unary_expr(f, token, expr);
 	}
 
@@ -4207,6 +4226,7 @@ gb_internal Ast *parse_unary_expr(AstFile *f, bool lhs) {
 		Token token = advance_token(f);
 		syntax_error(token, "Unary '%.*s' operator is not supported", LIT(token.string));
 		Ast *expr = parse_unary_expr(f, lhs);
+		expr = parse_expect_operand(f, expr, f->curr_token);
 		return ast_unary_expr(f, token, expr);
 	}
 

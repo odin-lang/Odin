@@ -288,7 +288,7 @@ else
 	exit 1
 fi
 
-if [[ $($ODIN check ../test_issue_ellipsis_type_call -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 10 ]]; then
+if [[ $($ODIN check ../test_issue_ellipsis_type_call -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 7 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
 	echo "SUCCESSFUL 0/1"
@@ -317,8 +317,8 @@ else
 	exit 1
 fi
 
-if [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Expected an operand") -eq 13 ]] &&
-   [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 13 ]]; then
+if [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Expected an operand") -eq 32 ]] &&
+   [[ $($ODIN check ../test_issue_missing_operand_type -no-entry-point $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 34 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
 	echo "SUCCESSFUL 0/1"

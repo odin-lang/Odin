@@ -1,6 +1,11 @@
-// Tests that a missing operand of `or_else`, a ternary, or `#force_inline` in a type position is
+// Tests that a missing operand of `or_else`, a ternary, `#force_inline`, a unary operator, a cast,
+// a call argument, or a compound literal element in a type position, and an empty `()`, are
 // rejected rather than left as a null expression for the checker to walk off of.
 package test_issue_missing_operand_type
+
+f :: proc(x: int) -> int { return x }
+g :: proc(x: ..int) -> int { return 0 }
+xs: []int
 
 or_else_length:      [or_else 8]int        // Error
 if_length:           [if true else 8]int   // Error
@@ -29,3 +34,32 @@ Field_Must_Tail :: struct {
 }
 
 param_or_else :: proc(x: [or_else 8]int) {} // Error
+
+type_of_mul:        type_of(*)           // Error
+type_of_add:        type_of(+)           // Error
+type_of_not:        type_of(!)           // Error
+call_mul:           f(*)                 // Error
+call_second_mul:    f(1, *)              // Error
+call_length:        [f(*)]int            // Error
+type_of_length:     [type_of(*)]int      // Error
+cast_length:        [cast(int)]int       // Error
+transmute_length:   [transmute(int)]int  // Error
+auto_cast_length:   [auto_cast]int       // Error
+named_arg_length:   [f(x=)]int           // Error
+second_ellipsis:    [g(..{}, ..)]int     // Error
+trailing_ellipsis:  type_of(g(xs, ..))   // Error
+named_ellipsis:     type_of(g(x=xs, ..)) // Error
+leading_ellipsis:   type_of(g(.., x=xs)) // Error
+compound_value:     [len([2]int{0=})]int // Error
+compound_element:   [len([2]int{,})]int  // Error
+empty_paren:        type_of(())          // Error
+empty_paren_length: [()]int              // Error
+
+Field_Next :: struct {
+	next: ^type_of(*), // Error
+}
+
+local_type_of_mul :: proc() {
+	x: type_of(*) // Error
+	_ = x
+}

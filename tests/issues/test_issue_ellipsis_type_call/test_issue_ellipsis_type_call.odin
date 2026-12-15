@@ -1,5 +1,6 @@
-// Tests that a bare `..` in a type position call is rejected rather than left as a
-// null argument for the checker to walk off of.
+// Tests that a bare `..` alone in a type position call is rejected rather than left as a
+// null argument for the checker to walk off of. A bare `..` next to other arguments is a
+// syntax error, tested in test_issue_missing_operand_type.
 package test_issue_ellipsis_type_call
 
 Foo :: struct($T: typeid) {
@@ -12,21 +13,6 @@ S :: struct {
 
 bare :: proc() {
 	v: Foo(..)
-	_ = v
-}
-
-named_then_bare :: proc() {
-	v: Foo(T = int, ..)
-	_ = v
-}
-
-bare_then_named :: proc() {
-	v: Foo(.., T = int)
-	_ = v
-}
-
-positional_then_bare :: proc() {
-	v: Foo(int, ..)
 	_ = v
 }
 
