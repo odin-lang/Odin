@@ -35,6 +35,13 @@ main :: proc() {
 
 // A local variable shadows an outer declaration in a signature as it does anywhere else
 shadowing :: proc(S: int) {
-	r: proc(x: S) // 'S' used as a type when not a type
+	r: proc(x: S) // 'S' used as a type when not a type, with a note naming the parameter and the type
 	_ = r
+}
+
+// The same goes for a nested procedure with a parameter named after its type
+Code :: enum {Ok, Fail}
+
+nested_shadowing :: proc(Code: Code) {
+	log_error :: proc(Code: Code) {} // 'Code' used as a type when not a type, with a note
 }

@@ -1797,6 +1797,10 @@ gb_internal void check_assignment(CheckerContext *c, Operand *operand, Type *typ
 	if (type == nullptr) {
 		return;
 	}
+	if (type == t_invalid) {
+		// NOTE(bill): the declaration of the destination has already been reported
+		return;
+	}
 
 	// a bit_field field's width is on its entity, not its type
 	if (c->bit_field_bit_size != 0 && operand->mode == Addressing_Constant && is_type_typed(operand->type)) {
