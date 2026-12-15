@@ -762,7 +762,7 @@ _read_link :: proc(name: string, allocator: runtime.Allocator) -> (s: string, er
 	substitute_name :: proc(buf: []byte, size, path_buffer: int, offset, length: u16) -> (p: []u16, err: Error) {
 		start := path_buffer + int(offset)
 		end   := start + int(length)
-		if path_buffer > size || offset % 2 != 0 || length % 2 != 0 || end > size || end + 2 > len(buf) {
+		if length == 0 || path_buffer > size || offset % 2 != 0 || length % 2 != 0 || end > size || end + 2 > len(buf) {
 			return nil, .Invalid_File
 		}
 		pb := ([^]u16)(&buf[start])
@@ -806,8 +806,8 @@ _read_link :: proc(name: string, allocator: runtime.Allocator) -> (s: string, er
 		p := substitute_name(rdb_buf[:], size, path_buffer, rb.SubstituteNameOffset, rb.SubstituteNameLength) or_return
 		return _normalize_link_path(p, allocator)
 	}
-	// Path wasn't a symlink/junction but another reparse point kind
-	return "", nil
+	// NOTE(Jeroen): Another reparse point kind isn't a link, so fail as a plain file does.
+	return "", Platform_Error(win32.System_Error.NOT_A_REPARSE_POINT)
 }
 
 

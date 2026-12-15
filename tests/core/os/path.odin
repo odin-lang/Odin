@@ -847,30 +847,25 @@ test_read_link :: proc(t: ^testing.T) {
 	}
 
 	when ODIN_OS == .Windows {
-		junction := remove_all_join(root, "junction")
-		state, stdout, stderr, err := os.process_exec({command = {"cmd.exe", "/c", "mklink", "/J", junction, target}}, context.allocator)
-		delete(stdout)
-		delete(stderr)
-		if err != nil || state.exit_code != 0 {
-			log.infof("skipping junctions, mklink /J failed: %v, exit code %d", err, state.exit_code)
-			return
+		junction :: proc(t: ^testing.T, root, name, target: string, loc := #caller_location) -> string {
+			link := remove_all_join(root, name)
+			testing.expect_value(t, os.make_directory(link), nil, loc)
+			testing.expect(t, make_junction(link, target), "could not create a directory junction", loc = loc)
+			return link
 		}
-		check(t, junction, target)
+
+		check(t, junction(t, root, "junction", target), target)
 
 		long_target := target
 		for _ in 0..<40 {
 			long_target = remove_all_join(long_target, "dir-with-a-long-name")
 		}
 		testing.expect_value(t, os.make_directory_all(long_target), nil)
-		long_junction := remove_all_join(root, "long-junction")
-		state, stdout, stderr, err = os.process_exec({command = {"cmd.exe", "/c", "mklink", "/J", long_junction, long_target}}, context.allocator)
-		delete(stdout)
-		delete(stderr)
-		if err != nil || state.exit_code != 0 {
-			log.infof("skipping long junction, mklink /J failed: %v, exit code %d", err, state.exit_code)
-			return
-		}
-		check(t, long_junction, long_target)
+		check(t, junction(t, root, "long-junction", long_target), long_target)
+
+		empty, empty_err := os.read_link(junction(t, root, "empty-junction", ""), context.allocator)
+		testing.expect_value(t, empty, "")
+		testing.expect_value(t, empty_err, os.Error(.Invalid_File))
 	}
 }
 
