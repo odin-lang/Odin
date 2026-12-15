@@ -903,6 +903,10 @@ try_cross_linking:;
 			defer (gb_string_free(lld_lto_flags));
 			if (build_context.lto_kind != LTO_None) {
 				lld_lto_flags = gb_string_append_fmt(lld_lto_flags, "/opt:lldltojobs=%d ", build_context.thread_count);
+				// NOTE(bill): Under LTO, the linker does the optimizing, and lld uses O2 unless told otherwise.
+				if (build_context.optimization_level == OptimizationLevel_Aggressive) {
+					lld_lto_flags = gb_string_appendc(lld_lto_flags, "/opt:lldlto=3 ");
+				}
 			}
 
 			String res_path = {};
@@ -1579,6 +1583,10 @@ try_cross_linking:;
 			if (build_context.lto_kind != LTO_None) {
 				link_command_line = gb_string_appendc(link_command_line, " -flto=thin");
 				link_command_line = gb_string_append_fmt(link_command_line, " -flto-jobs=%d ", build_context.thread_count);
+				// NOTE(bill): Under LTO, the linker does the optimizing, and lld uses O2 unless told otherwise.
+				if (build_context.optimization_level == OptimizationLevel_Aggressive) {
+					link_command_line = gb_string_appendc(link_command_line, " -O3 ");
+				}
 
 				if (build_context.ODIN_DEBUG) {
 					link_command_line = gb_string_appendc(link_command_line, " -g ");
