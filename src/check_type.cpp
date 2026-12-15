@@ -5331,8 +5331,7 @@ gb_internal bool check_type_internal(CheckerContext *ctx, Ast *e, Type **type, T
 			err_str = expr_to_string(e);
 			error(e, "'%s' used as a type when not a type", err_str);
 
-			// NOTE(bill): a variable which hides a type of the same name is the usual cause, e.g. 'proc(code: code)'
-			// nested in a procedure which has its own 'code'
+			// NOTE(bill): a variable which hides a type of the same name is the usual cause, e.g. 'proc(x: x)' nested in a procedure which has its own 'x'
 			if (entity != nullptr && entity->kind == Entity_Variable &&
 			    entity->scope != nullptr && entity->scope->parent != nullptr) {
 				Entity *shadowed = scope_lookup(entity->scope->parent, e->Ident.interned, e->Ident.hash);
