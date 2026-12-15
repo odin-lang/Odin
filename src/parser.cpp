@@ -3898,6 +3898,7 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 	open_paren = expect_token(f, Token_OpenParen);
 
 	bool seen_ellipsis = false;
+	Token missing_ellipsis_operand = {};
 	while (f->curr_token.kind != Token_CloseParen &&
 	       f->curr_token.kind != Token_EOF) {
 		if (f->curr_token.kind == Token_Comma) {
@@ -3913,9 +3914,12 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 		}
 
 		Ast *arg = parse_expr(f, false);
-		if (prefix_ellipsis && seen_ellipsis) {
-			// A lone `..` is left for the checker to report but not one after an earlier `..`
-			arg = parse_expect_operand(f, arg, f->curr_token);
+		if (prefix_ellipsis && arg == nullptr) {
+			if (seen_ellipsis) {
+				arg = parse_expect_operand(f, arg, f->curr_token);
+			} else {
+				missing_ellipsis_operand = f->curr_token;
+			}
 		}
 		if (f->curr_token.kind == Token_Eq) {
 			Token eq = expect_token(f, Token_Eq);
@@ -3942,6 +3946,10 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 		if (!allow_field_separator(f)) {
 			break;
 		}
+	}
+	if (missing_ellipsis_operand.pos.line != 0 && args.count != 0) {
+		// A lone `..` is left for the checker to report but not one next to other arguments
+		syntax_error(missing_ellipsis_operand, "Expected an operand");
 	}
 	f->allow_newline = prev_allow_newline;
 	f->expr_level = prev_expr_level;

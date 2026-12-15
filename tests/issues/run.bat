@@ -90,7 +90,7 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_global_when_cycle_ambiguous" -no-entry-point %COMMON% 2>&1 | find /c "Ambiguous global" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_global_when_shadowing" -no-entry-point %COMMON% 2>&1 | find /c "within a global" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_nesting_limit" %COMMON% 2>&1 | find /c "nested too deeply" | findstr /x "1" || exit /b
-%ODIN% check "..\test_issue_ellipsis_type_call" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "10" || exit /b
+%ODIN% check "..\test_issue_ellipsis_type_call" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_foreign_redeclaration" -no-entry-point %COMMON% || exit /b
 %ODIN% check "..\test_issue_foreign_import_attributes" -no-entry-point %COMMON% || exit /b
 %ODIN% check "..\test_issue_foreign_redeclaration_mismatch" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "1" || exit /b
@@ -98,8 +98,8 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_imaginary_literal" -no-entry-point %COMMON% 2>&1 | find /c "Invalid imaginary literal" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_imaginary_literal" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_escape_out_of_range" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "4" || exit /b
-%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Expected an operand" | findstr /x "29" || exit /b
-%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "31" || exit /b
+%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Expected an operand" | findstr /x "32" || exit /b
+%ODIN% check "..\test_issue_missing_operand_type" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "34" || exit /b
 %ODIN% check "..\test_issue_or_branch_postfix" -no-entry-point %COMMON% 2>&1 | find /c "Syntax Error: 'or_" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_or_branch_postfix" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_inferred_default_overflow" -no-entry-point %COMMON% 2>&1 | find /c "Error: Cannot convert numeric value" | findstr /x "6" || exit /b

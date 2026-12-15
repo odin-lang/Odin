@@ -5,6 +5,7 @@ package test_issue_missing_operand_type
 
 f :: proc(x: int) -> int { return x }
 g :: proc(x: ..int) -> int { return 0 }
+xs: []int
 
 or_else_length:      [or_else 8]int        // Error
 if_length:           [if true else 8]int   // Error
@@ -46,6 +47,9 @@ transmute_length:   [transmute(int)]int  // Error
 auto_cast_length:   [auto_cast]int       // Error
 named_arg_length:   [f(x=)]int           // Error
 second_ellipsis:    [g(..{}, ..)]int     // Error
+trailing_ellipsis:  type_of(g(xs, ..))   // Error
+named_ellipsis:     type_of(g(x=xs, ..)) // Error
+leading_ellipsis:   type_of(g(.., x=xs)) // Error
 compound_value:     [len([2]int{0=})]int // Error
 compound_element:   [len([2]int{,})]int  // Error
 empty_paren:        type_of(())          // Error
