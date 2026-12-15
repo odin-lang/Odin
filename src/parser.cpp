@@ -3913,6 +3913,10 @@ gb_internal Ast *parse_call_expr(AstFile *f, Ast *operand) {
 		}
 
 		Ast *arg = parse_expr(f, false);
+		if (prefix_ellipsis && seen_ellipsis) {
+			// A lone `..` is left for the checker to report but not one after an earlier `..`
+			arg = parse_expect_operand(f, arg, f->curr_token);
+		}
 		if (f->curr_token.kind == Token_Eq) {
 			Token eq = expect_token(f, Token_Eq);
 

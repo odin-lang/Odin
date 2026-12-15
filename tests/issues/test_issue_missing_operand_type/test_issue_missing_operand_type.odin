@@ -4,6 +4,7 @@
 package test_issue_missing_operand_type
 
 f :: proc(x: int) -> int { return x }
+g :: proc(x: ..int) -> int { return 0 }
 
 or_else_length:      [or_else 8]int        // Error
 if_length:           [if true else 8]int   // Error
@@ -44,6 +45,7 @@ cast_length:        [cast(int)]int       // Error
 transmute_length:   [transmute(int)]int  // Error
 auto_cast_length:   [auto_cast]int       // Error
 named_arg_length:   [f(x=)]int           // Error
+second_ellipsis:    [g(..{}, ..)]int     // Error
 compound_value:     [len([2]int{0=})]int // Error
 compound_element:   [len([2]int{,})]int  // Error
 empty_paren:        type_of(())          // Error
