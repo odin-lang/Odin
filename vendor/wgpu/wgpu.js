@@ -411,7 +411,15 @@ class WebGPUInterface {
 			return undefined;
 		}
 
-		return this.Limits(start);
+		// Leave out the limits that weren't asked for. The spec allows undefined values, but
+		// Firefox refuses the whole device request when it gets one.
+		const limits = this.Limits(start);
+		for (const key of Object.keys(limits)) {
+			if (limits[key] === undefined) {
+				delete limits[key];
+			}
+		}
+		return limits;
 	}
 
 	/**
