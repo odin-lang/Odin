@@ -309,6 +309,7 @@ fc /b pr_7848.cbor pr_7848_again.cbor > nul || exit /b
 %ODIN% test "..\test_issue_fast_isel_lowering" %COMMON% -o:none || exit /b
 
 %ODIN% test "..\test_issue_lto_target_cpu" %COMMON% -o:speed -lto:thin -linker:lld || exit /b
+%ODIN% test "..\test_issue_lto_unnamed_constants" %COMMON% -o:none -lto:thin -linker:lld || exit /b
 
 %ODIN% test "..\test_issue_equal_proc_dependencies" %COMMON% -build-mode:obj 2>&1 | find /i /c "missing procedure" | findstr /x "0" || exit /b
 
