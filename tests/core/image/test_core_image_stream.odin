@@ -107,7 +107,7 @@ tga_context_loader :: proc(ctx: ^compress.Context, options: image.Options, alloc
 }
 
 pbm_context_loader :: proc(ctx: ^compress.Context, options: image.Options, allocator: runtime.Allocator) -> (img: ^image.Image, err: image.Error) {
-	return pbm.load_from_context(ctx, allocator)
+	return pbm.load_from_context(ctx, options, allocator)
 }
 
 expect_stream_loads :: proc(t: ^testing.T, name: string, data: []byte, loader: Context_Loader, options: image.Options, want: ^image.Image, want_err: image.Error, loc := #caller_location) {

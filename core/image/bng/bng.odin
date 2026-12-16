@@ -13,50 +13,45 @@ load_from_bytes :: proc(data: []byte, options := Default_Options, allocator := c
 load_from_context :: proc(ctx: ^compress.Context, options := Default_Options, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
+	options  = image.normalize_options(options) or_return
 
 	header := compress.read_data(ctx, image.BNG_Header) or_return
 	if header.magic != image.BNG_Magic {
-		return img, .Invalid_Signature
-	}
-
-	img = new(Image)
-	img.pixels.allocator = allocator
-	img.which = .BNG
-
-	if .return_metadata in options {
-		info := new(image.BNG_Info)
-		info.header  = header
-		img.metadata = info
+		return nil, .Invalid_Signature
 	}
 
 	if header.version != image.BNG_Version {
-		return img, image.BNG_Error.Unsupported_Version
+		return nil, image.BNG_Error.Unsupported_Version
 	}
 
 	if header.width == 0 || header.height == 0 {
-		return img, .Invalid_Image_Dimensions
+		return nil, .Invalid_Image_Dimensions
 	}
 
 	if u64(header.width) * u64(header.height) > image.MAX_DIMENSIONS {
-		return img, .Image_Dimensions_Too_Large
+		return nil, .Image_Dimensions_Too_Large
 	}
 
-	img.width    = int(header.width)
-	img.height   = int(header.height)
-	img.channels = 3 if .alpha_drop_if_present in options else 4
-	img.depth    = 8
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which            = .BNG
+	defer if err != nil {
+		destroy(loaded_img)
+	}
+
+	if .return_header in options || .return_metadata in options {
+		info := new(image.BNG_Info) or_return
+		info.header         = header
+		loaded_img.metadata = info
+	}
+
+	loaded_img.width    = int(header.width)
+	loaded_img.height   = int(header.height)
+	loaded_img.channels = 4
+	loaded_img.depth    = 8
 
 	if .do_not_decompress_image in options {
-		return
+		return loaded_img, nil
 	}
 
 	raw         := header.stream_byte_count & image.BNG_Raw_Flag != 0
@@ -65,66 +60,56 @@ load_from_context :: proc(ctx: ^compress.Context, options := Default_Options, al
 	body: []u8
 	if compress.is_memory_context(ctx) {
 		if body_length > len(ctx.window) {
-			return img, .Body_Length_Exceeds_Input
+			return nil, .Body_Length_Exceeds_Input
 		}
 		body       = ctx.window[:body_length]
 		ctx.window = ctx.window[body_length:]
 	} else {
-		buffer, buffer_err := make([]u8, body_length)
-		if buffer_err != nil {
-			return img, .Unable_To_Allocate_Or_Resize
-		}
+		buffer := non_zero_make([]u8, body_length) or_return
 		defer delete(buffer)
 
 		if read_err := compress.read_slice(ctx, buffer); read_err != nil {
 			if read_err == .Short_Buffer {
-				return img, .Body_Length_Exceeds_Input
+				return nil, .Body_Length_Exceeds_Input
 			}
-			return img, read_err
+			return nil, read_err
 		}
 		body = buffer
 	}
 
-	width  := img.width
-	height := img.height
+	width  := loaded_img.width
+	height := loaded_img.height
 	pixels := width * height
 
 	if raw && body_length != 4 * pixels {
-		return img, .Invalid_Raw_Body_Length
+		return nil, .Invalid_Raw_Body_Length
 	}
 
 	if !raw && body_length * 8 < height {
-		return img, .Body_Ends_Too_Early
+		return nil, .Body_Ends_Too_Early
 	}
 
-	if resize(&img.pixels, 4 * pixels) != nil {
-		return img, .Unable_To_Allocate_Or_Resize
-	}
+	non_zero_resize(&loaded_img.pixels, 4 * pixels) or_return
 
 	if raw {
 		for i in 0..<pixels {
-			img.pixels[4 * i + 0] = body[4 * i + 2]
-			img.pixels[4 * i + 1] = body[4 * i + 1]
-			img.pixels[4 * i + 2] = body[4 * i + 0]
-			img.pixels[4 * i + 3] = body[4 * i + 3]
+			loaded_img.pixels[4 * i + 0] = body[4 * i + 2]
+			loaded_img.pixels[4 * i + 1] = body[4 * i + 1]
+			loaded_img.pixels[4 * i + 2] = body[4 * i + 0]
+			loaded_img.pixels[4 * i + 3] = body[4 * i + 3]
 		}
 	} else {
-		decode_body(img, body) or_return
+		decode_body(loaded_img, body) or_return
 	}
 
 	if .alpha_premultiply not_in options {
-		unpremultiply(img.pixels[:])
+		unpremultiply(loaded_img.pixels[:])
 	}
 
 	if .alpha_drop_if_present in options {
-		for i in 0..<pixels {
-			img.pixels[3 * i + 0] = img.pixels[4 * i + 0]
-			img.pixels[3 * i + 1] = img.pixels[4 * i + 1]
-			img.pixels[3 * i + 2] = img.pixels[4 * i + 2]
-		}
-		resize(&img.pixels, 3 * pixels)
+		image.alpha_drop_if_present(loaded_img)
 	}
-	return
+	return loaded_img, nil
 }
 
 save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}, allocator := context.allocator) -> (err: Error) {
@@ -148,21 +133,21 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 		return .Invalid_Input_Image
 	}
 
-	pixels := width * height
-	if pixels > image.MAX_DIMENSIONS || 4 * pixels > MAX_BODY_LENGTH {
+	if u64(width) * u64(height) > image.MAX_DIMENSIONS || 4 * u64(width) * u64(height) > MAX_BODY_LENGTH {
 		return .Image_Dimensions_Too_Large
 	}
+	pixels := width * height
 
 	if img.channels * pixels != len(img.pixels) {
 		return .Invalid_Input_Image
 	}
 
 	raw_length := 4 * pixels
-	if resize(output, size_of(image.BNG_Header) + raw_length) != nil {
+	if non_zero_resize(output, size_of(image.BNG_Header) + raw_length) != nil {
 		return .Unable_To_Allocate_Or_Resize
 	}
 
-	scratch, scratch_err := make([]u8, 12 * width)
+	scratch, scratch_err := non_zero_make([]u8, 12 * width)
 	if scratch_err != nil {
 		return .Unable_To_Allocate_Or_Resize
 	}
@@ -242,7 +227,7 @@ decode_body :: proc(img: ^Image, body: []u8) -> (err: Error) {
 	width  := img.width
 	height := img.height
 
-	scratch := make([]u8, 12 * width) or_return
+	scratch := non_zero_make([]u8, 12 * width) or_return
 	defer delete(scratch)
 
 	cur, prv, res: [4][]u8
