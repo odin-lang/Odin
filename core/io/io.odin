@@ -338,9 +338,11 @@ read_rune :: proc(br: Reader, n_read: ^int = nil) -> (ch: rune, size: int, err: 
 		return
 	}
 	sz := int(x&7)
-	size, err = read(br, b[1:sz])
-	if err != nil || size+1 < sz {
+	n: int
+	n, err = read_full(br, b[1:sz])
+	if err != nil {
 		ch = utf8.RUNE_ERROR
+		size = 1 + n
 		return
 	}
 
