@@ -65,9 +65,9 @@ In addition to limitations, there are some minor caveats you should be aware whe
 * Currently only works on Windows (MSVCRT) and Linux (GLIBC or MUSL)
 
 ## License
-Every file within this directory is made available under Odin's BSD-2 license
+Every file within this directory is made available under Odin's ZLib license
 with the following copyright.
 
 ```
-Copyright 2021 Dale Weiler <weilercdale@gmail.com>.
+Copyright 2021-2026 Dale Weiler <weilercdale@gmail.com>.
 ```

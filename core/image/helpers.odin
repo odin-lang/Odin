@@ -228,7 +228,7 @@ is_valid_color_image :: proc(img: ^Image) -> (ok: bool) {
 	return true
 }
 
-// Does the image have 1..4 channels, a valid bit depth (8 or 16),
+// Does the image have 1..=4 channels, a valid bit depth (8 or 16),
 // Is the pointer valid, are the dimensions valid?
 is_valid_image :: proc(img: ^Image) -> (ok: bool) {
 	// Were we actually given a valid image?
@@ -242,7 +242,7 @@ is_valid_image :: proc(img: ^Image) -> (ok: bool) {
 /*
 	Add alpha channel if missing, in-place.
 
-	Expects 1..4 channels (Gray, Gray + Alpha, RGB, RGBA).
+	Expects 1..=4 channels (Gray, Gray + Alpha, RGB, RGBA).
 	Any other number of channels will be considered an error, returning `false` without modifying the image.
 	If the input image already has an alpha channel, it'll return `true` early (without considering optional keyed alpha).
 
@@ -258,7 +258,7 @@ alpha_add_if_missing :: proc(img: ^Image, alpha_key := Alpha_Key{}) -> (ok: bool
 	}
 	context.allocator = _pixels_allocator(img)
 
-	// We should now have a valid Image with 1..4 channels. Do we already have alpha?
+	// We should now have a valid Image with 1..=4 channels. Do we already have alpha?
 	if img.channels == 2 || img.channels == 4 {
 		// We're done.
 		return true
@@ -408,7 +408,7 @@ alpha_apply_keyed_alpha :: alpha_add_if_missing
 /*
 	Drop alpha channel if present, in-place.
 
-	Expects 1..4 channels (Gray, Gray + Alpha, RGB, RGBA).
+	Expects 1..=4 channels (Gray, Gray + Alpha, RGB, RGBA).
 	Any other number of channels will be considered an error, returning `false` without modifying the image.
 
 	Of the `options`, the following are considered:
