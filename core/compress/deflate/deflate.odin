@@ -47,17 +47,18 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 - allocator: For the compressor's state, and for `output` if it has no allocator yet
   (default: context.allocator)
 
 Returns:
 - err: `.Output_Too_Short` if the output limit is too small, `.Memory_Limit_Exceeded`,
-  `.Incompatible_Options` if `output` is nil, the input too large or an option negative, `.Canceled`,
-  an allocation error, or `nil`
+  `.Incompatible_Options` if `output` is nil, the input too large, `strategy` unknown or an option
+  negative, `.Canceled`, an allocation error, or `nil`
 */
-compress_raw_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
+compress_raw_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
-	return deflate_to_dynamic(output, input, level, options, compress_raw_bound(len(input)), compress_raw_to_slice)
+	return deflate_to_dynamic(output, input, level, options, strategy, compress_raw_bound(len(input)), compress_raw_to_slice)
 }
 
 /*
@@ -70,15 +71,16 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 - allocator: For the compressor's state, and for `output` if it has no allocator yet
   (default: context.allocator)
 
 Returns:
 - err: As `compress_raw_to_dynamic`
 */
-compress_zlib_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
+compress_zlib_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
-	return deflate_to_dynamic(output, input, level, options, compress_zlib_bound(len(input)), compress_zlib_to_slice)
+	return deflate_to_dynamic(output, input, level, options, strategy, compress_zlib_bound(len(input)), compress_zlib_to_slice)
 }
 
 /*
@@ -93,15 +95,16 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 - allocator: For the compressor's state, and for `output` if it has no allocator yet
   (default: context.allocator)
 
 Returns:
 - err: As `compress_raw_to_dynamic`
 */
-compress_gzip_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
+compress_gzip_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default, allocator := context.allocator) -> (err: Error) {
 	context.allocator = allocator
-	return deflate_to_dynamic(output, input, level, options, compress_gzip_bound(len(input)), compress_gzip_to_slice)
+	return deflate_to_dynamic(output, input, level, options, strategy, compress_gzip_bound(len(input)), compress_gzip_to_slice)
 }
 
 /*
@@ -116,21 +119,22 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 
 Returns:
 - written: The compressed size
 - err: `.Output_Too_Short`, `.Memory_Limit_Exceeded` if the scratch block is over the memory
-  limit, `.Incompatible_Options` if `s` is nil, the input too large or an option negative,
-  `.Canceled`, an allocation error, or `nil`
+  limit, `.Incompatible_Options` if `s` is nil, the input too large, `strategy` unknown or an
+  option negative, `.Canceled`, an allocation error, or `nil`
 */
-compress_raw_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
+compress_raw_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default) -> (written: int, err: Error) {
 	output := output
-	output  = deflate_check_arguments(s, output, compress_raw_bound(len(input)), options) or_return
+	output  = deflate_check_arguments(s, output, compress_raw_bound(len(input)), options, strategy) or_return
 	q := output
 
 	s.bit_buffer = 0
 	s.bit_count  = 0
-	deflate_compress(s, output, &q, input, level, options) or_return
+	deflate_compress(s, output, &q, input, level, options, strategy) or_return
 	return deflate_finish_slice(output, q, input, options)
 }
 
@@ -146,14 +150,15 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 
 Returns:
 - written: The compressed size
 - err: As `compress_raw_to_slice`
 */
-compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
+compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default) -> (written: int, err: Error) {
 	output := output
-	output  = deflate_check_arguments(s, output, compress_zlib_bound(len(input)), options) or_return
+	output  = deflate_check_arguments(s, output, compress_zlib_bound(len(input)), options, strategy) or_return
 	if len(output) < ZLIB_HEADER_SIZE {
 		return 0, General_Error.Output_Too_Short
 	}
@@ -166,7 +171,7 @@ compress_zlib_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflat
 	header := deflate_zlib_header(level)
 	deflate_put_bits(&q, s, i32(header[0]), 8)
 	deflate_put_bits(&q, s, i32(header[1]), 8)
-	deflate_compress(s, output, &q, input, level, options) or_return
+	deflate_compress(s, output, &q, input, level, options, strategy) or_return
 	if len(q) < size_of(u32be) {
 		return 0, General_Error.Output_Too_Short
 	}
@@ -193,14 +198,15 @@ Inputs:
 - input: The data to compress
 - level: (default: .Default)
 - options: Caps the output size and working memory, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 
 Returns:
 - written: The compressed size
 - err: As `compress_raw_to_slice`
 */
-compress_gzip_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}) -> (written: int, err: Error) {
+compress_gzip_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default) -> (written: int, err: Error) {
 	output := output
-	output  = deflate_check_arguments(s, output, compress_gzip_bound(len(input)), options) or_return
+	output  = deflate_check_arguments(s, output, compress_gzip_bound(len(input)), options, strategy) or_return
 	if len(output) < size_of(Gzip_Header) {
 		return 0, General_Error.Output_Too_Short
 	}
@@ -210,7 +216,7 @@ compress_gzip_to_slice :: proc(s: ^Deflate, output, input: []u8, level := Deflat
 
 	s.bit_buffer = 0
 	s.bit_count  = 0
-	deflate_compress(s, output, &q, input, level, options) or_return
+	deflate_compress(s, output, &q, input, level, options, strategy) or_return
 	if len(q) < size_of(Gzip_Trailer) {
 		return 0, General_Error.Output_Too_Short
 	}
@@ -238,15 +244,18 @@ Inputs:
 - format: `.Raw`, `.Zlib`, `.Gzip` or `.Raw64`
 - level: Clamped to `.Stored` through `.Best` (default: .Default)
 - options: Caps the working memory, sets the buffer size, and reports progress (default: {})
+- strategy: Tunes matching and Huffman coding; see `Strategy` (default: .Default)
 - allocator: (default: context.allocator)
 
 Returns:
-- err: `.Incompatible_Options` if `format` is unknown, an option negative or `options.buffer` too
-  small, `.Memory_Limit_Exceeded`, an allocation error, or `nil`; on error `dw` is destroyed
+- err: `.Incompatible_Options` if `format` or `strategy` is unknown, an option negative or
+  `options.buffer` too small, `.Memory_Limit_Exceeded`, an allocation error, or `nil`; on error `dw`
+  is destroyed
 */
-writer_init :: proc(dw: ^Writer, w: io.Writer, format: Format, level := Deflate_Level.Default, options: compress.Options = {}, allocator := context.allocator) -> (err: Error) {
+writer_init :: proc(dw: ^Writer, w: io.Writer, format: Format, level := Deflate_Level.Default, options: compress.Options = {}, strategy := Strategy.Default, allocator := context.allocator) -> (err: Error) {
 	dw^ = {}
 	dw.format    = format
+	dw.strategy  = strategy
 	dw.level     = clamp(level, Deflate_Level.Stored, Deflate_Level.Best)
 	dw.allocator = allocator
 	dw.options   = options
@@ -255,7 +264,7 @@ writer_init :: proc(dw: ^Writer, w: io.Writer, format: Format, level := Deflate_
 		writer_destroy(dw)
 	}
 
-	if format > .Raw64 || options.max_output_size < 0 || options.max_memory < 0 || options.chunk_size < 0 || options.progress_interval < 0 {
+	if format > .Raw64 || strategy > .Fixed || options.max_output_size < 0 || options.max_memory < 0 || options.chunk_size < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
 	}
 	history   := DEFLATE64_WINDOW_SIZE if format == .Raw64 else DEFLATE_WINDOW_SIZE
@@ -765,6 +774,32 @@ deflate_block_type :: proc(frequencies: ^Deflate_Frequency, lengths: ^Deflate_Le
 }
 
 @(private)
+deflate_stored_cost :: #force_inline proc(block_length: i32) -> i32 {
+	return 8 * (5 * deflate_round_up_divide(block_length, DEFLATE_RAW_BLOCK_SIZE) + block_length + 1 + 2)
+}
+
+@(private)
+deflate_fixed_cost :: proc(frequencies: ^Deflate_Frequency, $D64: bool) -> (fixed_cost: i32) #no_bounds_check {
+	DISTANCE_SYMBOLS :: 32 when D64 else 30
+	when D64 {
+		length_extra_bits := &DEFLATE64_LENGTH_EXTRA_BITS
+	} else {
+		length_extra_bits := &DEFLATE_LENGTH_EXTRA_BITS
+	}
+	fixed_cost = i32(DEFLATE_FIXED_LITERAL_LENGTH[DEFLATE_END_OF_BLOCK])
+	for symbol in 0..<256 {
+		fixed_cost += i32(frequencies.literal[symbol] * u32(DEFLATE_FIXED_LITERAL_LENGTH[symbol]))
+	}
+	for symbol in 257..<286 {
+		fixed_cost += i32(frequencies.literal[symbol] * u32(i32(length_extra_bits[symbol - 257]) + i32(DEFLATE_FIXED_LITERAL_LENGTH[symbol])))
+	}
+	for symbol in 0..<DISTANCE_SYMBOLS {
+		fixed_cost += i32(frequencies.distance[symbol] * u32(i32(DEFLATE_DISTANCE_EXTRA_BITS[symbol]) + 5))
+	}
+	return
+}
+
+@(private)
 deflate_block_costs :: proc(frequencies: ^Deflate_Frequency, lengths: ^Deflate_Lengths, block_length: i32, precode_count: i32, precode_frequencies: []u32, precode_lengths: []u8, $D64: bool) -> (dynamic_cost, stored_cost, fixed_cost: i32) #no_bounds_check {
 	DISTANCE_SYMBOLS :: 32 when D64 else 30
 	when D64 {
@@ -789,19 +824,10 @@ deflate_block_costs :: proc(frequencies: ^Deflate_Frequency, lengths: ^Deflate_L
 		dynamic_cost += i32(frequencies.distance[symbol] * u32(i32(DEFLATE_DISTANCE_EXTRA_BITS[symbol]) + i32(lengths.distance[symbol])))
 	}
 
-	stored_cost += 8 * (5 * deflate_round_up_divide(block_length, DEFLATE_RAW_BLOCK_SIZE) + block_length + 1 + 2)
+	stored_cost = deflate_stored_cost(block_length)
 
 	when SMALL_INPUT_OPTIMIZATION {
-		fixed_cost = i32(DEFLATE_FIXED_LITERAL_LENGTH[DEFLATE_END_OF_BLOCK])
-		for symbol = 0; symbol < 256; symbol += 1 {
-			fixed_cost += i32(frequencies.literal[symbol] * u32(DEFLATE_FIXED_LITERAL_LENGTH[symbol]))
-		}
-		for symbol = 257; symbol < 286; symbol += 1 {
-			fixed_cost += i32(frequencies.literal[symbol] * u32(i32(length_extra_bits[symbol - 257]) + i32(DEFLATE_FIXED_LITERAL_LENGTH[symbol])))
-		}
-		for symbol = 0; symbol < DISTANCE_SYMBOLS; symbol += 1 {
-			fixed_cost += i32(frequencies.distance[symbol] * u32(i32(DEFLATE_DISTANCE_EXTRA_BITS[symbol]) + 5))
-		}
+		fixed_cost = deflate_fixed_cost(frequencies, D64)
 	} else {
 		fixed_cost = max(i32)
 	}
@@ -915,8 +941,36 @@ deflate_precode_count :: proc(lengths: []u8) -> (precode_count: i32) #no_bounds_
 }
 
 @(private)
-deflate_flush :: proc(destination: ^[]u8, s: ^$S, is_last: bool, input: []u8, block_begin: i32, block_end: i32, sequences: []Deflate_Sequence) #no_bounds_check {
+deflate_emit_fixed :: proc(destination: ^[]u8, s: ^$S, is_last: bool, input: []u8, sequences: []Deflate_Sequence) #no_bounds_check {
+	for symbol in 0..<DEFLATE_LITERAL_SYMBOLS {
+		s.codes.words.literal[symbol]   = u32(DEFLATE_FIXED_LITERAL_CODE[symbol])
+		s.codes.lengths.literal[symbol] = DEFLATE_FIXED_LITERAL_LENGTH[symbol]
+	}
+	for symbol in 0..<DEFLATE_DISTANCE_SYMBOLS {
+		s.codes.words.distance[symbol]   = u32(DEFLATE_FIXED_DISTANCE_CODE[symbol])
+		s.codes.lengths.distance[symbol] = 5
+	}
+	deflate_put_bits(destination, s, 1 if is_last else 0, 1)
+	deflate_put_bits(destination, s, 0x01, 2)
+	deflate_put_sequences(destination, s, input, sequences)
+}
+
+@(private)
+deflate_flush :: proc(destination: ^[]u8, s: ^$S, is_last: bool, input: []u8, block_begin: i32, block_end: i32, sequences: []Deflate_Sequence, strategy := Strategy.Default) #no_bounds_check {
 	block_length := block_end - block_begin
+	if strategy == .Fixed {
+		fixed_cost  := deflate_fixed_cost(&s.frequencies, S == Deflate64)
+		stored_cost := deflate_stored_cost(block_length)
+		if fixed_cost < stored_cost {
+			deflate_emit_fixed(destination, s, is_last, input, sequences)
+		} else {
+			deflate_store(destination, s, is_last, input, block_begin, block_end)
+		}
+		s.frequencies    = {}
+		s.sequence_count = 0
+		return
+	}
+
 	i, precode_count: i32
 	symbol_count: Deflate_Symbol_Count
 	codes:       [DEFLATE_PRECODE_SYMBOLS]u32
@@ -965,17 +1019,7 @@ deflate_flush :: proc(destination: ^[]u8, s: ^$S, is_last: bool, input: []u8, bl
 		deflate_put_sequences(destination, s, input, sequences)
 	case .Fixed:
 		when SMALL_INPUT_OPTIMIZATION {
-			for symbol in 0..<DEFLATE_LITERAL_SYMBOLS {
-				s.codes.words.literal[symbol] = u32(DEFLATE_FIXED_LITERAL_CODE[symbol])
-				s.codes.lengths.literal[symbol]  = DEFLATE_FIXED_LITERAL_LENGTH[symbol]
-			}
-			for symbol in 0..<DEFLATE_DISTANCE_SYMBOLS {
-				s.codes.words.distance[symbol] = u32(DEFLATE_FIXED_DISTANCE_CODE[symbol])
-				s.codes.lengths.distance[symbol]  = 5
-			}
-			deflate_put_bits(destination, s, 1 if is_last else 0, 1) // block
-			deflate_put_bits(destination, s, 0x01, 2)
-			deflate_put_sequences(destination, s, input, sequences)
+			deflate_emit_fixed(destination, s, is_last, input, sequences)
 		}
 	}
 	s.frequencies = {}
@@ -1208,7 +1252,7 @@ deflate_find_match3 :: proc(m: ^Deflate_Match, s: ^$S, max_match: i32, input: []
 }
 
 @(private)
-deflate_compress :: proc(s: ^$S, output: []u8, q: ^[]u8, input: []u8, requested_level: Deflate_Level, options: compress.Options) -> (err: Error) #no_bounds_check {
+deflate_compress :: proc(s: ^$S, output: []u8, q: ^[]u8, input: []u8, requested_level: Deflate_Level, options: compress.Options, strategy: Strategy) -> (err: Error) #no_bounds_check {
 	WINDOW_SIZE :: DEFLATE64_WINDOW_SIZE when S == Deflate64 else DEFLATE_WINDOW_SIZE
 	WINDOW_MASK :: DEFLATE64_WINDOW_MASK when S == Deflate64 else DEFLATE_WINDOW_MASK
 	level    := clamp(requested_level, Deflate_Level.Stored, Deflate_Level.Best)
@@ -1223,7 +1267,7 @@ deflate_compress :: proc(s: ^$S, output: []u8, q: ^[]u8, input: []u8, requested_
 	scratch: []u8
 	defer delete(scratch)
 
-	deflate_begin(s, level)
+	deflate_begin(s, level, strategy)
 	for {
 		if s.position >= DEFLATE_SLIDE_SIZE {
 			delta := (s.position - WINDOW_SIZE) &~ WINDOW_MASK
@@ -1235,13 +1279,13 @@ deflate_compress :: proc(s: ^$S, output: []u8, q: ^[]u8, input: []u8, requested_
 		final   := base + len(window) == total
 		is_last := false
 		if len(q^) >= bound {
-			is_last = deflate_block(s, q, window, final, level)
+			is_last = deflate_block(s, q, window, final, level, strategy)
 		} else {
 			if scratch == nil {
 				scratch = non_zero_make([]u8, bound) or_return
 			}
 			t := scratch
-			is_last = deflate_block(s, &t, window, final, level)
+			is_last = deflate_block(s, &t, window, final, level, strategy)
 			n := len(scratch) - len(t)
 			if n > len(q^) {
 				return General_Error.Output_Too_Short
@@ -1266,17 +1310,17 @@ deflate_compress :: proc(s: ^$S, output: []u8, q: ^[]u8, input: []u8, requested_
 }
 
 @(private)
-deflate_begin :: proc(s: ^$S, level: Deflate_Level) #no_bounds_check {
+deflate_begin :: proc(s: ^$S, level: Deflate_Level, strategy: Strategy) #no_bounds_check {
 	s.position       = 0
 	s.hash_base      = 0
 	s.last_distance  = 0
 	s.sequence_count = 0
 	s.frequencies    = {}
-	if level == .Stored {
+	if level == .Stored || strategy == .Huffman_Only || strategy == .RLE {
 		return
 	}
 	s.hash_head = {}
-	if level == .Level_10 {
+	if level == .Level_10 && strategy != .Filtered {
 		s.hash3_head = {}
 		s.codes.lengths.literal = DEFLATE_FIXED_LITERAL_LENGTH
 		for &length in s.codes.lengths.distance {
@@ -1294,13 +1338,101 @@ deflate_align :: proc(destination: ^[]u8, s: ^$S) #no_bounds_check {
 }
 
 @(private)
-deflate_block :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, level: Deflate_Level) -> (is_last: bool) #no_bounds_check {
-	#partial switch level {
-	case .Stored:   return deflate_block_stored(s, destination, window, final)
-	case .Level_1:  return deflate_block_quick(s, destination, window, final)
-	case .Level_10: return deflate_block_level(s, destination, window, final, level, true)
+deflate_block :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, level: Deflate_Level, strategy: Strategy) -> (is_last: bool) #no_bounds_check {
+	if level == .Stored {
+		return deflate_block_stored(s, destination, window, final)
 	}
-	return deflate_block_level(s, destination, window, final, level, false)
+	switch strategy {
+	case .Huffman_Only:
+		return deflate_block_huffman_only(s, destination, window, final)
+	case .RLE:
+		return deflate_block_rle(s, destination, window, final, level)
+	case .Default, .Filtered, .Fixed:
+		#partial switch level {
+		case .Level_1:  return deflate_block_quick(s, destination, window, final, strategy)
+		case .Level_10: return deflate_block_level(s, destination, window, final, level, strategy, true)
+		}
+		return deflate_block_level(s, destination, window, final, level, strategy, false)
+	}
+	return false
+}
+
+@(private)
+deflate_block_huffman_only :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool) -> (is_last: bool) #no_bounds_check {
+	input_length := i32(len(window))
+	block_begin  := s.position
+	block_end    := min(block_begin + DEFLATE_BLOCK_MAX, input_length)
+	is_last       = final && block_end == input_length
+	block_length := block_end - block_begin
+	for c in window[block_begin:block_end] {
+		s.frequencies.literal[c] += 1
+	}
+	sequence_count: i32
+	if block_length > 0 {
+		deflate_add_sequence(s, &sequence_count, block_begin, block_length)
+	}
+	s.sequence_count = sequence_count
+	deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:sequence_count])
+	s.position = block_end
+	return
+}
+
+@(private)
+deflate_block_rle :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, level: Deflate_Level) -> (is_last: bool) #no_bounds_check {
+	D64       :: S == Deflate64
+	MATCH_MAX :: DEFLATE64_MATCH_MAX when D64 else DEFLATE_MATCH_MAX
+	input_length := i32(len(window))
+	i            := s.position
+	block_begin  := i
+	block_end    := min(i + DEFLATE_BLOCK_MAX, input_length)
+	is_last       = final && block_end == input_length
+	literal_run, sequence_count: i32
+
+	for i < block_end {
+		left      := block_end - i
+		max_match := min(left, MATCH_MAX)
+		if i > 0 && max_match >= DEFLATE_MATCH3_MIN {
+			prev := window[i - 1]
+			if window[i] == prev && window[i + 1] == prev && window[i + 2] == prev {
+				n: i32 = DEFLATE_MATCH3_MIN
+				pattern := u64(prev) * 0x0101_0101_0101_0101
+				for n + 8 <= max_match {
+					x := deflate_load_u64(window[i + n:]) ~ pattern
+					if x != 0 {
+						n += deflate_first_difference(x)
+						break
+					}
+					n += 8
+				}
+				for n < max_match && window[i + n] == prev {
+					n += 1
+				}
+				if literal_run != 0 {
+					deflate_add_sequence(s, &sequence_count, i - literal_run, literal_run)
+					literal_run = 0
+				}
+				deflate_add_sequence(s, &sequence_count, -1, n)
+				deflate_register_match(s, 1, n)
+				i += n
+				continue
+			}
+		}
+		s.frequencies.literal[window[i]] += 1
+		literal_run += 1
+		i += 1
+	}
+
+	if literal_run != 0 {
+		deflate_add_sequence(s, &sequence_count, i - literal_run, literal_run)
+	}
+	s.sequence_count = sequence_count
+	if level == .Level_10 {
+		deflate_flush_split(destination, s, is_last, window, block_begin, block_end)
+	} else {
+		deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:sequence_count])
+	}
+	s.position = i
+	return
 }
 
 @(private)
@@ -1315,7 +1447,7 @@ deflate_block_stored :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bo
 }
 
 @(private)
-deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool) -> (is_last: bool) #no_bounds_check {
+deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, strategy: Strategy) -> (is_last: bool) #no_bounds_check {
 	D64            :: S == Deflate64
 	DISTANCE_LIMIT :: DEFLATE64_DISTANCE_LIMIT when D64 else DEFLATE_WINDOW_SIZE
 	HASH_BITS      :: DEFLATE64_HASH_BITS when D64 else DEFLATE_HASH_BITS
@@ -1323,6 +1455,7 @@ deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 	HASH_SLIDE_AT  :: DEFLATE64_HASH_SLIDE_AT when D64 else DEFLATE_HASH_SLIDE_AT
 	MATCH_MAX      :: DEFLATE64_MATCH_MAX when D64 else DEFLATE_MATCH_MAX
 	Position       :: u32 when D64 else u16
+	match_min: i32  = DEFLATE_FILTERED_MATCH_MIN if strategy == .Filtered else DEFLATE_MATCH_MIN
 	input_length  := i32(len(window))
 	i             := s.position
 	hash_base     := s.hash_base
@@ -1361,20 +1494,22 @@ deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 				for n < max_match && window[candidate + n] == window[i + n] {
 					n += 1
 				}
-				if literal_run != 0 {
-					deflate_add_sequence_field(s, i - literal_run, literal_run)
-					literal_run = 0
-				}
-				deflate_add_sequence_field(s, candidate - i, n)
-				deflate_register_match(s, i - candidate, n)
-				last_distance = i - candidate
-				when D64 {
-					for k := i + DEFLATE64_LONG_MATCH; k + DEFLATE_MATCH_MIN < i + n; k += DEFLATE64_LONG_MATCH {
-						s.hash_head[deflate_hash32(window[k:], HASH_BITS)] = Position(k - hash_base + 1)
+				if n >= match_min {
+					if literal_run != 0 {
+						deflate_add_sequence_field(s, i - literal_run, literal_run)
+						literal_run = 0
 					}
+					deflate_add_sequence_field(s, candidate - i, n)
+					deflate_register_match(s, i - candidate, n)
+					last_distance = i - candidate
+					when D64 {
+						for k := i + DEFLATE64_LONG_MATCH; k + DEFLATE_MATCH_MIN < i + n; k += DEFLATE64_LONG_MATCH {
+							s.hash_head[deflate_hash32(window[k:], HASH_BITS)] = Position(k - hash_base + 1)
+						}
+					}
+					i += n
+					continue
 				}
-				i += n
-				continue
 			}
 		}
 		s.frequencies.literal[window[i]] += 1
@@ -1385,7 +1520,7 @@ deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 	if literal_run != 0 {
 		deflate_add_sequence_field(s, i - literal_run, literal_run)
 	}
-	deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:s.sequence_count])
+	deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:s.sequence_count], strategy)
 	s.position      = i
 	s.hash_base     = hash_base
 	s.last_distance = last_distance
@@ -1393,7 +1528,7 @@ deflate_block_quick :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 }
 
 @(private)
-deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, level: Deflate_Level, $BEST: bool) -> (is_last: bool) #no_bounds_check {
+deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: bool, level: Deflate_Level, strategy: Strategy, $BEST: bool) -> (is_last: bool) #no_bounds_check {
 	D64           :: S == Deflate64
 	WINDOW_MASK   :: DEFLATE64_WINDOW_MASK when D64 else DEFLATE_WINDOW_MASK
 	HASH_BITS     :: DEFLATE64_HASH_BITS when D64 else DEFLATE_HASH_BITS
@@ -1403,7 +1538,8 @@ deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 	Position      :: u32 when D64 else u16
 	input_length := i32(len(window))
 	max_chain: i32 = (1 << u32(level)) if level < .Level_9 else (1 << 12) if level == .Level_9 else (1 << 13)
-	match_min: i32 = DEFLATE_MATCH3_MIN if BEST else DEFLATE_MATCH_MIN
+	match_min: i32 = DEFLATE_FILTERED_MATCH_MIN if strategy == .Filtered else (DEFLATE_MATCH3_MIN if BEST else DEFLATE_MATCH_MIN)
+	use_match3    := BEST && strategy != .Filtered
 	i             := s.position
 	hash_base     := s.hash_base
 	last_distance := s.last_distance
@@ -1449,12 +1585,12 @@ deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 						n += 1
 					}
 				}
-				if n > m.length && n >= DEFLATE_MATCH_MIN {
+				if n > m.length && n >= match_min {
 					m.length   = n
 					m.distance = last_distance
 				}
 			}
-			if BEST && m.length < DEFLATE_MATCH_MIN {
+			if use_match3 && m.length < DEFLATE_MATCH_MIN {
 				deflate_find_match3(&m, s, max_match, window, i, hash_base)
 			}
 		}
@@ -1501,7 +1637,7 @@ deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 			last_distance = 0
 		}
 		advance = run * step
-		if BEST && input_length - (i + advance) > DEFLATE_MATCH_MIN {
+		if use_match3 && input_length - (i + advance) > DEFLATE_MATCH_MIN {
 			for run > 0 {
 				run -= 1
 				h := deflate_hash32(window[i:], HASH_BITS)
@@ -1529,10 +1665,10 @@ deflate_block_level :: proc(s: ^$S, destination: ^[]u8, window: []u8, final: boo
 		deflate_add_sequence(s, &sequence_count, i - literal_run, literal_run)
 	}
 	s.sequence_count = sequence_count
-	if BEST {
+	if BEST && strategy != .Fixed {
 		deflate_flush_split(destination, s, is_last, window, block_begin, block_end)
 	} else {
-		deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:sequence_count])
+		deflate_flush(destination, s, is_last, window, block_begin, block_end, s.sequences[:sequence_count], strategy)
 	}
 	s.position      = i
 	s.hash_base     = hash_base
@@ -1557,8 +1693,8 @@ deflate_slide :: proc(s: ^$S, $BEST: bool) #no_bounds_check {
 }
 
 @(private)
-deflate_check_arguments :: proc(s: ^$S, output: []u8, bound: int, options: compress.Options) -> (limited: []u8, err: Error) #no_bounds_check {
-	if bound < 0 || s == nil || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
+deflate_check_arguments :: proc(s: ^$S, output: []u8, bound: int, options: compress.Options, strategy: Strategy) -> (limited: []u8, err: Error) #no_bounds_check {
+	if bound < 0 || s == nil || strategy > .Fixed || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
 		return nil, General_Error.Incompatible_Options
 	}
 	limited = output
@@ -1578,8 +1714,8 @@ deflate_finish_slice :: proc(output, q, input: []u8, options: compress.Options) 
 }
 
 @(private)
-deflate_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level: Deflate_Level, options: compress.Options, bound: int, compressor: proc(s: ^$S, output, input: []u8, level: Deflate_Level, options: compress.Options) -> (written: int, err: Error)) -> (err: Error) #no_bounds_check {
-	if output == nil || bound < 0 || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
+deflate_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level: Deflate_Level, options: compress.Options, strategy: Strategy, bound: int, compressor: proc(s: ^$S, output, input: []u8, level: Deflate_Level, options: compress.Options, strategy: Strategy) -> (written: int, err: Error)) -> (err: Error) #no_bounds_check {
+	if output == nil || bound < 0 || strategy > .Fixed || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
 	}
 	size   := min(bound, compress.output_limit(options))
@@ -1593,7 +1729,7 @@ deflate_to_dynamic :: proc(output: ^[dynamic]u8, input: []u8, level: Deflate_Lev
 	non_zero_resize(output, size) or_return
 
 	written: int
-	written, err = compressor(s, output[:], input, level, options)
+	written, err = compressor(s, output[:], input, level, options, strategy)
 	non_zero_resize(output, written if err == nil else 0)
 	return
 }
@@ -1649,17 +1785,17 @@ deflate_writer_start :: proc(dw: ^Writer, w: io.Writer) {
 		dw.digest  = 0
 	}
 	if dw.format == .Raw64 {
-		deflate_writer_reset_state(dw.state64, dw.level)
+		deflate_writer_reset_state(dw.state64, dw.level, dw.strategy)
 	} else {
-		deflate_writer_reset_state(dw.state, dw.level)
+		deflate_writer_reset_state(dw.state, dw.level, dw.strategy)
 	}
 }
 
 @(private)
-deflate_writer_reset_state :: proc(s: ^$S, level: Deflate_Level) {
+deflate_writer_reset_state :: proc(s: ^$S, level: Deflate_Level, strategy: Strategy) {
 	s.bit_buffer = 0
 	s.bit_count  = 0
-	deflate_begin(s, level)
+	deflate_begin(s, level, strategy)
 }
 
 @(private)
@@ -1685,7 +1821,7 @@ deflate_writer_slide :: proc(dw: ^Writer, s: ^$S) {
 deflate_writer_blocks :: proc(dw: ^Writer, s: ^$S) -> (err: Error) {
 	for dw.filled - int(s.position) >= DEFLATE_BLOCK_MAX + DEFLATE_LOOKAHEAD {
 		q := dw.out[dw.out_len:]
-		deflate_block(s, &q, dw.window[:dw.filled], false, dw.level)
+		deflate_block(s, &q, dw.window[:dw.filled], false, dw.level, dw.strategy)
 		dw.out_len = len(dw.out) - len(q)
 		deflate_writer_output(dw) or_return
 		deflate_writer_progress(dw, s) or_return
@@ -1697,7 +1833,7 @@ deflate_writer_blocks :: proc(dw: ^Writer, s: ^$S) -> (err: Error) {
 deflate_writer_sync :: proc(dw: ^Writer, s: ^$S) -> (err: Error) {
 	for int(s.position) < dw.filled {
 		q := dw.out[dw.out_len:]
-		deflate_block(s, &q, dw.window[:dw.filled], false, dw.level)
+		deflate_block(s, &q, dw.window[:dw.filled], false, dw.level, dw.strategy)
 		dw.out_len = len(dw.out) - len(q)
 		deflate_writer_output(dw) or_return
 		deflate_writer_progress(dw, s) or_return
@@ -1713,7 +1849,7 @@ deflate_writer_sync :: proc(dw: ^Writer, s: ^$S) -> (err: Error) {
 deflate_writer_end :: proc(dw: ^Writer, s: ^$S) -> (err: Error) {
 	for {
 		q := dw.out[dw.out_len:]
-		is_last := deflate_block(s, &q, dw.window[:dw.filled], true, dw.level)
+		is_last := deflate_block(s, &q, dw.window[:dw.filled], true, dw.level, dw.strategy)
 		dw.out_len = len(dw.out) - len(q)
 		if is_last {
 			break
