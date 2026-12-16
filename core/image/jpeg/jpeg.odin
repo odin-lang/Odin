@@ -53,15 +53,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 _load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: runtime.Allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
+	options  = image.normalize_options(options) or_return
 
 	first     := compress.read_u8(ctx) or_return
 	soi_byte  := compress.read_u8(ctx) or_return
@@ -227,7 +219,7 @@ _load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: 
 @(private="file")
 set_color_space :: proc(d: ^Decoder, img: ^Image, options: Options) -> (err: Error) {
 	space := color_space(d)
-	if .return_metadata in options || space == .CMYK || space == .YCCK {
+	if .return_header in options || .return_metadata in options || space == .CMYK || space == .YCCK {
 		info := get_info(img) or_return
 		info.color_space = space
 	}
@@ -1683,7 +1675,7 @@ color_space :: proc(d: ^Decoder) -> Color_Space {
 
 @(private="file")
 output_layout :: proc(d: ^Decoder, options: Options) -> (space: Color_Space, gray_out, has_alpha, premultiply: bool, channels: int) {
-	space     = color_space(d)
+	space = color_space(d)
 	if space == .CMYK || space == .YCCK {
 		return space, false, false, false, 4
 	}
@@ -1691,8 +1683,8 @@ output_layout :: proc(d: ^Decoder, options: Options) -> (space: Color_Space, gra
 	gray_out   = gray && (.do_not_expand_grayscale in options || .do_not_expand_channels in options)
 	has_alpha  = .alpha_add_if_missing in options
 	if space == .Gray_Alpha {
-		has_alpha   = gray_out || .alpha_drop_if_present not_in options
-		premultiply = !gray_out && .alpha_premultiply in options
+		has_alpha   = .alpha_drop_if_present not_in options
+		premultiply = .alpha_premultiply in options
 	}
 	channels = 1 if gray_out else 3
 	if has_alpha {
@@ -1764,13 +1756,15 @@ produce_image :: proc(d: ^Decoder, img: ^Image, options: Options) -> (err: Error
 			for x in 0..<width {
 				g := rows[0][x]
 				a := rows[1][x]
-				if gray_out {
-					out[x * 2 + 0] = g
-					out[x * 2 + 1] = a
-					continue
-				}
 				if premultiply {
-					g = u8((u32(g) * u32(a) + 127) / 255)
+					g = image.blend_single_channel(g, a, u8(0))
+				}
+				if gray_out {
+					out[x * channels] = g
+					if has_alpha {
+						out[x * channels + 1] = a
+					}
+					continue
 				}
 				out[x * channels + 0] = g
 				out[x * channels + 1] = g
@@ -1987,7 +1981,7 @@ produce_image_wide :: proc(d: ^Decoder, img: ^Image, options: Options) -> (err: 
 
 	scale: []u16
 	if precision != depth && .do_not_expand_channels not_in options {
-		scale = make([]u16, maxval + 1) or_return
+		scale = non_zero_make([]u16, maxval + 1) or_return
 		for &v, i in scale {
 			v = u16(replicate_bits(u32(i), precision, depth))
 		}
@@ -2056,13 +2050,15 @@ produce_image_wide :: proc(d: ^Decoder, img: ^Image, options: Options) -> (err: 
 			for x in 0..<width {
 				g := rows[0][x]
 				a := rows[1][x]
-				if gray_out {
-					line[x * 2 + 0] = g
-					line[x * 2 + 1] = a
-					continue
-				}
 				if premultiply {
 					g = u16((u32(g) * u32(a) + maxval / 2) / maxval)
+				}
+				if gray_out {
+					line[x * channels] = g
+					if has_alpha {
+						line[x * channels + 1] = a
+					}
+					continue
 				}
 				line[x * channels + 0] = g
 				line[x * channels + 1] = g
@@ -2295,7 +2291,7 @@ parse_frame :: proc(d: ^Decoder, img: ^Image, marker: image.JPEG_Marker, options
 	width      := int(compress.read_data(ctx, u16be) or_return)
 	components := int(compress.read_u8(ctx)      or_return)
 
-	if .return_metadata in options && (!d.hierarchical || d.scans == 0) {
+	if (.return_header in options || .return_metadata in options) && (!d.hierarchical || d.scans == 0) {
 		info := get_info(img) or_return
 		info.frame_type = marker
 	}

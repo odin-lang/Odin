@@ -52,7 +52,7 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 		return .Image_Dimensions_Too_Large
 	}
 
-	filtered := make([]u8, filtered_size) or_return
+	filtered := non_zero_make([]u8, filtered_size) or_return
 	defer delete(filtered)
 
 	save_filter(filtered, img, row_stride, bytes_per_pixel, filter) or_return

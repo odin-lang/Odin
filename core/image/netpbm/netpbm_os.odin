@@ -10,7 +10,7 @@ load :: proc {
 }
 
 // If `vfs` is set, `filename` is resolved inside that directory or VFS root.
-load_from_file :: proc(filename: string, allocator := context.allocator, vfs: ^os.File = nil) -> (img: ^Image, err: Error) {
+load_from_file :: proc(filename: string, options := Options{}, allocator := context.allocator, vfs: ^os.File = nil) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 
 	data, data_err := os.read_entire_file(filename, allocator, vfs = vfs); defer delete(data)
@@ -18,7 +18,7 @@ load_from_file :: proc(filename: string, allocator := context.allocator, vfs: ^o
 		return nil, alloc_err
 	}
 	if data_err == nil {
-		return load_from_bytes(data)
+		return load_from_bytes(data, options, allocator)
 	} else {
 		err = .Unable_To_Read_File
 		return

@@ -443,39 +443,26 @@ load_from_bytes :: proc(data: []byte, options := Options{}, allocator := context
 load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
+	options  = image.normalize_options(options) or_return
 
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
-
-	if .alpha_drop_if_present in options && .alpha_add_if_missing in options {
-		return {}, compress.General_Error.Incompatible_Options
-	}
-
-	if .do_not_expand_channels in options {
-		options += {.do_not_expand_grayscale, .do_not_expand_indexed}
-	}
-
-	loaded_img := new(Image) or_return
-	loaded_img.pixels.allocator = allocator
-	loaded_img.which = .PNG
-	defer if err != nil {
-		destroy(loaded_img)
-	}
-
-	info := new(image.PNG_Info) or_return
-	loaded_img.metadata = info
 
 	signature, io_error := compress.read_data(ctx, Signature)
 	if io_error != .None || signature != .PNG {
 		return nil, .Invalid_Signature
+	}
+
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which            = .PNG
+	defer if err != nil {
+		destroy(loaded_img)
+	}
+
+	info: ^image.PNG_Info
+	if .return_header in options || .return_metadata in options {
+		info = new(image.PNG_Info) or_return
+		loaded_img.metadata = info
 	}
 
 	idat: []u8
@@ -497,6 +484,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 	_plte := PLTE{}
 	trns := image.PNG_Chunk{}
+	trns_gray_key: [2]u8
 
 	final_image_channels := 0
 
@@ -562,18 +550,11 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			loaded_img.width  = int(header.width)
 			loaded_img.height = int(header.height)
 
-			h := image.PNG_IHDR{
-				width              = header.width,
-				height             = header.height,
-				bit_depth          = header.bit_depth,
-				color_type         = header.color_type,
-				compression_method = header.compression_method,
-				filter_method      = header.filter_method,
-				interlace_method   = header.interlace_method,
+			if info != nil {
+				info.header = header
 			}
-			info.header = h
 
-			if .return_header in options && .return_metadata not_in options && .do_not_decompress_image not_in options {
+			if .return_header in options && .return_metadata not_in options && .do_not_decompress_image in options {
 				return loaded_img, nil
 			}
 
@@ -607,8 +588,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				return nil, .Chunk_Out_Of_Order
 			}
 			seen += {.PLTE}
-			// PLTE must appear before IDAT and can't appear for color types 0, 4.
-			ct := transmute(u8)info.header.color_type
+			ct := transmute(u8)header.color_type
 			if .IDAT in seen || ct == 0 || ct == 4 {
 				return nil, .PLTE_Encountered_Unexpectedly
 			}
@@ -693,9 +673,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				append_chunk(&info.chunks, c) or_return
 			}
 
-			ct := transmute(u8)info.header.color_type
+			ct := transmute(u8)header.color_type
 			switch ct {
-			case 3: // Indexed color
+			case 3:
 				if c.header.length != 1 {
 					return nil, .BKGD_Invalid_Length
 				}
@@ -705,21 +685,30 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					u16(col[1]) << 8 | u16(col[1]),
 					u16(col[2]) << 8 | u16(col[2]),
 				}
-			case 0, 4: // Grayscale, with and without Alpha
+			case 0, 4:
 				if c.header.length != 2 {
 					return nil, .BKGD_Invalid_Length
 				}
 				col := endian.unchecked_get_u16be(c.data)
+				if header.bit_depth < 16 {
+					dsc := depth_scale_table
+					v8  := u8((col * u16(dsc[header.bit_depth])) & 0xff)
+					col  = u16(v8) << 8 | u16(v8)
+				}
 				loaded_img.background = [3]u16{col, col, col}
-			case 2, 6: // Color, with and without Alpha
+			case 2, 6:
 				if c.header.length != 6 {
 					return nil, .BKGD_Invalid_Length
 				}
-				loaded_img.background = [3]u16{
-					endian.unchecked_get_u16be(c.data[0:]),
-					endian.unchecked_get_u16be(c.data[2:]),
-					endian.unchecked_get_u16be(c.data[4:]),
+				r := endian.unchecked_get_u16be(c.data[0:])
+				g := endian.unchecked_get_u16be(c.data[2:])
+				b := endian.unchecked_get_u16be(c.data[4:])
+				if header.bit_depth == 8 {
+					r = (r & 0xff) << 8 | (r & 0xff)
+					g = (g & 0xff) << 8 | (g & 0xff)
+					b = (b & 0xff) << 8 | (b & 0xff)
 				}
+				loaded_img.background = [3]u16{r, g, b}
 			}
 
 		case .tRNS:
@@ -729,20 +718,13 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			}
 			seen += {.tRNS}
 
-			if .Alpha in info.header.color_type {
+			if .Alpha in header.color_type {
 				return nil, .TRNS_Encountered_Unexpectedly
 			}
 
 			if .return_metadata in options {
 				append_chunk(&info.chunks, c) or_return
 			}
-
-			/*
-				This makes the image one with transparency, so set it to +1 here,
-				even if we need we leave img.channels alone for the defilterer's
-				sake. If we early because the user just cares about metadata,
-				we'll set it to 'final_image_channels'.
-			*/
 
 			final_image_channels += 1
 
@@ -758,13 +740,13 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				return nil, .TNRS_Invalid_Length
 			}
 
-			if info.header.bit_depth < 8 && .Paletted not_in info.header.color_type {
-				// Rescale tRNS data so key matches intensity
+			if header.bit_depth < 8 && .Paletted not_in header.color_type {
 				dsc   := depth_scale_table
-				scale := dsc[info.header.bit_depth]
+				scale := dsc[header.bit_depth]
 				if scale != 1 {
 					key := endian.unchecked_get_u16be(c.data) * u16(scale)
-					c.data = []u8{0, u8(key & 255)}
+					trns_gray_key = {0, u8(key & 255)}
+					c.data        = trns_gray_key[:]
 				}
 			}
 
@@ -836,508 +818,271 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	*/
 	defilter(loaded_img, buf[:], &header, options) or_return
 
-	if .Paletted in header.color_type && .do_not_expand_indexed in options {
-		return loaded_img, nil
-	}
-	if .Color not_in header.color_type && .do_not_expand_grayscale in options {
-		return loaded_img, nil
-	}
-
-	/*
-		Now we're going to optionally apply various post-processing stages,
-		to for example expand grayscale, apply a palette, premultiply alpha, etc.
-	*/
-	raw_image_channels := loaded_img.channels
-	out_image_channels := 3
-
-	seen_bkgd := .bKGD in seen
+	seen_bkgd := .bKGD in seen && .blend_background in options
 	seen_trns := .tRNS in seen
-
-	/*
-		To give ourselves less options to test, we'll knock out
-		`.blend_background` and `seen_bkgd` if we haven't seen both.
-	*/
-	if !(seen_bkgd && .blend_background in options) {
+	if !seen_bkgd {
 		options -= {.blend_background}
-		seen_bkgd = false
 	}
-
-	if seen_trns || .Alpha in info.header.color_type || .alpha_add_if_missing in options {
-		out_image_channels = 4
-	}
-
-	if .alpha_drop_if_present in options {
-		out_image_channels = 3
-	}
-
-	if seen_bkgd && .blend_background in options && .alpha_add_if_missing not_in options {
-		out_image_channels = 3
-	}
-
-	add_alpha   := (seen_trns && .alpha_drop_if_present not_in options) || (.alpha_add_if_missing in options)
-	premultiply := .alpha_premultiply in options || seen_bkgd
-
-	loaded_img.channels = out_image_channels
 
 	if .Paletted in header.color_type {
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
+		if .do_not_expand_indexed in options {
+			if .alpha_add_if_missing in options {
+				if !image.alpha_add_if_missing(loaded_img) {
+					return nil, runtime.Allocator_Error.Out_Of_Memory
+				}
+			}
+			return loaded_img, nil
+		}
+
+		out_channels := 4 if (seen_trns || .alpha_add_if_missing in options) else 3
+		if .alpha_drop_if_present in options {
+			out_channels = 3
+		}
+		if seen_bkgd && .alpha_add_if_missing not_in options {
+			out_channels = 3
+		}
+
+		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_channels, 8)
 		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
+		non_zero_resize(&t, dest_raw_size) or_return
 
 		temp := loaded_img.pixels
 		defer delete(temp)
-		loaded_img.pixels = t
+		loaded_img.pixels   = t
+		loaded_img.channels = out_channels
 
-		// If we don't have transparency or drop it without applying it, we can do this:
-		if (!seen_trns || (seen_trns && .alpha_drop_if_present in options && .alpha_premultiply not_in options)) && .alpha_add_if_missing not_in options {
+		skip_trns := !seen_trns || (.alpha_drop_if_present in options && .alpha_premultiply not_in options && !seen_bkgd)
+		if skip_trns && out_channels == 3 {
 			output, _ := image.to_rgb(loaded_img)
 			for pal_idx, idx in temp {
 				output[idx] = _plte.entries[pal_idx]
 			}
-		} else if add_alpha || .alpha_drop_if_present in options {
+		} else {
 			bg := PLTE_Entry{0, 0, 0}
-			if premultiply && seen_bkgd {
+			if seen_bkgd {
 				c16 := loaded_img.background.([3]u16)
-				bg = {u8(c16.r), u8(c16.g), u8(c16.b)}
+				bg = {u8(c16.r >> 8), u8(c16.g >> 8), u8(c16.b >> 8)}
 			}
-
-			no_alpha := out_image_channels == 3
-			blend_background := seen_bkgd && .blend_background in options
-
-			if no_alpha {
+			premultiply := .alpha_premultiply in options
+			if out_channels == 3 {
 				output, _ := image.to_rgb(loaded_img)
 				for orig, idx in temp {
 					c := _plte.entries[orig]
-					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
-
-					if blend_background {
+					a := trns.data[orig] if seen_trns && int(orig) < len(trns.data) else 255
+					if seen_bkgd {
 						output[idx] = image.blend(c, a, bg)
 					} else if premultiply {
 						output[idx] = image.blend(c, a, PLTE_Entry{})
+					} else {
+						output[idx] = c
 					}
 				}
 			} else {
 				output, _ := image.to_rgba(loaded_img)
 				for orig, idx in temp {
 					c := _plte.entries[orig]
-					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
-
-					if blend_background {
+					a := trns.data[orig] if seen_trns && int(orig) < len(trns.data) else 255
+					if seen_bkgd {
 						c = image.blend(c, a, bg)
 						a = 255
 					} else if premultiply {
 						c = image.blend(c, a, PLTE_Entry{})
 					}
-
-					output[idx] = {c.r, c.g, c.b, u8(a)}
+					output[idx] = {c.r, c.g, c.b, a}
 				}
+			}
+		}
+		return loaded_img, nil
+	}
+
+	if seen_trns {
+		alpha_key := make_trns_key(loaded_img, trns.data)
+		if seen_bkgd {
+			if !image.blend_background(loaded_img, alpha_key) {
+				return nil, .Post_Processing_Error
+			}
+			if .alpha_add_if_missing in options {
+				if !image.alpha_add_if_missing(loaded_img) {
+					return nil, runtime.Allocator_Error.Out_Of_Memory
+				}
+			}
+		} else if .alpha_drop_if_present in options {
+			if .alpha_premultiply in options {
+				zero_trns_key(loaded_img, trns.data)
 			}
 		} else {
-			unreachable()
+			apply_trns_alpha(loaded_img, trns.data, .alpha_premultiply in options) or_return
 		}
-
-	} else if loaded_img.depth == 16 {
-		// Check if we need to do something.
-		if raw_image_channels == out_image_channels {
-			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
-			if raw_image_channels == 4 && .alpha_premultiply not_in options && !seen_bkgd {
-				// Then we're done.
-				return loaded_img, nil
-			}
-		}
-
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 16)
-		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
-
-		temp := loaded_img.pixels
-		defer delete(temp)
-
-		p16 := mem.slice_data_cast([]u16, temp[:])
-		o16 := mem.slice_data_cast([]u16, t[:])
-
-		switch raw_image_channels {
-		case 1:
-			// Gray without Alpha. Might have tRNS alpha.
-			key := u16(0)
-			if seen_trns {
-				key = endian.unchecked_get_u16be(trns.data)
-			}
-
-			for len(p16) > 0 {
-				r := p16[0]
-
-				alpha := u16(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = c[0]
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
+	} else if loaded_img.channels == 2 || loaded_img.channels == 4 {
+		if seen_bkgd {
+			if .alpha_add_if_missing in options {
+				if !image.blend_background(loaded_img) {
+					return nil, .Post_Processing_Error
 				}
-
-				if premultiply {
-					o16[0] = r * alpha
-					o16[1] = r * alpha
-					o16[2] = r * alpha
-				} else {
-					o16[0] = r
-					o16[1] = r
-					o16[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = alpha * 65535
-				}
-
-				p16 = p16[1:]
-				o16 = o16[out_image_channels:]
-			}
-		case 2:
-			// Gray with alpha, we shouldn't have a tRNS chunk.
-			bg := f32(0.0)
-			if seen_bkgd {
-				bg = f32(loaded_img.background.([3]u16)[0])
-			}
-
-			for len(p16) > 0 {
-				r := p16[0]
-				if seen_bkgd {
-					alpha := f32(p16[1]) / f32(65535)
-					c := u16(f32(r) * alpha + (1.0 - alpha) * bg)
-					o16[0] = c
-					o16[1] = c
-					o16[2] = c
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					p16[1] = 65535
-				} else if premultiply {
-					alpha := p16[1]
-					c := u16(f32(r) * f32(alpha) / f32(65535))
-					o16[0] = c
-					o16[1] = c
-					o16[2] = c
-				} else {
-					o16[0] = r
-					o16[1] = r
-					o16[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = p16[1]
-				}
-
-				p16 = p16[2:]
-				o16 = o16[out_image_channels:]
-			}
-		case 3:
-			/*
-				Color without Alpha.
-				We may still have a tRNS chunk or `.alpha_add_if_missing`.
-			*/
-
-			key: [3]u16
-			if seen_trns {
-				key = {
-					endian.unchecked_get_u16be(trns.data[0:]),
-					endian.unchecked_get_u16be(trns.data[2:]),
-					endian.unchecked_get_u16be(trns.data[4:]),
+			} else {
+				if !image.alpha_drop_if_present(loaded_img, options) {
+					return nil, .Post_Processing_Error
 				}
 			}
-
-			for len(p16) > 0 {
-				r     := p16[0]
-				g     := p16[1]
-				b     := p16[2]
-
-				alpha := u16(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key[0] && g == key[1] && b == key[2] {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = c[0]
-							g = c[1]
-							b = c[2]
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-				}
-
-				if premultiply {
-					o16[0] = r * alpha
-					o16[1] = g * alpha
-					o16[2] = b * alpha
-				} else {
-					o16[0] = r
-					o16[1] = g
-					o16[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = alpha * 65535
-				}
-
-				p16 = p16[3:]
-				o16 = o16[out_image_channels:]
+		} else if .alpha_drop_if_present in options {
+			if !image.alpha_drop_if_present(loaded_img, options) {
+				return nil, .Post_Processing_Error
 			}
-		case 4:
-			// Color with Alpha, can't have tRNS.
-			for len(p16) > 0 {
-				r     := p16[0]
-				g     := p16[1]
-				b     := p16[2]
-				a     := p16[3]
-
-				if seen_bkgd {
-					alpha := f32(a) / 65535.0
-					c  := loaded_img.background.([3]u16)
-					rb := f32(c[0]) * (1.0 - alpha)
-					gb := f32(c[1]) * (1.0 - alpha)
-					bb := f32(c[2]) * (1.0 - alpha)
-
-					o16[0] = u16(f32(r) * alpha + rb)
-					o16[1] = u16(f32(g) * alpha + gb)
-					o16[2] = u16(f32(b) * alpha + bb)
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					a = 65535
-				} else if premultiply {
-					alpha := f32(a) / 65535.0
-					o16[0] = u16(f32(r) * alpha)
-					o16[1] = u16(f32(g) * alpha)
-					o16[2] = u16(f32(b) * alpha)
-				} else {
-					o16[0] = r
-					o16[1] = g
-					o16[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = a
-				}
-
-				p16 = p16[4:]
-				o16 = o16[out_image_channels:]
-			}
-		case:
-			panic("We should never seen # channels other than 1-4 inclusive.")
-		}
-
-		loaded_img.pixels = t
-		loaded_img.channels = out_image_channels
-
-	} else if loaded_img.depth == 8 {
-		// Check if we need to do something.
-		if raw_image_channels == out_image_channels {
-			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
-			if !premultiply {
-				// Then we're done.
-				return loaded_img, nil
+		} else if .alpha_premultiply in options {
+			if !image.premultiply_alpha(loaded_img) {
+				return nil, .Post_Processing_Error
 			}
 		}
-
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
-		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
-
-		temp := loaded_img.pixels
-		defer delete(temp)
-
-		p := temp[:]
-		o := t[:]
-
-		switch raw_image_channels {
-		case 1:
-			// Gray without Alpha. Might have tRNS alpha.
-			key := u8(0)
-			if seen_trns {
-				key = u8(endian.unchecked_get_u16be(trns.data))
-			}
-
-			for len(p) > 0 {
-				r     := p[0]
-				alpha := u8(1)
-
-				if seen_trns {
-					if r == key {
-						if seen_bkgd {
-							bc := loaded_img.background.([3]u16)
-							r = u8(bc[0])
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-					if premultiply {
-						r *= alpha
-					}
-				}
-				o[0] = r
-				o[1] = r
-				o[2] = r
-
-				if out_image_channels == 4 {
-					o[3] = alpha * 255
-				}
-
-				p = p[1:]
-				o = o[out_image_channels:]
-			}
-		case 2:
-			// Gray with alpha, we shouldn't have a tRNS chunk.
-			bg := f32(0.0)
-			if seen_bkgd {
-				bg = f32(loaded_img.background.([3]u16)[0])
-			}
-
-			for len(p) > 0 {
-				r := p[0]
-				if seen_bkgd {
-					alpha := f32(p[1]) / f32(255)
-					c := u8(f32(r) * alpha + (1.0 - alpha) * bg)
-					o[0] = c
-					o[1] = c
-					o[2] = c
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					p[1] = 255
-				} else if .alpha_premultiply in options {
-					alpha := p[1]
-					c := u8(f32(r) * f32(alpha) / f32(255))
-					o[0] = c
-					o[1] = c
-					o[2] = c
-				} else {
-					o[0] = r
-					o[1] = r
-					o[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o[3] = p[1]
-				}
-
-				p = p[2:]
-				o = o[out_image_channels:]
-			}
-		case 3:
-			// Color without Alpha. We may still have a tRNS chunk
-			key: []u8
-			if seen_trns {
-				/*
-					For 8-bit images, the tRNS chunk still contains a triple in u16be.
-					We use only the low byte in this case.
-				*/
-				key = []u8{trns.data[1], trns.data[3], trns.data[5]}
-			}
-
-			for len(p) > 0 {
-				r     := p[0]
-				g     := p[1]
-				b     := p[2]
-
-				alpha := u8(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key[0] && g == key[1] && b == key[2] {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = u8(c[0])
-							g = u8(c[1])
-							b = u8(c[2])
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-
-					if premultiply {
-						r *= alpha
-						g *= alpha
-						b *= alpha
-					}
-				}
-
-				o[0] = r
-				o[1] = g
-				o[2] = b
-
-				if out_image_channels == 4 {
-					o[3] = alpha * 255
-				}
-
-				p = p[3:]
-				o = o[out_image_channels:]
-			}
-		case 4:
-			// Color with Alpha, can't have tRNS.
-			for len(p) > 0 {
-				r     := p[0]
-				g     := p[1]
-				b     := p[2]
-				a     := p[3]
-				if seen_bkgd {
-					alpha := f32(a) / 255.0
-					c  := loaded_img.background.([3]u16)
-					rb := f32(c[0]) * (1.0 - alpha)
-					gb := f32(c[1]) * (1.0 - alpha)
-					bb := f32(c[2]) * (1.0 - alpha)
-
-					o[0] = u8(f32(r) * alpha + rb)
-					o[1] = u8(f32(g) * alpha + gb)
-					o[2] = u8(f32(b) * alpha + bb)
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					a = 255
-				} else if premultiply {
-					alpha := f32(a) / 255.0
-					o[0] = u8(f32(r) * alpha)
-					o[1] = u8(f32(g) * alpha)
-					o[2] = u8(f32(b) * alpha)
-				} else {
-					o[0] = r
-					o[1] = g
-					o[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o[3] = a
-				}
-
-				p = p[4:]
-				o = o[out_image_channels:]
-			}
-		case:
-			panic("We should never seen # channels other than 1-4 inclusive.")
+	} else if .alpha_add_if_missing in options {
+		if !image.alpha_add_if_missing(loaded_img) {
+			return nil, runtime.Allocator_Error.Out_Of_Memory
 		}
+	}
 
-		loaded_img.pixels = t
-		loaded_img.channels = out_image_channels
-
-	} else {
-		/*
-			This may change if we ever don't expand 1, 2 and 4 bit images. But, those raw
-			returns will likely bypass this processing pipeline.
-		*/
-		panic("We should never see bit depths other than 8, 16 and 'Paletted' here.")
+	if .Color not_in header.color_type && .do_not_expand_grayscale not_in options {
+		if !image.expand_grayscale(loaded_img) {
+			return nil, runtime.Allocator_Error.Out_Of_Memory
+		}
 	}
 
 	return loaded_img, nil
+}
+
+@(private="file")
+make_trns_key :: proc(img: ^Image, trns_data: []u8) -> image.Alpha_Key {
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			return image.GA_Pixel{trns_data[1], 0}
+		}
+		return image.RGBA_Pixel{trns_data[1], trns_data[3], trns_data[5], 0}
+	case 16:
+		if img.channels == 1 {
+			return image.GA_Pixel_16{endian.unchecked_get_u16be(trns_data), 0}
+		}
+		return image.RGBA_Pixel_16{
+			endian.unchecked_get_u16be(trns_data[0:]),
+			endian.unchecked_get_u16be(trns_data[2:]),
+			endian.unchecked_get_u16be(trns_data[4:]),
+			0,
+		}
+	}
+	return nil
+}
+
+@(private="file")
+zero_trns_key :: proc(img: ^Image, trns_data: []u8) {
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			key    := trns_data[1]
+			pixels := mem.slice_data_cast([]image.G_Pixel, img.pixels[:])
+			for &p in pixels {
+				if p.r == key {
+					p.r = 0
+				}
+			}
+		} else {
+			key    := image.RGB_Pixel{trns_data[1], trns_data[3], trns_data[5]}
+			pixels := mem.slice_data_cast([]image.RGB_Pixel, img.pixels[:])
+			for &p in pixels {
+				if p == key {
+					p = {}
+				}
+			}
+		}
+	case 16:
+		if img.channels == 1 {
+			key    := endian.unchecked_get_u16be(trns_data)
+			pixels := mem.slice_data_cast([]image.G_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				if p.r == key {
+					p.r = 0
+				}
+			}
+		} else {
+			key := image.RGB_Pixel_16{
+				endian.unchecked_get_u16be(trns_data[0:]),
+				endian.unchecked_get_u16be(trns_data[2:]),
+				endian.unchecked_get_u16be(trns_data[4:]),
+			}
+			pixels := mem.slice_data_cast([]image.RGB_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				if p == key {
+					p = {}
+				}
+			}
+		}
+	}
+}
+
+@(private="file")
+apply_trns_alpha :: proc(img: ^Image, trns_data: []u8, premultiply: bool) -> (err: Error) {
+	new_channels := img.channels + 1
+	dest_size    := compute_buffer_size(img.width, img.height, new_channels, img.depth)
+	buf          := [dynamic]u8{}
+	buf.allocator = img.pixels.allocator
+	non_zero_resize(&buf, dest_size) or_return
+
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			key := trns_data[1]
+			inp := mem.slice_data_cast([]image.G_Pixel,  img.pixels[:])
+			out := mem.slice_data_cast([]image.GA_Pixel, buf[:])
+			for p, i in inp {
+				if p.r == key {
+					out[i] = {0, 0} if premultiply else {p.r, 0}
+				} else {
+					out[i] = {p.r, 255}
+				}
+			}
+		} else {
+			key := image.RGB_Pixel{trns_data[1], trns_data[3], trns_data[5]}
+			inp := mem.slice_data_cast([]image.RGB_Pixel,  img.pixels[:])
+			out := mem.slice_data_cast([]image.RGBA_Pixel, buf[:])
+			for p, i in inp {
+				if p == key {
+					out[i] = {0, 0, 0, 0} if premultiply else {p.r, p.g, p.b, 0}
+				} else {
+					out[i] = {p.r, p.g, p.b, 255}
+				}
+			}
+		}
+	case 16:
+		if img.channels == 1 {
+			key := endian.unchecked_get_u16be(trns_data)
+			inp := mem.slice_data_cast([]image.G_Pixel_16,  img.pixels[:])
+			out := mem.slice_data_cast([]image.GA_Pixel_16, buf[:])
+			for p, i in inp {
+				if p.r == key {
+					out[i] = {0, 0} if premultiply else {p.r, 0}
+				} else {
+					out[i] = {p.r, 65535}
+				}
+			}
+		} else {
+			key := image.RGB_Pixel_16{
+				endian.unchecked_get_u16be(trns_data[0:]),
+				endian.unchecked_get_u16be(trns_data[2:]),
+				endian.unchecked_get_u16be(trns_data[4:]),
+			}
+			inp := mem.slice_data_cast([]image.RGB_Pixel_16,  img.pixels[:])
+			out := mem.slice_data_cast([]image.RGBA_Pixel_16, buf[:])
+			for p, i in inp {
+				if p == key {
+					out[i] = {0, 0, 0, 0} if premultiply else {p.r, p.g, p.b, 0}
+				} else {
+					out[i] = {p.r, p.g, p.b, 65535}
+				}
+			}
+		}
+	}
+
+	delete(img.pixels)
+	img.pixels   = buf
+	img.channels = new_channels
+	return nil
 }
 
 filter_paeth :: #force_inline proc(left, up, up_left: u8) -> u8 {
@@ -1707,7 +1452,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 	bytes_per_channel := depth == 16 ? 2 : 1
 
 	num_bytes := compute_buffer_size(width, height, channels, depth == 16 ? 16 : 8)
-	resize(&img.pixels, num_bytes) or_return
+	non_zero_resize(&img.pixels, num_bytes) or_return
 
 	filter_ok: bool
 
@@ -1748,7 +1493,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 				temp: [dynamic]u8
 				defer delete(temp)
 				temp_len := compute_buffer_size(x, y, channels, depth == 16 ? 16 : 8)
-				resize(&temp, temp_len) or_return
+				non_zero_resize(&temp, temp_len) or_return
 
 				params := Filter_Params{
 					src      = input,

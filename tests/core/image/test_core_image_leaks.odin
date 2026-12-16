@@ -4,15 +4,18 @@ import "base:runtime"
 import "core:bytes"
 import "core:compress"
 import "core:image"
+import "core:image/bmp"
+import "core:image/bng"
 import "core:image/jpeg"
 import pbm "core:image/netpbm"
+import "core:image/qoi"
+import "core:image/tga"
 import "core:mem"
 import "core:testing"
 
 @(private="file")
 LEAK_KINDS :: bit_set[Stream_Kind]{.Memory, .One_Byte_No_Seek}
 
-@(private="file")
 Leak_Failing_Allocator :: struct {
 	backing: runtime.Allocator,
 	count:   int,
@@ -33,7 +36,6 @@ leak_failing_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, 
 	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-@(private="file")
 leak_failing_allocator :: proc(fa: ^Leak_Failing_Allocator) -> runtime.Allocator {
 	return {procedure = leak_failing_allocator_proc, data = fa}
 }
@@ -83,7 +85,6 @@ leak_load_once :: proc(t: ^testing.T, name: string, data: []byte, loader: Contex
 	return
 }
 
-@(private="file")
 leak_sweep_load :: proc(t: ^testing.T, name: string, data: []byte, loader: Context_Loader, options: image.Options, kinds := LEAK_KINDS, loc := #caller_location) {
 	for kind in kinds {
 		total, ok := leak_load_once(t, name, data, loader, options, kind, -1, loc)
@@ -264,7 +265,7 @@ netpbm_pam_tupltype_temp_oom :: proc(t: ^testing.T) {
 		{
 			context.allocator      = mem.tracking_allocator(&track)
 			context.temp_allocator = leak_failing_allocator(&fa)
-			img, err = pbm.load_from_bytes(transmute([]u8)string(PAM))
+			img, err = pbm.load_from_bytes(transmute([]u8)string(PAM), {.return_metadata})
 			if err == nil {
 				if info, info_ok := img.metadata.(^image.Netpbm_Info); info_ok {
 					tupltype_ok = info.header.tupltype == "GRAYSCALE ALPHA"
@@ -285,6 +286,71 @@ netpbm_pam_tupltype_temp_oom :: proc(t: ^testing.T) {
 		testing.expectf(t, len(temp_track.allocation_map) == 0, "temp allocation %v failing: %v temp allocations leaked", k, len(temp_track.allocation_map))
 		testing.expectf(t, len(temp_track.bad_free_array) == 0, "temp allocation %v failing: %v temp bad frees", k, len(temp_track.bad_free_array))
 	}
+}
+
+@(test)
+codecs_load_oom :: proc(t: ^testing.T) {
+	rgb_src := png_save_test_image(5, 3, 3, 8)
+	defer delete(rgb_src.pixels)
+	rgba_src := png_save_test_image(5, 3, 4, 8)
+	defer delete(rgba_src.pixels)
+
+	bmp_rgb: [dynamic]u8
+	defer delete(bmp_rgb)
+	if testing.expect_value(t, bmp.save_to_buffer(&bmp_rgb, &rgb_src), nil) {
+		leak_sweep_load(t, "bmp rgb", bmp_rgb[:], bmp_context_loader, {.return_metadata, .alpha_add_if_missing})
+		leak_sweep_load(t, "bmp rgb", bmp_rgb[:], bmp_context_loader, {})
+	}
+
+	bmp_rgba: [dynamic]u8
+	defer delete(bmp_rgba)
+	if testing.expect_value(t, bmp.save_to_buffer(&bmp_rgba, &rgba_src), nil) {
+		leak_sweep_load(t, "bmp rgba", bmp_rgba[:], bmp_context_loader, {.return_metadata, .alpha_premultiply})
+		leak_sweep_load(t, "bmp rgba", bmp_rgba[:], bmp_context_loader, {.alpha_drop_if_present})
+	}
+
+	bmp_rle := make_test_bmp_rle8()
+	defer delete(bmp_rle)
+	leak_sweep_load(t, "bmp rle8", bmp_rle[:], bmp_context_loader, {.return_metadata})
+	leak_sweep_load(t, "bmp rle8 indexed", bmp_rle[:], bmp_context_loader, {.do_not_expand_indexed, .alpha_add_if_missing})
+
+	bng_buf: [dynamic]u8
+	defer delete(bng_buf)
+	if testing.expect_value(t, bng.save_to_buffer(&bng_buf, &rgba_src), nil) {
+		leak_sweep_load(t, "bng rgba", bng_buf[:], bng_context_loader, {.return_metadata})
+		leak_sweep_load(t, "bng rgba drop", bng_buf[:], bng_context_loader, {.alpha_drop_if_present})
+	}
+
+	qoi_rgb: [dynamic]u8
+	defer delete(qoi_rgb)
+	if testing.expect_value(t, qoi.save_to_buffer(&qoi_rgb, &rgb_src), nil) {
+		leak_sweep_load(t, "qoi rgb", qoi_rgb[:], qoi_context_loader, {.return_metadata, .alpha_add_if_missing})
+	}
+
+	qoi_rgba: [dynamic]u8
+	defer delete(qoi_rgba)
+	if testing.expect_value(t, qoi.save_to_buffer(&qoi_rgba, &rgba_src), nil) {
+		leak_sweep_load(t, "qoi rgba", qoi_rgba[:], qoi_context_loader, {.return_metadata, .alpha_premultiply})
+		leak_sweep_load(t, "qoi rgba drop", qoi_rgba[:], qoi_context_loader, {.alpha_drop_if_present})
+	}
+
+	tga_rgba: [dynamic]u8
+	defer delete(tga_rgba)
+	if testing.expect_value(t, tga.save_to_buffer(&tga_rgba, &rgba_src), nil) {
+		leak_sweep_load(t, "tga rgba", tga_rgba[:], tga_context_loader, {.return_metadata, .alpha_premultiply})
+		leak_sweep_load(t, "tga rgba drop", tga_rgba[:], tga_context_loader, {.alpha_drop_if_present})
+	}
+
+	tga_pal := make_test_tga_colormapped(32, true)
+	defer delete(tga_pal)
+	leak_sweep_load(t, "tga pal32 rle", tga_pal[:], tga_context_loader, {.return_metadata})
+	leak_sweep_load(t, "tga pal32 indexed", tga_pal[:], tga_context_loader, {.return_metadata, .do_not_expand_indexed, .alpha_add_if_missing})
+
+	PGM :: "P5\n2 2\n255\n\x10\x20\x30\x40"
+	PAM :: "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 2\nMAXVAL 255\nTUPLTYPE GRAYSCALE_ALPHA\nENDHDR\n\x80\x40\xc0\x80"
+	leak_sweep_load(t, "netpbm p5", transmute([]u8)string(PGM), pbm_context_loader, {.return_metadata, .alpha_add_if_missing})
+	leak_sweep_load(t, "netpbm p7", transmute([]u8)string(PAM), pbm_context_loader, {.return_metadata, .alpha_premultiply})
+	leak_sweep_load(t, "netpbm p7 drop", transmute([]u8)string(PAM), pbm_context_loader, {.do_not_expand_grayscale, .alpha_drop_if_present})
 }
 
 @(private="file")

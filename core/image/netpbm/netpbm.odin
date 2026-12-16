@@ -10,6 +10,7 @@ import "core:unicode"
 import "base:runtime"
 
 Image        :: image.Image
+Options      :: image.Options
 Format       :: image.Netpbm_Format
 Header       :: image.Netpbm_Header
 Info         :: image.Netpbm_Info
@@ -26,8 +27,8 @@ PFM     :: Formats{.Pf, .PF}
 ASCII   :: Formats{.P1, .P2, .P3}
 BINARY  :: Formats{.P4, .P5, .P6} + PAM + PFM
 
-load_from_bytes :: proc(data: []byte, allocator := context.allocator) -> (img: ^Image, err: Error) {
-	img, err = _load_from_bytes(data, allocator)
+load_from_bytes :: proc(data: []byte, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
+	img, err = _load_from_bytes(data, options, allocator)
 	if err != nil {
 		destroy(img)
 		return nil, err
@@ -36,40 +37,118 @@ load_from_bytes :: proc(data: []byte, allocator := context.allocator) -> (img: ^
 }
 
 @(private)
-_load_from_bytes :: proc(data: []byte, allocator: runtime.Allocator) -> (img: ^Image, err: Error) {
+_load_from_bytes :: proc(data: []byte, options: Options, allocator: runtime.Allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
+	options := options
+	options  = image.normalize_options(options) or_return
+
+	header: Header
+	defer header_destroy(&header)
+	header_size: int
+	header, header_size = parse_header(data, allocator) or_return
+
+	if u64(header.width) * u64(header.height) > image.MAX_DIMENSIONS {
+		return nil, .Image_Dimensions_Too_Large
+	}
 
 	img = new(Image) or_return
 	img.pixels.allocator = allocator
-	img.which = .NetPBM
+	img.which            = .NetPBM
 
-	header: Header; defer header_destroy(&header)
-	header_size: int
-	header, header_size = parse_header(data) or_return
+	if .return_header in options || .return_metadata in options {
+		info := new(Info) or_return
+		info.header     = header
+		header.tupltype = ""
+		img.metadata    = info
+	}
+
+	img.width    = header.width
+	img.height   = header.height
+	img.channels = header.channels
+	img.depth    = header.depth
+
+	if .do_not_decompress_image in options {
+		return img, nil
+	}
 
 	img_data := data[header_size:]
-	decode_image(img, header, img_data) or_return
+	decode_image(img, header, img_data, allocator) or_return
 
-	info := new(Info) or_return
-	info.header = header
-	header.tupltype = ""
-	img.metadata = info
+	if img.depth == 8 || img.depth == 16 {
+		if (img.channels == 1 || img.channels == 2) && .do_not_expand_grayscale not_in options {
+			if !image.expand_grayscale(img) {
+				return img, runtime.Allocator_Error.Out_Of_Memory
+			}
+		}
+		if .alpha_drop_if_present in options {
+			if !image.alpha_drop_if_present(img, options) {
+				return img, .Post_Processing_Error
+			}
+		} else if .alpha_premultiply in options && (img.channels == 2 || img.channels == 4) {
+			if !image.premultiply_alpha(img) {
+				return img, .Post_Processing_Error
+			}
+		} else if .alpha_add_if_missing in options && (img.channels == 1 || img.channels == 3) {
+			if !image.alpha_add_if_missing(img) {
+				return img, runtime.Allocator_Error.Out_Of_Memory
+			}
+		}
+	} else if img.depth == 32 {
+		if img.channels == 1 && .do_not_expand_grayscale not_in options {
+			pixel_count := img.width * img.height
+			buf := non_zero_make([dynamic]u8, pixel_count * 3 * size_of(f32), allocator) or_return
+			src := mem.slice_data_cast([]f32, img.pixels[:])
+			dst := mem.slice_data_cast([]f32, buf[:])
+			for v, i in src {
+				dst[i * 3 + 0] = v
+				dst[i * 3 + 1] = v
+				dst[i * 3 + 2] = v
+			}
+			delete(img.pixels)
+			img.pixels   = buf
+			img.channels = 3
+		}
+		if .alpha_add_if_missing in options && (img.channels == 1 || img.channels == 3) {
+			pixel_count  := img.width * img.height
+			new_channels := img.channels + 1
+			buf := non_zero_make([dynamic]u8, pixel_count * new_channels * size_of(f32), allocator) or_return
+			src := mem.slice_data_cast([]f32, img.pixels[:])
+			dst := mem.slice_data_cast([]f32, buf[:])
+			for i in 0..<pixel_count {
+				for c in 0..<img.channels {
+					dst[i * new_channels + c] = src[i * img.channels + c]
+				}
+				dst[i * new_channels + img.channels] = 1.0
+			}
+			delete(img.pixels)
+			img.pixels   = buf
+			img.channels = new_channels
+		}
+	}
 
 	return img, nil
 }
 
-load_from_context :: proc(ctx: ^compress.Context, allocator := context.allocator) -> (img: ^Image, err: Error) {
+load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
+	options := options
+	options  = image.normalize_options(options) or_return
 
 	if compress.is_memory_context(ctx) {
 		data := ctx.window
 		ctx.window = ctx.window[len(ctx.window):]
-		return load_from_bytes(data)
+		return load_from_bytes(data, options, allocator)
 	}
 
-	data := compress.read_remaining(ctx) or_return
+	data, read_err := compress.read_remaining(ctx)
 	defer delete(data)
-	return load_from_bytes(data[:])
+	if read_err != nil {
+		if read_err == .Buffer_Full && len(data) + compress.CONTEXT_WINDOW_SIZE <= compress.COMPRESS_OUTPUT_ALLOCATE_MAX {
+			return nil, runtime.Allocator_Error.Out_Of_Memory
+		}
+		return nil, read_err
+	}
+	return load_from_bytes(data[:], options, allocator)
 }
 
 save_to_buffer :: proc(img: ^Image, custom_info: Info = {}, allocator := context.allocator) -> (buffer: []byte, err: Error) {
@@ -563,19 +642,20 @@ decode_image :: proc(img: ^Image, header: Header, data: []byte, allocator := con
 
 	buffer_size := image.compute_buffer_size(img.width, img.height, img.channels, img.depth)
 
-	// we can check data size for binary formats
-	if header.format in BINARY {
+	if header.format == .P4 {
+		if len(data) < ((img.width + 7) / 8) * img.height {
+			return .Buffer_Too_Small
+		}
+	} else if header.format in BINARY {
 		if len(data) < buffer_size {
 			return .Buffer_Too_Small
 		}
 	}
 
-	// for ASCII and P4, we use length for the termination condition, so start at 0
-	// BINARY will be a simple memcopy so the buffer length should also be initialised
 	if header.format in ASCII || header.format == .P4 {
-		img.pixels = make([dynamic]u8, 0, buffer_size)
+		img.pixels = make([dynamic]u8, 0, buffer_size, allocator) or_return
 	} else {
-		img.pixels = make([dynamic]u8, buffer_size, buffer_size)
+		img.pixels = non_zero_make([dynamic]u8, buffer_size, buffer_size, allocator) or_return
 	}
 
 	switch header.format {
@@ -747,10 +827,10 @@ autoselect_pbm_format_from_image :: proc(img: ^Image, prefer_binary := true, for
 @(init, private)
 _register :: proc "contextless" () {
 	loader :: proc(data: []byte, options: image.Options, allocator: mem.Allocator) -> (img: ^Image, err: Error) {
-		return load_from_bytes(data, allocator)
+		return load_from_bytes(data, options, allocator)
 	}
 	context_loader :: proc(ctx: ^compress.Context, options: image.Options, allocator: mem.Allocator) -> (img: ^Image, err: Error) {
-		return load_from_context(ctx, allocator)
+		return load_from_context(ctx, options, allocator)
 	}
 	destroyer :: proc(img: ^Image) {
 		_ = destroy(img)

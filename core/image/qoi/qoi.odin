@@ -32,10 +32,10 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 		return .Invalid_Output
 	}
 
-	pixels := img.width * img.height
-	if pixels == 0 || pixels > image.MAX_DIMENSIONS {
+	if img.width <= 0 || img.height <= 0 || u64(img.width) * u64(img.height) > image.MAX_DIMENSIONS {
 		return .Invalid_Input_Image
 	}
+	pixels := img.width * img.height
 
 	// QOI supports only 8-bit images with 3 or 4 channels.
 	if img.depth != 8 || img.channels < 3 || img.channels > 4 {
@@ -51,7 +51,7 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 	// Calculate and allocate maximum size. We'll reclaim space to actually written output at the end.
 	max_size := pixels * (img.channels + 1) + size_of(image.QOI_Header) + size_of(u64be)
 
-	if resize(output, max_size) != nil {
+	if non_zero_resize(output, max_size) != nil {
 		return .Unable_To_Allocate_Or_Resize
 	}
 
@@ -171,72 +171,66 @@ load_from_bytes :: proc(data: []byte, options := Options{}, allocator := context
 load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
+	options  = image.normalize_options(options) or_return
 
 	header := compress.read_data(ctx, image.QOI_Header) or_return
 	if header.magic != image.QOI_Magic {
-		return img, .Invalid_Signature
-	}
-
-	if img == nil {
-		img = new(Image)
-		img.pixels.allocator = allocator
-	}
-	img.which = .QOI
-
-	if .return_metadata in options {
-		info := new(image.QOI_Info)
-		info.header  = header
-		img.metadata = info		
+		return nil, .Invalid_Signature
 	}
 
 	if header.channels != 3 && header.channels != 4 {
-		return img, .Invalid_Number_Of_Channels
+		return nil, .Invalid_Number_Of_Channels
 	}
 
 	if header.color_space != .sRGB && header.color_space != .Linear {
-		return img, .Invalid_Color_Space
+		return nil, .Invalid_Color_Space
 	}
 
 	if header.width == 0 || header.height == 0 {
-		return img, .Invalid_Image_Dimensions
+		return nil, .Invalid_Image_Dimensions
 	}
 
-	total_pixels := header.width * header.height
-	if total_pixels > image.MAX_DIMENSIONS {
-		return img, .Image_Dimensions_Too_Large
+	if u64(header.width) * u64(header.height) > image.MAX_DIMENSIONS {
+		return nil, .Image_Dimensions_Too_Large
 	}
 
-	img.width    = int(header.width)
-	img.height   = int(header.height)
-	img.channels = 4 if .alpha_add_if_missing in options else int(header.channels)
-	img.depth    = 8
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which            = .QOI
+	defer if err != nil {
+		destroy(loaded_img)
+	}
+
+	if .return_header in options || .return_metadata in options {
+		info := new(image.QOI_Info) or_return
+		info.header         = header
+		loaded_img.metadata = info
+	}
+
+	loaded_img.width  = int(header.width)
+	loaded_img.height = int(header.height)
+	loaded_img.depth  = 8
 
 	if .do_not_decompress_image in options {
-		img.channels = int(header.channels)
-		return
+		loaded_img.channels = int(header.channels)
+		return loaded_img, nil
 	}
 
-	bytes_needed := image.compute_buffer_size(int(header.width), int(header.height), img.channels, 8)
-
-	if resize(&img.pixels, bytes_needed) != nil {
-		return img, .Unable_To_Allocate_Or_Resize
+	switch {
+	case header.channels == 4 && .alpha_drop_if_present in options && .alpha_premultiply not_in options:
+		loaded_img.channels = 3
+	case header.channels == 3 && .alpha_add_if_missing in options:
+		loaded_img.channels = 4
+	case:
+		loaded_img.channels = int(header.channels)
 	}
 
-	/*
-		Decode loop starts here.
-	*/
+	bytes_needed := image.compute_buffer_size(int(header.width), int(header.height), loaded_img.channels, 8)
+	non_zero_resize(&loaded_img.pixels, bytes_needed) or_return
+
 	seen: [64]RGBA_Pixel
 	pix    := RGBA_Pixel{0, 0, 0, 255}
-	pixels := img.pixels[:]
+	pixels := loaded_img.pixels[:]
 
 	decode: for len(pixels) > 0 {
 		data := compress.read_u8(ctx) or_return
@@ -254,74 +248,78 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			pix = compress.read_data(ctx, RGBA_Pixel) or_return
 
 			#no_bounds_check {
-				seen[qoi_hash(pix)] = pix	
+				seen[qoi_hash(pix)] = pix
 			}
 
 		case:
-			// 2-bit tag
 			tag = QOI_Opcode_Tag(data & QOI_Opcode_Mask)
 			#partial switch tag {
-				case .INDEX:
-					pix = seen[data & 63]
+			case .INDEX:
+				pix = seen[data & 63]
 
-				case .DIFF:
-					diff_r := ((data >> 4) & 3) - 2
-					diff_g := ((data >> 2) & 3) - 2
-					diff_b := ((data >> 0) & 3) - 2
+			case .DIFF:
+				diff_r := ((data >> 4) & 3) - 2
+				diff_g := ((data >> 2) & 3) - 2
+				diff_b := ((data >> 0) & 3) - 2
 
-					pix += {diff_r, diff_g, diff_b, 0}
+				pix += {diff_r, diff_g, diff_b, 0}
 
-					#no_bounds_check {
-						seen[qoi_hash(pix)] = pix	
+				#no_bounds_check {
+					seen[qoi_hash(pix)] = pix
+				}
+
+			case .LUMA:
+				data2 := compress.read_u8(ctx) or_return
+
+				diff_g := (data & 63) - 32
+				diff_r := diff_g - 8 + ((data2 >> 4) & 15)
+				diff_b := diff_g - 8 + (data2 & 15)
+
+				pix += {diff_r, diff_g, diff_b, 0}
+
+				#no_bounds_check {
+					seen[qoi_hash(pix)] = pix
+				}
+
+			case .RUN:
+				if length := int(data & 63) + 1; (length * loaded_img.channels) > len(pixels) {
+					return nil, .Corrupt
+				} else {
+					#no_bounds_check for _ in 0..<length {
+						copy(pixels, pix[:loaded_img.channels])
+						pixels = pixels[loaded_img.channels:]
 					}
+				}
 
-				case .LUMA:
-					data2 := compress.read_u8(ctx) or_return
+				continue decode
 
-					diff_g := (data & 63) - 32
-					diff_r := diff_g - 8 + ((data2 >> 4) & 15)
-					diff_b := diff_g - 8 + (data2 & 15)
-
-					pix += {diff_r, diff_g, diff_b, 0}
-
-					#no_bounds_check {
-						seen[qoi_hash(pix)] = pix	
-					}
-
-				case .RUN:
-					if length := int(data & 63) + 1; (length * img.channels) > len(pixels) {
-						return img, .Corrupt
-					} else {
-						#no_bounds_check for _ in 0..<length {
-							copy(pixels, pix[:img.channels])
-							pixels = pixels[img.channels:]
-						}
-					}
-
-					continue decode
-
-				case:
-					unreachable()
+			case:
+				unreachable()
 			}
 		}
 
 		#no_bounds_check {
-			copy(pixels, pix[:img.channels])
-			pixels = pixels[img.channels:]
+			copy(pixels, pix[:loaded_img.channels])
+			pixels = pixels[loaded_img.channels:]
 		}
 	}
 
-	// The byte stream's end is marked with 7 0x00 bytes followed by a single 0x01 byte.
 	trailer, trailer_err := compress.read_data(ctx, u64be)
 	if trailer_err != nil || trailer != 0x1 {
-		return img, .Missing_Or_Corrupt_Trailer
+		return nil, .Missing_Or_Corrupt_Trailer
 	}
 
-	if .alpha_premultiply in options && !image.alpha_drop_if_present(img, options) {
-		return img, .Post_Processing_Error
+	if loaded_img.channels == 4 && .alpha_premultiply in options {
+		if .alpha_drop_if_present in options {
+			if !image.alpha_drop_if_present(loaded_img, options) {
+				return nil, .Post_Processing_Error
+			}
+		} else if !image.premultiply_alpha(loaded_img) {
+			return nil, .Post_Processing_Error
+		}
 	}
 
-	return
+	return loaded_img, nil
 }
 
 /*

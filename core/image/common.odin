@@ -75,14 +75,6 @@ Exif :: struct {
 
 
 /*
-	IMPORTANT: `.do_not_expand_*` options currently skip handling of the `alpha_*` options,
-		therefore Gray+Alpha will be returned as such even if you add `.alpha_drop_if_present`,
-		and `.alpha_add_if_missing` and keyed transparency will likewise be ignored.
-
-		The same goes for indexed images. This will be remedied in a near future update.
-*/
-
-/*
 Image_Option:
 	`.info`
 		This option behaves as `.return_metadata` and `.do_not_decompress_image` and can be used
@@ -149,13 +141,13 @@ Option :: enum {
 	do_not_decompress_image,
 	return_header,
 	return_metadata,
-	alpha_add_if_missing,          // Ignored for QOI. Always returns RGBA8.
-	alpha_drop_if_present,         // Unimplemented for QOI. Returns error.
-	alpha_premultiply,             // Unimplemented for QOI. Returns error.
+	alpha_add_if_missing,
+	alpha_drop_if_present,
+	alpha_premultiply,
 	blend_background,              // Ignored for non-PNG formats
-	do_not_expand_grayscale,       // Used in `jpeg`, `tga`, and `png`
-	do_not_expand_indexed,         // Used in `png`
-	do_not_expand_channels,        // Used in `jpeg` and `png`
+	do_not_expand_grayscale,       // Used in `jpeg`, `netpbm`, `png`, and `tga`
+	do_not_expand_indexed,         // Used in `bmp`, `png`, and `tga`
+	do_not_expand_channels,        // Applies both above, plus 12-bit `jpeg`
 	ignore_duplicate_chunks,       // Used in `png`, applies `libpng`'s more forgiving approach.
 	                               // By default we follow the spec strictly.
 

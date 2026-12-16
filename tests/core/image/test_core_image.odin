@@ -147,28 +147,28 @@ Basic_PNG_Tests := []Test{
 		"basn4a08", // 8 bit grayscale + 8 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4,  8}, 0x_905d_5b60},
-			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_8c36_b12c},
+			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_fdb1_b3f5},
 		},
 	},
 	{
 		"basn4a16", // 16 bit grayscale + 16 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4, 16}, 0x_3000_e35c},
-			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_0276_254b},
+			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_90e1_c25c},
 		},
 	},
 	{
 		"basn6a08", // 3x8 bits rgb color + 8 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4,  8}, 0x_a74d_f32c},
-			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_3a5b_8b1c},
+			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_b585_bf58},
 		},
 	},
 	{
 		"basn6a16", // 3x16 bits rgb color + 16 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4, 16}, 0x_087b_e531},
-			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_de9d_19fd},
+			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_9928_92fe},
 		},
 	},
 }
@@ -265,28 +265,28 @@ Interlaced_PNG_Tests  := []Test{
 		"basi4a08", // 8 bit grayscale + 8 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4,  8}, 0x_905d_5b60},
-			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_8c36_b12c},
+			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_fdb1_b3f5},
 		},
 	},
 	{
 		"basi4a16", // 16 bit grayscale + 16 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4, 16}, 0x_3000_e35c},
-			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_0276_254b},
+			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_90e1_c25c},
 		},
 	},
 	{
 		"basi6a08", // 3x8 bits rgb color + 8 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4,  8}, 0x_a74d_f32c},
-			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_3a5b_8b1c},
+			{Premul_Drop, nil, {32, 32, 3,  8}, 0x_b585_bf58},
 		},
 	},
 	{
 		"basi6a16", // 3x16 bits rgb color + 16 bit alpha-channel
 		{
 			{Default,     nil, {32, 32, 4, 16}, 0x_087b_e531},
-			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_de9d_19fd},
+			{Premul_Drop, nil, {32, 32, 3, 16}, 0x_9928_92fe},
 		},
 	},
 }
@@ -562,44 +562,44 @@ PNG_bKGD_Tests := []Test{
 		"bgbn4a08", // 8 bit grayscale, alpha, black background chunk
 		{
 			{Default,       nil, {32, 32, 4,  8}, 0x_905d_5b60},
-			{Blend_BG,      nil, {32, 32, 3,  8}, 0x_8c36_b12c},
+			{Blend_BG,      nil, {32, 32, 3,  8}, 0x_fdb1_b3f5},
 			/*
 				Blend with background but keep useless alpha channel now set to 255.
 			*/
-			{Blend_BG_Keep, nil, {32, 32, 4,  8}, 0x_d4a2_3649},
+			{Blend_BG_Keep, nil, {32, 32, 4,  8}, 0x_1634_aa32},
 		},
 	},
 	{
 		"bggn4a16", // 16 bit grayscale, alpha, gray background chunk
 		{
 			{Default,       nil, {32, 32, 4, 16}, 0x_3000_e35c},
-			{Blend_BG,      nil, {32, 32, 3, 16}, 0x_0b49_0dc1},
+			{Blend_BG,      nil, {32, 32, 3, 16}, 0x_ffd4_4b5d},
 			/*
 				Blend with background but keep useless alpha channel.
 			*/
-			{Blend_BG_Keep, nil, {32, 32, 4, 16}, 0x_073f_eb13},
+			{Blend_BG_Keep, nil, {32, 32, 4, 16}, 0x_387e_f1aa},
 		},
 	},
 	{
 		"bgwn6a08", // 3x8 bits rgb color, alpha, white background chunk
 		{
 			{Default,       nil, {32, 32, 4,  8}, 0x_a74d_f32c},
-			{Blend_BG,      nil, {32, 32, 3,  8}, 0x_b60d_d910},
+			{Blend_BG,      nil, {32, 32, 3,  8}, 0x_1e8a_a6be},
 			/*
 				Blend with background but keep useless alpha channel.
 			*/
-			{Blend_BG_Keep, nil, {32, 32, 4,  8}, 0x_01ce_2ec6},
+			{Blend_BG_Keep, nil, {32, 32, 4,  8}, 0x_2bf4_923d},
 		},
 	},
 	{
 		"bgyn6a16", // 3x16 bits rgb color, alpha, yellow background chunk
 		{
 			{Default,       nil, {32, 32, 4, 16}, 0x_087b_e531},
-			{Blend_BG,      nil, {32, 32, 3, 16}, 0x_1a16_7d87},
+			{Blend_BG,      nil, {32, 32, 3, 16}, 0x_eef7_e54d},
 			/*
 				Blend with background but keep useless alpha channel.
 			*/
-			{Blend_BG_Keep, nil, {32, 32, 4, 16}, 0x_4d73_9955},
+			{Blend_BG_Keep, nil, {32, 32, 4, 16}, 0x_7261_cfae},
 		},
 	},
 }
@@ -1559,10 +1559,10 @@ run_png_suite :: proc(t: ^testing.T, suite: []Test) {
 						testing.expectf(t, pbm_save_err == nil, "%v test %v PBM save failed with %v", file.file, count, pbm_save_err)
 
 						if pbm_save_err == nil {
-							// Try to load it again.
-							pbm_img, pbm_load_err := pbm.load(pbm_buf)
+							pbm_opts := image.Options{.do_not_expand_channels}
+							pbm_img, pbm_load_err := pbm.load(pbm_buf, pbm_opts)
 							defer pbm.destroy(pbm_img)
-							expect_stream_loads(t, file.file, pbm_buf, pbm_context_loader, {}, pbm_img, pbm_load_err)
+							expect_stream_loads(t, file.file, pbm_buf, pbm_context_loader, pbm_opts, pbm_img, pbm_load_err)
 
 							testing.expectf(t, pbm_load_err == nil, "%v test %v PBM load failed with %v", file.file, count, pbm_load_err)
 
@@ -1585,10 +1585,10 @@ run_png_suite :: proc(t: ^testing.T, suite: []Test) {
 							testing.expectf(t, pbm_save_err == nil, "%v test %v PBM save failed with %v", file.file, count, pbm_save_err)
 
 							if pbm_save_err == nil {
-								// Try to load it again.
-								pbm_img, pbm_load_err := pbm.load(pbm_buf)
+								pbm_opts := image.Options{.do_not_expand_channels}
+								pbm_img, pbm_load_err := pbm.load(pbm_buf, pbm_opts)
 								defer pbm.destroy(pbm_img)
-								expect_stream_loads(t, file.file, pbm_buf, pbm_context_loader, {}, pbm_img, pbm_load_err)
+								expect_stream_loads(t, file.file, pbm_buf, pbm_context_loader, pbm_opts, pbm_img, pbm_load_err)
 
 								testing.expectf(t, pbm_load_err == nil, "%v test %v PBM load failed with %v", file.file, count, pbm_load_err)
 
@@ -1650,10 +1650,10 @@ run_png_suite :: proc(t: ^testing.T, suite: []Test) {
 							testing.expectf(t, float_pbm_save_err == nil, "%v test %v save as PFM failed with %v", file.file, count, float_pbm_save_err)
 
 							if float_pbm_save_err == nil {
-								// Load float image and compare.
-								float_pbm_img, float_pbm_load_err := pbm.load(float_pbm_buf)
+								pbm_opts := image.Options{.do_not_expand_channels}
+								float_pbm_img, float_pbm_load_err := pbm.load(float_pbm_buf, pbm_opts)
 								defer pbm.destroy(float_pbm_img)
-								expect_stream_loads(t, file.file, float_pbm_buf, pbm_context_loader, {}, float_pbm_img, float_pbm_load_err)
+								expect_stream_loads(t, file.file, float_pbm_buf, pbm_context_loader, pbm_opts, float_pbm_img, float_pbm_load_err)
 
 								testing.expectf(t, float_pbm_load_err == nil, "%v test %v PFM load failed with %v", file.file, count, float_pbm_load_err)
 
@@ -2120,17 +2120,20 @@ Questionable_BMP_Tests := []Test{
 	},
 	{
 		"rgba16-4444", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_b785_1f9f},
+			{Default,         nil, {127, 64, 4,  8}, 0x_72b2_edb4},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_b785_1f9f},
 		},
 	},
 	{
 		"rgba16-5551", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_8b6f_81a2},
+			{Default,         nil, {127, 64, 4,  8}, 0x_8150_8ef1},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_8b6f_81a2},
 		},
 	},
 	{
 		"rgba16-1924", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_f038_2bed},
+			{Default,         nil, {127, 64, 4,  8}, 0x_1ad4_7d23},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_f038_2bed},
 		},
 	},
 	{
@@ -2155,32 +2158,38 @@ Questionable_BMP_Tests := []Test{
 	},
 	{
 		"rgba32-1", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_7b67_823d},
+			{Default,         nil, {127, 64, 4,  8}, 0x_e041_b498},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_7b67_823d},
 		},
 	},
 	{
 		"rgba32-2", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_7b67_823d},
+			{Default,         nil, {127, 64, 4,  8}, 0x_e041_b498},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_7b67_823d},
 		},
 	},
 	{
 		"rgba32-1010102", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_aa42_0b16},
+			{Default,         nil, {127, 64, 4,  8}, 0x_2a3e_d5e8},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_aa42_0b16},
 		},
 	},
 	{
 		"rgba32-81284", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_28a2_4c16},
+			{Default,         nil, {127, 64, 4,  8}, 0x_3e15_4aeb},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_28a2_4c16},
 		},
 	},
 	{
 		"rgba32-61754", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_4aae_26ed},
+			{Default,         nil, {127, 64, 4,  8}, 0x_bcb9_80bb},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_4aae_26ed},
 		},
 	},
 	{
 		"rgba32abf", { // Custom bit fields
-			{Default,         nil, {127, 64, 3,  8}, 0x_7b67_823d},
+			{Default,         nil, {127, 64, 4,  8}, 0x_e041_b498},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_7b67_823d},
 		},
 	},
 	{
@@ -2190,7 +2199,8 @@ Questionable_BMP_Tests := []Test{
 	},
 	{
 		"rgba32h56", { // Truncated header (RGBA bit fields included)
-			{Default,         nil, {127, 64, 3,  8}, 0x_7b67_823d},
+			{Default,         nil, {127, 64, 4,  8}, 0x_e041_b498},
+			{Just_Drop,       nil, {127, 64, 3,  8}, 0x_7b67_823d},
 		},
 	},
 }

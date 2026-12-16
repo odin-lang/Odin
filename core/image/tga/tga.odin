@@ -10,12 +10,11 @@ package tga
 		Benoit Jacquier: tga loader
 */
 
+import "base:runtime"
 import "core:mem"
 import "core:image"
 import "core:compress"
 import "core:strings"
-
-// TODO: alpha_premultiply support
 
 Error   :: image.Error
 Image   :: image.Image
@@ -36,10 +35,10 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 		return .Invalid_Output
 	}
 
-	pixels := img.width * img.height
-	if pixels == 0 || pixels > image.MAX_DIMENSIONS || img.width > 65535 || img.height > 65535 {
+	if img.width <= 0 || img.height <= 0 || img.width > 65535 || img.height > 65535 || u64(img.width) * u64(img.height) > image.MAX_DIMENSIONS {
 		return .Invalid_Input_Image
 	}
+	pixels := img.width * img.height
 
 	// Our TGA writer supports only 8-bit images with 3 or 4 channels.
 	if img.depth != 8 || img.channels < 3 || img.channels > 4 {
@@ -55,7 +54,7 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 	// Calculate and allocate necessary space.
 	necessary := pixels * img.channels + size_of(image.TGA_Header)
 
-	if resize(output, necessary) != nil {
+	if non_zero_resize(output, necessary) != nil {
 		return .Unable_To_Allocate_Or_Resize
 	}
 
@@ -92,25 +91,11 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
+	options  = image.normalize_options(options) or_return
 
-	if .alpha_premultiply in options {
-		return nil, .Unsupported_Option
-	}
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
-
-	// First check for a footer.
-	footer: image.TGA_Footer
-	have_valid_footer := false
-
-	extension: image.TGA_Extension
+	footer:               image.TGA_Footer
+	have_valid_footer    := false
+	extension:            image.TGA_Extension
 	have_valid_extension := false
 
 	filesize, size_err := compress.size(ctx)
@@ -118,13 +103,13 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		if f, f_err := compress.peek_data(ctx, image.TGA_Footer, filesize - i64(size_of(image.TGA_Footer))); f_err == .None {
 			if string(f.signature[:]) == image.New_TGA_Signature {
 				have_valid_footer = true
-				footer = f
+				footer            = f
 
 				if i64(footer.extension_area_offset) + i64(size_of(image.TGA_Extension)) < filesize {
 					if e, e_err := compress.peek_data(ctx, image.TGA_Extension, footer.extension_area_offset); e_err == .None {
 						if e.extension_size == size_of(image.TGA_Extension) {
 							have_valid_extension = true
-							extension = e
+							extension            = e
 						}
 					}
 				}
@@ -134,7 +119,6 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 	header := compress.read_data(ctx, image.TGA_Header) or_return
 
-	// Header checks
 	rle_encoding  := false
 	color_mapped  := false
 	black_white   := false
@@ -143,14 +127,12 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	dest_channels := 0
 
 	#partial switch header.data_type_code {
-	// Supported formats: RGB(A), RGB(A) RLE
 	case .Compressed_RGB:
 		rle_encoding = true
 	case .Uncompressed_RGB:
-		// Intentionally blank
 	case .Uncompressed_Black_White:
-		black_white  = true
-		dest_depth   = 8 if .do_not_expand_grayscale in options else 24
+		black_white = true
+		dest_depth  = 8 if .do_not_expand_grayscale in options else 24
 	case .Uncompressed_Color_Mapped:
 		color_mapped = true
 	case .Compressed_Color_Mapped:
@@ -160,7 +142,6 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		black_white  = true
 		rle_encoding = true
 		dest_depth   = 8 if .do_not_expand_grayscale in options else 24
-
 	case:
 		return nil, .Unsupported_Format
 	}
@@ -171,85 +152,106 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		}
 		dest_depth = header.color_map_depth
 
-		// Expect LUT entry index to be 8 bits
 		if header.bits_per_pixel != 8 || header.color_map_origin != 0 || header.color_map_length > 256 {
 			return nil, .Unsupported_Format
 		}
 	}
 
 	switch dest_depth {
-	case 8: // R8
-		src_channels = 1
+	case 8:
+		src_channels  = 1
 		dest_channels = 1
-	case 15: // B5G5R5
-		src_channels  = 2
+	case 15:
+		src_channels  = 1 if color_mapped else 2
 		dest_channels = 3
-		if color_mapped {
-			src_channels = 1
-		}
-	case 16: // B5G5R5A1
-		src_channels  = 2
-		dest_channels = 3 // Alpha bit is dodgy in TGA, so we ignore it.
-		if color_mapped {
-			src_channels = 1
-		}
-	case 24: // RGB8
+	case 16:
+		src_channels  = 1 if color_mapped else 2
+		dest_channels = 3
+	case 24:
 		src_channels  = 1 if (color_mapped || black_white) else 3
 		dest_channels = 3
-	case 32: // RGBA8
-		src_channels  = 4 if !color_mapped else 1
+	case 32:
+		src_channels  = 1 if color_mapped else 4
 		dest_channels = 4
-
 	case:
 		return nil, .Unsupported_Format
+	}
+
+	if color_mapped && .do_not_expand_indexed in options {
+		dest_channels = 1
 	}
 
 	if header.image_descriptor & IMAGE_DESCRIPTOR_INTERLEAVING_MASK != 0 {
 		return nil, .Unsupported_Format
 	}
 
-	if int(header.dimensions[0]) * int(header.dimensions[1]) > image.MAX_DIMENSIONS {
+	if header.dimensions[0] == 0 || header.dimensions[1] == 0 {
+		return nil, .Invalid_Image_Dimensions
+	}
+
+	if u64(header.dimensions[0]) * u64(header.dimensions[1]) > image.MAX_DIMENSIONS {
 		return nil, .Image_Dimensions_Too_Large
 	}
 
-	if img == nil {
-		img = new(Image)
-		img.pixels.allocator = allocator
-	}
-
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which            = .TGA
+	loaded_img.channels         = dest_channels
+	loaded_img.depth            = 8
+	loaded_img.width            = int(header.dimensions[0])
+	loaded_img.height           = int(header.dimensions[1])
 	defer if err != nil {
-		destroy(img)
+		destroy(loaded_img)
 	}
 
-	img.which = .TGA
-	img.channels = 4 if .alpha_add_if_missing  in options else dest_channels
-	img.channels = 3 if .alpha_drop_if_present in options else img.channels
-
-	img.depth  = 8
-	img.width  = int(header.dimensions[0])
-	img.height = int(header.dimensions[1])
-
-	// Read Image ID if present
 	image_id_buf: [255]u8
 	image_id := ""
+	defer if err != nil {
+		delete(image_id)
+	}
 	if e := compress.read_slice(ctx, image_id_buf[:header.id_length]); e != nil {
-		return img, .Corrupt
-	} else {
-		if .return_metadata in options {
-			id := strings.trim_right_null(string(image_id_buf[:header.id_length]))
-			image_id = strings.clone(id)
-		}
+		return nil, .Corrupt
+	}
+	if .return_metadata in options {
+		id := strings.trim_right_null(string(image_id_buf[:header.id_length]))
+		image_id = strings.clone(id) or_return
 	}
 
-	color_map := make([]RGBA_Pixel, header.color_map_length)
+	if .return_header in options || .return_metadata in options {
+		info := new(image.TGA_Info) or_return
+		info.header = header
+		if .return_metadata in options {
+			info.image_id = image_id
+			image_id      = ""
+			if have_valid_footer {
+				info.footer = footer
+			}
+			if have_valid_extension {
+				info.extension = extension
+			}
+		}
+		loaded_img.metadata = info
+	}
+
+	if .do_not_decompress_image in options {
+		if black_white {
+			loaded_img.channels = 1
+		}
+		return loaded_img, nil
+	}
+
+	color_map: []RGBA_Pixel
+	if color_mapped {
+		color_map = non_zero_make([]RGBA_Pixel, header.color_map_length) or_return
+	}
 	defer delete(color_map)
 
 	if color_mapped {
 		switch header.color_map_depth {
-		case 16:
+		case 15, 16:
 			for i in 0..<header.color_map_length {
 				if lut, lut_err := compress.read_data(ctx, GA_Pixel); lut_err != .None {
-					return img, .Corrupt
+					return nil, .Corrupt
 				} else {
 					color_map[i].rg = lut
 					color_map[i].ba = 255
@@ -259,7 +261,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		case 24:
 			for i in 0..<header.color_map_length {
 				if lut, lut_err := compress.read_data(ctx, RGB_Pixel); lut_err != .None {
-					return img, .Corrupt
+					return nil, .Corrupt
 				} else {
 					color_map[i].rgb = lut
 					color_map[i].a   = 255
@@ -269,7 +271,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		case 32:
 			for i in 0..<header.color_map_length {
 				if lut, lut_err := compress.read_data(ctx, RGBA_Pixel); lut_err != .None {
-					return img, .Corrupt
+					return nil, .Corrupt
 				} else {
 					color_map[i] = lut
 				}
@@ -277,26 +279,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		}
 	}
 
-	if .return_metadata in options {
-		info := new(image.TGA_Info)
-		info.header   = header
-		info.image_id = image_id
-		if have_valid_footer {
-			info.footer = footer
-		}
-		if have_valid_extension {
-			info.extension = extension
-		}
-		img.metadata = info
-	}
-
-	if .do_not_decompress_image in options {
-		return img, nil
-	}
-
-	if resize(&img.pixels, img.channels * img.width * img.height) != nil {
-		return img, .Unable_To_Allocate_Or_Resize
-	}
+	non_zero_resize(&loaded_img.pixels, loaded_img.channels * loaded_img.width * loaded_img.height) or_return
 
 	origin_is_top        := header.image_descriptor & IMAGE_DESCRIPTOR_TOP_MASK   != 0
 	origin_is_left       := header.image_descriptor & IMAGE_DESCRIPTOR_RIGHT_MASK == 0
@@ -306,48 +289,53 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 	pixel: RGBA_Pixel
 
-	stride := img.width * img.channels
-	line   := 0 if origin_is_top else img.height - 1
+	stride := loaded_img.width * loaded_img.channels
+	line   := 0 if origin_is_top else loaded_img.height - 1
 
-	for _ in 0..<img.height {
-		offset := line * stride + (0 if origin_is_left else (stride - img.channels))
-		for _ in 0..<img.width {
-			// handle RLE decoding
+	for _ in 0..<loaded_img.height {
+		offset := line * stride + (0 if origin_is_left else (stride - loaded_img.channels))
+		for _ in 0..<loaded_img.width {
 			if rle_encoding {
 				if rle_repetition_count == 0 {
-					rle_cmd, err := compress.read_u8(ctx)
-					if err != .None {
-						return img, .Corrupt
+					rle_cmd, rle_err := compress.read_u8(ctx)
+					if rle_err != .None {
+						return nil, .Corrupt
 					}
-					is_packet_rle = (rle_cmd >> 7) != 0
+					is_packet_rle        = (rle_cmd >> 7) != 0
 					rle_repetition_count = 1 + int(rle_cmd & 0x7F)
-					read_pixel = true
+					read_pixel           = true
 				} else if !is_packet_rle {
 					read_pixel = rle_repetition_count > 0
 				} else {
 					read_pixel = false
 				}
 			}
-			// Read pixel
 			if read_pixel {
 				src: [4]u8
 				if compress.read_slice(ctx, src[:src_channels]) != nil {
-					return img, .Corrupt
+					return nil, .Corrupt
 				}
 				switch src_channels {
 				case 1:
-					// Color-mapped or Black & White
 					if black_white {
 						pixel = {src[0], src[0], src[0], 255}
-					} else if header.color_map_depth == 24 {
-						pixel = color_map[src[0]].bgra
-					} else if header.color_map_depth == 16 {
-						lut := color_map[src[0]]
-						v := u16(lut.r) | u16(lut.g) << 8
-						b := u8( v        & 31) << 3
-						g := u8((v >>  5) & 31) << 3
-						r := u8((v >> 10) & 31) << 3
-						pixel = {r, g, b, 255}
+					} else if .do_not_expand_indexed in options {
+						pixel = {src[0], 0, 0, 255}
+					} else {
+						if int(src[0]) >= len(color_map) {
+							return nil, .Corrupt
+						}
+						switch header.color_map_depth {
+						case 24, 32:
+							pixel = color_map[src[0]].bgra
+						case 15, 16:
+							lut := color_map[src[0]]
+							v := u16(lut.r) | u16(lut.g) << 8
+							b := u8( v        & 31) << 3
+							g := u8((v >>  5) & 31) << 3
+							r := u8((v >> 10) & 31) << 3
+							pixel = {r, g, b, 255}
+						}
 					}
 
 				case 2:
@@ -362,18 +350,32 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				case 4:
 					pixel = {src[2], src[1], src[0], src[3]}
 				case:
-					return img, .Corrupt
+					return nil, .Corrupt
 				}
 			}
 
-			// Write pixel
-			copy(img.pixels[offset:], pixel[:img.channels])
-			offset += img.channels if origin_is_left else -img.channels
+			copy(loaded_img.pixels[offset:], pixel[:loaded_img.channels])
+			offset += loaded_img.channels if origin_is_left else -loaded_img.channels
 			rle_repetition_count -= 1
 		}
 		line += 1 if origin_is_top else -1
 	}
-	return img, nil
+
+	if .alpha_drop_if_present in options {
+		if !image.alpha_drop_if_present(loaded_img, options) {
+			return nil, .Post_Processing_Error
+		}
+	} else if .alpha_premultiply in options && (loaded_img.channels == 2 || loaded_img.channels == 4) {
+		if !image.premultiply_alpha(loaded_img) {
+			return nil, .Post_Processing_Error
+		}
+	} else if .alpha_add_if_missing in options && (loaded_img.channels == 1 || loaded_img.channels == 3) {
+		if !image.alpha_add_if_missing(loaded_img) {
+			return nil, runtime.Allocator_Error.Out_Of_Memory
+		}
+	}
+
+	return loaded_img, nil
 }
 
 load_from_bytes :: proc(data: []byte, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
