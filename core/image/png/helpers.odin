@@ -100,7 +100,9 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		text_destroy(out)
 	}
 
-	assert(len(c.data) == int(c.header.length))
+	if len(c.data) != int(c.header.length) {
+		return {}, false
+	}
 	#partial switch c.header.type {
 	case .tEXt:
 		fields := bytes.split(c.data, sep=[]u8{0}, allocator=context.temp_allocator)
@@ -222,8 +224,12 @@ text_destroy :: proc(text: Text) {
 	delete(text.text)
 }
 
-iccp :: proc(c: image.PNG_Chunk) -> (res: iCCP, ok: bool) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == context.allocator)
+iccp :: proc(c: image.PNG_Chunk, allocator := context.allocator) -> (res: iCCP, ok: bool) {
+	if c.header.type != .iCCP {
+		return {}, false
+	}
+	context.allocator = allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
 
 	fields := bytes.split_n(c.data, sep=[]u8{0}, n=3, allocator=context.temp_allocator)
 	if len(fields) != 3 {
@@ -231,16 +237,13 @@ iccp :: proc(c: image.PNG_Chunk) -> (res: iCCP, ok: bool) {
 	}
 
 	if len(fields[0]) < 1 || len(fields[0]) > 79 {
-		// Invalid profile name
 		return
 	}
 
 	if len(fields[1]) != 0 {
-		// Compression method should be a zero, which the split turned into an empty slice.
 		return
 	}
 
-	// Set up ZLIB context and decompress iCCP payload
 	buf: [dynamic]u8
 	zlib_error := deflate.decompress_zlib(&buf, fields[2])
 	if zlib_error != nil {
@@ -253,17 +256,15 @@ iccp :: proc(c: image.PNG_Chunk) -> (res: iCCP, ok: bool) {
 		delete(buf)
 		return
 	}
-	res.name = name
+	res.name    = name
 	res.profile = buf[:]
-	ok = true
+	ok          = true
 	return
 }
 
-iccp_destroy :: proc(i: iCCP) {
-	delete(i.name)
-
-	delete(i.profile)
-
+iccp_destroy :: proc(i: iCCP, allocator := context.allocator) {
+	delete(i.name, allocator)
+	delete(i.profile, allocator)
 }
 
 srgb :: proc(c: image.PNG_Chunk) -> (res: sRGB, ok: bool) {
@@ -291,14 +292,15 @@ plte :: proc(c: image.PNG_Chunk) -> (res: PLTE, ok: bool) {
 	return res, true
 }
 
-splt :: proc(c: image.PNG_Chunk) -> (res: sPLT, ok: bool) {
+splt :: proc(c: image.PNG_Chunk, allocator := context.allocator) -> (res: sPLT, ok: bool) {
 	if c.header.type != .sPLT {
 		return
 	}
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == context.allocator)
+	context.allocator = allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
 
 	fields := bytes.split_n(c.data, sep=[]u8{0}, n=2, allocator=context.temp_allocator)
-	if len(fields) != 2 || len(fields[1]) < 1 {
+	if len(fields) != 2 || len(fields[0]) < 1 || len(fields[0]) > 79 || len(fields[1]) < 1 {
 		return
 	}
 
@@ -311,35 +313,39 @@ splt :: proc(c: image.PNG_Chunk) -> (res: sPLT, ok: bool) {
 	count: int
 
 	if res.depth == 8 {
-		if len(data) % 6 != 0 {
+		if len(data) % size_of(sPLT_Entry_8) != 0 {
 			return
 		}
-		count = len(data) / 6
-		if count > 256 {
-			return
-		}
-
-		res.entries = mem.slice_data_cast([][4]u8, data)
-	} else { // res.depth == 16
-		if len(data) % 10 != 0 {
-			return
-		}
-		count = len(data) / 10
-		if count > 256 {
+		count = len(data) / size_of(sPLT_Entry_8)
+		if count > int(max(u16)) {
 			return
 		}
 
-		res.entries = mem.slice_data_cast([][4]u16, data)
+		res.entries = mem.slice_data_cast([]sPLT_Entry_8, data)
+	} else {
+		if len(data) % size_of(sPLT_Entry_16) != 0 {
+			return
+		}
+		count = len(data) / size_of(sPLT_Entry_16)
+		if count > int(max(u16)) {
+			return
+		}
+
+		res.entries = mem.slice_data_cast([]sPLT_Entry_16, data)
 	}
 
-	res.name = strings.clone(string(fields[0]))
+	name, clone_err := strings.clone(string(fields[0]))
+	if clone_err != nil {
+		return {}, false
+	}
+	res.name = name
 	res.used = u16(count)
-	ok = true
+	ok       = true
 	return
 }
 
-splt_destroy :: proc(s: sPLT) {
-	delete(s.name)
+splt_destroy :: proc(s: sPLT, allocator := context.allocator) {
+	delete(s.name, allocator)
 }
 
 sbit :: proc(c: image.PNG_Chunk) -> (res: [4]u8, ok: bool) {
@@ -348,7 +354,7 @@ sbit :: proc(c: image.PNG_Chunk) -> (res: [4]u8, ok: bool) {
 		A channel will contain zero if not applicable to the PNG color type.
 	*/
 
-	if len(c.data) < 1 || len(c.data) > 4 {
+	if c.header.type != .sBIT || len(c.data) < 1 || len(c.data) > 4 {
 		ok = false; return
 	}
 	ok = true
@@ -383,10 +389,10 @@ hist :: proc(c: image.PNG_Chunk) -> (res: hIST, ok: bool) {
 }
 
 chrm :: proc(c: image.PNG_Chunk) -> (res: cHRM, ok: bool) {
-	ok = true
-	if len(c.data) != size_of(cHRM_Raw) {
+	if c.header.type != .cHRM || len(c.data) != size_of(cHRM_Raw) {
 		return {}, false
 	}
+	ok = true
 	chrm := (^cHRM_Raw)(raw_data(c.data))^
 
 	res.w.x = f32(chrm.w.x) / 100_000.0
@@ -401,12 +407,10 @@ chrm :: proc(c: image.PNG_Chunk) -> (res: cHRM, ok: bool) {
 }
 
 exif :: proc(c: image.PNG_Chunk) -> (res: image.Exif, ok: bool) {
-
-	ok = true
-
-	if len(c.data) < 4 {
-		ok = false; return
+	if c.header.type != .eXIf || len(c.data) < 4 {
+		return {}, false
 	}
+	ok = true
 
 	if c.data[0] == 'M' && c.data[1] == 'M' {
 		res.byte_order = .big_endian
@@ -424,6 +428,134 @@ exif :: proc(c: image.PNG_Chunk) -> (res: image.Exif, ok: bool) {
 
 	res.data = c.data
 	return
+}
+
+cicp :: proc(c: image.PNG_Chunk) -> (res: cICP, ok: bool) {
+	if c.header.type != .cICP || len(c.data) != size_of(cICP) {
+		return {}, false
+	}
+	parsed := (^cICP)(raw_data(c.data))^
+	if parsed.matrix_coefficients != 0 || parsed.video_full_range_flag > 1 {
+		return {}, false
+	}
+	return parsed, true
+}
+
+mdcv :: proc(c: image.PNG_Chunk) -> (res: mDCV, ok: bool) {
+	if c.header.type != .mDCV || len(c.data) != size_of(mDCV_Raw) {
+		return {}, false
+	}
+	raw := (^mDCV_Raw)(raw_data(c.data))^
+	res.r             = {f32(raw.r.x) / 50_000.0, f32(raw.r.y) / 50_000.0}
+	res.g             = {f32(raw.g.x) / 50_000.0, f32(raw.g.y) / 50_000.0}
+	res.b             = {f32(raw.b.x) / 50_000.0, f32(raw.b.y) / 50_000.0}
+	res.w             = {f32(raw.w.x) / 50_000.0, f32(raw.w.y) / 50_000.0}
+	res.max_luminance = f32(raw.max_luminance) / 10_000.0
+	res.min_luminance = f32(raw.min_luminance) / 10_000.0
+	return res, true
+}
+
+clli :: proc(c: image.PNG_Chunk) -> (res: cLLI, ok: bool) {
+	if c.header.type != .cLLI || len(c.data) != size_of(cLLI_Raw) {
+		return {}, false
+	}
+	raw := (^cLLI_Raw)(raw_data(c.data))^
+	res.max_content_light_level       = f32(raw.max_content_light_level)       / 10_000.0
+	res.max_frame_average_light_level = f32(raw.max_frame_average_light_level) / 10_000.0
+	return res, true
+}
+
+color_info :: proc(info: ^image.PNG_Info, allocator := context.allocator) -> (res: Color_Info, ok: bool) {
+	if info == nil {
+		return {}, false
+	}
+
+	cicp_chunk: Maybe(image.PNG_Chunk)
+	iccp_chunk: Maybe(image.PNG_Chunk)
+	srgb_chunk: Maybe(image.PNG_Chunk)
+	chrm_chunk: Maybe(image.PNG_Chunk)
+	gama_chunk: Maybe(image.PNG_Chunk)
+
+	for chunk in info.chunks {
+		#partial switch chunk.header.type {
+		case .cICP:
+			if cicp_chunk == nil {
+				cicp_chunk = chunk
+			}
+		case .iCCP:
+			if iccp_chunk == nil {
+				iccp_chunk = chunk
+			}
+		case .sRGB:
+			if srgb_chunk == nil {
+				srgb_chunk = chunk
+			}
+		case .cHRM:
+			if chrm_chunk == nil {
+				chrm_chunk = chunk
+			}
+		case .gAMA:
+			if gama_chunk == nil {
+				gama_chunk = chunk
+			}
+		case .mDCV:
+			if res.mdcv == nil {
+				if parsed, parsed_ok := mdcv(chunk); parsed_ok {
+					res.mdcv = parsed
+				}
+			}
+		case .cLLI:
+			if res.clli == nil {
+				if parsed, parsed_ok := clli(chunk); parsed_ok {
+					res.clli = parsed
+				}
+			}
+		}
+	}
+
+	if chunk, has := cicp_chunk.?; has {
+		if parsed, parsed_ok := cicp(chunk); parsed_ok {
+			res.space = parsed
+		}
+	}
+	if res.space == nil {
+		if chunk, has := iccp_chunk.?; has {
+			if parsed, parsed_ok := iccp(chunk, allocator); parsed_ok {
+				res.space = parsed
+			}
+		}
+	}
+	if res.space == nil {
+		if chunk, has := srgb_chunk.?; has {
+			if parsed, parsed_ok := srgb(chunk); parsed_ok {
+				res.space = parsed
+			}
+		}
+	}
+	if res.space == nil {
+		cg: Color_Chromaticity_Gamma
+		if chunk, has := chrm_chunk.?; has {
+			if parsed, parsed_ok := chrm(chunk); parsed_ok {
+				cg.chrm = parsed
+			}
+		}
+		if chunk, has := gama_chunk.?; has {
+			if parsed, parsed_ok := gamma(chunk); parsed_ok {
+				cg.gamma = parsed
+			}
+		}
+		if cg.chrm != nil || cg.gamma != nil {
+			res.space = cg
+		}
+	}
+
+	return res, res.space != nil || res.mdcv != nil || res.clli != nil
+}
+
+color_info_destroy :: proc(ci: Color_Info, allocator := context.allocator) {
+	if profile, ok := ci.space.(iCCP); ok {
+		iccp_destroy(profile, allocator)
+	}
 }
 
 /*
