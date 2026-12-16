@@ -393,8 +393,11 @@ PNG_Error :: enum {
 }
 
 PNG_Info :: struct {
-	header: PNG_IHDR,
-	chunks: [dynamic]PNG_Chunk,
+	header:               PNG_IHDR,
+	chunks:               [dynamic]PNG_Chunk,
+	pre_idat_chunk_count: int,
+	idat_size:            u64,
+	idat_chunk_count:     int,
 }
 
 PNG_Chunk_Header :: struct #packed {
@@ -439,12 +442,12 @@ PNG_Chunk_Type :: enum u32be {
 	fcTL = 'f' << 24 | 'c' << 16 | 'T' << 8 | 'L',
 	fdAT = 'f' << 24 | 'd' << 16 | 'A' << 8 | 'T',
 
-	/*
-		eXIf tags are not part of the core spec, but have been ratified
-		in v1.5.0 of the PNG Ext register.
+	dSIG = 'd' << 24 | 'S' << 16 | 'I' << 8 | 'G',
 
-		We will provide unprocessed chunks to the caller if `.return_metadata` is set.
-		Applications are free to implement an Exif decoder.
+	/*
+		`eXIf` is part of the core PNG Third Edition specification.
+		We provide unprocessed chunks to the caller when `.return_metadata` is set;
+		use `png.exif` to validate the Exif header and byte order.
 	*/
 	eXIf = 'e' << 24 | 'X' << 16 | 'I' << 8 | 'f',
 
