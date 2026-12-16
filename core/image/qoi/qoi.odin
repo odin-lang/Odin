@@ -130,7 +130,7 @@ save_to_buffer  :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{
 						output[written] = u8(QOI_Opcode_Tag.DIFF) | _d.r << 4 | _d.g << 2 | _d.b
 						written += 1
 					} else if _l.r < 16 && _l.g < 64 && _l.b < 16 {
-						// Biased luma is between {-8..7, -32..31, -8..7}
+						// Biased luma is between {-8..=7, -32..=31, -8..=7}
 						output[written    ] = u8(QOI_Opcode_Tag.LUMA) | _l.g
 						output[written + 1] = _l.r << 4 | _l.b
 						written += 2
@@ -346,7 +346,7 @@ destroy :: proc(img: ^Image) {
 QOI_Opcode_Tag :: enum u8 {
 	// 2-bit tags
 	INDEX = 0b0000_0000, // 6-bit index into color array follows
-	DIFF  = 0b0100_0000, // 3x (RGB) 2-bit difference follows (-2..1), bias of 2.
+	DIFF  = 0b0100_0000, // 3x (RGB) 2-bit difference follows (-2..=1), bias of 2.
 	LUMA  = 0b1000_0000, // Luma difference
 	RUN   = 0b1100_0000, // Run length encoding, bias -1
 

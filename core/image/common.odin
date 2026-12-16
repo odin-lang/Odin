@@ -454,6 +454,8 @@ PNG_Chunk_Type :: enum u32be {
 	// PNG files must end with IEND
 	IEND = 'I' << 24 | 'E' << 16 | 'N' << 8 | 'D',
 
+	iDOT = 'i' << 24 | 'D' << 16 | 'O' << 8 | 'T',
+
 	/*
 		XCode sometimes produces "PNG" files that don't adhere to the PNG spec.
 		We recognize them only in order to avoid doing further work on them.
@@ -463,7 +465,6 @@ PNG_Chunk_Type :: enum u32be {
 		to be PNGs by supporting them.
 
 	*/
-	iDOT = 'i' << 24 | 'D' << 16 | 'O' << 8 | 'T',
 	CgBI = 'C' << 24 | 'g' << 16 | 'B' << 8 | 'I',
 }
 
@@ -594,7 +595,7 @@ TGA_Extension :: struct #packed {
 	},
 	key_color:               [4]u8,    // ARGB key color used at time of production
 	aspect_ratio:            [2]u16le, // Numerator / Denominator
-	gamma:                   [2]u16le, // Numerator / Denominator, range should be 0.0..10.0
+	gamma:                   [2]u16le, // Numerator / Denominator, range should be 0.0..=10.0
 	color_correction_offset: u32le,    // 0 if no color correction information
 	postage_stamp_offset:    u32le,    // 0 if no thumbnail
 	scanline_offset:         u32le,    // 0 if no scanline table
