@@ -72,8 +72,9 @@ DEFLATE_HASH_SLIDE       :: 32000
 DEFLATE_HASH_SLIDE_AT    :: DEFLATE_WINDOW_SIZE - 1 + DEFLATE_HASH_SLIDE
 
 // The shortest match the hash match finder takes, and the shortest `.Level_10` takes
-DEFLATE_MATCH_MIN        :: 4
-DEFLATE_MATCH3_MIN       :: 3
+DEFLATE_MATCH_MIN          :: 4
+DEFLATE_MATCH3_MIN         :: 3
+DEFLATE_FILTERED_MATCH_MIN :: 6
 // The most literal runs and matches one block can hold
 DEFLATE_SEQUENCE_SIZE    :: 2 * DEFLATE_BLOCK_MAX / (DEFLATE_MATCH3_MIN + 1) + 3
 
@@ -125,6 +126,15 @@ Deflate_Level :: enum i32 {
 
 // The lowest level that tries a match at the next position before taking one
 DEFLATE_LEVEL_LAZY :: Deflate_Level.Level_6
+
+// Tunes LZ77 matching and Huffman coding for specific data shapes; ignored when `level` is `.Stored`
+Strategy :: enum u8 {
+	Default,      // General-purpose data
+	Filtered,     // Predicted/filtered data (e.g. PNG scanlines): only matches of length 6 or more
+	Huffman_Only, // Entropy coding only, no string matching; fast for skewed or already-filtered data
+	RLE,          // Distance-1 runs only (length 3+); fast for flat runs, sprites, and UI images
+	Fixed,        // Fixed Huffman codes only, no dynamic trees; skips tree headers on small blocks
+}
 
 // How often each symbol occurs in a block
 Deflate_Frequency :: struct {
@@ -252,14 +262,15 @@ Writer :: struct {
 	options:     compress.Options,
 	level:       Deflate_Level,
 	format:      Format,
+	strategy:    Strategy,
 	finished:    bool,
 	owns_window: bool,
 }
 
 // The signature of `compress_raw_to_slice`, `compress_zlib_to_slice` and `compress_gzip_to_slice`
-Deflate_To_Slice   :: #type proc(s: ^Deflate,   output, input: []u8, level: Deflate_Level, options: compress.Options) -> (written: int, err: Error)
+Deflate_To_Slice   :: #type proc(s: ^Deflate,   output, input: []u8, level: Deflate_Level, options: compress.Options, strategy: Strategy) -> (written: int, err: Error)
 // The signature of `compress_raw64_to_slice`
-Deflate64_To_Slice :: #type proc(s: ^Deflate64, output, input: []u8, level: Deflate_Level, options: compress.Options) -> (written: int, err: Error)
+Deflate64_To_Slice :: #type proc(s: ^Deflate64, output, input: []u8, level: Deflate_Level, options: compress.Options, strategy: Strategy) -> (written: int, err: Error)
 
 // Decode table sizes: a 7-bit precode table, and 10-bit literal/length and 8-bit distance tables
 // with their sub-tables; a code of one symbol or none fills its other entries with the `BAD` ones

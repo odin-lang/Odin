@@ -778,9 +778,9 @@ _chunk :: proc(zw: ^Writer) -> (chunk: []u8, err: Error) {
 _compress :: proc(zw: ^Writer, p: ^Pending_Entry, input: []u8, packed: ^[dynamic]u8, head: []u8) -> (head_len: int, err: Error) {
 	#partial switch p.method {
 	case .Deflate:
-		deflate.compress_raw_to_dynamic(packed, input, deflate.Deflate_Level(p.level), _codec_options(zw), zw.allocator) or_return
+		deflate.compress_raw_to_dynamic(packed, input, deflate.Deflate_Level(p.level), _codec_options(zw), allocator = zw.allocator) or_return
 	case .Deflate64:
-		deflate.compress_raw64_to_dynamic(packed, input, deflate.Deflate_Level(p.level), _codec_options(zw), zw.allocator) or_return
+		deflate.compress_raw64_to_dynamic(packed, input, deflate.Deflate_Level(p.level), _codec_options(zw), allocator = zw.allocator) or_return
 	case .BZip2:
 		bzip2.compress_to_dynamic(packed, input, bzip2.Level(p.level), _codec_options(zw), zw.allocator) or_return
 	case .LZMA:
@@ -819,9 +819,9 @@ _encoder_init :: proc(e: ^Encoder, zw: ^Writer, p: ^Pending_Entry, size: i64, w:
 	options := _codec_options(zw)
 	#partial switch p.method {
 	case .Deflate:
-		deflate.writer_init(&e.deflate, w, .Raw, deflate.Deflate_Level(p.level), options, zw.allocator) or_return
+		deflate.writer_init(&e.deflate, w, .Raw, deflate.Deflate_Level(p.level), options, allocator = zw.allocator) or_return
 	case .Deflate64:
-		deflate.writer_init(&e.deflate, w, .Raw64, deflate.Deflate_Level(p.level), options, zw.allocator) or_return
+		deflate.writer_init(&e.deflate, w, .Raw64, deflate.Deflate_Level(p.level), options, allocator = zw.allocator) or_return
 	case .BZip2:
 		bzip2.writer_init(&e.bzip2, w, bzip2.Level(p.level), options, zw.allocator) or_return
 	case .LZMA:
