@@ -1,41 +1,10 @@
 package test_core_unicode
 
-import "base:runtime"
 import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:unicode/tools/ucd"
-
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
 
 @(private="file")
 UNICODE_DATA_GOOD ::
@@ -126,8 +95,8 @@ test_ucd_unicode_data_oom_sweep :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
-		data, err := ucd.load_unicode_data(path, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+		data, err := ucd.load_unicode_data(path, mem.failing_allocator(&fa))
 		total = fa.count
 		testing.expect_value(t, err, nil)
 		testing.expect_value(t, len(data), 4)
@@ -141,8 +110,8 @@ test_ucd_unicode_data_oom_sweep :: proc(t: ^testing.T) {
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
 		track.bad_free_callback = mem.tracking_allocator_bad_free_callback_add_to_array
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		data, err := ucd.load_unicode_data(path, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		data, err := ucd.load_unicode_data(path, mem.failing_allocator(&fa))
 		testing.expectf(t, err != nil && data == nil, "k=%d of %d: err=%v len=%d", k, total, err, len(data))
 		ucd.destroy_unicode_data(data)
 		testing.expectf(t, len(track.allocation_map) == 0, "k=%d of %d: %d leaked", k, total, len(track.allocation_map))

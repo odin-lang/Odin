@@ -54,6 +54,8 @@ Error :: enum {
 	Bad_Str,
 	Bad_Id,
 
+	// The allocator returned an error.
+	Allocation_Failed,
 }
 
 Parse_Options :: struct {

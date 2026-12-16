@@ -3,6 +3,8 @@
 
 package rexcode_wasm
 
+import "base:runtime"
+
 // =============================================================================
 // SECTION: Encoding fundamentals  (the table-driven codec vocabulary)
 // =============================================================================
@@ -244,9 +246,10 @@ write_value_type :: proc "contextless" (code: []u8, offset: ^u32, t: Value_Type)
 	offset^ += n
 }
 
-append_value_type :: proc(b: ^[dynamic]u8, t: Value_Type) {
+append_value_type :: proc(b: ^[dynamic]u8, t: Value_Type) -> (err: runtime.Allocator_Error) {
 	bytes, n := value_type_bytes(t)
-	append(b, ..bytes[:n])
+	_, err = append(b, ..bytes[:n])
+	return
 }
 
 @(require_results)

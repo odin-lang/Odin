@@ -273,10 +273,10 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 				track: mem.Tracking_Allocator
 				mem.tracking_allocator_init(&track, context.allocator)
 				defer mem.tracking_allocator_destroy(&track)
-				fa := Leak_Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
-				ci, ok := png.color_info(info, leak_failing_allocator(&fa))
+				fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+				ci, ok := png.color_info(info, mem.failing_allocator(&fa))
 				if ok {
-					png.color_info_destroy(ci, leak_failing_allocator(&fa))
+					png.color_info_destroy(ci, mem.failing_allocator(&fa))
 				}
 				testing.expect_value(t, len(track.allocation_map), 0)
 			}

@@ -2,6 +2,9 @@
 
 package rexcode_ppc_vle
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 // =============================================================================
 // PowerPC VLE Encoder
 // =============================================================================
@@ -24,16 +27,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 encode :: proc(
@@ -51,10 +55,14 @@ encode :: proc(
 		return
 	}
 
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
-	inst_pc := make([]u32, n_inst, context.temp_allocator)
+	inst_pc, err := make([]u32, n_inst, context.temp_allocator)
+	if err != nil {
+		isa.report_error(errors, 0, .OUT_OF_MEMORY, &ok)
+		return
+	}
 
 	for i in 0..<n_inst {
 		inst_pc[i] = byte_count
@@ -75,7 +83,6 @@ encode :: proc(
 	}
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -83,15 +90,13 @@ encode :: proc(
 	write_idx := pending_start
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, base_address, errors, &ok) {
 			continue
 		}
 		if write_idx != read_idx { relocs[write_idx] = r }
 		write_idx += 1
 	}
 	if write_idx != n_relocs { resize(relocs, int(write_idx)) }
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -119,9 +124,10 @@ encode_one_inline :: #force_inline proc(
 
 	word := form.bits
 
+	ok := true
 	for k in 0..<4 {
 		if form.enc[k] != .NONE {
-			word |= pack_operand_inline(&inst.ops[k], form.enc[k], pc, inst_idx, relocs)
+			word |= pack_operand_inline(&inst.ops[k], form.enc[k], pc, inst_idx, relocs, errors, &ok)
 		}
 	}
 
@@ -132,7 +138,7 @@ encode_one_inline :: #force_inline proc(
 		write_u32_be(code, pc, word)
 		inst.length = 4
 	}
-	return true
+	return ok
 }
 
 // VLE 4-bit register encoding: maps r0..r7 → 0..7 and r24..r31 → 8..15.
@@ -151,6 +157,8 @@ pack_operand_inline :: #force_inline proc(
 	pc:       u32,
 	inst_idx: u16,
 	relocs:   ^[dynamic]Relocation,
+	errors:   ^[dynamic]Error,
+	ok:       ^bool,
 ) -> u32 {
 	#partial switch enc {
 	case .NONE, .IMPL: return 0
@@ -173,18 +181,18 @@ pack_operand_inline :: #force_inline proc(
 	// 32-bit branches
 	case .B15:
 		if op.kind == .RELATIVE {
-			append(relocs, Relocation{
+			isa.append_or_report(relocs, Relocation{
 				offset = pc, label_id = u32(op.relative),
 				type = .BRANCH_BD15, size = 4, inst_idx = inst_idx,
-			})
+			}, errors, u32(inst_idx), ok)
 		}
 		return 0
 	case .B24:
 		if op.kind == .RELATIVE {
-			append(relocs, Relocation{
+			isa.append_or_report(relocs, Relocation{
 				offset = pc, label_id = u32(op.relative),
 				type = .BRANCH_BD24, size = 4, inst_idx = inst_idx,
-			})
+			}, errors, u32(inst_idx), ok)
 		}
 		return 0
 	case .BO32:
@@ -206,10 +214,10 @@ pack_operand_inline :: #force_inline proc(
 	// 16-bit branches
 	case .B8:
 		if op.kind == .RELATIVE {
-			append(relocs, Relocation{
+			isa.append_or_report(relocs, Relocation{
 				offset = pc, label_id = u32(op.relative),
 				type = .BRANCH_BD8, size = 2, inst_idx = inst_idx,
-			})
+			}, errors, u32(inst_idx), ok)
 		}
 		return 0
 	case .BO16:
@@ -239,6 +247,7 @@ resolve_relocation_inline :: #force_inline proc(
 	r:            ^Relocation,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(r.label_id) >= len(label_defs) { return false }
 	ld := label_defs[r.label_id]
@@ -249,7 +258,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_BD8:
 		rel := i32(target) - i32(r.offset)
 		if rel & 1 != 0 || rel < -256 || rel >= 256 {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		// BD8 stores displacement >> 1 in bits 0..7 of halfword.
@@ -262,7 +271,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_BD15:
 		rel := i32(target) - i32(r.offset)
 		if rel & 1 != 0 || rel < -(1 << 15) || rel >= (1 << 15) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		// BD15 stores displacement[15:1] at bits 1..15 (bit 0 = LK, fixed).
@@ -275,7 +284,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_BD24:
 		rel := i32(target) - i32(r.offset)
 		if rel & 1 != 0 || rel < -(1 << 24) || rel >= (1 << 24) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		// BD24 stores displacement[24:1] at bits 1..24 (bit 0 = LK, fixed).

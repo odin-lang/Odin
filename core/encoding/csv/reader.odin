@@ -1,5 +1,6 @@
 package encoding_csv
 
+import "base:runtime"
 import "core:bufio"
 import "core:bytes"
 import "core:io"
@@ -83,12 +84,13 @@ Reader_Error :: struct {
 Error :: union {
 	Reader_Error,
 	io.Error,
+	runtime.Allocator_Error,
 }
 
 DEFAULT_RECORD_BUFFER_CAPACITY :: 256
 
 // reader_init initializes a new Reader from r
-reader_init :: proc(reader: ^Reader, r: io.Reader, buffer_allocator := context.allocator) {
+reader_init :: proc(reader: ^Reader, r: io.Reader, buffer_allocator := context.allocator) -> runtime.Allocator_Error {
 	switch reader.comma {
 	case '\x00', '\n', '\r', 0xfffd:
 		reader.comma = ','
@@ -98,16 +100,16 @@ reader_init :: proc(reader: ^Reader, r: io.Reader, buffer_allocator := context.a
 	reader.record_buffer.allocator = buffer_allocator
 	reader.field_indices.allocator = buffer_allocator
 	reader.last_record.allocator   = buffer_allocator
-	reserve(&reader.record_buffer, DEFAULT_RECORD_BUFFER_CAPACITY)
-	bufio.reader_init(&reader.r, r, allocator = buffer_allocator)
+	reserve(&reader.record_buffer, DEFAULT_RECORD_BUFFER_CAPACITY) or_return
+	return bufio.reader_init(&reader.r, r, allocator = buffer_allocator)
 }
 
 
 // reader_init_with_string initializes a new Reader from s
-reader_init_with_string :: proc(reader: ^Reader, s: string, buffer_allocator := context.allocator) {
+reader_init_with_string :: proc(reader: ^Reader, s: string, buffer_allocator := context.allocator) -> runtime.Allocator_Error {
 	strings.reader_init(&reader.sr, s)
 	r, _ := io.to_reader(strings.reader_to_stream(&reader.sr))
-	reader_init(reader, r, buffer_allocator)
+	return reader_init(reader, r, buffer_allocator)
 }
 
 // reader_destroy destroys a Reader
@@ -180,12 +182,27 @@ read_all :: proc(r: ^Reader, allocator := context.allocator) -> ([][]string, Err
 		if rerr != nil {
 			// allow for a partial read
 			if record != nil {
-				append(&records, record)
+				if _, aerr := append(&records, record); aerr != nil {
+					delete_record(r, record)
+				}
 			}
 			return records[:], rerr
 		}
-		append(&records, record)
+		if _, aerr := append(&records, record); aerr != nil {
+			delete_record(r, record)
+			return records[:], aerr
+		}
 	}
+}
+
+@(private)
+delete_record :: proc(r: ^Reader, record: []string) {
+	if !r.reuse_record_buffer {
+		for field in record {
+			delete(field)
+		}
+	}
+	delete(record)
 }
 
 // read_from_string reads a single record (a slice of fields) from the provided input.
@@ -197,8 +214,8 @@ read_from_string :: proc(input: string, record_allocator := context.allocator, b
 	input_reader, _ := io.to_reader(strings.reader_to_stream(&ir))
 
 	r: Reader
-	reader_init(&r, input_reader, buffer_allocator)
 	defer reader_destroy(&r)
+	reader_init(&r, input_reader, buffer_allocator) or_return
 	record, err = read(&r, record_allocator)
 	n = len(input) - strings.reader_length(&ir) - bufio.reader_buffered(&r.r)
 	return
@@ -213,8 +230,10 @@ read_all_from_string :: proc(input: string, records_allocator := context.allocat
 	input_reader, _ := io.to_reader(strings.reader_to_stream(&ir))
 
 	r: Reader
-	reader_init(&r, input_reader, buffer_allocator)
 	defer reader_destroy(&r)
+	if err := reader_init(&r, input_reader, buffer_allocator); err != nil {
+		return nil, err
+	}
 	return read_all(&r, records_allocator)
 }
 
@@ -230,14 +249,16 @@ is_valid_delim :: proc(r: rune) -> bool {
 @(private, require_results)
 _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.allocator) -> ([]string, Error) {
 	@(require_results)
-	read_line :: proc(r: ^Reader) -> ([]byte, io.Error) {
+	read_line :: proc(r: ^Reader) -> ([]byte, io.Error, runtime.Allocator_Error) {
 		line, err := bufio.reader_read_slice(&r.r, '\n')
-		if err == .Buffer_Full {
+		alloc_err: runtime.Allocator_Error
+		// An empty line with .Buffer_Full means bufio has no buffer, so reading again would make no progress.
+		if err == .Buffer_Full && len(line) > 0 {
 			clear(&r.raw_buffer)
-			append(&r.raw_buffer, ..line)
-			for err == .Buffer_Full {
+			_, alloc_err = append(&r.raw_buffer, ..line)
+			for err == .Buffer_Full && alloc_err == nil {
 				line, err = bufio.reader_read_slice(&r.r, '\n')
-				append(&r.raw_buffer, ..line)
+				_, alloc_err = append(&r.raw_buffer, ..line)
 			}
 			line = r.raw_buffer[:]
 		}
@@ -255,7 +276,7 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 			line[n-2] = '\n'
 			line = line[:n-1]
 		}
-		return line, err
+		return line, err, alloc_err
 	}
 
 	@(require_results)
@@ -284,8 +305,12 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 
 	line, full_line: []byte
 	err_read: io.Error
+	alloc_err: runtime.Allocator_Error
 	for err_read == nil {
-		line, err_read = read_line(r)
+		line, err_read, alloc_err = read_line(r)
+		if alloc_err != nil {
+			return nil, alloc_err
+		}
 		if r.comment != 0 && next_rune(line) == r.comment {
 			line = nil
 			continue
@@ -334,8 +359,12 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 					break parse_field
 				}
 			}
-			append(&r.record_buffer, ..field)
-			append(&r.field_indices, len(r.record_buffer))
+			if _, alloc_err = append(&r.record_buffer, ..field); alloc_err != nil {
+				break parse_field
+			}
+			if _, alloc_err = append(&r.field_indices, len(r.record_buffer)); alloc_err != nil {
+				break parse_field
+			}
 			if i >= 0 {
 				line = line[i+comma_len:]
 				continue parse_field
@@ -348,21 +377,31 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 				i := bytes.index_byte(line, '"')
 				switch {
 				case i >= 0:
-					append(&r.record_buffer, ..line[:i])
+					if _, alloc_err = append(&r.record_buffer, ..line[:i]); alloc_err != nil {
+						break parse_field
+					}
 					line = line[i+quote_len:]
 					switch ch := next_rune(line); {
 					case ch == '"': // append quote
-						append(&r.record_buffer, '"')
+						if _, alloc_err = append(&r.record_buffer, '"'); alloc_err != nil {
+							break parse_field
+						}
 						line = line[quote_len:]
 					case ch == r.comma: // end of field
 						line = line[comma_len:]
-						append(&r.field_indices, len(r.record_buffer))
+						if _, alloc_err = append(&r.field_indices, len(r.record_buffer)); alloc_err != nil {
+							break parse_field
+						}
 						continue parse_field
 					case length_newline(line) == len(line): // end of line
-						append(&r.field_indices, len(r.record_buffer))
+						if _, alloc_err = append(&r.field_indices, len(r.record_buffer)); alloc_err != nil {
+							break parse_field
+						}
 						break parse_field
 					case r.lazy_quotes: // bare quote
-						append(&r.record_buffer, '"')
+						if _, alloc_err = append(&r.record_buffer, '"'); alloc_err != nil {
+							break parse_field
+						}
 					case: // invalid non-escaped quote
 						column := utf8.rune_count(full_line[:len(full_line) - len(line) - quote_len])
 						err = Reader_Error{
@@ -375,11 +414,16 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 					}
 
 				case len(line) > 0:
-					append(&r.record_buffer, ..line)
+					if _, alloc_err = append(&r.record_buffer, ..line); alloc_err != nil {
+						break parse_field
+					}
 					if err_read != nil {
 						break parse_field
 					}
-					line, err_read = read_line(r)
+					line, err_read, alloc_err = read_line(r)
+					if alloc_err != nil {
+						break parse_field
+					}
 					if is_io_error(err_read, .EOF) {
 						err_read = nil
 					}
@@ -396,13 +440,18 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 						}
 						break parse_field
 					}
-					append(&r.field_indices, len(r.record_buffer))
+					if _, alloc_err = append(&r.field_indices, len(r.record_buffer)); alloc_err != nil {
+						break parse_field
+					}
 					break parse_field
 				}
 			}
 		}
 	}
 
+	if alloc_err != nil {
+		return nil, alloc_err
+	}
 	if err == nil && err_read != nil {
 		err = err_read
 	}
@@ -410,17 +459,30 @@ _read_record :: proc(r: ^Reader, dst: ^[dynamic]string, allocator := context.all
 	context.allocator = allocator
 	dst := dst
 	str := string(r.record_buffer[:])
-	if dst == nil {
+	local := dst == nil
+	if local {
 		// use local variable
 		dst = &([dynamic]string){}
 	}
 	clear(dst)
-	resize(dst, len(r.field_indices))
+	if alloc_err = resize(dst, len(r.field_indices)); alloc_err != nil {
+		return nil, alloc_err
+	}
 	pre_idx: int
 	for idx, i in r.field_indices {
 		field := str[pre_idx:idx]
 		if !r.reuse_record_buffer {
-			field = strings.clone(field)
+			if field, alloc_err = strings.clone(field); alloc_err != nil {
+				for f in dst[:i] {
+					delete(f)
+				}
+				if local {
+					delete(dst^)
+				} else {
+					clear(dst)
+				}
+				return nil, alloc_err
+			}
 		}
 		dst[i] = field
 		pre_idx = idx

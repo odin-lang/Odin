@@ -2,6 +2,9 @@
 
 package rexcode_arm32
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 // =============================================================================
 // AArch32 ENCODER
 // =============================================================================
@@ -34,16 +37,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 encode :: proc(
@@ -61,10 +65,14 @@ encode :: proc(
 		return
 	}
 
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
-	inst_pc := make([]u32, n_inst, context.temp_allocator)
+	inst_pc, err := make([]u32, n_inst, context.temp_allocator)
+	if err != nil {
+		isa.report_error(errors, 0, .OUT_OF_MEMORY, &ok)
+		return
+	}
 
 	// ---- PASS 1 ------------------------------------------------------------
 	for i in 0..<n_inst {
@@ -100,7 +108,6 @@ encode :: proc(
 	}
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -109,15 +116,13 @@ encode :: proc(
 	write_idx := pending_start
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, base_address, errors, &ok) {
 			continue
 		}
 		if write_idx != read_idx { relocs[write_idx] = r }
 		write_idx += 1
 	}
 	if write_idx != n_relocs { resize(relocs, int(write_idx)) }
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -202,12 +207,13 @@ encode_one_inline :: #force_inline proc(
 		word = (word & 0x0FFFFFFF) | (u32(inst.cond) << 28)
 	}
 
-	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs, form, inst) }
-	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs, form, inst) }
-	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs, form, inst) }
-	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs, form, inst) }
+	ok = true
+	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs, form, inst, errors, &ok) }
+	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs, form, inst, errors, &ok) }
+	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs, form, inst, errors, &ok) }
+	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs, form, inst, errors, &ok) }
 
-	return word, inst_size_from_bits(form.bits, form.mode), true
+	return word, inst_size_from_bits(form.bits, form.mode), ok
 }
 
 // =============================================================================
@@ -366,6 +372,8 @@ pack_operand_inline :: #force_inline proc(
 	form:     ^Encoding,
 	// BFI's msb is lsb + width - 1, so packing it needs a sibling operand.
 	inst:     ^Instruction,
+	errors:   ^[dynamic]Error,
+	ok:       ^bool,
 ) -> u32 {
 	switch enc {
 	case .NONE, .IMPL:
@@ -444,10 +452,10 @@ pack_operand_inline :: #force_inline proc(
 	case .A32_RS_SHIFT:     return (u32(reg_hw(op.reg)) & 0xF) << 8
 	case .A32_IMM24:
 		// Branches: emit relocation
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_A32_24, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .A32_IMM4:         return u32(op.immediate) & 0xF
 	case .A32_IMM4_ROTATE:  return (u32(op.immediate) & 0xF) << 8
@@ -620,10 +628,10 @@ pack_operand_inline :: #force_inline proc(
 		disp := u32(abs_i32(m.disp)) & 0xFFF
 		return base | (u_bit << 23) | disp
 	case .MEM_LITERAL:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .LDR_LITERAL_A32, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .MEM_DOUBLEREG:
 		m := op.mem
@@ -641,54 +649,54 @@ pack_operand_inline :: #force_inline proc(
 
 	// ---- Branch fields -----------------------------------------------------
 	case .BRANCH_24:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_A32_24, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_24_T32:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T32_25, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_20_T32:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T32_21, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_11_T16:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T16_11, size = 2, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_8_T16:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T16_8, size = 2, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_CBZ:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T16_CBZ, size = 2, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 
 	// ---- ARMv8.1-M Branch Future -------------------------------------------
 	case .BF_BOFF:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BF_BOFF_T32, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BF_BLOC:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BF_BLOC_T32, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BF_RM:
 		return (u32(reg_hw(op.reg)) & 0xF) << 16   // Rm at hw0[3:0] (word bits 19:16)
@@ -738,10 +746,10 @@ pack_operand_inline :: #force_inline proc(
 	case .MVE_SIZE_FIELD:   return (u32(op.immediate) & 0x3) << 20
 	case .MVE_VPT_MASK_FIELD: return (u32(op.immediate) & 0xF) << 13
 	case .MVE_LOOP_IMM:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH_T32_WLS, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .CDE_COPROC_FIELD: return (u32(op.immediate) & 0x7) << 8
 	case .CDE_IMM_FIELD:    return  u32(op.immediate) & 0x7F
@@ -768,6 +776,7 @@ resolve_relocation_inline :: #force_inline proc(
 	r:            ^Relocation,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(r.label_id) >= len(label_defs) { return false }
 	ld := label_defs[r.label_id]
@@ -779,7 +788,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// PC = inst_addr + 8 in A32 mode
 		rel := i32(target) - (i32(r.offset) + 8) + r.addend
 		if rel & 3 != 0 || rel < -(1 << 25) || rel >= (1 << 25) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		imm24 := u32(rel >> 2) & 0xFFFFFF
@@ -792,7 +801,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// PC = inst_addr + 4 in T32
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -(1 << 24) || rel >= (1 << 24) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		// 25-bit signed: S | I1 | I2 | imm10 | imm11 (scattered)
@@ -813,7 +822,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// T32 B<cond>: PC = inst + 4
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -(1 << 20) || rel >= (1 << 20) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		v := u32(rel >> 1)
@@ -834,7 +843,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_T16_11:
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -(1 << 11) || rel >= (1 << 11) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		imm11 := u16(u32(rel >> 1) & 0x7FF)
@@ -846,7 +855,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_T16_8:
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -256 || rel >= 256 {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		imm8 := u16(u32(rel >> 1) & 0xFF)
@@ -858,7 +867,7 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH_T16_CBZ:
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel < 0 || rel & 1 != 0 || rel >= (1 << 7) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		v := u32(rel >> 1)
@@ -873,7 +882,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// ARMv8.1-M low-overhead loop branches; signed 11-bit << 1
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -(1 << 11) || rel >= (1 << 11) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		// imm11 packed at bits 10:1 (low halfword)
@@ -886,7 +895,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// Branch Future bf-point: imm4 = (label-(PC+4))/2 at hw0[10:7].
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < 0 || rel >= (1 << 5) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		imm4 := u16(u32(rel >> 1) & 0xF)
@@ -898,7 +907,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// Branch Future target: val=(label-(PC+4))/2; J at hw1[11], imm10 at hw1[10:1].
 		rel := i32(target) - (i32(r.offset) + 4) + r.addend
 		if rel & 1 != 0 || rel < -(1 << 11) || rel >= (1 << 11) {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		val   := u32(rel >> 1)
@@ -912,7 +921,7 @@ resolve_relocation_inline :: #force_inline proc(
 		u_bit: u32 = rel >= 0 ? 1 : 0
 		abs := u32(rel < 0 ? -rel : rel)
 		if abs >= 4096 {
-			append(errors, Error{inst_idx = u32(r.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(r.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word := read_u32_le(code, r.offset)

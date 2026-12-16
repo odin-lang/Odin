@@ -4,6 +4,7 @@
 package rexcode_wasm
 
 import "base:runtime"
+import "core:rexcode/ir"
 
 // =============================================================================
 // SECTION: Container encode  (ir Module -> a whole .wasm binary module)
@@ -38,40 +39,51 @@ import "base:runtime"
 
 // encode: serialize the module `m` into `code`, producing a complete `.wasm`
 // binary. Returns the number of bytes written and whether it fully succeeded.
-// Size `code` with `encode_size(m)` (or any larger buffer).
+// Size `code` with `encode_size(m)` (or any larger buffer). The module is built
+// on the temp allocator first, then copied into `code`.
 encode :: proc(m: Module, code: []u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (byte_count: u32, ok: bool) {
-	errors_start := u32(len(errors))
+	scratch: ir.Checked_Allocator
+	context.temp_allocator = ir.checked_allocator(&scratch, context.temp_allocator)
 
-	out := build_module(m, relocs, errors)
+	out, built := build_module(m, relocs, errors)
 	defer delete(out)
 
+	if scratch.failed {
+		append(errors, Error{location = 0, code = .OUT_OF_MEMORY})
+		return 0, false
+	}
 	if len(out) > len(code) {
 		append(errors, Error{location = 0, code = .BUFFER_OVERFLOW})
 		return 0, false
 	}
 	copy(code, out[:])
-	byte_count = u32(len(out))
-	ok = u32(len(errors)) == errors_start
-	return
+	return u32(len(out)), built
 }
 
 // encode_size: the exact byte length `encode(m, ...)` will produce (a dry run,
 // so callers can size the output buffer precisely). Uses the temp allocator.
 @(require_results)
-encode_size :: proc(m: Module) -> u32 {
+encode_size :: proc(m: Module) -> (size: u32, err: runtime.Allocator_Error) #optional_allocator_error {
+	scratch: ir.Checked_Allocator
+	context.temp_allocator = ir.checked_allocator(&scratch, context.temp_allocator)
 	throw_r: [dynamic]Relocation; throw_r.allocator = runtime.nil_allocator()
 	throw_e: [dynamic]Error;      throw_e.allocator = runtime.nil_allocator()
-	out := build_module(m, &throw_r, &throw_e)
+	out, _ := build_module(m, &throw_r, &throw_e)
 	defer delete(out)
-	return u32(len(out))
+	if scratch.failed {
+		return 0, .Out_Of_Memory
+	}
+	return u32(len(out)), nil
 }
 
 // =============================================================================
 // Module builder  (into a temp-allocated byte buffer)
 // =============================================================================
 
+// Its appends to temp buffers are unchecked: the callers detect a failure on
+// their ir.Checked_Allocator. `ok` is false when a body or section was rejected.
 @(private, require_results)
-build_module :: proc(m: Module, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (out: [dynamic]u8) {
+build_module :: proc(m: Module, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (out: [dynamic]u8, ok: bool) {
 	append_u32le :: #force_inline proc(b: ^[dynamic]u8, v: u32) {
 		append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
 	}
@@ -83,9 +95,9 @@ build_module :: proc(m: Module, relocs: ^[dynamic]Relocation, errors: ^[dynamic]
 	append_u32le(&out, m.version if m.version != 0 else WASM_VERSION)
 
 	if len(m.sections) > 0 && m.data != nil {
-		emit_passthrough(m, &out, relocs, errors)
+		ok = emit_passthrough(m, &out, relocs, errors)
 	} else {
-		emit_synth(m, &out, relocs, errors)
+		ok = emit_synth(m, &out, relocs, errors)
 	}
 	return
 }
@@ -93,21 +105,25 @@ build_module :: proc(m: Module, relocs: ^[dynamic]Relocation, errors: ^[dynamic]
 // Decoded module: re-emit each section verbatim in file order, regenerating
 // only CODE from the ir Operations.
 @(private)
-emit_passthrough :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) {
+emit_passthrough :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (ok: bool) {
+	ok = true
 	for sec in m.sections {
 		if sec.id == .CODE {
-			emit_code_section(m, out, relocs, errors)
+			if !emit_code_section(m, out, relocs, errors) {
+				ok = false
+			}
 		} else {
 			append(out, u8(sec.id))
 			append_uleb(out, u64(sec.size))
 			append(out, ..m.data[sec.offset:][:sec.size])
 		}
 	}
+	return
 }
 
 // From-scratch module: synthesize the modeled sections in canonical order.
 @(private)
-emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) {
+emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (ok: bool) {
 	emit_section :: proc(out: ^[dynamic]u8, id: Section_Id, contents: []u8) {
 		append(out, u8(id))
 		append_uleb(out, u64(len(contents)))
@@ -116,6 +132,7 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 
 
 	tmp := context.temp_allocator
+	ok = true
 
 	// TYPE
 	if len(m.sub_types) > 0 {
@@ -157,6 +174,7 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 			case:
 				// table/memory/global descriptors are not modeled from scratch.
 				append(errors, Error{location = 0, code = .UNSUPPORTED_FEATURE})
+				ok = false
 			}
 		}
 		emit_section(out, .IMPORT, c[:])
@@ -205,7 +223,9 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 	}
 
 	// CODE
-	emit_code_section(m, out, relocs, errors)
+	if !emit_code_section(m, out, relocs, errors) {
+		ok = false
+	}
 
 	// the remaining sections
 	for sec in m.sections {
@@ -216,7 +236,7 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 			// handled above
 		}
 	}
-
+	return
 }
 
 // =============================================================================
@@ -224,8 +244,9 @@ emit_synth :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, e
 // =============================================================================
 
 @(private)
-emit_code_section :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) {
+emit_code_section :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (ok: bool) {
 	tmp := context.temp_allocator
+	ok = true
 
 	ndef := defined_function_count(m)
 	if ndef == 0 {
@@ -264,9 +285,15 @@ emit_code_section :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Reloca
 		emit_locals(&body, locals)
 		expr_off_in_body := u32(len(body))
 
-		scratch := make([]u8, encode_ops_size(all_ops), tmp)
+		scratch, serr := make([]u8, encode_ops_size(all_ops), tmp)
+		if serr != nil {
+			return false // not a BUFFER_OVERFLOW: the caller reports the failed allocation
+		}
 		body_relocs: [dynamic]Relocation; body_relocs.allocator = tmp
-		n, _ := encode_ops(all_ops, scratch, &body_relocs, errors)
+		n, eok := encode_ops(all_ops, scratch, &body_relocs, errors)
+		if !eok {
+			ok = false
+		}
 		append(&body, ..scratch[:n])
 
 		// entry = uleb(body_len) ++ body
@@ -291,8 +318,12 @@ emit_code_section :: proc(m: Module, out: ^[dynamic]u8, relocs: ^[dynamic]Reloca
 	for rr in code_relocs {
 		r2 := rr
 		r2.offset += code_contents_file_off
-		append(relocs, r2)
+		if _, err := append(relocs, r2); err != nil {
+			append(errors, Error{location = 0, code = .OUT_OF_MEMORY})
+			return false
+		}
 	}
+	return
 }
 
 // A function's declared locals, re-compressed into `count x type` groups (runs

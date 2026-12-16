@@ -7,7 +7,8 @@ package rexcode_x86
 // =============================================================================
 //
 // Ultra-fast table-driven x64 instruction encoder with:
-// - Zero allocations: user provides all buffers
+// - User provides all output buffers (scratch: pending relocations and
+//   instruction offsets on context.allocator)
 // - O(1) mnemonic lookup via enum-indexed table
 // - O(1) label lookup via array indexing
 // - Fully inlined hot path - no function call overhead
@@ -24,6 +25,7 @@ package rexcode_x86
 // Unresolved labels are returned as relocations (no extern/internal distinction).
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:rexcode/isa"
 
@@ -55,6 +57,8 @@ MAX_INST_SIZE :: 15  // Maximum x64 instruction length
 //
 // After encoding, label_defs[label_id] contains the byte offset of that label.
 // Unresolved references (labels not in label_defs) are appended to relocs.
+// A failed allocation (relocs, or scratch on context.allocator) is reported as
+// OUT_OF_MEMORY with ok = false.
 //
 encode :: proc(
 	instructions: []Instruction,
@@ -82,7 +86,10 @@ encode :: proc(
 	// Temp storage for instruction byte offsets
 	inst_offsets: [dynamic]u32
 	defer delete(inst_offsets)
-	resize(&inst_offsets, len(instructions))
+	if resize(&inst_offsets, len(instructions)) != nil {
+		isa.report_error(errors, 0, .OUT_OF_MEMORY, &ok)
+		return
+	}
 
 	// =========================================================================
 	// PASS 1: Encode all instructions, collect relocations
@@ -742,7 +749,7 @@ encode :: proc(
 			// predictable per code pattern) so no buffer tail-slack is needed and no
 			// bytes are written past the real size.
 			if disp_is_label {
-				append(&pending_relocations, Relocation{byte_count + pos, disp_label_id, 0, .REL32, 4, u16(instruction_index)})
+				isa.append_or_report(&pending_relocations, Relocation{byte_count + pos, disp_label_id, 0, .REL32, 4, u16(instruction_index)}, errors, u32(instruction_index), &ok)
 				out[pos+0] = 0
 				out[pos+1] = 0
 				out[pos+2] = 0
@@ -785,7 +792,7 @@ encode :: proc(
 					pos += 1
 				case .RELATIVE:
 					label_id := u32(user_op.relative)
-					append(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .REL8, 1, u16(instruction_index)})
+					isa.append_or_report(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .REL8, 1, u16(instruction_index)}, errors, u32(instruction_index), &ok)
 					out[pos] = 0
 					pos += 1
 				}
@@ -807,7 +814,7 @@ encode :: proc(
 					pos += 4
 				case .RELATIVE:
 					label_id := u32(user_op.relative)
-					append(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .REL32, 4, u16(instruction_index)})
+					isa.append_or_report(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .REL32, 4, u16(instruction_index)}, errors, u32(instruction_index), &ok)
 					out[pos+0] = 0
 					out[pos+1] = 0
 					out[pos+2] = 0
@@ -819,7 +826,7 @@ encode :: proc(
 					if user_op.flags.imm_is_label {
 						// movabs reg, <label>: placeholder imm64 + ABS64 relocation.
 						label_id := u32(user_op.immediate)
-						append(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .ABS64, 8, u16(instruction_index)})
+						isa.append_or_report(&pending_relocations, Relocation{byte_count + pos, label_id, 0, .ABS64, 8, u16(instruction_index)}, errors, u32(instruction_index), &ok)
 						out[pos+0] = 0
 						out[pos+1] = 0
 						out[pos+2] = 0
@@ -864,7 +871,7 @@ encode :: proc(
 		// O(1) label lookup - label_defs now contains byte offsets
 		if label_id >= u32(len(label_defs)) || label_defs[label_id] == LABEL_UNDEFINED {
 			// Unresolved - append to user's relocs array
-			append(relocs, relocation)
+			isa.append_or_report(relocs, relocation, errors, u32(relocation.inst_idx), &ok)
 			continue
 		}
 
@@ -873,7 +880,7 @@ encode :: proc(
 
 		if !resolve {
 			// User wants all relocations, even resolvable ones
-			append(relocs, relocation)
+			isa.append_or_report(relocs, relocation, errors, u32(relocation.inst_idx), &ok)
 			continue
 		}
 
@@ -1153,7 +1160,7 @@ imm_matches_inline :: #force_inline proc "contextless" (op: ^Operand, op_type: O
 // SECTION: 7.8 Buffer-Sizing Helpers
 // -----------------------------------------------------------------------------
 //
-// encode() allocates nothing -- it writes machine code into the caller's `code`
+// encode() allocates no output -- it writes machine code into the caller's `code`
 // and appends unresolved Relocations to the caller's dynamic array. These
 // helpers let the caller size those buffers from the instruction slice: either
 // the plain size (caller manages its own memory) or by pre-sizing the caller's
@@ -1180,16 +1187,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // valid emit target. `relocs` capacity is reserved on top of whatever it
 // already holds. Both are optional (nil to skip). Grows only the caller's own
 // arrays, and is a no-op for any that are already big enough.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 // -----------------------------------------------------------------------------
@@ -1197,70 +1205,70 @@ encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instruc
 // -----------------------------------------------------------------------------
 
 // Instruction emitters
-emit_none :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic) {
-	append(instructions, inst_none(mnemonic))
+emit_none :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_none(mnemonic))
 }
 
-emit_r :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, r: Register) {
-	append(instructions, inst_r(mnemonic, r))
+emit_r :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, r: Register) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r(mnemonic, r))
 }
 
-emit_rr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source: Register) {
-	append(instructions, inst_r_r(mnemonic, destination, source))
+emit_rr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source: Register) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_r(mnemonic, destination, source))
 }
 
-emit_ri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_r_i(mnemonic, destination, immediate, immediate_size))
+emit_ri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_i(mnemonic, destination, immediate, immediate_size))
 }
 
-emit_rm :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, source: Memory, size: u8) {
-	append(instructions, inst_r_m(mnemonic, destination, source, size))
+emit_rm :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, source: Memory, size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_m(mnemonic, destination, source, size))
 }
 
-emit_mr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, size: u8, source: Register) {
-	append(instructions, inst_m_r(mnemonic, destination, size, source))
+emit_mr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, size: u8, source: Register) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_m_r(mnemonic, destination, size, source))
 }
 
-emit_m :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, m: Memory, size: u8) {
-	append(instructions, inst_m(mnemonic, m, size))
+emit_m :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, m: Memory, size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_m(mnemonic, m, size))
 }
 
-emit_mi :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, size: u8, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_m_i(mnemonic, destination, size, immediate, immediate_size))
+emit_mi :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, size: u8, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_m_i(mnemonic, destination, size, immediate, immediate_size))
 }
 
-emit_rel :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, label_id: u32, size: u8 = 4) {
-	append(instructions, inst_rel(mnemonic, label_id, size))
+emit_rel :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, label_id: u32, size: u8 = 4) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_rel(mnemonic, label_id, size))
 }
 
-emit_rrr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1, source2: Register) {
-	append(instructions, inst_r_r_r(mnemonic, destination, source1, source2))
+emit_rrr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1, source2: Register) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_r_r(mnemonic, destination, source1, source2))
 }
 
-emit_rrm :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1: Register, source2: Memory, size: u8) {
-	append(instructions, inst_r_r_m(mnemonic, destination, source1, source2, size))
+emit_rrm :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1: Register, source2: Memory, size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_r_m(mnemonic, destination, source1, source2, size))
 }
 
-emit_rri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source: Register, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_r_r_i(mnemonic, destination, source, immediate, immediate_size))
+emit_rri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source: Register, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_r_i(mnemonic, destination, source, immediate, immediate_size))
 }
 
-emit_rrrr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1, source2, source3: Register) {
-	append(instructions, inst_r_r_r_r(mnemonic, destination, source1, source2, source3))
+emit_rrrr :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination, source1, source2, source3: Register) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_r_r_r(mnemonic, destination, source1, source2, source3))
 }
 
-emit_i :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_i(mnemonic, immediate, immediate_size))
+emit_i :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_i(mnemonic, immediate, immediate_size))
 }
 
-emit_rmi :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, source: Memory, mem_size: u8, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_r_m_i(mnemonic, destination, source, mem_size, immediate, immediate_size))
+emit_rmi :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Register, source: Memory, mem_size: u8, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_r_m_i(mnemonic, destination, source, mem_size, immediate, immediate_size))
 }
 
-emit_mri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, mem_size: u8, source: Register, immediate: i64, immediate_size: u8) {
-	append(instructions, inst_m_r_i(mnemonic, destination, mem_size, source, immediate, immediate_size))
+emit_mri :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, destination: Memory, mem_size: u8, source: Register, immediate: i64, immediate_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_m_r_i(mnemonic, destination, mem_size, source, immediate, immediate_size))
 }
 
-emit_rel_offset :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, offset: i64, offset_size: u8) {
-	append(instructions, inst_rel_offset(mnemonic, offset, offset_size))
+emit_rel_offset :: #force_inline proc(instructions: ^[dynamic]Instruction, mnemonic: Mnemonic, offset: i64, offset_size: u8) -> runtime.Allocator_Error {
+	return isa.emit(instructions, inst_rel_offset(mnemonic, offset, offset_size))
 }

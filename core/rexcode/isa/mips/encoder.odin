@@ -2,6 +2,9 @@
 
 package rexcode_mips
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 // =============================================================================
 // MIPS ENCODER
 // =============================================================================
@@ -61,16 +64,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 // =============================================================================
@@ -94,7 +98,7 @@ encode :: proc(
 		return
 	}
 
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
 	// ---- PASS 1 ------------------------------------------------------------
@@ -114,7 +118,6 @@ encode :: proc(
 	}
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -124,7 +127,7 @@ encode :: proc(
 
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, endianness, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, endianness, base_address, errors, &ok) {
 			continue   // resolved & patched -> drop
 		}
 		// unresolved -> keep
@@ -136,8 +139,6 @@ encode :: proc(
 	if write_idx != n_relocs {
 		resize(relocs, int(write_idx))
 	}
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -186,20 +187,21 @@ encode_one_inline :: #force_inline proc(
 
 	// Pack the four operand slots. NONE-fast-path on each slot lets the
 	// common case (<= 3 user operands) short-circuit the tail.
+	ok = true
 	if form.enc[0] != .NONE {
-		word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs)
+		word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs, errors, &ok)
 	}
 	if form.enc[1] != .NONE {
-		word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs)
+		word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs, errors, &ok)
 	}
 	if form.enc[2] != .NONE {
-		word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs)
+		word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs, errors, &ok)
 	}
 	if form.enc[3] != .NONE {
-		word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs)
+		word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs, errors, &ok)
 	}
 
-	return word, true
+	return word, ok
 }
 
 // -----------------------------------------------------------------------------
@@ -263,6 +265,8 @@ pack_operand_inline :: #force_inline proc(
 	pc:       u32,
 	inst_idx: u16,
 	relocs:   ^[dynamic]Relocation,
+	errors:   ^[dynamic]Error,
+	ok:       ^bool,
 ) -> u32 {
 	switch enc {
 	case .NONE:
@@ -298,10 +302,10 @@ pack_operand_inline :: #force_inline proc(
 		// SYSCALL/BREAK/SDBBP use IMM_20 instead, so IMM_26 with an
 		// IMMEDIATE operand only occurs for hand-built region jumps.
 		if op.kind == .RELATIVE {
-			append(relocs, Relocation{
+			isa.append_or_report(relocs, Relocation{
 				offset = pc, label_id = u32(op.relative),
 				type = .J26, size = 4, inst_idx = inst_idx,
-			})
+			}, errors, u32(inst_idx), ok)
 			return 0
 		}
 		return u32(op.immediate) & 0x3FFFFFF
@@ -312,34 +316,34 @@ pack_operand_inline :: #force_inline proc(
 
 	// PC-relative -- emit a relocation; pass 2 patches the immediate field.
 	case .BRANCH_16:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .REL16, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_21:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .REL21, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_26:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .REL26, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_19:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .REL_PC19, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .BRANCH_18:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .REL_PC18, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 
 	// FP condition-code field (BC1*, MOVF/MOVT, C.cond.fmt).
@@ -471,6 +475,7 @@ resolve_relocation_inline :: #force_inline proc(
 	endianness:   Endianness,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(relocation.label_id) >= len(label_defs) {
 		return false   // bogus label id -- keep as unresolved (linker can fix)
@@ -487,12 +492,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .REL16:
 		rel := i32(target) - i32(relocation.offset) - 4
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		rel >>= 2
 		if rel < -32768 || rel > 32767 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0xFFFF) | (u32(rel) & 0xFFFF)
@@ -500,12 +505,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .REL21:
 		rel := i32(target) - i32(relocation.offset) - 4
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		rel >>= 2
 		if rel < -(1<<20) || rel > (1<<20)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0x1FFFFF) | (u32(rel) & 0x1FFFFF)
@@ -513,12 +518,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .REL26:
 		rel := i32(target) - i32(relocation.offset) - 4
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		rel >>= 2
 		if rel < -(1<<25) || rel > (1<<25)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0x3FFFFFF) | (u32(rel) & 0x3FFFFFF)
@@ -528,12 +533,12 @@ resolve_relocation_inline :: #force_inline proc(
 		// address (no delay-slot adjustment), scaled by 4, 19-bit signed.
 		rel := i32(target) - i32(relocation.offset)
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		rel >>= 2
 		if rel < -(1<<18) || rel > (1<<18)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0x7FFFF) | (u32(rel) & 0x7FFFF)
@@ -543,12 +548,12 @@ resolve_relocation_inline :: #force_inline proc(
 		// by 8, 18-bit signed.
 		rel := i32(target) - (i32(relocation.offset) &~ i32(7))
 		if rel & 7 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		rel >>= 3
 		if rel < -(1<<17) || rel > (1<<17)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0x3FFFF) | (u32(rel) & 0x3FFFF)
@@ -556,14 +561,14 @@ resolve_relocation_inline :: #force_inline proc(
 	case .J26:
 		// J/JAL: target = ((PC+4)[31:28] << 28) | (encoded_field << 2)
 		if target & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		target_abs := base_address + u64(target)
 		next_pc    := base_address + u64(relocation.offset) + 4
 		if (u32(next_pc) >> 28) != (u32(target_abs) >> 28) {
 			// Region crossing -- J cannot reach a different 256MB region.
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word = (word &~ 0x3FFFFFF) | (u32(target_abs >> 2) & 0x3FFFFFF)

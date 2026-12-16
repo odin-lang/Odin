@@ -6,45 +6,15 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
-
 @(test)
 test_intern_get_oom_leaves_no_entry :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+	fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
 
 	m: strings.Intern
-	testing.expect_value(t, strings.intern_init(&m, failing_allocator(&fa), mem.tracking_allocator(&track)), nil)
+	testing.expect_value(t, strings.intern_init(&m, mem.failing_allocator(&fa), mem.tracking_allocator(&track)), nil)
 
 	text := strings.clone("hellope")
 
@@ -81,9 +51,9 @@ test_builder_stream_oom_is_short_write :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = 0}
+	fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = 0}
 
-	b := strings.builder_make(failing_allocator(&fa))
+	b := strings.builder_make(mem.failing_allocator(&fa))
 	n, err := io.write_string(strings.to_writer(&b), "hellope")
 	testing.expect_value(t, n, 0)
 	testing.expect_value(t, err, io.Error.Short_Write)
@@ -119,8 +89,8 @@ check_fields_proc_oom :: proc(t: ^testing.T, input: string, fields: int, loc := 
 	for k in 0..<4 {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		got, err := strings.fields_proc(input, space_only, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		got, err := strings.fields_proc(input, space_only, mem.failing_allocator(&fa))
 		if err != nil {
 			testing.expectf(t, err == .Out_Of_Memory, "fail at %d: %v", k, err)
 			testing.expectf(t, got == nil, "fail at %d: %d fields returned with an error", k, len(got))
@@ -133,7 +103,7 @@ check_fields_proc_oom :: proc(t: ^testing.T, input: string, fields: int, loc := 
 				same = got[i] == w
 			}
 			testing.expectf(t, same, "fail at %d: got %v", k, got)
-			delete(got, failing_allocator(&fa))
+			delete(got, mem.failing_allocator(&fa))
 		}
 		injected := fa.count > k
 		leaked := len(track.allocation_map)

@@ -18,7 +18,8 @@ import "base:runtime"
 //
 //   * High level -- methods on the `Builder` below that own operand storage and
 //     allocate result <id>s; `i_add(b, ty, a, c)` appends to the current block
-//     and returns the new <id>. The ergonomic SSA-construction API.
+//     and returns the new <id> (and, optionally, an allocation error; the op is
+//     then not appended). The ergonomic SSA-construction API.
 //
 // This file holds only the hand-written Builder infrastructure the generated
 // high-level methods build on.
@@ -60,8 +61,17 @@ take_block :: proc(b: ^Builder, label: Id) -> Block {
 }
 
 // Stable per-operation operand backing; used by the generated high-level methods.
-opbuf :: #force_inline proc(b: ^Builder, n: int) -> []Operand {
+opbuf :: #force_inline proc(b: ^Builder, n: int) -> ([]Operand, runtime.Allocator_Error) #optional_allocator_error {
 	return make([]Operand, n, b.alloc)
+}
+
+// Append `op` to the current block; on failure free its operands (from opbuf).
+@(private)
+push :: proc(b: ^Builder, op: Operation) -> (err: runtime.Allocator_Error) {
+	if _, err = append(&b.ops, op); err != nil {
+		delete(op.operands, b.alloc)
+	}
+	return
 }
 
 // Composite operand kinds: variadic pairs (used by OpPhi / OpSwitch /
