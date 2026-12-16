@@ -3697,6 +3697,13 @@ SECURITY_DESCRIPTOR :: struct {
 }
 PSECURITY_DESCRIPTOR :: ^SECURITY_DESCRIPTOR
 
+SECURITY_CAPABILITIES :: struct {
+	AppContainerSid: PSID,
+	Capabilities: PSID_AND_ATTRIBUTES,
+	CapabilityCount: DWORD,
+	Reserved: DWORD,
+}
+
 CLAIMS_BLOB :: struct {
 	ulBlobSizeInBytes: ULONG,
 
