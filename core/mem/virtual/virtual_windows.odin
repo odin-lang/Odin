@@ -176,6 +176,9 @@ _map_file :: proc "contextless" (fd: uintptr, size: i64, flags: Map_File_Flags) 
 	}
 
 	file_data := MapViewOfFile(handle, desired_access, 0, 0, uint(size))
+	if file_data == nil {
+		return nil, .Map_Failure
+	}
 	return ([^]byte)(file_data)[:size], nil
 }
 
