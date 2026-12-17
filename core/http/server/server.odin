@@ -1434,7 +1434,7 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 		append_str(&res._buf, "\r\n") or_return
 	}
 
-	if _response_must_close(c) && !headers_has(res.headers, .Connection) {
+	if _response_must_close(c) && !headers_has_token(&res.headers, .Connection, "close") {
 		append_str(&res._buf, "Connection: close\r\n") or_return
 		res._close_announced = true
 	}
