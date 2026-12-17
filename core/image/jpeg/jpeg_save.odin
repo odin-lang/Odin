@@ -31,6 +31,7 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 	if save_options.entropy_coding == .Arithmetic && profile == .Baseline {
 		return .Unsupported_Option
 	}
+	validate_extra_segments(save_options.extra_segments) or_return
 	lossless := profile == .Lossless
 	if img.depth != 8 && !(img.depth == 16 && profile != .Baseline) {
 		return .Invalid_Image_Depth
@@ -110,22 +111,17 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 
 	save_marker(e, .SOI)
 	save_metadata(e)
+	save_extra_segments(e, save_options.extra_segments)
 	if lossless {
 		save_frame(e, profile)
 		save_lossless(e, img, save_options.lossless_predictor)
-		save_marker(e, .EOI)
-		if e.failed {
-			clear(output)
-			return .Unable_To_Allocate_Or_Resize
-		}
-		resize(output, e.pos)
-		return nil
+		return save_finish(e)
 	}
 	save_quantization_tables(e)
 	save_frame(e, profile)
 
-	full_scan := Scan{count = e.component_count, components = {0, 1, 2, 3}, ss = 0, se = COEFFICIENT_COUNT - 1}
 	if !e.store {
+		full_scan := Scan{count = e.component_count, components = {0, 1, 2, 3}, ss = 0, se = COEFFICIENT_COUNT - 1}
 		save_restart_interval(e, full_scan)
 		save_standard_tables(e)
 		save_scan_header(e, full_scan)
@@ -133,34 +129,201 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 		save_flush_bits(e)
 	} else {
 		save_transform(e, img)
-		if e.progressive && !e.failed {
-			scans: [SAVE_MAX_SCANS]Scan
-			scan_count := save_scan_script(e, &scans)
-			for scan in scans[:scan_count] {
-				save_restart_interval(e, scan)
-				if !e.arithmetic && !(scan.ss == 0 && scan.ah > 0) {
-					save_optimal_tables(e, scan)
-				}
-				save_scan_header(e, scan)
-				save_scan(e, scan, false)
+		save_write_stored_scans(e)
+	}
+
+	return save_finish(e)
+}
+
+save_coefficients_to_buffer :: proc(
+	output:       ^[dynamic]byte,
+	dct:          ^DCT_Image,
+	profile      := DEFAULT_PROFILE,
+	save_options := Save_Options{},
+	allocator    := context.allocator,
+) -> (err: Error) {
+	context.allocator = allocator
+
+	if dct == nil {
+		return .Invalid_Input_Image
+	}
+	if output == nil {
+		return .Invalid_Output
+	}
+	if dct.width <= 0 || dct.height <= 0 || dct.width > SAVE_MAX_DIMENSION || dct.height > SAVE_MAX_DIMENSION || dct.width * dct.height > image.MAX_DIMENSIONS {
+		return .Invalid_Image_Dimensions
+	}
+	if dct.component_count < 1 || dct.component_count > MAX_COMPONENTS {
+		return .Invalid_Number_Of_Channels
+	}
+	if dct.hmax < 1 || dct.hmax > 4 || dct.vmax < 1 || dct.vmax > 4 || dct.mcux <= 0 || dct.mcuy <= 0 {
+		return .Invalid_Input_Image
+	}
+	if profile == .Lossless || profile > .Lossless || save_options.entropy_coding > .Arithmetic {
+		return .Unsupported_Option
+	}
+	if save_options.entropy_coding == .Arithmetic && profile == .Baseline {
+		return .Unsupported_Option
+	}
+	if dct.precision != 8 && !(dct.precision == 12 && profile != .Baseline) {
+		return .Invalid_Image_Depth
+	}
+	validate_extra_segments(save_options.extra_segments) or_return
+
+	for i in 0 ..< dct.component_count {
+		src := &dct.components[i]
+		if src.h < 1 || src.h > dct.hmax || src.v < 1 || src.v > dct.vmax {
+			return .Invalid_Input_Image
+		}
+		if src.stride <= 0 || src.rows <= 0 || src.blocks_w <= 0 || src.blocks_h <= 0 || src.blocks_w > src.stride || src.blocks_h > src.rows {
+			return .Invalid_Input_Image
+		}
+		if i64(src.stride) * i64(src.rows) * COEFFICIENT_COUNT > i64(len(src.coefficients)) {
+			return .Invalid_Input_Image
+		}
+		for q in src.quant {
+			if q == 0 {
+				return .Invalid_Input_Image
 			}
-		} else if !e.failed {
-			save_restart_interval(e, full_scan)
-			if !e.arithmetic {
-				save_optimal_tables(e, full_scan)
+			if profile == .Baseline && q > 255 {
+				return .Unsupported_Option
 			}
-			save_scan_header(e, full_scan)
-			save_scan(e, full_scan, false)
 		}
 	}
 
-	save_marker(e, .EOI)
-
-	if e.failed {
-		clear(output)
+	e, e_err := new(Encoder)
+	if e_err != nil {
 		return .Unable_To_Allocate_Or_Resize
 	}
-	resize(output, e.pos)
+	defer {
+		for &c in e.components {
+			delete(c.coefficients)
+		}
+		delete(e.corrections)
+		free(e)
+	}
+
+	e.output          = output
+	e.precision       = dct.precision
+	e.progressive     = profile == .Progressive
+	e.arithmetic      = save_options.entropy_coding == .Arithmetic
+	e.store           = true
+	e.color_space     = dct.color_space
+	e.width           = dct.width
+	e.height          = dct.height
+	e.component_count = dct.component_count
+	e.hmax            = dct.hmax
+	e.vmax            = dct.vmax
+	e.mcux            = dct.mcux
+	e.mcuy            = dct.mcuy
+	e.restart_rows    = int(save_options.restart_interval_rows)
+
+	e.table_count = 0
+	for i in 0 ..< dct.component_count {
+		src := &dct.components[i]
+		dst := &e.components[i]
+
+		table_index := -1
+		for t in 0 ..< e.table_count {
+			if e.quant[t] == src.quant {
+				table_index = t
+				break
+			}
+		}
+		if table_index < 0 {
+			table_index           = e.table_count
+			e.quant[table_index]  = src.quant
+			e.table_count        += 1
+		}
+
+		dst.id          = src.id
+		dst.h           = src.h
+		dst.v           = src.v
+		dst.quant_table = table_index
+		dst.table       = 0 if table_index == 0 else 1
+		dst.blocks_w    = src.blocks_w
+		dst.blocks_h    = src.blocks_h
+		dst.stride      = src.stride
+		dst.rows        = src.rows
+
+		total := src.stride * src.rows * COEFFICIENT_COUNT
+		zigzag_coefficients, alloc_err := make([]i16, total)
+		if alloc_err != nil {
+			return .Unable_To_Allocate_Or_Resize
+		}
+		blocks := src.stride * src.rows
+		for b in 0 ..< blocks {
+			src_block := src.coefficients[b * COEFFICIENT_COUNT:]
+			dst_block := zigzag_coefficients[b * COEFFICIENT_COUNT:]
+			for k in 0 ..< COEFFICIENT_COUNT {
+				dst_block[k] = src_block[zigzag[k]]
+			}
+		}
+		dst.coefficients = zigzag_coefficients
+	}
+
+	clear(output)
+	save_ensure(e, min(dct.width * dct.height / 4, SAVE_GROWTH_STEP) + SAVE_HEADER_BYTES)
+
+	save_marker(e, .SOI)
+	save_metadata(e)
+	save_extra_segments(e, save_options.extra_segments)
+	save_quantization_tables(e)
+	save_frame(e, profile)
+	save_write_stored_scans(e)
+	return save_finish(e)
+}
+
+@(private="file")
+validate_extra_segments :: proc(segments: []Segment) -> (err: Error) {
+	for segment in segments {
+		#partial switch segment.marker {
+		case .APP0..=.APP15, .COM:
+		case:
+			return .Unsupported_Option
+		}
+		if len(segment.payload) > SEGMENT_MAX_SIZE {
+			return .Invalid_Input_Image
+		}
+	}
+	return nil
+}
+
+@(private="file")
+save_write_stored_scans :: proc(e: ^Encoder) {
+	if e.failed {
+		return
+	}
+	if e.progressive {
+		scans: [SAVE_MAX_SCANS]Scan
+		scan_count := save_scan_script(e, &scans)
+		for scan in scans[:scan_count] {
+			save_restart_interval(e, scan)
+			if !e.arithmetic && !(scan.ss == 0 && scan.ah > 0) {
+				save_optimal_tables(e, scan)
+			}
+			save_scan_header(e, scan)
+			save_scan(e, scan, false)
+		}
+	} else {
+		full_scan := Scan{count = e.component_count, components = {0, 1, 2, 3}, ss = 0, se = COEFFICIENT_COUNT - 1}
+		save_restart_interval(e, full_scan)
+		if !e.arithmetic {
+			save_optimal_tables(e, full_scan)
+		}
+		save_scan_header(e, full_scan)
+		save_scan(e, full_scan, false)
+	}
+}
+
+@(private="file")
+save_finish :: proc(e: ^Encoder) -> (err: Error) {
+	save_marker(e, .EOI)
+	if e.failed {
+		clear(e.output)
+		return .Unable_To_Allocate_Or_Resize
+	}
+	resize(e.output, e.pos)
 	return nil
 }
 
@@ -194,9 +357,10 @@ save_setup_components :: proc(e: ^Encoder, img: ^Image, subsampling: Subsampling
 		if e.color_space == .RGB {
 			c.id = rgb_ids[i]
 		}
-		c.h     = 1 if chroma else e.hmax
-		c.v     = 1 if chroma else e.vmax
-		c.table = 1 if chroma else 0
+		c.h           = 1 if chroma else e.hmax
+		c.v           = 1 if chroma else e.vmax
+		c.quant_table = 1 if chroma else 0
+		c.table       = c.quant_table
 		if chroma {
 			e.table_count = 2
 		}
@@ -381,7 +545,7 @@ save_transform_blocks :: #force_inline proc(e: ^Encoder, img: ^Image, $AVX2: boo
 				c        := &e.components[i]
 				plane    := e.strip[i * plane_size:]
 				stride   := strip_w * c.h / e.hmax
-				divisors := &e.divisors[c.table]
+				divisors := &e.divisors[c.quant_table]
 				for v in 0..<c.v {
 					for h in 0..<c.h {
 						bx := mx * c.h + h
@@ -805,9 +969,18 @@ save_u16 :: proc(e: ^Encoder, value: int) {
 }
 
 @(private)
+save_extra_segments :: proc(e: ^Encoder, segments: []Segment) {
+	for segment in segments {
+		save_marker(e, segment.marker)
+		save_u16(e, 2 + len(segment.payload))
+		save_write(e, ..segment.payload)
+	}
+}
+
+@(private)
 save_quantization_tables :: proc(e: ^Encoder) {
 	tables := e.table_count
-	wide: [2]bool
+	wide: [MAX_COMPONENTS]bool
 	length := 2
 	for t in 0..<tables {
 		for q in e.quant[t] {
@@ -847,7 +1020,7 @@ save_frame :: proc(e: ^Encoder, profile: Profile) {
 	save_u16(e, e.width)
 	save_write(e, u8(e.component_count))
 	for c in e.components[:e.component_count] {
-		save_write(e, c.id, u8(c.h << 4 | c.v), u8(0 if e.lossless else c.table))
+		save_write(e, c.id, u8(c.h << 4 | c.v), u8(0 if e.lossless else c.quant_table))
 	}
 }
 

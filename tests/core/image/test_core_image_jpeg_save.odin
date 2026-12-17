@@ -7,6 +7,7 @@ import "core:image/png"
 import "core:math"
 import "core:math/rand"
 import "core:os"
+import "core:slice"
 import "core:testing"
 
 JPEG_SAVE_QUALITIES :: [?]int{10, 25, 50, 75, 90, 100}
@@ -1193,4 +1194,116 @@ jpeg_save_compare :: proc(expected: []u8, out: ^image.Image) -> (result: JPEG_Sa
 	result.mean = f64(total) / n
 	result.psnr = 99 if mse == 0 else 10 * math.log10(255 * 255 / mse)
 	return
+}
+
+@(test)
+jpeg_coefficients_and_segments_roundtrip :: proc(t: ^testing.T) {
+	w, h :: 67, 53
+	pixels := make([dynamic]u8, w * h * 3)
+	defer delete(pixels)
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			index := (y * w + x) * 3
+			pixels[index]     = u8(x * 255 / (w - 1))
+			pixels[index + 1] = u8(y * 255 / (h - 1))
+			pixels[index + 2] = u8(((x + y) * 255) / (w + h - 2))
+		}
+	}
+	img := image.Image{width = w, height = h, channels = 3, depth = 8, pixels = pixels}
+
+	com_payload  := []u8{'o', 'd', 'i', 'n', '-', 't', 'e', 's', 't'}
+	exif_payload := []u8{'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42}
+	extras       := [?]jpeg.Segment{
+		{marker = .APP1, payload = exif_payload},
+		{marker = .COM,  payload = com_payload},
+	}
+
+	for subsampling in jpeg.Subsampling {
+		for src_profile in ([?]jpeg.Profile{.Baseline, .Progressive}) {
+			src_buf: [dynamic]u8
+			defer delete(src_buf)
+			testing.expect_value(t, jpeg.save_to_buffer(&src_buf, &img, {}, 85, subsampling, src_profile, {extra_segments = extras[:]}), nil)
+
+			ref, ref_err := jpeg.load_from_bytes(src_buf[:])
+			testing.expect_value(t, ref_err, nil)
+			defer jpeg.destroy(ref)
+
+			dct, dct_err := jpeg.load_coefficients_from_bytes(src_buf[:])
+			testing.expect_value(t, dct_err, nil)
+			defer jpeg.destroy_coefficients(&dct)
+
+			testing.expect_value(t, jpeg.QUANT_LUMA[0], u16(16))
+			testing.expect_value(t, jpeg.QUANT_CHROMA[0], u16(17))
+
+			has_exif := false
+			has_com  := false
+			for segment in dct.segments {
+				if segment.marker == .APP1 && slice.equal(segment.payload, exif_payload) {
+					has_exif = true
+				}
+				if segment.marker == .COM && slice.equal(segment.payload, com_payload) {
+					has_com = true
+				}
+			}
+			testing.expect(t, has_exif)
+			testing.expect(t, has_com)
+
+			for dst_profile in ([?]jpeg.Profile{.Baseline, .Progressive}) {
+				out_buf: [dynamic]u8
+				defer delete(out_buf)
+				testing.expect_value(t, jpeg.save_coefficients_to_buffer(&out_buf, &dct, dst_profile, {entropy_coding = .Huffman_Optimized, extra_segments = extras[:1]}), nil)
+
+				dec, dec_err := jpeg.load_from_bytes(out_buf[:])
+				testing.expect_value(t, dec_err, nil)
+				defer jpeg.destroy(dec)
+				testing.expect(t, slice.equal(ref.pixels[:], dec.pixels[:]))
+			}
+		}
+	}
+
+	base_buf: [dynamic]u8
+	defer delete(base_buf)
+	testing.expect_value(t, jpeg.save_to_buffer(&base_buf, &img, {}, 85, .S444, .Baseline), nil)
+
+	dct, dct_err := jpeg.load_coefficients_from_bytes(base_buf[:])
+	testing.expect_value(t, dct_err, nil)
+	defer jpeg.destroy_coefficients(&dct)
+
+	dct.components[2].quant[0] += 1
+	for dst_profile in ([?]jpeg.Profile{.Baseline, .Progressive}) {
+		out_buf: [dynamic]u8
+		defer delete(out_buf)
+		testing.expect_value(t, jpeg.save_coefficients_to_buffer(&out_buf, &dct, dst_profile, {entropy_coding = .Huffman_Optimized}), nil)
+
+		reloaded, reload_err := jpeg.load_coefficients_from_bytes(out_buf[:])
+		testing.expect_value(t, reload_err, nil)
+		defer jpeg.destroy_coefficients(&reloaded)
+		for i in 0 ..< 3 {
+			testing.expect_value(t, reloaded.components[i].quant, dct.components[i].quant)
+		}
+
+		dec, dec_err := jpeg.load_from_bytes(out_buf[:])
+		testing.expect_value(t, dec_err, nil)
+		defer jpeg.destroy(dec)
+		testing.expect_value(t, Dims{dec.width, dec.height, dec.channels, dec.depth}, Dims{w, h, 3, 8})
+	}
+
+	bad_marker := [?]jpeg.Segment{{marker = .SOI, payload = com_payload}}
+	testing.expect_value(t, jpeg.save_to_buffer(&base_buf, &img, save_options = {extra_segments = bad_marker[:]}), image.Error(.Unsupported_Option))
+	testing.expect_value(t, jpeg.save_coefficients_to_buffer(&base_buf, &dct, save_options = {extra_segments = bad_marker[:]}), image.Error(.Unsupported_Option))
+
+	oversized := make([]u8, jpeg.SEGMENT_MAX_SIZE + 1)
+	defer delete(oversized)
+	bad_size := [?]jpeg.Segment{{marker = .COM, payload = oversized}}
+	testing.expect_value(t, jpeg.save_to_buffer(&base_buf, &img, save_options = {extra_segments = bad_size[:]}), image.Error(.Invalid_Input_Image))
+	testing.expect_value(t, jpeg.save_coefficients_to_buffer(&base_buf, &dct, save_options = {extra_segments = bad_size[:]}), image.Error(.Invalid_Input_Image))
+
+	wide_dct := dct
+	wide_dct.components[0].quant[63] = 300
+	testing.expect_value(t, jpeg.save_coefficients_to_buffer(&base_buf, &wide_dct, .Baseline), image.Error(.Unsupported_Option))
+	testing.expect_value(t, jpeg.save_coefficients_to_buffer(&base_buf, &wide_dct, .Extended), nil)
+
+	zero_dct := dct
+	zero_dct.components[0].quant[0] = 0
+	testing.expect_value(t, jpeg.save_coefficients_to_buffer(&base_buf, &zero_dct, .Baseline), image.Error(.Invalid_Input_Image))
 }
