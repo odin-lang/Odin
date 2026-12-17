@@ -136,6 +136,14 @@ Strategy :: enum u8 {
 	Fixed,        // Fixed Huffman codes only, no dynamic trees; skips tree headers on small blocks
 }
 
+OPTIMAL_DEFAULT_ITERATIONS :: 15
+OPTIMAL_DEFAULT_MAX_SPLITS :: 31
+
+Optimal_Options :: struct {
+	iterations:       int,
+	max_block_splits: int,
+}
+
 // How often each symbol occurs in a block
 Deflate_Frequency :: struct {
 	literal:  [DEFLATE_LITERAL_SYMBOLS]u32,
