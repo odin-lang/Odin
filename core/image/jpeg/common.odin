@@ -1,5 +1,6 @@
 package jpeg
 
+import "base:runtime"
 import "core:compress"
 import "core:image"
 import "core:simd"
@@ -13,6 +14,7 @@ Profile            :: image.JPEG_Profile
 Entropy_Coding     :: image.JPEG_Entropy_Coding
 Lossless_Predictor :: image.JPEG_Lossless_Predictor
 Save_Options       :: image.JPEG_Save_Options
+Segment            :: image.JPEG_Segment
 
 DEFAULT_QUALITY     :: 75
 DEFAULT_SUBSAMPLING :: Subsampling.S420
@@ -23,6 +25,31 @@ BLOCK_SIZE             :: 8
 COEFFICIENT_COUNT      :: BLOCK_SIZE * BLOCK_SIZE
 SEGMENT_MAX_SIZE       :: 65533
 MAX_COMPONENTS         :: 4
+
+DCT_Component :: struct {
+	id:           u8,
+	h, v:         int,
+	quant_index:  u8,
+	blocks_w:     int,
+	blocks_h:     int,
+	stride:       int,
+	rows:         int,
+	coefficients: []i16,
+	quant:        [COEFFICIENT_COUNT]u16,
+}
+
+DCT_Image :: struct {
+	width:           int,
+	height:          int,
+	precision:       int,
+	color_space:     Color_Space,
+	component_count: int,
+	hmax, vmax:      int,
+	mcux, mcuy:      int,
+	components:      [MAX_COMPONENTS]DCT_Component,
+	segments:        [dynamic]Segment,
+	allocator:       runtime.Allocator,
+}
 
 @(private)
 HUFFMAN_LOOKAHEAD :: 9
@@ -108,6 +135,8 @@ Decoder :: struct {
 	adobe:            bool,
 	adobe_transform:  u8,
 	scans:            int,
+
+	keep_coefficients: bool,
 
 	arithmetic:       bool,
 	arith_c:          u64,
@@ -457,6 +486,7 @@ SAVE_MAX_SCANS :: 24
 Save_Component :: struct {
 	id:           u8,
 	h, v:         int,
+	quant_table:  int,
 	table:        int,
 	stride:       int,
 	rows:         int,
@@ -508,7 +538,7 @@ Encoder :: struct {
 	mcux, mcuy:      int,
 	restart_rows:    int,
 	restart:         int,
-	quant:           [2][COEFFICIENT_COUNT]u16,
+	quant:           [MAX_COMPONENTS][COEFFICIENT_COUNT]u16,
 	divisors:        [2][COEFFICIENT_COUNT]f32,
 	codes:           [2][MAX_COMPONENTS]Huffman_Code,
 	frequencies:     [2][MAX_COMPONENTS][257]u32,
@@ -528,7 +558,7 @@ Encoder :: struct {
 @(private)
 SAVE_ARITH_KX :: 5
 
-@(private, rodata)
+@(rodata)
 QUANT_LUMA := [COEFFICIENT_COUNT]u16{
 	16,  11,  10,  16,  24,  40,  51,  61,
 	12,  12,  14,  19,  26,  58,  60,  55,
@@ -540,7 +570,7 @@ QUANT_LUMA := [COEFFICIENT_COUNT]u16{
 	72,  92,  95,  98, 112, 100, 103,  99,
 }
 
-@(private, rodata)
+@(rodata)
 QUANT_CHROMA := [COEFFICIENT_COUNT]u16{
 	17,  18,  24,  47,  99,  99,  99,  99,
 	18,  21,  26,  66,  99,  99,  99,  99,

@@ -49,46 +49,70 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	return img, nil
 }
 
-@(private)
-_load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: runtime.Allocator) -> (img: ^Image, err: Error) {
-	context.allocator = allocator
-	options := options
-	options  = image.normalize_options(options) or_return
+load_coefficients_from_bytes :: proc(data: []byte, allocator := context.allocator) -> (dct: DCT_Image, err: Error) {
+	data := data
+	ctx  := compress.init_context_from_slice(&data)
+	return load_coefficients_from_context(&ctx, allocator)
+}
 
-	first     := compress.read_u8(ctx) or_return
-	soi_byte  := compress.read_u8(ctx) or_return
+load_coefficients_from_context :: proc(ctx: ^compress.Context, allocator := context.allocator) -> (dct: DCT_Image, err: Error) {
+	dct, err = _load_coefficients_from_context(ctx, allocator)
+	if err != nil {
+		destroy_coefficients(&dct)
+		return {}, err
+	}
+	return dct, nil
+}
+
+destroy_coefficients :: proc(dct: ^DCT_Image) {
+	if dct == nil {
+		return
+	}
+	allocator := dct.allocator if dct.allocator.procedure != nil else context.allocator
+	for i in 0 ..< dct.component_count {
+		delete(dct.components[i].coefficients, allocator)
+		dct.components[i].coefficients = nil
+	}
+	for segment in dct.segments {
+		delete(segment.payload, allocator)
+	}
+	delete(dct.segments)
+	dct^ = {}
+}
+
+@(private="file")
+destroy_decoder :: proc(d: ^Decoder) {
+	if d == nil {
+		return
+	}
+	for &c in d.components {
+		delete(c.coefficients)
+		delete(c.plane)
+		delete(c.plane16)
+	}
+	for &r in d.references {
+		delete(r.plane)
+	}
+	free(d)
+}
+
+@(private="file")
+decode_stream :: proc(d: ^Decoder, img: ^Image, options: Options, segments: ^[dynamic]Segment) -> (frame_seen: bool, early_done: bool, err: Error) {
+	ctx := d.ctx
+
+	first    := compress.read_u8(ctx) or_return
+	soi_byte := compress.read_u8(ctx) or_return
 	if first != 0xFF || image.JPEG_Marker(soi_byte) != .SOI {
-		return img, .Invalid_Signature
+		return false, false, .Invalid_Signature
 	}
 
-	img = new(Image) or_return
-	img.pixels.allocator = allocator
-	img.which = .JPEG
-
-	d := new(Decoder) or_return
-	defer {
-		for &c in d.components {
-			delete(c.coefficients)
-			delete(c.plane)
-			delete(c.plane16)
-		}
-		for &r in d.references {
-			delete(r.plane)
-		}
-		free(d)
-	}
-	d.ctx      = ctx
-	d.arith_u  = 1
-	d.arith_kx = 5
-
-	frame_seen := false
 	loop: for {
 		b, read_err := compress.read_u8(ctx)
 		if read_err != nil {
 			if d.scans > 0 {
 				break loop
 			}
-			return img, read_err
+			return frame_seen, false, read_err
 		}
 		if b != 0xFF {
 			continue
@@ -101,7 +125,7 @@ _load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: 
 				if d.scans > 0 {
 					break loop
 				}
-				return img, read_err
+				return frame_seen, false, read_err
 			}
 		}
 		marker := image.JPEG_Marker(marker_byte)
@@ -110,56 +134,89 @@ _load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: 
 		case image.JPEG_Marker(0x00):
 			continue
 		case .SOI:
-			return img, .Duplicate_SOI_Marker
+			return frame_seen, false, .Duplicate_SOI_Marker
 		case .EOI:
 			break loop
 		case .RST0..=.RST7, .TEM:
 			continue
-		case .APP0:
-			segment := read_segment(ctx) or_return
-			defer delete(segment)
-			parse_app0(d, img, segment, options) or_return
-		case .APP1:
-			if .return_metadata not_in options {
-				skip_segment(ctx) or_return
+		case .APP0..=.APP15, .COM:
+			if segments != nil {
+				segment := read_segment(ctx) or_return
+				if _, append_err := append(segments, Segment{marker = marker, payload = segment}); append_err != nil {
+					delete(segment)
+					return frame_seen, false, append_err
+				}
+				if marker == .APP0 {
+					parse_app0(d, img, segment, {}) or_return
+				} else if marker == .APP14 {
+					parse_app14(d, segment)
+				}
 				continue
 			}
-			segment := read_segment(ctx) or_return
-			defer delete(segment)
-			parse_app1(img, segment) or_return
-		case .APP14:
-			segment := read_segment(ctx) or_return
-			defer delete(segment)
-			parse_app14(d, segment)
-		case .COM:
-			if .return_metadata not_in options {
+			#partial switch marker {
+			case .APP0:
+				segment := read_segment(ctx) or_return
+				defer delete(segment)
+				parse_app0(d, img, segment, options) or_return
+			case .APP1:
+				if .return_metadata not_in options {
+					skip_segment(ctx) or_return
+					continue
+				}
+				segment := read_segment(ctx) or_return
+				defer delete(segment)
+				parse_app1(img, segment) or_return
+			case .APP14:
+				segment := read_segment(ctx) or_return
+				defer delete(segment)
+				parse_app14(d, segment)
+			case .COM:
+				if .return_metadata not_in options {
+					skip_segment(ctx) or_return
+					continue
+				}
+				segment := read_segment(ctx) or_return
+				info, info_err := get_info(img)
+				if info_err != nil {
+					delete(segment)
+					return frame_seen, false, info_err
+				}
+				if _, append_err := append(&info.comments, string(segment)); append_err != nil {
+					delete(segment)
+					return frame_seen, false, append_err
+				}
+			case:
 				skip_segment(ctx) or_return
-				continue
-			}
-			segment := read_segment(ctx) or_return
-			info, info_err := get_info(img)
-			if info_err != nil {
-				delete(segment)
-				return img, info_err
-			}
-			if _, append_err := append(&info.comments, string(segment)); append_err != nil {
-				delete(segment)
-				return img, append_err
 			}
 		case .DQT:
 			parse_quantization(d) or_return
 		case .DHT:
 			parse_huffman(d) or_return
+		case .DAC:
+			parse_arithmetic_conditioning(d) or_return
 		case .DRI:
 			length := read_length(ctx) or_return
 			if length < 2 {
-				return img, .Corrupt
+				return frame_seen, false, .Corrupt
 			}
 			d.restart_interval = int(compress.read_data(ctx, u16be) or_return)
 			compress.skip(ctx, i64(length - 2)) or_return
 		case .SOF0, .SOF1, .SOF2, .SOF3, .SOF5, .SOF6, .SOF7, .SOF9, .SOF10, .SOF11, .SOF13, .SOF14, .SOF15:
+			if d.keep_coefficients {
+				if frame_seen {
+					return frame_seen, false, .Unsupported_Frame_Type
+				}
+				#partial switch marker {
+				case .SOF0, .SOF1, .SOF2, .SOF9, .SOF10:
+				case:
+					return frame_seen, false, .Unsupported_Frame_Type
+				}
+				parse_frame(d, img, marker, {}) or_return
+				frame_seen = true
+				continue
+			}
 			if frame_seen && !d.hierarchical {
-				return img, .Multiple_SOS_Markers
+				return frame_seen, false, .Multiple_SOS_Markers
 			}
 			finish_frame(d) or_return
 			parse_frame(d, img, marker, options) or_return
@@ -172,33 +229,108 @@ _load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: 
 					img.channels = d.reference_count
 				}
 				if .return_metadata not_in options {
-					return img, nil
+					return frame_seen, true, nil
 				}
 			}
 		case .DHP:
+			if d.keep_coefficients {
+				return frame_seen, false, .Unsupported_Frame_Type
+			}
 			if frame_seen || d.hierarchical {
-				return img, .Corrupt
+				return frame_seen, false, .Corrupt
 			}
 			parse_hierarchy(d) or_return
 		case .EXP:
+			if d.keep_coefficients {
+				return frame_seen, false, .Unsupported_Frame_Type
+			}
 			if !d.hierarchical {
-				return img, .Corrupt
+				return frame_seen, false, .Corrupt
 			}
 			parse_expand(d) or_return
-		case .DAC:
-			parse_arithmetic_conditioning(d) or_return
 		case .SOS:
 			if !frame_seen {
-				return img, .Encountered_SOS_Before_SOF
+				return frame_seen, false, .Encountered_SOS_Before_SOF
 			}
 			if .do_not_decompress_image in options {
 				set_color_space(d, img, options) or_return
-				return img, nil
+				return frame_seen, true, nil
 			}
 			parse_scan(d, img) or_return
 		case:
 			skip_segment(ctx) or_return
 		}
+	}
+
+	return frame_seen, false, nil
+}
+
+@(private)
+_load_coefficients_from_context :: proc(ctx: ^compress.Context, allocator: runtime.Allocator) -> (dct: DCT_Image, err: Error) {
+	context.allocator = allocator
+	dct.allocator     = allocator
+	dct.segments      = make([dynamic]Segment, 0, 8, allocator)
+
+	img: Image
+	d := new(Decoder) or_return
+	defer destroy_decoder(d)
+	d.ctx               = ctx
+	d.arith_u           = 1
+	d.arith_kx          = 5
+	d.keep_coefficients = true
+
+	frame_seen, _ := decode_stream(d, &img, {}, &dct.segments) or_return
+	if d.scans == 0 || !frame_seen {
+		return dct, .Missing_Image_Data
+	}
+
+	dct.width           = img.width
+	dct.height          = img.height
+	dct.precision       = d.precision
+	dct.color_space     = color_space(d)
+	dct.component_count = d.component_count
+	dct.hmax            = d.hmax
+	dct.vmax            = d.vmax
+	dct.mcux            = d.mcux
+	dct.mcuy            = d.mcuy
+	for i in 0 ..< d.component_count {
+		c := &d.components[i]
+		dct.components[i] = {
+			id           = c.id,
+			h            = c.h,
+			v            = c.v,
+			quant_index  = c.quant_index,
+			blocks_w     = c.blocks_w,
+			blocks_h     = c.blocks_h,
+			stride       = c.stride,
+			rows         = c.rows,
+			coefficients = c.coefficients,
+			quant        = c.quant,
+		}
+		c.coefficients = nil
+	}
+	return dct, nil
+}
+
+@(private)
+_load_from_context :: proc(ctx: ^compress.Context, options: Options, allocator: runtime.Allocator) -> (img: ^Image, err: Error) {
+	context.allocator = allocator
+	options := options
+	options  = image.normalize_options(options) or_return
+
+	img = new(Image) or_return
+	img.pixels.allocator = allocator
+	img.which = .JPEG
+
+	d := new(Decoder) or_return
+	defer destroy_decoder(d)
+	d.ctx      = ctx
+	d.arith_u  = 1
+	d.arith_kx = 5
+
+	frame_seen, early_done := decode_stream(d, img, options, nil) or_return
+	if early_done {
+		return img, nil
 	}
 
 	if d.scans == 0 {
@@ -889,6 +1021,15 @@ decode_block_at :: #force_inline proc(d: ^Decoder, c: ^Component, bx, by: int, l
 	if d.progressive {
 		block := c.coefficients[(by * c.stride + bx) * COEFFICIENT_COUNT:][:COEFFICIENT_COUNT]
 		ok := decode_block_arith(d, c, block, ss, se, ah, al) if d.arithmetic else decode_block(d, c, block, ss, se, ah, al)
+		if !ok {
+			return .Corrupt
+		}
+		return nil
+	}
+	if d.keep_coefficients {
+		block := c.coefficients[(by * c.stride + bx) * COEFFICIENT_COUNT:][:COEFFICIENT_COUNT]
+		intrinsics.mem_zero(raw_data(block), COEFFICIENT_COUNT * size_of(i16))
+		ok := decode_block_arith(d, c, block, 0, 63, 0, 0) if d.arithmetic else decode_block_sequential(d, c, block)
 		if !ok {
 			return .Corrupt
 		}
@@ -2869,7 +3010,7 @@ parse_scan :: proc(d: ^Decoder, img: ^Image) -> (err: Error) {
 			if c.plane16 == nil {
 				c.plane16 = make([]u16, c.stride * c.rows) or_return
 			}
-		case d.progressive:
+		case d.progressive || d.keep_coefficients:
 			if c.coefficients == nil {
 				c.coefficients = make([]i16, c.stride * c.rows * COEFFICIENT_COUNT) or_return
 			}

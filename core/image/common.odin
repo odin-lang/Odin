@@ -803,11 +803,17 @@ JPEG_Lossless_Predictor :: enum u8 {
 	Best,
 }
 
+JPEG_Segment :: struct {
+	marker:  JPEG_Marker,
+	payload: []u8,
+}
+
 JPEG_Save_Options :: struct {
 	entropy_coding:        JPEG_Entropy_Coding,
 	lossless_predictor:    JPEG_Lossless_Predictor,
 	restart_interval_rows: u16,
 	color_space:           Maybe(JPEG_Color_Space),
+	extra_segments:        []JPEG_Segment,
 }
 
 Channel :: enum u8 {
