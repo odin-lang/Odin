@@ -388,6 +388,7 @@ Response :: struct {
 		Error,
 	},
 	_content_type:   u8, // 0 = unset, otherwise u8(Mime_Type) + 1
+	_close_announced: bool, // `Connection: close` was written in the heading, so the connection must be closed.
 }
 
 #assert(len(Mime_Type) < 255)
@@ -1435,6 +1436,7 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 
 	if _response_must_close(c) && !headers_has(res.headers, .Connection) {
 		append_str(&res._buf, "Connection: close\r\n") or_return
+		res._close_announced = true
 	}
 
 	for i := 0; header, value in headers_iter(&res.headers, &i) {
@@ -1613,7 +1615,7 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 		return
 	}
 
-	if c.res._state == .Error || c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res) {
+	if c.res._state == .Error || c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res) || c.res._close_announced {
 		connection_close(c)
 		return
 	}

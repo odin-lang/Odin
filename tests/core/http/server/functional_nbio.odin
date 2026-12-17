@@ -1310,3 +1310,58 @@ test_idle_keepalive_timeout_closes_silently :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_prefix(string(buf[:total]), "HTTP/1.1 408 "), "expected 408 Request Timeout on stalled partial request, got %q", string(buf[:total]))
 	}
 }
+
+@(test)
+test_announced_close_is_honored_after_body_read :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 5 * time.Second)
+
+	// The handler sends the heading and body before reading the request body, so the heading
+	// carries `Connection: close` (unread body). The connection must close even though the body
+	// is fully consumed by the time `respond` is called.
+	handler :: proc(ctx: ^http.Ctx) {
+		if ctx.req.line.target == "/second" {
+			http.respond_plain(ctx, "second")
+			return
+		}
+		http.set_content_length_header(ctx, 2)
+		http.send(ctx, {transmute([]byte)string("ok")})
+		http.body(ctx, proc(ctx: ^http.Ctx, body: []byte, is_partial: bool) {
+			if !is_partial {
+				http.respond(ctx)
+			}
+		})
+	}
+
+	ts: Test_Server
+	port, ok := start_test_server(t, &ts, {handlers = {handler}})
+	if !ok { return }
+	defer stop_test_server(t, &ts)
+
+	sock, derr := net.dial_tcp(net.Endpoint{net.IP4_Loopback, port})
+	if !testing.expect(t, derr == nil, "dial failed") { return }
+	defer net.close(sock)
+	_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
+
+	req := transmute([]byte)string(
+		"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello" +
+		"GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n",
+	)
+	for sent := 0; sent < len(req); {
+		sn, serr := test_send_tcp(sock, req[sent:])
+		if serr != nil || sn <= 0 { break }
+		sent += sn
+	}
+
+	buf: [2048]byte
+	n := 0
+	for n < len(buf) {
+		rn, rerr := test_recv_tcp(sock, buf[n:])
+		if rn > 0 { n += rn }
+		if rerr != nil || rn == 0 { break }
+	}
+	resp := string(buf[:n])
+
+	testing.expect(t, strings.contains(resp, "Connection: close\r\n"), "expected Connection: close in the heading")
+	testing.expect_value(t, strings.count(resp, "HTTP/1.1 200 OK\r\n"), 1)
+	testing.expect(t, !strings.contains(resp, "second"), "request after an announced close must not be served")
+}
