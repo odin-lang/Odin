@@ -1615,7 +1615,7 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 		return
 	}
 
-	if c.res._state == .Error || c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res) || c.res._close_announced {
+	if c.res._state == .Error || c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res) {
 		connection_close(c)
 		return
 	}
@@ -1627,7 +1627,7 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 
 @(private="file")
 _response_has_close :: proc(res: ^Response) -> bool {
-	return headers_has_token(&res.headers, .Connection, "close")
+	return res._close_announced || headers_has_token(&res.headers, .Connection, "close")
 }
 
 // Determines if the connection needs to be closed after sending the response.
