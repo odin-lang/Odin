@@ -602,6 +602,8 @@ enum BuildFlagKind {
 	BuildFlag_AndroidKeystore,
 	BuildFlag_AndroidKeystoreAlias,
 	BuildFlag_AndroidKeystorePassword,
+	BuildFlag_AndroidApp,
+	BuildFlag_AndroidABIs,
 
 #if !defined(GB_SYSTEM_WINDOWS)
 	BuildFlag_WindowsSDKRoot,
@@ -810,6 +812,8 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_AndroidKeystore,         str_lit("android-keystore"),          BuildFlagParam_String,  Command_bundle_android);
 	add_flag(&build_flags, BuildFlag_AndroidKeystoreAlias,    str_lit("android-keystore-alias"),    BuildFlagParam_String,  Command_bundle_android);
 	add_flag(&build_flags, BuildFlag_AndroidKeystorePassword, str_lit("android-keystore-password"), BuildFlagParam_String,  Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_AndroidApp,              str_lit("android-app"),               BuildFlagParam_String,  Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_AndroidABIs,             str_lit("android-abis"),              BuildFlagParam_String,  Command_bundle_android);
 
 #if !defined(GB_SYSTEM_WINDOWS)
 	add_flag(&build_flags, BuildFlag_WindowsSDKRoot,          str_lit("windows-sdk-root"),          BuildFlagParam_String,  Command__does_build);
@@ -862,6 +866,23 @@ gb_internal bool parse_build_flags(Array<String> args) {
 			if (bf.name == name) {
 				found = true;
 				found_bf = bf;
+				if (build_context.command_kind == Command_bundle_android &&
+				    (bf.command_support & Command_bundle_android) == 0 &&
+				    (bf.command_support & Command_build) != 0) {
+					// NOTE(bill): `odin bundle android <package> -android-app:<dir>` passes build flags on to `odin build`.
+					switch (bf.kind) {
+					case BuildFlag_Target:
+					case BuildFlag_Subtarget:
+					case BuildFlag_BuildMode:
+						gb_printf_err("'-%.*s' cannot be used with 'odin bundle android', which builds with -subtarget:android and -build-mode:shared for each of -android-abis\n", LIT(name));
+						bad_flags = true;
+						break;
+					default:
+						array_add(&build_context.android_build_flags, flag);
+						break;
+					}
+					break;
+				}
 				if ((bf.command_support & build_context.command_kind) == 0) {
 					is_supported = false;
 					break;
@@ -2127,6 +2148,16 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							build_context.android_keystore_password = value.value_string;
 							break;
 
+						case BuildFlag_AndroidApp:
+							GB_ASSERT(value.kind == ExactValue_String);
+							build_context.android_app = value.value_string;
+							break;
+
+						case BuildFlag_AndroidABIs:
+							GB_ASSERT(value.kind == ExactValue_String);
+							build_context.android_abis = value.value_string;
+							break;
+
 					#if !defined(GB_SYSTEM_WINDOWS)
 						case BuildFlag_WindowsSDKRoot:
 							GB_ASSERT(value.kind == ExactValue_String);
@@ -3034,9 +3065,12 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		print_usage_line(3, "<dir>/res/      (optional) resources, compiled with aapt2");
 		print_usage_line(3, "<dir>/assets/   (optional)");
 		print_usage_line(3, "<dir>/lib/<abi>/*.so, e.g. lib/arm64-v8a/libmain.so");
+		print_usage_line(2, "odin bundle android <package> -android-app:<dir> first builds the Odin package into <dir>/lib/<abi>/.");
 		print_usage_line(2, "It adds Odin's classes.dex, with the activity org.odin_lang.OdinActivity, and signs the result.");
-		print_usage_line(2, "Needs ODIN_ANDROID_SDK (build-tools and a platform), a JDK (JAVA_HOME or PATH),");
+		print_usage_line(2, "Needs the Android SDK (build-tools and a platform), a JDK (JAVA_HOME or PATH),");
 		print_usage_line(2, "and for an .aab, ODIN_ANDROID_BUNDLETOOL set to bundletool's .jar.");
+		print_usage_line(2, "The SDK is ODIN_ANDROID_SDK, ANDROID_HOME, or ANDROID_SDK_ROOT, else where Android Studio installs it.");
+		print_usage_line(2, "The NDK is ODIN_ANDROID_NDK, else the newest in the SDK's ndk/ folder.");
 	} else if (command == "report") {
 		print_usage_header_once();
 		print_usage_line(1, "report  Prints information useful to reporting a bug.");
@@ -3857,6 +3891,18 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		print_usage_line(0, "");
 		print_usage_line(1, "Android-specific flags");
 		print_usage_line(0, "");
+		if (print_flag("-android-app:<dir>")) {
+			print_usage_line(2, "Makes 'odin bundle android <package>' build the Odin package for each of -android-abis,");
+			print_usage_line(2, "into <dir>/lib/<abi>/lib<name>.so, then bundle <dir>. <name> is the manifest's android.app.lib_name.");
+			print_usage_line(2, "Build flags such as -o:speed or -debug are passed on to each build.");
+		}
+
+		if (print_flag("-android-abis:<list>")) {
+			print_usage_line(2, "The ABIs to build with -android-app, separated by commas.");
+			print_usage_line(2, "Available: arm64-v8a (linux_arm64), armeabi-v7a (linux_arm32), x86 (linux_i386), x86_64 (linux_amd64).");
+			print_usage_line(2, "The default is arm64-v8a,x86_64: phones and the emulator.");
+		}
+
 		if (print_flag("-android-keystore:<string>")) {
 			print_usage_line(2, "Specifies the keystore file to use to sign the apk or aab.");
 			print_usage_line(2, "The default is the debug keystore, ~/.android/debug.keystore.");
@@ -4329,12 +4375,14 @@ int main(int arg_count, char const **arg_ptr) {
 	build_context.extra_packages.allocator = heap_allocator();
 	build_context.sandbox_roots.allocator  = heap_allocator();
 	build_context.export_semantics_for.allocator = heap_allocator();
+	build_context.android_build_flags.allocator  = heap_allocator();
 
 	init_build_context_error_pos_style();
 
 	isize double_dash_pos = -1;
 	wchar_t *after_double_dash_raw = nullptr;
 	Array<String> args = setup_args(arg_count, arg_ptr, &double_dash_pos, &after_double_dash_raw);
+	build_context.odin_executable = args[0];
 #if !defined(GB_SYSTEM_WINDOWS)
 	Array<String> run_args = array_make<String>(heap_allocator(), 0, arg_count);
 	defer (array_free(&run_args));
