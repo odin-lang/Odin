@@ -311,9 +311,10 @@ gb_internal LLVMMetadataRef lb_debug_basic_struct(lbModule *m, String const &nam
 	return LLVMDIBuilderCreateStructType(m->debug_builder, scope, cast(char const *)name.text, name.len, file, 1, size_in_bits, align_in_bits, LLVMDIFlagZero, nullptr, elements, element_count, 0, nullptr, cast(char const *)name.text, name.len);
 }
 
-// NOTE: only a named type can contain itself, so only it needs a placeholder for its members to refer to
+// NOTE: only a named type, or an #soa struct whose fields come from its element's, can contain itself,
+// so only those need a placeholder for their members to refer to
 gb_internal LLVMMetadataRef lb_debug_placeholder(lbModule *m, Type *type, unsigned tag, String const &name, LLVMMetadataRef scope, LLVMMetadataRef file, unsigned line, u64 size_in_bits, u32 align_in_bits) {
-	if (type->kind != Type_Named) {
+	if (type->kind != Type_Named && !(type->kind == Type_Struct && type->Struct.soa_kind != StructSoa_None)) {
 		return nullptr;
 	}
 	LLVMMetadataRef temp_forward_decl = LLVMDIBuilderCreateReplaceableCompositeType(
