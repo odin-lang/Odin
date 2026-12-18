@@ -3551,13 +3551,11 @@ gb_internal int print_show_help(String const arg0, String command, String option
 	}
 
 	if (run_or_build) {
-	#if defined(GB_SYSTEM_WINDOWS)
 		if (print_flag("-pdb-name:<filepath>")) {
 			print_usage_line(2, "[Windows only]");
 			print_usage_line(2, "Defines the generated PDB name when -debug is enabled.");
 			print_usage_line(2, "Example: -pdb-name:different.pdb");
 		}
-	#endif
 	}
 
 	if (build) {
@@ -3585,14 +3583,12 @@ gb_internal int print_show_help(String const arg0, String command, String option
 				print_usage_line(3, "-stack-protector:strong");
 		}
 
-	#if defined(GB_SYSTEM_WINDOWS)
 		if (print_flag("-resource:<filepath>")) {
 			print_usage_line(2, "[Windows only]");
 			print_usage_line(2, "Defines the resource file for the executable.");
 			print_usage_line(2, "Example: -resource:path/to/file.rc");
 			print_usage_line(2, "or:      -resource:path/to/file.res for a precompiled one.");
 		}
-	#endif
 
 		if (print_flag("-sanitize:<string>")) {
 			print_usage_line(2, "Enables sanitization analysis.");
