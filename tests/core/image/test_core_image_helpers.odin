@@ -3,7 +3,13 @@ package test_core_image
 import "core:bytes"
 import "core:compress"
 import "core:image"
+import "core:image/bmp"
+import "core:image/bng"
+import "core:image/jpeg"
+import pbm "core:image/netpbm"
 import "core:image/png"
+import "core:image/qoi"
+import "core:image/tga"
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -117,6 +123,38 @@ image_to_pixel_views :: proc(t: ^testing.T) {
 
 	_, ok = image.to_rgba(nil)
 	testing.expect(t, !ok)
+}
+
+@(test)
+image_wrapping_dimensions_rejected :: proc(t: ^testing.T) {
+	out: [dynamic]u8
+	defer delete(out)
+
+	wrapping := image.Image{width = 1 << (8 * size_of(int) - 2) + 1, height = 4, channels = 3, depth = 8}
+	resize(&wrapping.pixels, 12)
+	defer delete(wrapping.pixels)
+
+	testing.expect(t, !image.is_valid_image(&wrapping))
+	_, ok := image.to_rgb(&wrapping)
+	testing.expect(t, !ok)
+	testing.expect(t, bmp.save_to_buffer(&out, &wrapping) != nil)
+	testing.expect(t, bng.save_to_buffer(&out, &wrapping) != nil)
+	testing.expect(t, png.save_to_buffer(&out, &wrapping) != nil)
+	testing.expect(t, qoi.save_to_buffer(&out, &wrapping) != nil)
+	testing.expect(t, tga.save_to_buffer(&out, &wrapping) != nil)
+
+	short := image.Image{width = 2, height = 2, channels = 3, depth = 8}
+	resize(&short.pixels, 3)
+	defer delete(short.pixels)
+
+	for img in ([?]^image.Image{&wrapping, &short}) {
+		pbm_buf, pbm_err := pbm.save_to_buffer(img)
+		delete(pbm_buf)
+		testing.expect_value(t, pbm_err, image.Error(.Invalid_Input_Image))
+	}
+
+	huge := image.Image{width = 65535, height = 65535, channels = 3, depth = 8}
+	testing.expect_value(t, jpeg.save_to_buffer(&out, &huge), image.Error(.Invalid_Image_Dimensions))
 }
 
 @(test)

@@ -34,8 +34,13 @@ normalize_options :: proc(options: Options) -> (normalized: Options, err: Error)
 
 // Function to help with image buffer calculations
 compute_buffer_size :: proc(width, height, channels, depth: int, extra_row_bytes := int(0)) -> (size: int) {
-	size = ((((channels * width * depth) + 7) >> 3) + extra_row_bytes) * height
-	return
+	row_bits  := i64(channels) * i64(width) * i64(depth)
+	row_bytes := (row_bits + 7) >> 3 + i64(extra_row_bytes)
+	return int(row_bytes * i64(height))
+}
+
+dimensions_too_large :: proc(width, height: int) -> bool {
+	return u64(width) > MAX_DIMENSIONS || u64(height) > MAX_DIMENSIONS || u64(width) * u64(height) > MAX_DIMENSIONS
 }
 
 // Take a slice of pixels (`[]RGBA_Pixel`, etc), and return an `Image`
@@ -96,7 +101,7 @@ to_rgba16 :: proc(img: ^Image) -> (pixels: []RGBA_Pixel_16, ok: bool) {
 
 @(private)
 reinterpret_pixels :: proc(img: ^Image, $T: typeid/[$N]$E) -> (pixels: []T, ok: bool) {
-	if img == nil || img.channels != N || img.depth != 8 * size_of(E) || img.width < 0 || img.height < 0 || u64(img.width) * u64(img.height) > MAX_DIMENSIONS {
+	if img == nil || img.channels != N || img.depth != 8 * size_of(E) || dimensions_too_large(img.width, img.height) {
 		return nil, false
 	}
 	if len(img.pixels) != compute_buffer_size(img.width, img.height, N, 8 * size_of(E)) {
@@ -188,7 +193,7 @@ is_valid_grayscale_image :: proc(img: ^Image) -> (ok: bool) {
 		return false
 	}
 
-	if img.width <= 0 || img.height <= 0 || u64(img.width) * u64(img.height) > MAX_DIMENSIONS {
+	if img.width <= 0 || img.height <= 0 || dimensions_too_large(img.width, img.height) {
 		return false
 	}
 	bytes_expected := compute_buffer_size(img.width, img.height, img.channels, img.depth)
@@ -217,7 +222,7 @@ is_valid_color_image :: proc(img: ^Image) -> (ok: bool) {
 		return false
 	}
 
-	if img.width <= 0 || img.height <= 0 || u64(img.width) * u64(img.height) > MAX_DIMENSIONS {
+	if img.width <= 0 || img.height <= 0 || dimensions_too_large(img.width, img.height) {
 		return false
 	}
 	bytes_expected := compute_buffer_size(img.width, img.height, img.channels, img.depth)

@@ -133,7 +133,7 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 		return .Invalid_Input_Image
 	}
 
-	if u64(width) * u64(height) > image.MAX_DIMENSIONS || 4 * u64(width) * u64(height) > MAX_BODY_LENGTH {
+	if image.dimensions_too_large(width, height) || 4 * u64(width) * u64(height) > MAX_BODY_LENGTH {
 		return .Image_Dimensions_Too_Large
 	}
 	pixels := width * height

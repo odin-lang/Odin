@@ -161,10 +161,7 @@ filtered_size :: proc(
 	width, height, channels, depth: int,
 	interlace := image.PNG_Interlace_Method.None,
 ) -> (size: int, ok: bool) {
-	if width <= 0 || height <= 0 || width > int(max(u32be) >> 1) || height > int(max(u32be) >> 1) {
-		return 0, false
-	}
-	if u64(width) * u64(height) > u64(image.MAX_DIMENSIONS) {
+	if width <= 0 || height <= 0 || width > int(max(u32be) >> 1) || height > int(max(u32be) >> 1) || image.dimensions_too_large(width, height) {
 		return 0, false
 	}
 	if channels < 1 || channels > 4 {
@@ -878,7 +875,7 @@ validate_save_image :: proc(img: ^Image) -> Error {
 	if img == nil {
 		return .Invalid_Input_Image
 	}
-	if img.width <= 0 || img.height <= 0 || img.width > int(max(u32be) >> 1) || img.height > int(max(u32be) >> 1) || u64(img.width) * u64(img.height) > u64(image.MAX_DIMENSIONS) {
+	if img.width <= 0 || img.height <= 0 || img.width > int(max(u32be) >> 1) || img.height > int(max(u32be) >> 1) || image.dimensions_too_large(img.width, img.height) {
 		return .Invalid_Image_Dimensions
 	}
 	if img.channels < 1 || img.channels > 4 {

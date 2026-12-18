@@ -154,6 +154,13 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 save_to_buffer :: proc(img: ^Image, custom_info: Info = {}, allocator := context.allocator) -> (buffer: []byte, err: Error) {
 	context.allocator = allocator
 
+	if img == nil || img.width <= 0 || img.height <= 0 || image.dimensions_too_large(img.width, img.height) {
+		return {}, .Invalid_Input_Image
+	}
+	if len(img.pixels) != image.compute_buffer_size(img.width, img.height, img.channels, img.depth) {
+		return {}, .Invalid_Input_Image
+	}
+
 	info: Info = {}
 	if custom_info.header.width > 0 {
 		// Custom info has been set, use it.

@@ -16,7 +16,7 @@ save_to_buffer :: proc(output: ^[dynamic]byte, img: ^Image, options := Options{}
 	if output == nil {
 		return .Invalid_Output
 	}
-	if img.width <= 0 || img.height <= 0 || img.width > SAVE_MAX_DIMENSION || img.height > SAVE_MAX_DIMENSION || img.width * img.height > image.MAX_DIMENSIONS {
+	if img.width <= 0 || img.height <= 0 || img.width > SAVE_MAX_DIMENSION || img.height > SAVE_MAX_DIMENSION || image.dimensions_too_large(img.width, img.height) {
 		return .Invalid_Image_Dimensions
 	}
 	if img.channels < 1 || img.channels > 4 {
@@ -150,7 +150,7 @@ save_coefficients_to_buffer :: proc(
 	if output == nil {
 		return .Invalid_Output
 	}
-	if dct.width <= 0 || dct.height <= 0 || dct.width > SAVE_MAX_DIMENSION || dct.height > SAVE_MAX_DIMENSION || dct.width * dct.height > image.MAX_DIMENSIONS {
+	if dct.width <= 0 || dct.height <= 0 || dct.width > SAVE_MAX_DIMENSION || dct.height > SAVE_MAX_DIMENSION || image.dimensions_too_large(dct.width, dct.height) {
 		return .Invalid_Image_Dimensions
 	}
 	if dct.component_count < 1 || dct.component_count > MAX_COMPONENTS {
