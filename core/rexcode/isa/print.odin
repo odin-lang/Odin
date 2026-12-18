@@ -13,6 +13,7 @@ package rexcode_isa
 // procedures (sbprint/print/tprint/...) -- those call into the helpers
 // here for hex/decimal output.
 
+import "base:runtime"
 import "core:strings"
 import "core:reflect"
 
@@ -171,10 +172,11 @@ Label_Display :: struct {
 	names:   ^Label_Names, // byte-offset-keyed caller names (nil = none)
 }
 
-label_display_init :: proc(display: ^Label_Display, label_defs: []Label_Definition, names: ^Label_Names, allocator := context.allocator) {
+// On an error some labels are missing: the caller must not print with `display` (destroy it either way).
+label_display_init :: proc(display: ^Label_Display, label_defs: []Label_Definition, names: ^Label_Names, allocator := context.allocator) -> (err: runtime.Allocator_Error) {
 	display.names = names
-	display.offsets = make([dynamic]u32, 0, len(label_defs), allocator)
-	insert_sorted :: proc(offsets: ^[dynamic]u32, offset: u32) {
+	display.offsets = make([dynamic]u32, 0, len(label_defs), allocator) or_return
+	insert_sorted :: proc(offsets: ^[dynamic]u32, offset: u32) -> runtime.Allocator_Error {
 		lo, hi := 0, len(offsets)
 		for lo < hi {
 			mid := (lo + hi) / 2
@@ -185,23 +187,25 @@ label_display_init :: proc(display: ^Label_Display, label_defs: []Label_Definiti
 			}
 		}
 		if lo < len(offsets) && offsets[lo] == offset {
-			return // already displayable
+			return nil // already displayable
 		}
-		append(offsets, 0)
+		append(offsets, 0) or_return
 		copy(offsets[lo + 1:], offsets[lo:])
 		offsets[lo] = offset
+		return nil
 	}
 	for definition in label_defs {
 		if definition == LABEL_UNDEFINED {
 			continue
 		}
-		insert_sorted(&display.offsets, u32(definition))
+		insert_sorted(&display.offsets, u32(definition)) or_return
 	}
 	if names != nil {
 		for offset in names^ {
-			insert_sorted(&display.offsets, u32(offset))
+			insert_sorted(&display.offsets, u32(offset)) or_return
 		}
 	}
+	return
 }
 
 label_display_destroy :: proc(display: ^Label_Display) {
@@ -246,4 +250,75 @@ label_display_write :: proc(display: ^Label_Display, sb: ^strings.Builder, offse
 	}
 	strings.write_string(sb, prefix)
 	print_decimal(sb, u32(rank))
+}
+
+// -----------------------------------------------------------------------------
+// Allocation checks for printers
+// -----------------------------------------------------------------------------
+//
+// A printer writes through strings.Builder procedures and appends tokens without
+// checking each result, and a failed growth there is silent. Print_Check routes
+// the builder's and the tokens' allocations through a Checked_Allocator for one
+// print call, so the printer can report `.Out_Of_Memory` once at the end:
+//
+//	check: isa.Print_Check
+//	isa.print_check_begin(&check, sb, tokens)
+//	defer isa.print_check_end(&check)
+//	...
+//	return .Out_Of_Memory if check.failed else nil
+
+// Forwards to `backing` and sets `failed^` when a request fails.
+Checked_Allocator :: struct {
+	backing: runtime.Allocator,
+	failed:  ^bool,
+}
+
+// A nil `backing` means context.allocator, as for a dynamic array.
+checked_allocator :: proc(c: ^Checked_Allocator, backing: runtime.Allocator, failed: ^bool) -> runtime.Allocator {
+	c.backing = backing if backing.procedure != nil else context.allocator
+	c.failed = failed
+	return {checked_allocator_proc, rawptr(c)}
+}
+
+@(private)
+checked_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	c := (^Checked_Allocator)(data)
+	res, err := c.backing.procedure(c.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	if err != nil && err != .Mode_Not_Implemented {
+		c.failed^ = true
+	}
+	return res, err
+}
+
+Print_Check :: struct {
+	sb:           ^strings.Builder,
+	tokens:       ^[dynamic]Token,
+	sb_alloc:     Checked_Allocator,
+	tokens_alloc: Checked_Allocator,
+	failed:       bool, // also pass &failed to checked_allocator for other scratch (e.g. context.temp_allocator)
+}
+
+print_check_begin :: proc(c: ^Print_Check, sb: ^strings.Builder, tokens: ^[dynamic]Token) {
+	c.sb, c.tokens = sb, tokens
+	sb.buf.allocator = checked_allocator(&c.sb_alloc, sb.buf.allocator, &c.failed)
+	if tokens != nil {
+		tokens.allocator = checked_allocator(&c.tokens_alloc, tokens.allocator, &c.failed)
+	}
+}
+
+// Restores the allocators print_check_begin replaced.
+print_check_end :: proc(c: ^Print_Check) {
+	c.sb.buf.allocator = c.sb_alloc.backing
+	if c.tokens != nil {
+		c.tokens.allocator = c.tokens_alloc.backing
+	}
+}
+
+// Finishes an allocating print (aprint, tprint) like fmt.aprint: on an error the text is freed and "" returned.
+print_result :: proc(sb: ^strings.Builder, err: runtime.Allocator_Error) -> (string, runtime.Allocator_Error) {
+	if err != nil {
+		strings.builder_destroy(sb)
+		return "", err
+	}
+	return strings.to_string(sb^), nil
 }

@@ -281,6 +281,7 @@ gen_builders :: proc(insts: json.Array, kinds: json.Array) -> int {
 
 	sb := strings.builder_make(); defer strings.builder_destroy(&sb)
 	strings.write_string(&sb, HDR)
+	strings.write_string(&sb, "\nimport \"base:runtime\"\n")
 
 	seen: map[i64]bool;       defer delete(seen)
 	verb_n: map[string]int;   defer delete(verb_n)   // base verb -> times used (dedup)
@@ -422,16 +423,20 @@ gen_one_builder :: proc(sb: ^strings.Builder, opname, verb: string, has_rt, has_
 	if has_buf {
 		size: [dynamic]string; defer delete(size)
 		for o, i in ops { append(&size, size_term(o, i + 1)) }
-		append(&call, fmt.tprintf("opbuf(b, %s)", strings.join(size[:], " + ")))
+		append(&call, fmt.tprintf("opbuf(b, %s) or_return", strings.join(size[:], " + ")))
 	}
 	if has_rt { append(&call, "result_type") }
 	if has_r  { append(&call, "r") }
 	for _, i in ops { append(&call, fmt.tprintf("op%d", i + 1)) }
 
-	fmt.sbprintf(sb, "\n%s :: proc(%s)%s {{\n", verb, join(hl[:]), has_r ? " -> Id" : "")
-	if has_r { strings.write_string(sb, "\tr := alloc_id(b)\n") }
-	fmt.sbprintf(sb, "\tappend_elem(&b.ops, inst_%s(%s))\n", opname, join(call[:]))
-	if has_r { strings.write_string(sb, "\treturn r\n") }
+	// The new <id> (if any) and the allocation error, optional to the caller.
+	fmt.sbprintf(sb, "\n%s :: proc(%s)%s {{\n", verb, join(hl[:]), has_r ? " -> (r: Id, err: runtime.Allocator_Error) #optional_allocator_error" : " -> runtime.Allocator_Error")
+	if has_r {
+		strings.write_string(sb, "\tr = alloc_id(b)\n")
+		fmt.sbprintf(sb, "\terr = push(b, inst_%s(%s))\n\treturn\n", opname, join(call[:]))
+	} else {
+		fmt.sbprintf(sb, "\treturn push(b, inst_%s(%s))\n", opname, join(call[:]))
+	}
 	strings.write_string(sb, "}\n")
 }
 

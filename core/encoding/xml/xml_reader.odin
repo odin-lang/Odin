@@ -936,6 +936,9 @@ decode_in_place :: proc(doc: ^Document, start: int, text: string, options: entit
 		if decode_err == .None {
 			return decoded, .None
 		}
+		if decode_err == .Allocation_Failed {
+			return text, .Allocation_Failed
+		}
 		err_offset = 0
 
 	case .Unknown_Entity:

@@ -16,30 +16,6 @@ import "core:testing"
 @(private="file")
 LEAK_KINDS :: bit_set[Stream_Kind]{.Memory, .One_Byte_No_Seek}
 
-Leak_Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-leak_failing_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Leak_Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-leak_failing_allocator :: proc(fa: ^Leak_Failing_Allocator) -> runtime.Allocator {
-	return {procedure = leak_failing_allocator_proc, data = fa}
-}
-
 @(private="file")
 leak_tracker_init :: proc(track: ^mem.Tracking_Allocator) {
 	mem.tracking_allocator_init(track, context.allocator)
@@ -61,11 +37,11 @@ leak_load_once :: proc(t: ^testing.T, name: string, data: []byte, loader: Contex
 	ctx := stream_test_context(kind, &input, &br, &tr)
 	defer compress.destroy_context(&ctx)
 
-	fa := Leak_Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+	fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
 	img: ^image.Image
 	err: image.Error
 	{
-		context.allocator = leak_failing_allocator(&fa)
+		context.allocator = mem.failing_allocator(&fa)
 		img, err = loader(&ctx, options, context.allocator)
 		if err == nil {
 			image.destroy(img)
@@ -258,13 +234,13 @@ netpbm_pam_tupltype_temp_oom :: proc(t: ^testing.T) {
 		leak_tracker_init(&temp_track)
 		defer mem.tracking_allocator_destroy(&temp_track)
 
-		fa := Leak_Failing_Allocator{backing = mem.tracking_allocator(&temp_track), fail_at = k}
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&temp_track), fail_at = k}
 		img: ^image.Image
 		err: image.Error
 		tupltype_ok := false
 		{
 			context.allocator      = mem.tracking_allocator(&track)
-			context.temp_allocator = leak_failing_allocator(&fa)
+			context.temp_allocator = mem.failing_allocator(&fa)
 			img, err = pbm.load_from_bytes(transmute([]u8)string(PAM), {.return_metadata})
 			if err == nil {
 				if info, info_ok := img.metadata.(^image.Netpbm_Info); info_ok {

@@ -209,9 +209,9 @@ image_helpers_safety_and_in_place :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Leak_Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
 		{
-			context.allocator = leak_failing_allocator(&fa)
+			context.allocator = mem.failing_allocator(&fa)
 			oom_ch, oom_ok := image.return_single_channel(&meta_img, .R)
 			testing.expect(t, !oom_ok && oom_ch == nil)
 		}

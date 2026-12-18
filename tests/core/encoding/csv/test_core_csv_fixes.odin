@@ -194,3 +194,43 @@ test_fix_writer_lone_empty_field :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, out, "\"\"\r\n")
 }
+
+// Each failed allocation is reported, instead of a hang, a crash or a damaged record.
+@(test)
+test_fix_allocation_failures :: proc(t: ^testing.T) {
+	input := "a,b,c\n\"quoted, field\",x,\"y\"\"z\"\n1,2,3\n"
+	for fail_at := 0; ; fail_at += 1 {
+		fa: mem.Failing_Allocator
+		mem.failing_allocator_init(&fa, context.allocator, fail_at)
+		allocator := mem.failing_allocator(&fa)
+
+		r: csv.Reader
+		init_err := csv.reader_init_with_string(&r, input, allocator)
+		// Reading on after a failed init has to end in an error as well, not loop.
+		records, err := csv.read_all(&r, allocator)
+		csv.reader_destroy(&r)
+
+		done := fa.count <= fail_at
+		switch {
+		case done:
+			testing.expect_value(t, init_err, nil)
+			testing.expect_value(t, err, nil)
+			expect_records(t, records, {{"a", "b", "c"}, {"quoted, field", "x", "y\"z"}, {"1", "2", "3"}}, input)
+		case init_err != nil:
+			testing.expect_value(t, init_err, mem.Allocator_Error.Out_Of_Memory)
+			testing.expectf(t, err != nil, "allocation %d failed in reader_init, read_all got no error", fail_at)
+		case:
+			testing.expectf(t, err == mem.Allocator_Error.Out_Of_Memory, "allocation %d failed, got %v", fail_at, err)
+		}
+		for record in records {
+			for field in record {
+				delete(field, allocator)
+			}
+			delete(record, allocator)
+		}
+		delete(records, allocator)
+		if done {
+			break
+		}
+	}
+}

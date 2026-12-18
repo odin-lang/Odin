@@ -223,6 +223,13 @@ decode(data: []u8, m: ^Module, errors: ^[dynamic]Error,
 print/tprint/…(m: Module, options := ir.DEFAULT_PRINT_OPTIONS) -> (Print_Result | string)
 ```
 
+`decode` allocates the module on `allocator`. Scratch memory comes from
+`context.temp_allocator`, not from the caller's buffers: WASM's
+`encode`/`encode_size` build the whole module there before copying it into
+`code`, and the printers keep their scratch there. A failed allocation is
+reported (`OUT_OF_MEMORY`, or `.Out_Of_Memory` from the builders and printers);
+only a failed write into a caller's `strings.Builder` is not, as with `fmt.sbprint`.
+
 Note the *deliberate* differences from the ISA verbs: they take a **`Module`**,
 not `[]Instruction`, and they **drop `label_defs` / `resolve` / `base_address`**
 — an IR has no PC-relative resolution pass, so those parameters would be dead.

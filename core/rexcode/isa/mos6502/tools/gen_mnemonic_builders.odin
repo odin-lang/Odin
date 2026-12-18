@@ -258,6 +258,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 //   inst_<mnem>     overload set returning an Instruction
 //   emit_<mnem>     overload set that appends to a [dynamic]Instruction
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 `)
 }
 
@@ -297,7 +300,7 @@ shape_inst_body :: proc(sb: ^strings.Builder, e: Proc_Entry) {
 
 // emit_ body: append the corresponding inst_ result.
 shape_emit_body :: proc(sb: ^strings.Builder, e: Proc_Entry) {
-	strings.write_string(sb, "append_elem(instructions, ")
+	strings.write_string(sb, "isa.emit(instructions, ")
 	shape_inst_body(sb, e)
 	strings.write_string(sb, ")")
 }
@@ -326,7 +329,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, e: Proc_Entry, pad: int) {
 		strings.write_string(sb, ", ")
 		strings.write_string(sb, params)
 	}
-	strings.write_string(sb, ") { ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return ")
 	shape_emit_body(sb, e)
 	strings.write_string(sb, " }\n")
 }
