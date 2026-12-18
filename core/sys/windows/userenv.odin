@@ -36,7 +36,23 @@ foreign userenv {
 	// https://docs.microsoft.com/en-us/windows/win32/api/sddl/nf-sddl-convertsidtostringsida
 	// To turn a SID into a string SID to use with CreateProfile & DeleteProfileW.
 	ConvertSidToStringSidW :: proc(
-		Sid:       ^SID,
+		Sid:       PSID,
 	  	StringSid: ^LPCWSTR,
 	) -> BOOL ---
+
+	CreateAppContainerProfile :: proc(
+		pszAppContainerName:  PCWSTR,
+		pszDisplayName:       PCWSTR,
+		pszDescription:       PCWSTR,
+		pCapabilities:        PSID_AND_ATTRIBUTES,
+		dwCapabilityCount:    DWORD,
+		ppSidAppContainerSid: ^PSID,
+	) -> HRESULT ---
+
+	DeriveAppContainerSidFromAppContainerName :: proc(
+		pszAppContainerName:  PCWSTR,
+		ppsidAppContainerSid: ^PSID,
+	) -> HRESULT ---
+
+	DeleteAppContainerProfile :: proc(pszAppContainerName: PCWSTR) -> HRESULT ---
 }
