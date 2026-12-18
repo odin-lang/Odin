@@ -343,6 +343,12 @@ Save_Chunk_Bucket :: enum u8 {
 }
 
 @(private)
+Save_Chunk_Set :: struct {
+	seen: Seen_Chunks,
+	data: [Seen_Chunk][]u8,
+}
+
+@(private)
 Save_Plan :: struct {
 	bit_depth:      u8,
 	paletted:       bool,

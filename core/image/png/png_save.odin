@@ -503,12 +503,14 @@ Inputs:
 - output: Replaced by the assembled PNG (`Signature`, `IHDR`, `pre_idat`, `IDAT`, `post_idat`, `IEND`)
 - header: The `IHDR` header to write
 - idat: Zlib-compressed `IDAT` payload
-- pre_idat: Chunks to emit between `IHDR` and `IDAT`, in slice order (default: nil)
-- post_idat: Chunks to emit between `IDAT` and `IEND`, in slice order (default: nil)
+- pre_idat: Chunks to emit between `IHDR` and `IDAT`; ordered automatically (default: nil)
+- post_idat: Chunks to emit between `IDAT` and `IEND`, in slice order; only chunks allowed
+  after `IDAT` (default: nil)
 - allocator: For `output` if it has no allocator yet (default: context.allocator)
 
 Returns:
-- err: `.Invalid_*`, `.Image_Dimensions_Too_Large`, an allocation error, or `nil`
+- err: `.Invalid_*`, `.Incompatible_Options` for chunks that conflict with `header` or each
+  other, `.Image_Dimensions_Too_Large`, an allocation error, or `nil`
 */
 assemble :: proc(
 	output:    ^[dynamic]byte,
@@ -527,19 +529,27 @@ assemble :: proc(
 		return .Image_Dimensions_Too_Large
 	}
 
+	set: Save_Chunk_Set
 	total_size := u64(size_of(Signature)) + u64(chunk_encoded_size(image.PNG_IHDR_SIZE)) + u64(chunk_encoded_size(len(idat))) + u64(chunk_encoded_size(0))
 	for chunk in pre_idat {
-		if len(chunk.data) > int(max(i32)) {
-			return .Invalid_Chunk_Length
-		}
+		add_save_chunk(&set, chunk) or_return
 		total_size += u64(chunk_encoded_size(len(chunk.data)))
 	}
 	for chunk in post_idat {
-		if len(chunk.data) > int(max(i32)) {
-			return .Invalid_Chunk_Length
+		add_save_chunk(&set, chunk) or_return
+		if save_chunk_bucket(chunk.header.type) != .Post_IDAT {
+			return compress.General_Error.Incompatible_Options
 		}
 		total_size += u64(chunk_encoded_size(len(chunk.data)))
 	}
+
+	paletted := .Paletted in header.color_type
+	channels := 3 if .Color in header.color_type && !paletted else 1
+	if .Alpha in header.color_type {
+		channels += 1
+	}
+	validate_save_chunks(set, channels, int(header.bit_depth), paletted) or_return
+
 	if total_size > u64(max(int)) {
 		return .Image_Dimensions_Too_Large
 	}
@@ -554,8 +564,8 @@ assemble :: proc(
 	header_bytes := transmute([image.PNG_IHDR_SIZE]u8)header
 	offset = write_chunk(buf, offset, .IHDR, header_bytes[:])
 
-	for chunk in pre_idat {
-		offset = write_chunk(buf, offset, chunk.header.type, chunk.data)
+	for bucket in Save_Chunk_Bucket {
+		offset = write_save_chunk_bucket(buf, offset, pre_idat, bucket)
 	}
 
 	offset = write_chunk(buf, offset, .IDAT, idat)
@@ -608,75 +618,26 @@ is_valid_save_depth :: proc(channels, img_depth, out_depth: int, paletted: bool)
 
 @(private)
 validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Save_Plan, err: Error) {
-	seen: Seen_Chunks
-	plte_data: []u8
-	trns_data: []u8
-	bkgd_data: []u8
-	sbit_data: []u8
-	hist_data: []u8
-
+	set: Save_Chunk_Set
 	for chunk in save_options.chunks {
-		if len(chunk.data) > int(max(i32)) {
-			return {}, .Invalid_Chunk_Length
-		}
-		type := chunk.header.type
-		if !is_valid_chunk_type(type) {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-		if type == .PLTE {
-			if .PLTE in seen {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			seen     += {.PLTE}
-			plte_data = chunk.data
-		} else {
-			if (transmute([4]u8)type)[0] & 0x20 == 0 {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			if slot, tracked := chunk_slot(type); tracked {
-				if slot in seen && !CHUNK_RULES[slot].repeatable {
-					return {}, compress.General_Error.Incompatible_Options
-				}
-				seen += {slot}
-				#partial switch slot {
-				case .tRNS: trns_data = chunk.data
-				case .bKGD: bkgd_data = chunk.data
-				case .sBIT: sbit_data = chunk.data
-				case .hIST: hist_data = chunk.data
-				}
-			}
-		}
-
+		add_save_chunk(&set, chunk) or_return
 		encoded := u64(chunk_encoded_size(len(chunk.data)))
-		if save_chunk_bucket(type) == .Post_IDAT {
+		if save_chunk_bucket(chunk.header.type) == .Post_IDAT {
 			plan.post_idat_size += encoded
 		} else {
 			plan.pre_idat_size += encoded
 		}
 	}
 
-	has_plte     := .PLTE in seen
-	plte_entries := 0
-	if has_plte {
-		if len(plte_data) == 0 || len(plte_data) > 768 || len(plte_data) % 3 != 0 {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-		if img.channels == 2 {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-		plte_entries = len(plte_data) / 3
-	}
-
-	paletted  := has_plte && img.channels == 1
+	paletted  := .PLTE in set.seen && img.channels == 1
 	out_depth := int(save_options.bit_depth) if save_options.bit_depth != 0 else img.depth
 	if !is_valid_save_depth(img.channels, img.depth, out_depth, paletted) {
 		return {}, compress.General_Error.Incompatible_Options
 	}
+	validate_save_chunks(set, img.channels, out_depth, paletted) or_return
 
 	if paletted {
-		if plte_entries > (1 << uint(out_depth)) {
-			return {}, compress.General_Error.Incompatible_Options
-		}
+		plte_entries := len(set.data[.PLTE]) / 3
 		for px in img.pixels {
 			if int(px) >= plte_entries {
 				return {}, compress.General_Error.Incompatible_Options
@@ -684,85 +645,111 @@ validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Sa
 		}
 	}
 
-	if .tRNS in seen {
-		if img.channels == 2 || img.channels == 4 {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-		if paletted {
-			if len(trns_data) == 0 || len(trns_data) > plte_entries {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-		} else if img.channels == 1 {
-			if len(trns_data) != 2 {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			if out_depth < 16 && endian.unchecked_get_u16be(trns_data) >= u16(1 << uint(out_depth)) {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-		} else {
-			if len(trns_data) != 6 {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			if out_depth == 8 {
-				r := endian.unchecked_get_u16be(trns_data[0:])
-				g := endian.unchecked_get_u16be(trns_data[2:])
-				b := endian.unchecked_get_u16be(trns_data[4:])
-				if r > 255 || g > 255 || b > 255 {
-					return {}, compress.General_Error.Incompatible_Options
-				}
-			}
-		}
-	}
-
-	if .bKGD in seen {
-		if paletted {
-			if len(bkgd_data) != 1 || int(bkgd_data[0]) >= plte_entries {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-		} else if img.channels <= 2 {
-			if len(bkgd_data) != 2 {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			if out_depth < 16 && endian.unchecked_get_u16be(bkgd_data) >= u16(1 << uint(out_depth)) {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-		} else {
-			if len(bkgd_data) != 6 {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-			if out_depth == 8 {
-				r := endian.unchecked_get_u16be(bkgd_data[0:])
-				g := endian.unchecked_get_u16be(bkgd_data[2:])
-				b := endian.unchecked_get_u16be(bkgd_data[4:])
-				if r > 255 || g > 255 || b > 255 {
-					return {}, compress.General_Error.Incompatible_Options
-				}
-			}
-		}
-	}
-
-	if .sBIT in seen {
-		expected_sbit := 3 if paletted else img.channels
-		max_bits      := u8(8) if paletted else u8(out_depth)
-		if len(sbit_data) != expected_sbit {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-		for b in sbit_data {
-			if b < 1 || b > max_bits {
-				return {}, compress.General_Error.Incompatible_Options
-			}
-		}
-	}
-
-	if .hIST in seen {
-		if !has_plte || len(hist_data) != plte_entries * 2 {
-			return {}, compress.General_Error.Incompatible_Options
-		}
-	}
-
 	plan.bit_depth = u8(out_depth)
 	plan.paletted  = paletted
 	return plan, nil
+}
+
+@(private)
+add_save_chunk :: proc(set: ^Save_Chunk_Set, chunk: Chunk) -> Error {
+	if len(chunk.data) > int(max(i32)) {
+		return .Invalid_Chunk_Length
+	}
+	type := chunk.header.type
+	if !is_valid_chunk_type(type) {
+		return compress.General_Error.Incompatible_Options
+	}
+	slot, tracked := chunk_slot(type)
+	if type == .PLTE {
+		slot, tracked = .PLTE, true
+	} else if (transmute([4]u8)type)[0] & 0x20 == 0 {
+		return compress.General_Error.Incompatible_Options
+	}
+	if !tracked {
+		return nil
+	}
+	if slot in set.seen && !CHUNK_RULES[slot].repeatable {
+		return compress.General_Error.Incompatible_Options
+	}
+	set.seen      += {slot}
+	set.data[slot] = chunk.data
+	return nil
+}
+
+@(private)
+validate_save_chunks :: proc(set: Save_Chunk_Set, channels, depth: int, paletted: bool) -> Error {
+	plte         := set.data[.PLTE]
+	plte_entries := len(plte) / 3
+	if .PLTE in set.seen {
+		if len(plte) == 0 || len(plte) > 768 || len(plte) % 3 != 0 || !paletted && channels < 3 {
+			return compress.General_Error.Incompatible_Options
+		}
+	}
+	if paletted && (.PLTE not_in set.seen || plte_entries > (1 << uint(depth))) {
+		return compress.General_Error.Incompatible_Options
+	}
+
+	if .tRNS in set.seen {
+		trns := set.data[.tRNS]
+		if channels == 2 || channels == 4 {
+			return compress.General_Error.Incompatible_Options
+		}
+		if paletted {
+			if len(trns) == 0 || len(trns) > plte_entries {
+				return compress.General_Error.Incompatible_Options
+			}
+		} else if !is_valid_save_sample(trns, channels, depth) {
+			return compress.General_Error.Incompatible_Options
+		}
+	}
+
+	if .bKGD in set.seen {
+		bkgd := set.data[.bKGD]
+		if paletted {
+			if len(bkgd) != 1 || int(bkgd[0]) >= plte_entries {
+				return compress.General_Error.Incompatible_Options
+			}
+		} else if !is_valid_save_sample(bkgd, channels, depth) {
+			return compress.General_Error.Incompatible_Options
+		}
+	}
+
+	if .sBIT in set.seen {
+		sbit          := set.data[.sBIT]
+		expected_sbit := 3 if paletted else channels
+		max_bits      := u8(8) if paletted else u8(depth)
+		if len(sbit) != expected_sbit {
+			return compress.General_Error.Incompatible_Options
+		}
+		for b in sbit {
+			if b < 1 || b > max_bits {
+				return compress.General_Error.Incompatible_Options
+			}
+		}
+	}
+
+	if .hIST in set.seen && (.PLTE not_in set.seen || len(set.data[.hIST]) != plte_entries * 2) {
+		return compress.General_Error.Incompatible_Options
+	}
+	return nil
+}
+
+@(private)
+is_valid_save_sample :: proc(sample: []u8, channels, depth: int) -> bool {
+	if channels <= 2 {
+		return len(sample) == 2 && int(endian.unchecked_get_u16be(sample)) < 1 << uint(depth)
+	}
+	if len(sample) != 6 {
+		return false
+	}
+	if depth == 8 {
+		for i in 0..<3 {
+			if endian.unchecked_get_u16be(sample[2 * i:]) > 255 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 @(private)

@@ -351,7 +351,10 @@ png_decomposed_save_pipeline :: proc(t: ^testing.T) {
 
 		cicp_data := []u8{1, 13, 0, 1}
 		text_data := []u8{'a', 0, 'b'}
+		plte_data := []u8{1, 2, 3}
 		pre := []image.PNG_Chunk{
+			{header = {length = u32be(len(text_data)), type = .tEXt}, data = text_data},
+			{header = {length = u32be(len(plte_data)), type = .PLTE}, data = plte_data},
 			{header = {length = u32be(len(cicp_data)), type = .cICP}, data = cicp_data},
 		}
 		post := []image.PNG_Chunk{
@@ -368,13 +371,46 @@ png_decomposed_save_pipeline :: proc(t: ^testing.T) {
 		if testing.expect_value(t, load_err, nil) {
 			testing.expect(t, bytes.equal(loaded.pixels[:], src.pixels[:]))
 			info := loaded.metadata.(^image.PNG_Info)
-			testing.expect_value(t, info.pre_idat_chunk_count, 1)
+			testing.expect_value(t, info.pre_idat_chunk_count, 3)
 			testing.expect_value(t, info.idat_chunk_count, 1)
 			testing.expect_value(t, info.idat_size, u64(written))
-			testing.expect_value(t, len(info.chunks), 2)
-			testing.expect_value(t, info.chunks[0].header.type, image.PNG_Chunk_Type.cICP)
-			testing.expect_value(t, info.chunks[1].header.type, image.PNG_Chunk_Type.tEXt)
+			if testing.expect_value(t, len(info.chunks), 4) {
+				testing.expect_value(t, info.chunks[0].header.type, image.PNG_Chunk_Type.cICP)
+				testing.expect_value(t, info.chunks[1].header.type, image.PNG_Chunk_Type.PLTE)
+				testing.expect_value(t, info.chunks[2].header.type, image.PNG_Chunk_Type.tEXt)
+				testing.expect_value(t, info.chunks[3].header.type, image.PNG_Chunk_Type.tEXt)
+			}
 		}
+	}
+
+	{
+		incompat  := image.Error(compress.General_Error.Incompatible_Options)
+		gama_data := []u8{0, 0, 0xB1, 0x8F}
+		trns_data := []u8{0, 1, 0, 2, 0, 3}
+		plte_data := []u8{1, 2, 3}
+		hist_data := []u8{0, 1, 0, 2}
+		gama      := image.PNG_Chunk{header = {length = u32be(len(gama_data)), type = .gAMA}, data = gama_data}
+		trns      := image.PNG_Chunk{header = {length = u32be(len(trns_data)), type = .tRNS}, data = trns_data}
+		plte      := image.PNG_Chunk{header = {length = u32be(len(plte_data)), type = .PLTE}, data = plte_data}
+		hist      := image.PNG_Chunk{header = {length = u32be(len(hist_data)), type = .hIST}, data = hist_data}
+		idat      := image.PNG_Chunk{header = {type = .IDAT}}
+
+		rgb     := png.make_ihdr(1, 1, 3, 8)
+		rgba    := png.make_ihdr(1, 1, 4, 8)
+		gray    := png.make_ihdr(1, 1, 1, 8)
+		palette := png.make_ihdr(1, 1, 1, 8, paletted = true)
+
+		assembled: [dynamic]u8
+		defer delete(assembled)
+		testing.expect_value(t, png.assemble(&assembled, rgb,     nil, {trns, plte}), nil)
+		testing.expect_value(t, png.assemble(&assembled, rgb,     nil, nil, {gama}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, rgb,     nil, nil, {plte}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, rgb,     nil, {gama, gama}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, rgb,     nil, {idat}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, rgba,    nil, {trns}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, gray,    nil, {plte}), incompat)
+		testing.expect_value(t, png.assemble(&assembled, palette, nil), incompat)
+		testing.expect_value(t, png.assemble(&assembled, palette, nil, {plte, hist}), incompat)
 	}
 
 	cur  := []u8{10, 20, 30, 40, 50, 60}
