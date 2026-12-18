@@ -838,3 +838,25 @@ test_counting_stream_discard :: proc(t: ^testing.T) {
 	testing.expect_value(t, cs.calls[.Seek], 6)
 	testing.expect_value(t, cs.calls[.Read], 1)
 }
+
+// A rune whose bytes straddle a bufio buffer boundary arrives through two reads.
+@test
+test_read_rune_short_read :: proc(t: ^testing.T) {
+	input := "0123456789abcd€!"
+
+	sr: strings.Reader
+	br: bufio.Reader
+	buf: [16]u8
+	bufio.reader_init_with_buf(&br, strings.to_reader(&sr, input), buf[:])
+	s := bufio.reader_to_stream(&br)
+
+	n_read: int
+	for expected in input {
+		r, _, err := io.read_rune(s, &n_read)
+		testing.expect_value(t, err, nil)
+		testing.expect_value(t, r, expected)
+	}
+	_, _, err := io.read_rune(s, &n_read)
+	testing.expect_value(t, err, io.Error.EOF)
+	testing.expect_value(t, n_read, len(input))
+}
