@@ -3985,7 +3985,9 @@ gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand, bool lhs) {
 		if (f->allow_type) return nullptr;
 		Token begin = f->curr_token;
 		syntax_error(begin, "Expected an operand");
-		fix_advance_to_next_stmt(f);
+		if (f->curr_token.kind != Token_CloseBrace) {
+			fix_advance_to_next_stmt(f);
+		}
 		operand = ast_bad_expr(f, begin, f->curr_token);
 	}
 
