@@ -88,14 +88,19 @@ decode :: proc(
 			// mask-based test (mask bits 31:28 == 0 ⇒ conditional). See
 			// encoding_types.odin for the rationale.
 			inst_idx := u32(len(instructions))
-			for slot in 0..<inst.operand_count {
-				op := &inst.ops[slot]
-				if op.kind == .RELATIVE && op.relative >= 0 {
-					append(&pending_branches, isa.Branch_Target{
-						inst_idx = inst_idx,
-						op_idx   = slot,
-						target   = u32(op.relative),
-					})
+			if DECODE_ENTRIES[info.decode_entry].flags.branch {
+				pc := i64(byte_count) + (mode == .A32 ? 8 : 4)
+				for slot in 0..<inst.operand_count {
+					op := &inst.ops[slot]
+					if op.kind != .RELATIVE { continue }
+					op.relative += pc
+					if 0 <= op.relative && op.relative < i64(n_bytes) {
+						append(&pending_branches, isa.Branch_Target{
+							inst_idx = inst_idx,
+							op_idx   = slot,
+							target   = u32(op.relative),
+						})
+					}
 				}
 			}
 		}
