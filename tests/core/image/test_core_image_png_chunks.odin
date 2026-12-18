@@ -201,6 +201,19 @@ png_chunk_order_and_duplicates :: proc(t: ^testing.T) {
 }
 
 @(test)
+png_palette_index_past_plte_is_opaque_black :: proc(t: ^testing.T) {
+	data := png_test_build_fixture(2, 1, 8, 3, 0, {0, 0, 1}, {{"PLTE", {10, 20, 30}}, {"tRNS", {0x80}}})
+	defer delete(data)
+
+	img, err := png.load_from_bytes(data[:])
+	defer png.destroy(img)
+	if testing.expect_value(t, err, nil) {
+		testing.expect_value(t, img.channels, 4)
+		testing.expect(t, bytes.equal(img.pixels[:], []u8{10, 20, 30, 0x80, 0, 0, 0, 0xFF}))
+	}
+}
+
+@(test)
 png_ignored_chunks_are_dropped :: proc(t: ^testing.T) {
 	GAMA :: []u8{0, 0, 0xB1, 0x8F}
 
@@ -796,7 +809,8 @@ png_error_paths_no_leak_and_nil_img :: proc(t: ^testing.T) {
 		return
 	}
 
-	ihdr_rgb := []u8{0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0}
+	ihdr_rgb     := []u8{0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0}
+	ihdr_palette := []u8{0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0}
 
 	bad_sig: [dynamic]u8
 	append(&bad_sig, "NOT_A_PNG")
@@ -811,6 +825,10 @@ png_error_paths_no_leak_and_nil_img :: proc(t: ^testing.T) {
 		{"invalid bKGD",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"bKGD", {1, 2}}, {"IEND", {}}}), .BKGD_Invalid_Length},
 		{"invalid PLTE",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"PLTE", {1, 2}}, {"IEND", {}}}), .PLTE_Invalid_Length},
 		{"invalid tRNS",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"tRNS", {1, 2}}, {"IEND", {}}}), .TNRS_Invalid_Length},
+		{"empty PLTE",         make_raw_png({{"IHDR", ihdr_palette}, {"PLTE", {}}, {"IEND", {}}}), .PLTE_Invalid_Length},
+		{"tRNS past PLTE",     make_raw_png({{"IHDR", ihdr_palette}, {"PLTE", {1, 2, 3}}, {"tRNS", {1, 2}}, {"IEND", {}}}), .TNRS_Invalid_Length},
+		{"short hIST",         make_raw_png({{"IHDR", ihdr_palette}, {"PLTE", {1, 2, 3}}, {"hIST", {1}}, {"IEND", {}}}), .Invalid_Chunk_Length},
+		{"long hIST",          make_raw_png({{"IHDR", ihdr_palette}, {"PLTE", {1, 2, 3}}, {"hIST", {0, 1, 0, 2}}, {"IEND", {}}}), .Invalid_Chunk_Length},
 		{"unknown critical",   make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"ABCD", {1}}, {"IEND", {}}}), .Unknown_Critical_Chunk},
 		{"missing IDAT",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"IEND", {}}}), .IDAT_Missing},
 		{"bad IDAT CRC",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"IDAT", {0x78, 0x01}}}, true), compress.General_Error.Checksum_Failed},

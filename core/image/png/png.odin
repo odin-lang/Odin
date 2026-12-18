@@ -199,7 +199,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 			c = read_chunk(ctx) or_return
 
-			if c.header.length % 3 != 0 || c.header.length > 768 {
+			if c.header.length == 0 || c.header.length % 3 != 0 || c.header.length > 768 {
 				return nil, .PLTE_Invalid_Length
 			}
 			plte_ok: bool
@@ -342,7 +342,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			final_image_channels += 1
 
 			if .Paletted in header.color_type {
-				if len(c.data) > 256 {
+				if len(c.data) > int(_plte.used) {
 					return nil, .TNRS_Invalid_Length
 				}
 			} else if .Color in header.color_type {
@@ -379,6 +379,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
 			if skip_chunk {
 				break
+			}
+			if ch.type == .hIST && len(c.data) != 2 * int(_plte.used) {
+				return nil, .Invalid_Chunk_Length
 			}
 			if tracked {
 				seen += {slot}
