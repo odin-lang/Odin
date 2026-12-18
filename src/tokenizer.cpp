@@ -251,6 +251,7 @@ enum TokenFlag : u8 {
 	TokenFlag_Remove      = 1<<1,
 	TokenFlag_Replace     = 1<<2,
 	TokenFlag_Synthesized = 1<<3, // NOTE(bill): `string` is not the source text at `pos`
+	TokenFlag_LineContinuation = 1<<4,
 };
 
 struct Token {
@@ -325,6 +326,7 @@ struct Tokenizer {
 	i32 error_count;
 
 	bool insert_semicolon;
+	enum : u8 { NoContinuation, CanContinue, Continued } line_continuation;
 	
 	LoadedFile loaded_file;
 };
@@ -740,9 +742,18 @@ gb_internal gb_inline void tokenizer_skip_whitespace(Tokenizer *t, bool on_newli
 }
 
 gb_internal void tokenizer_get_token(Tokenizer *t, Token *token, int repeat=0) {
+next_token:;
+	i32 line_before_whitespace = t->line_count;
 	tokenizer_skip_whitespace(t, t->insert_semicolon);
+	if (line_before_whitespace != t->line_count) {
+		t->line_continuation = Tokenizer::NoContinuation;
+	}
 
 	token->kind = Token_Invalid;
+	token->flags = 0;
+	if (t->line_continuation == Tokenizer::Continued && t->curr_rune != '\n') {
+		token->flags = TokenFlag_LineContinuation;
+	}
 	token->string.text = t->curr;
 	token->string.len  = 1;
 	token->pos.file_id = t->curr_file_id;
@@ -804,18 +815,23 @@ gb_internal void tokenizer_get_token(Tokenizer *t, Token *token, int repeat=0) {
 
 		case '\n':
 			t->insert_semicolon = false;
+			t->line_continuation = Tokenizer::NoContinuation;
 			token->string = str_lit("\n");
 			token->kind = Token_Semicolon;
 			return;
 
 		case '\\':
 			t->insert_semicolon = false;
-			tokenizer_get_token(t, token);
-			if (token->pos.line == current_pos.line) {
+			tokenizer_skip_whitespace(t, true);
+			if (t->curr_rune != '\n') {
 				tokenizer_err(t, token_pos_add_column(current_pos), "Expected a newline after \\");
+			} else {
+				advance_to_next_rune(t);
+				if (t->line_continuation != Tokenizer::NoContinuation) {
+					t->line_continuation = Tokenizer::Continued;
+				}
 			}
-			// NOTE(bill): tokenizer_get_token has been called already, return early
-			return;
+			goto next_token;
 
 		case '\'': // Rune Literal
 		{
@@ -1195,6 +1211,9 @@ gb_internal void tokenizer_get_token(Tokenizer *t, Token *token, int repeat=0) {
 	token->string.len = t->curr - token->string.text;
 
 semicolon_check:;
+	if (token->kind != Token_Comment) {
+		t->line_continuation = Tokenizer::CanContinue;
+	}
 	switch (token->kind) {
 	case Token_Invalid:
 	case Token_Comment:
