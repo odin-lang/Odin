@@ -60,7 +60,7 @@ Inputs:
 
 Returns:
 - res: Decoded gamma (`gamma_100k / 100_000.0`)
-- ok: `false` if the chunk type or length is invalid
+- ok: `false` if the chunk type or length is invalid, or the gamma is 0 or above `max(i32)`
 */
 gamma :: proc(c: image.PNG_Chunk) -> (res: f32, ok: bool) {
 	if c.header.type != .gAMA || !is_valid_chunk_data(c) {
@@ -787,17 +787,14 @@ Builds a `tRNS` chunk of per-entry alpha values for a paletted image
 *Allocates Using Provided Allocator*
 
 Inputs:
-- alphas: Alpha values (`1..=256`); omitted trailing palette entries default to 255
+- alphas: Alpha values (`0..=256`); omitted trailing palette entries default to 255
 - allocator: For `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save `tRNS` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `len(alphas)` is 0 or above 256, an allocation error, or `nil`
+- err: `.Incompatible_Options` if `len(alphas)` is above 256, an allocation error, or `nil`
 */
 make_trns_palette :: proc(alphas: []u8, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if len(alphas) == 0 || len(alphas) > 256 {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_chunk(.tRNS, alphas, allocator)
 }
 
@@ -1190,16 +1187,16 @@ Builds an uncompressed Latin-1 `tEXt` chunk
 
 Inputs:
 - keyword: PNG keyword (1..=79 printable Latin-1 bytes, no leading, trailing, or consecutive spaces)
-- value: Text string containing no NUL bytes
+- value: Text string of printable Latin-1 bytes and line feeds (`\n`)
 - allocator: For `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save `tEXt` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `keyword` is invalid or `value` contains NUL,
+- err: `.Incompatible_Options` if `keyword` is invalid or `value` contains any other byte,
   `.Invalid_Chunk_Length`, an allocation error, or `nil`
 */
 make_text :: proc(keyword, value: string, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if !is_valid_png_keyword(keyword) || strings.index_byte(value, 0) != -1 {
+	if !is_valid_png_keyword(keyword) || !is_valid_latin1_text(value) {
 		return {}, compress.General_Error.Incompatible_Options
 	}
 	total_len := u64(len(keyword)) + 1 + u64(len(value))
@@ -1220,17 +1217,17 @@ Builds a zlib-compressed Latin-1 `zTXt` chunk
 
 Inputs:
 - keyword: PNG keyword (1..=79 printable Latin-1 bytes, no leading, trailing, or consecutive spaces)
-- value: Text string to compress (must contain no NUL bytes)
+- value: Text string to compress, of printable Latin-1 bytes and line feeds (`\n`)
 - level: Deflate compression level (default: DEFAULT_LEVEL)
 - allocator: For temporary compression buffers and `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save `zTXt` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `keyword` is invalid or `value` contains NUL,
+- err: `.Incompatible_Options` if `keyword` is invalid or `value` contains any other byte,
   `.Invalid_Chunk_Length`, a deflate error, an allocation error, or `nil`
 */
 make_ztxt :: proc(keyword, value: string, level := DEFAULT_LEVEL, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if !is_valid_png_keyword(keyword) || strings.index_byte(value, 0) != -1 {
+	if !is_valid_png_keyword(keyword) || !is_valid_latin1_text(value) {
 		return {}, compress.General_Error.Incompatible_Options
 	}
 	if u64(len(value)) > u64(MAX_CHUNK_SIZE) {
@@ -1260,22 +1257,23 @@ Builds an international UTF-8 `iTXt` chunk, optionally zlib-compressing `value.t
 *Allocates Using Provided Allocator*
 
 Inputs:
-- value: Keyword (valid PNG keyword), optional language tag, optional localized keyword, and UTF-8
-  text; none may contain NUL bytes
+- value: Keyword (valid PNG keyword), optional well-formed BCP 47 language tag, and optional
+  localized keyword and text in valid UTF-8; none may contain NUL bytes
 - compressed: Zlib-compress `value.text` when true (default: false)
 - level: Deflate compression level when `compressed` is true (default: DEFAULT_LEVEL)
 - allocator: For temporary compression buffers and `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save `iTXt` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `keyword` is invalid or any field contains NUL,
-  `.Invalid_Chunk_Length`, a deflate error, an allocation error, or `nil`
+- err: `.Incompatible_Options` if `keyword` or the language tag is invalid, or the localized
+  keyword or text is not valid UTF-8 or contains NUL, `.Invalid_Chunk_Length`, a deflate error,
+  an allocation error, or `nil`
 */
 make_itxt :: proc(value: Text, compressed := false, level := DEFAULT_LEVEL, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
 	if !is_valid_png_keyword(value.keyword) ||
-	   strings.index_byte(value.language, 0) != -1 ||
-	   strings.index_byte(value.keyword_localized, 0) != -1 ||
-	   strings.index_byte(value.text, 0) != -1 {
+	   !is_valid_language_tag(value.language) ||
+	   !is_valid_utf8_text(value.keyword_localized) ||
+	   !is_valid_utf8_text(value.text) {
 		return {}, compress.General_Error.Incompatible_Options
 	}
 
@@ -1352,8 +1350,8 @@ Builds an `sPLT` suggested-palette chunk
 *Allocates Using Provided Allocator*
 
 Inputs:
-- value: Palette name (valid PNG keyword), `depth` (8 or 16), and matching non-empty `entries` slice;
-  if `value.used` is non-zero it must equal `len(entries)`
+- value: Palette name (valid PNG keyword), `depth` (8 or 16), and matching non-empty `entries` slice
+  in non-increasing `frequency` order; if `value.used` is non-zero it must equal `len(entries)`
 - allocator: For `chunk.data` (default: context.allocator)
 
 Returns:
@@ -1396,7 +1394,12 @@ make_splt :: proc(value: sPLT, allocator := context.allocator) -> (chunk: Chunk,
 	buf[len(value.name)]     = 0
 	buf[len(value.name) + 1] = value.depth
 	copy(buf[len(value.name) + 2:], entry_bytes)
-	return finish_built_chunk(.sPLT, buf), nil
+	chunk = finish_built_chunk(.sPLT, buf)
+	if !is_valid_chunk_data(chunk) {
+		delete(buf, allocator)
+		return {}, compress.General_Error.Incompatible_Options
+	}
+	return chunk, nil
 }
 
 /*
@@ -1437,7 +1440,7 @@ is_valid_png_keyword :: proc(keyword: string) -> bool {
 	}
 	prev_space := false
 	for b in transmute([]u8)keyword {
-		if !((b >= 0x20 && b <= 0x7E) || b >= 0xA1) {
+		if !is_printable_latin1(b) {
 			return false
 		}
 		if b == ' ' && prev_space {

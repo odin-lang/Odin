@@ -104,6 +104,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	trns_gray_key: [2]u8
 	splt_names := make([dynamic]string, context.temp_allocator)
 	anim: Animation
+	hist: []u8
 
 	final_image_channels := 0
 
@@ -224,6 +225,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if .IHDR not_in seen {
 				return nil, .IHDR_Not_First_Chunk
 			}
+			if has_conflicting_chunks(seen) {
+				return nil, .Invalid_Chunk_Data
+			}
 
 			if .return_metadata not_in options && .do_not_decompress_image in options {
 				loaded_img.channels = final_image_channels
@@ -283,6 +287,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			c = read_chunk(ctx) or_return
 			if len(c.data) != 0 {
 				return nil, .Invalid_Chunk_Length
+			}
+			if _, trailing := compress.peek_data(ctx, u8); trailing == nil {
+				return nil, .Data_After_IEND
 			}
 			seen += {.IEND}
 
@@ -386,6 +393,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				return nil, e
 			}
 			check_compressed_payload(c, .Color in header.color_type || .Paletted in header.color_type) or_return
+			if ch.type == .hIST {
+				hist = c.data
+			}
 			if ch.type == .sPLT {
 				name, _, _ := split_keyword(c.data)
 				for other in splt_names {
@@ -424,7 +434,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	}
 
 	decode_idat(loaded_img, idat, expected_size, &header, options) or_return
-	post_process(loaded_img, &header, &_plte, trns.data, seen, options) or_return
+	post_process(loaded_img, &header, &_plte, trns.data, hist, seen, options) or_return
 
 	return loaded_img, nil
 }
@@ -485,15 +495,11 @@ read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, 
 	c.header = ch
 
 	// Sanity check chunk size
-	#partial switch ch.type {
-	case .IDAT:
-		if ch.length > MAX_IDAT_SIZE {
+	if u64(ch.length) > max_chunk_payload(ch.type) {
+		if ch.type == .IDAT {
 			return {}, image.PNG_Error.IDAT_Size_Too_Large
 		}
-	case:
-		if ch.length > MAX_CHUNK_SIZE {
-			return {}, image.PNG_Error.Invalid_Chunk_Length
-		}
+		return {}, image.PNG_Error.Invalid_Chunk_Length
 	}
 
 	allocated := false
@@ -972,7 +978,7 @@ decode_idat :: proc(img: ^Image, idat: []u8, expected_size: int, header: ^image.
 }
 
 @(private)
-post_process :: proc(img: ^Image, header: ^image.PNG_IHDR, pal: ^PLTE, trns_data: []u8, seen: Seen_Chunks, options: Options) -> (err: Error) {
+post_process :: proc(img: ^Image, header: ^image.PNG_IHDR, pal: ^PLTE, trns_data, hist_data: []u8, seen: Seen_Chunks, options: Options) -> (err: Error) {
 	options   := options
 	seen_bkgd := .bKGD in seen && .blend_background in options
 	seen_trns := .tRNS in seen
@@ -984,6 +990,9 @@ post_process :: proc(img: ^Image, header: ^image.PNG_IHDR, pal: ^PLTE, trns_data
 		for index in img.pixels {
 			if u16(index) >= pal.used {
 				return .Invalid_Palette_Index
+			}
+			if len(hist_data) != 0 && hist_data[2 * int(index)] | hist_data[2 * int(index) + 1] == 0 {
+				return .Invalid_Chunk_Data
 			}
 		}
 		if .do_not_expand_indexed in options {

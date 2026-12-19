@@ -590,7 +590,7 @@ save_chunk_bucket :: proc(type: image.PNG_Chunk_Type) -> Save_Chunk_Bucket {
 		return .PLTE
 	case .cHRM, .cICP, .gAMA, .iCCP, .mDCV, .cLLI, .sBIT, .sRGB:
 		return .Pre_PLTE
-	case .bKGD, .hIST, .tRNS, .pHYs, .sPLT, .acTL:
+	case .bKGD, .hIST, .tRNS, .pHYs, .sPLT, .acTL, .eXIf:
 		return .Pre_IDAT
 	}
 	return .Post_IDAT
@@ -647,8 +647,9 @@ validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Sa
 
 	if paletted {
 		plte_entries := len(set.data[.PLTE]) / 3
+		hist         := set.data[.hIST]
 		for px in img.pixels {
-			if int(px) >= plte_entries {
+			if int(px) >= plte_entries || len(hist) != 0 && hist[2 * int(px)] | hist[2 * int(px) + 1] == 0 {
 				return {}, compress.General_Error.Incompatible_Options
 			}
 		}
@@ -712,6 +713,9 @@ validate_save_chunks :: proc(set: Save_Chunk_Set, channels, depth: int, paletted
 
 	icc_space := set.icc_space
 	if .iCCP in set.seen && string(icc_space[:]) != ("RGB " if paletted || channels >= 3 else "GRAY") {
+		return compress.General_Error.Incompatible_Options
+	}
+	if has_conflicting_chunks(set.seen) {
 		return compress.General_Error.Incompatible_Options
 	}
 	return nil

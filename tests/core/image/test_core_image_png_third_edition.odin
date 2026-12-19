@@ -6,6 +6,7 @@ import "core:compress/deflate"
 import "core:image"
 import "core:image/png"
 import "core:mem"
+import "core:slice"
 import "core:testing"
 
 @(test)
@@ -94,7 +95,7 @@ png_third_edition_colour_chunks :: proc(t: ^testing.T) {
 		{"cLLI after IDAT",            2, {{"IDAT", nil}, {"cLLI", clli_bytes[:]}, {"IEND", nil}},                                                          .Chunk_Out_Of_Order},
 		{"duplicate cICP",             2, {{"cICP", CICP}, {"cICP", CICP}, {"IDAT", nil}, {"IEND", nil}},                                                   .Duplicate_Chunk},
 		{"eXIf before IDAT",           2, {{"eXIf", EXIF}, {"IDAT", nil}, {"IEND", nil}},                                                                   .None},
-		{"eXIf after IDAT",            2, {{"IDAT", nil}, {"eXIf", EXIF}, {"IEND", nil}},                                                                   .None},
+		{"eXIf after IDAT",            2, {{"IDAT", nil}, {"eXIf", EXIF}, {"IEND", nil}},                                                                   .Chunk_Out_Of_Order},
 		{"duplicate eXIf",             2, {{"eXIf", EXIF}, {"IDAT", nil}, {"eXIf", EXIF}, {"IEND", nil}},                                                   .Duplicate_Chunk},
 		{"paired dSIG chunks",         2, {{"dSIG", DSIG}, {"IDAT", nil}, {"dSIG", DSIG}, {"IEND", nil}},                                                   .None},
 		{"stacked dSIG chunks",        2, {{"dSIG", DSIG}, {"dSIG", DSIG}, {"IDAT", nil}, {"dSIG", DSIG}, {"dSIG", DSIG}, {"IEND", nil}},                   .None},
@@ -156,7 +157,6 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 		data := png_build_1x1(2, {
 			{"cICP", CICP},
 			{"iCCP", iccp_data[:]},
-			{"sRGB", SRGB},
 			{"cHRM", chrm_bytes[:]},
 			{"gAMA", GAMA},
 			{"mDCV", mdcv_bytes[:]},
@@ -183,7 +183,7 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 	}
 
 	{
-		data := png_build_1x1(2, {{"cICP", CICP_BAD}, {"iCCP", iccp_data[:]}, {"sRGB", SRGB}, {"IDAT", nil}, {"IEND", nil}})
+		data := png_build_1x1(2, {{"cICP", CICP_BAD}, {"iCCP", iccp_data[:]}, {"IDAT", nil}, {"IEND", nil}})
 		defer delete(data)
 		img, err := png.load_from_bytes(data[:], {.return_metadata})
 		png.destroy(img)
@@ -249,12 +249,13 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 		data := png_build_1x1(2, {{"mDCV", mdcv_bytes[:]}, {"IDAT", nil}, {"IEND", nil}})
 		defer delete(data)
 		img, err := png.load_from_bytes(data[:], {.return_metadata})
-		defer png.destroy(img)
-		if testing.expect_value(t, err, nil) {
-			ci, ok := png.color_info(img.metadata.(^image.PNG_Info))
-			defer png.color_info_destroy(ci)
-			testing.expect(t, ok && ci.space == nil && ci.mdcv != nil)
-		}
+		png.destroy(img)
+		testing.expect_value(t, err, image.Error(image.PNG_Error.Invalid_Chunk_Data))
+
+		chunks := []image.PNG_Chunk{{header = {length = size_of(png.mDCV_Raw), type = .mDCV}, data = mdcv_bytes[:]}}
+		ci, ok := png.color_info(&image.PNG_Info{chunks = slice.clone_to_dynamic(chunks, context.temp_allocator)})
+		defer png.color_info_destroy(ci)
+		testing.expect(t, ok && ci.space == nil && ci.mdcv != nil)
 	}
 
 	{
@@ -307,7 +308,7 @@ png_info_stream_stats :: proc(t: ^testing.T) {
 	png_chunk_bytes(&buf, "IDAT", zbuf[:split])
 	png_chunk_bytes(&buf, "IDAT", zbuf[split:])
 	png_chunk_bytes(&buf, "tEXt", {'k', 0, 'v'})
-	png_chunk_bytes(&buf, "eXIf", {'I', 'I', 42, 0, 8, 0, 0, 0})
+	png_chunk_bytes(&buf, "tIME", {0x07, 0xEA, 12, 19, 10, 0, 0})
 	png_chunk_bytes(&buf, "IEND", {})
 
 	for opts in ([?]image.Options{{.return_metadata}, {.info}}) {

@@ -28,6 +28,8 @@ import "core:bytes"
 import "core:compress"
 import "core:compress/deflate"
 import "core:image"
+import "core:strings"
+import "core:unicode/utf8"
 
 // Limit chunk sizes.
 // By default: IDAT = 8k x 8k x 16-bits + 8k filter bytes.
@@ -353,11 +355,17 @@ CHUNK_RULES := #partial [Seen_Chunk]Chunk_Rule{
 	.cLLI = {before = {.PLTE, .IDAT}},
 	.sBIT = {before = {.PLTE, .IDAT}},
 	.sRGB = {before = {.PLTE, .IDAT}},
-	.eXIf = {},
+	.eXIf = {before = {.IDAT}},
 	.pHYs = {before = {.IDAT}},
 	.acTL = {before = {.IDAT}},
 	.sPLT = {before = {.IDAT}, repeatable = true},
 	.tIME = {},
+}
+
+@(private, rodata)
+IRREGULAR_LANGUAGE_TAGS := [?]string{
+	"en-GB-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon", "i-lux", "i-mingo",
+	"i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu", "sgn-BE-FR", "sgn-BE-NL", "sgn-CH-DE",
 }
 
 @(private, rodata)
@@ -440,7 +448,7 @@ check_against_header :: proc(slot: Seen_Chunk, data: []u8, channels, depth: int,
 		switch {
 		case channels == 2 || channels == 4:
 			return .TRNS_Encountered_Unexpectedly
-		case paletted && (len(data) == 0 || len(data) > plte_entries), !paletted && len(data) != sample_size:
+		case paletted && len(data) > plte_entries, !paletted && len(data) != sample_size:
 			return .TNRS_Invalid_Length
 		}
 	case .bKGD:
@@ -498,7 +506,7 @@ is_valid_chunk_data :: proc(chunk: Chunk) -> bool {
 	data := chunk.data
 	#partial switch chunk.header.type {
 	case .cHRM: return len(data) == size_of(cHRM_Raw) && are_png_u32s(data)
-	case .gAMA: return len(data) == size_of(gAMA)     && are_png_u32s(data)
+	case .gAMA: return len(data) == size_of(gAMA)     && are_png_u32s(data) && (^gAMA)(raw_data(data)).gamma_100k != 0
 	case .mDCV: return len(data) == size_of(mDCV_Raw) && are_png_u32s(data[offset_of(mDCV_Raw, max_luminance):])
 	case .cLLI: return len(data) == size_of(cLLI_Raw) && are_png_u32s(data)
 	case .acTL: return len(data) == size_of(acTL)     && are_png_u32s(data) && (^acTL)(raw_data(data)).num_frames != 0
@@ -524,7 +532,7 @@ is_valid_chunk_data :: proc(chunk: Chunk) -> bool {
 		return ok && len(rest) > 1 && rest[0] == 0
 	case .tEXt:
 		_, rest, ok := split_keyword(data)
-		return ok && bytes.index_byte(rest, 0) == -1
+		return ok && is_valid_latin1_text(string(rest))
 	case .iTXt:
 		_, rest, ok := split_keyword(data)
 		if !ok || len(rest) < 2 || rest[0] > 1 || rest[1] != 0 {
@@ -535,12 +543,15 @@ is_valid_chunk_data :: proc(chunk: Chunk) -> bool {
 		if language_end < 0 {
 			return false
 		}
-		fields = fields[language_end + 1:]
+		language := string(fields[:language_end])
+		fields    = fields[language_end + 1:]
 		translated_end := bytes.index_byte(fields, 0)
 		if translated_end < 0 {
 			return false
 		}
-		return rest[0] == 1 || bytes.index_byte(fields[translated_end + 1:], 0) == -1
+		translated := string(fields[:translated_end])
+		text       := string(fields[translated_end + 1:])
+		return is_valid_language_tag(language) && is_valid_utf8_text(translated) && (rest[0] == 1 || is_valid_utf8_text(text))
 	case .sPLT:
 		_, rest, ok := split_keyword(data)
 		if !ok || len(rest) < 1 {
@@ -552,10 +563,20 @@ is_valid_chunk_data :: proc(chunk: Chunk) -> bool {
 		case 16: entry_size = size_of(sPLT_Entry_16)
 		case:    return false
 		}
-		entry_bytes := len(rest) - 1
-		return entry_bytes % entry_size == 0 && entry_bytes / entry_size <= int(max(u16))
+		entries := rest[1:]
+		if len(entries) % entry_size != 0 || len(entries) / entry_size > int(max(u16)) {
+			return false
+		}
+		previous := max(u16)
+		for end := entry_size; end <= len(entries); end += entry_size {
+			frequency := u16(entries[end - 2]) << 8 | u16(entries[end - 1])
+			if frequency > previous {
+				return false
+			}
+			previous = frequency
+		}
 	case .bKGD: return len(data) == 1 || len(data) == 2 || len(data) == 6
-	case .tRNS: return len(data) >= 1 && len(data) <= 256
+	case .tRNS: return len(data) <= 256
 	case .PLTE: return len(data) >= 3 && len(data) <= 768 && len(data) % 3 == 0
 	case .hIST: return len(data) >= 2 && len(data) <= 512 && len(data) % 2 == 0
 	case .sBIT:
@@ -749,10 +770,114 @@ check_compressed_payload :: proc(chunk: Chunk, color: bool) -> Error {
 	text: [dynamic]u8
 	defer delete(text)
 	err := inflate_chunk_payload(&text, payload)
-	if _, is_alloc := err.(runtime.Allocator_Error); is_alloc || err == nil {
+	if _, is_alloc := err.(runtime.Allocator_Error); is_alloc {
 		return err
 	}
-	return image.PNG_Error.Invalid_Chunk_Data
+	valid := is_valid_latin1_text(string(text[:])) if chunk.header.type == .zTXt else is_valid_utf8_text(string(text[:]))
+	if err != nil || !valid {
+		return image.PNG_Error.Invalid_Chunk_Data
+	}
+	return nil
+}
+
+@(private)
+has_conflicting_chunks :: proc(seen: Seen_Chunks) -> bool {
+	return .mDCV in seen && .cICP not_in seen || .sRGB in seen && .iCCP in seen
+}
+
+@(private)
+is_printable_latin1 :: proc(b: u8) -> bool {
+	return b >= 0x20 && b <= 0x7E || b >= 0xA1
+}
+
+@(private)
+is_valid_latin1_text :: proc(text: string) -> bool {
+	for b in transmute([]u8)text {
+		if b != '\n' && !is_printable_latin1(b) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+is_valid_utf8_text :: proc(text: string) -> bool {
+	return strings.index_byte(text, 0) == -1 && utf8.valid_string(text)
+}
+
+@(private)
+is_valid_language_tag :: proc(tag: string) -> bool {
+	if tag == "" {
+		return true
+	}
+	if tag[len(tag) - 1] == '-' {
+		return false
+	}
+	for irregular in IRREGULAR_LANGUAGE_TAGS {
+		if strings.equal_fold(tag, irregular) {
+			return true
+		}
+	}
+	Part :: enum {Language, Extlang, Script, Region, Variant, Extension, Private}
+	part     := Part.Language
+	extlangs := 0
+	needed   := false
+	first    := true
+	rest     := tag
+	for subtag in strings.split_iterator(&rest, "-") {
+		n := len(subtag)
+		alpha, digit, alnum := ascii_class(subtag)
+		singleton := n == 1 && alnum
+		private   := singleton && subtag[0] | 0x20 == 'x'
+		switch {
+		case n == 0 || n > 8 || !alnum:
+			return false
+		case first:
+			switch {
+			case private:
+				part, needed = .Private, true
+			case alpha && n >= 2:
+				extlangs = 0 if n <= 3 else 3
+			case:
+				return false
+			}
+			first = false
+		case part == .Private:
+			needed = false
+		case singleton:
+			part, needed = .Private if private else .Extension, true
+		case part == .Extension:
+			if n < 2 {
+				return false
+			}
+			needed = false
+		case alpha && n == 3 && part <= .Extlang && extlangs < 3:
+			part      = .Extlang
+			extlangs += 1
+		case alpha && n == 4 && part < .Script:
+			part = .Script
+		case (alpha && n == 2 || digit && n == 3) && part < .Region:
+			part = .Region
+		case (n >= 5 || n == 4 && subtag[0] >= '0' && subtag[0] <= '9') && part <= .Variant:
+			part = .Variant
+		case:
+			return false
+		}
+	}
+	return !needed
+}
+
+@(private)
+ascii_class :: proc(s: string) -> (alpha, digit, alnum: bool) {
+	alpha, digit, alnum = true, true, true
+	for c in transmute([]u8)s {
+		is_alpha := c | 0x20 >= 'a' && c | 0x20 <= 'z'
+		is_digit := c >= '0' && c <= '9'
+		alpha = alpha && is_alpha
+		digit = digit && is_digit
+		alnum = alnum && (is_alpha || is_digit)
+	}
+	return
 }
 
 @(private)

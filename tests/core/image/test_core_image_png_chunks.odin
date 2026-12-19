@@ -245,10 +245,40 @@ png_invalid_ancillary_chunks_are_rejected :: proc(t: ^testing.T) {
 	append(&gray_profile, 'g', 0, 0)
 	testing.expect_value(t, deflate.compress_zlib(&gray_profile, []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'G', 'R', 'A', 'Y', 'X', 'Y', 'Z', ' '}), nil)
 
+	ztxt_nul: [dynamic]u8
+	defer delete(ztxt_nul)
+	append(&ztxt_nul, 'k', 0, 0)
+	testing.expect_value(t, deflate.compress_zlib(&ztxt_nul, []u8{'a', 0, 'b'}), nil)
+	ztxt_tab: [dynamic]u8
+	defer delete(ztxt_tab)
+	append(&ztxt_tab, 'k', 0, 0)
+	testing.expect_value(t, deflate.compress_zlib(&ztxt_tab, []u8{'a', '\t', 'b'}), nil)
+	itxt_bad_utf8: [dynamic]u8
+	defer delete(itxt_bad_utf8)
+	append(&itxt_bad_utf8, 'k', 0, 1, 0, 0, 0)
+	testing.expect_value(t, deflate.compress_zlib(&itxt_bad_utf8, []u8{0xC3, 0x28}), nil)
+	rgb_profile: [dynamic]u8
+	defer delete(rgb_profile)
+	append(&rgb_profile, 'p', 0, 0)
+	testing.expect_value(t, deflate.compress_zlib(&rgb_profile, []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '}), nil)
+
 	plte := Png_Test_Chunk{"PLTE", {10, 20, 30, 40, 50, 60}}
 	cases := []Case{
+		{3, {plte, {"hIST", {0, 0, 0, 1}}},                       .Invalid_Chunk_Data},
+		{2, {{"sPLT", {'p', 0, 8, 1, 2, 3, 4, 0, 1, 5, 6, 7, 8, 0, 2}}}, .Invalid_Chunk_Data},
+		{2, {{"iTXt", {'k', 0, 0, 0, 0, 0, 0xC3, 0x28}}},         .Invalid_Chunk_Data},
+		{2, {{"iTXt", {'k', 0, 0, 0, 0, 0xFF, 0, 'h'}}},          .Invalid_Chunk_Data},
+		{2, {{"iTXt", {'k', 0, 0, 0, 'e', ' ', 0, 0, 'h'}}},      .Invalid_Chunk_Data},
+		{2, {{"iTXt", itxt_bad_utf8[:]}},                         .Invalid_Chunk_Data},
+		{2, {{"zTXt", ztxt_nul[:]}},                              .Invalid_Chunk_Data},
+		{2, {{"zTXt", ztxt_tab[:]}},                              .Invalid_Chunk_Data},
+		{2, {{"tEXt", {'k', 0, 'a', '\t', 'b'}}},                 .Invalid_Chunk_Data},
+		{2, {{"tEXt", {'k', 0, 'a', '\r', '\n'}}},                .Invalid_Chunk_Data},
+		{2, {{"tEXt", {'k', 0, 0xA0}}},                           .Invalid_Chunk_Data},
+		{2, {{"gAMA", {0, 0, 0, 0}}},                             .Invalid_Chunk_Data},
+		{2, {{"sRGB", {0}}, {"iCCP", rgb_profile[:]}},            .Invalid_Chunk_Data},
+		{2, {{"mDCV", make([]u8, 24, context.temp_allocator)}},   .Invalid_Chunk_Data},
 		{3, {plte, {"tRNS", {1, 2, 3}}},                          .TNRS_Invalid_Length},
-		{3, {plte, {"tRNS", {}}},                                 .TNRS_Invalid_Length},
 		{3, {plte, {"bKGD", {2}}},                                .Invalid_Chunk_Data},
 		{3, {plte, {"hIST", {0, 1}}},                             .Invalid_Chunk_Length},
 		{3, {{"sBIT", {8, 8, 9}}, plte},                          .Invalid_Chunk_Data},
@@ -282,6 +312,76 @@ png_invalid_ancillary_chunks_are_rejected :: proc(t: ^testing.T) {
 			testing.expectf(t, err == c.expected, "case %d %v: got %v, expected %v", i, options, err, c.expected)
 		}
 	}
+}
+
+@(test)
+png_empty_palette_trns_is_opaque :: proc(t: ^testing.T) {
+	data := png_test_build_fixture(2, 1, 8, 3, 0, []u8{0, 0, 1}, {{"PLTE", {10, 20, 30, 40, 50, 60}}, {"tRNS", {}}})
+	defer delete(data)
+	img, err := png.load_from_bytes(data[:])
+	defer png.destroy(img)
+	if testing.expect_value(t, err, nil) {
+		testing.expect_value(t, img.channels, 4)
+		testing.expect(t, slice.equal(img.pixels[:], []u8{10, 20, 30, 255, 40, 50, 60, 255}))
+	}
+
+	empty, empty_err := png.make_trns([]u8{})
+	defer png.chunk_destroy(empty)
+	testing.expect_value(t, empty_err, nil)
+}
+
+@(test)
+png_itxt_language_tags :: proc(t: ^testing.T) {
+	valid := []string{
+		"", "en", "EN-gb", "de-CH-1901", "sl-rozaj-biske", "zh-min-nan", "zh-Hant-TW", "es-419", "x-private",
+		"i-klingon", "en-a-bbb-x-a-ccc", "sgn-BE-FR", "art-lojban", "qaa-Qaaa-QM-x-southern", "abcde",
+	}
+	invalid := []string{
+		"e", "en-", "-en", "en--us", "abcdefghi", "x", "en-a", "1en", "en-US-u", "i-bogus", "en_US", "en-a-b",
+		"en-US-Latn", "de-1901-CH", "en-abc-def-ghi-jkl",
+	}
+	for tag in valid {
+		chunk, err := png.make_itxt({keyword = "k", language = tag, text = "t"})
+		testing.expectf(t, err == nil, "%q rejected: %v", tag, err)
+		png.chunk_destroy(chunk)
+	}
+	for tag in invalid {
+		chunk, err := png.make_itxt({keyword = "k", language = tag, text = "t"})
+		testing.expectf(t, err != nil, "%q accepted", tag)
+		png.chunk_destroy(chunk)
+	}
+	for text in ([]string{"\xc3\x28", "\xed\xa0\x80", "\xc0\xaf", "a\x00b"}) {
+		chunk, err := png.make_itxt({keyword = "k", text = text}, compressed = true)
+		testing.expectf(t, err != nil, "%q accepted", text)
+		png.chunk_destroy(chunk)
+	}
+}
+
+@(test)
+png_save_rejects_conflicting_chunks :: proc(t: ^testing.T) {
+	img := image.Image{width = 2, height = 1, channels = 1, depth = 8}
+	append(&img.pixels, 0, 1)
+	defer delete(img.pixels)
+
+	plte, _ := png.make_plte([]image.RGB_Pixel{{1, 2, 3}, {4, 5, 6}})
+	hist, _ := png.make_hist([]u16{0, 3})
+	mdcv, _ := png.make_mdcv({max_luminance = 1000})
+	cicp, _ := png.make_cicp({1, 13, 0, 1})
+	srgb, _ := png.make_srgb(.Perceptual)
+	iccp, _ := png.make_iccp("p", []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '})
+	defer png.chunks_destroy([]png.Chunk{plte, hist, mdcv, cicp, srgb, iccp})
+
+	rgb := image.Image{width = 1, height = 1, channels = 3, depth = 8}
+	append(&rgb.pixels, 1, 2, 3)
+	defer delete(rgb.pixels)
+
+	out: [dynamic]u8
+	defer delete(out)
+	testing.expect_value(t, png.save(&out, &img, save_options = {chunks = {plte, hist}}), image.Error(compress.General_Error.Incompatible_Options))
+	testing.expect_value(t, png.save(&out, &rgb, save_options = {chunks = {mdcv}}), image.Error(compress.General_Error.Incompatible_Options))
+	testing.expect_value(t, png.save(&out, &rgb, save_options = {chunks = {mdcv, cicp}}), nil)
+	testing.expect_value(t, png.save(&out, &rgb, save_options = {chunks = {srgb, iccp}}), image.Error(compress.General_Error.Incompatible_Options))
+	testing.expect_value(t, png.save(&out, &rgb, save_options = {chunks = {iccp}}), nil)
 }
 
 @(test)
@@ -986,6 +1086,7 @@ png_error_paths_no_leak_and_nil_img :: proc(t: ^testing.T) {
 		{"invalid PLTE",       make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"PLTE", {1, 2}}, {"IEND", {}}}), .PLTE_Invalid_Length},
 		{"empty PLTE",         make_raw_png({{"IHDR", ihdr_palette}, {"PLTE", {}}, {"IEND", {}}}), .PLTE_Invalid_Length},
 		{"IEND with data",     make_raw_png({{"IHDR", ihdr_rgb}, {"IEND", {1}}}), .Invalid_Chunk_Length},
+		{"data after IEND",    make_raw_png({{"IHDR", ihdr_rgb}, {"IEND", {}}, {"tEXt", {'k', 0, 'v'}}}), .Data_After_IEND},
 		{"width past 2^31-1",  make_raw_png({{"IHDR", {0x80, 0, 0, 0, 0, 0, 0, 1, 8, 2, 0, 0, 0}}, {"IEND", {}}}), image.General_Image_Error.Invalid_Image_Dimensions},
 		{"PLTE past depth",   make_raw_png({{"IHDR", {0, 0, 0, 1, 0, 0, 0, 1, 1, 3, 0, 0, 0}}, {"PLTE", {1, 2, 3, 4, 5, 6, 7, 8, 9}}, {"IEND", {}}}), .PLTE_Invalid_Length},
 		{"unknown critical",   make_raw_png({{"IHDR", ihdr_rgb}, {"tEXt", {'k', 0, 'v'}}, {"ABCD", {1}}, {"IEND", {}}}), .Unknown_Critical_Chunk},

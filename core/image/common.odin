@@ -398,6 +398,7 @@ PNG_Error :: enum {
 	Chunk_Out_Of_Order,
 	Invalid_Chunk_Data,
 	Invalid_Palette_Index,
+	Data_After_IEND,
 }
 
 PNG_Info :: struct {
