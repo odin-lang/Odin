@@ -217,6 +217,7 @@ TEXTURE_FILTER_NEAREST_MIP_LINEAR    :: 0x2702      // GL_NEAREST_MIPMAP_LINEAR
 TEXTURE_FILTER_LINEAR_MIP_NEAREST    :: 0x2701      // GL_LINEAR_MIPMAP_NEAREST
 TEXTURE_FILTER_MIP_LINEAR            :: 0x2703      // GL_LINEAR_MIPMAP_LINEAR
 TEXTURE_FILTER_ANISOTROPIC           :: 0x3000      // Anisotropic filter (custom identifier)
+TEXTURE_MIPMAP_BIAS_RATIO            :: 0x4000      // Texture mipmap bias, percentage ratio (custom identifier)
 
 TEXTURE_WRAP_REPEAT                  :: 0x2901      // GL_REPEAT
 TEXTURE_WRAP_CLAMP                   :: 0x812F      // GL_CLAMP_TO_EDGE
@@ -284,6 +285,22 @@ BLEND_SRC_RGB                        :: 0x80C9      // GL_BLEND_SRC_RGB
 BLEND_DST_ALPHA                      :: 0x80CA      // GL_BLEND_DST_ALPHA
 BLEND_SRC_ALPHA                      :: 0x80CB      // GL_BLEND_SRC_ALPHA
 BLEND_COLOR                          :: 0x8005      // GL_BLEND_COLOR
+
+READ_FRAMEBUFFER                     :: 0x8CA8      // GL_READ_FRAMEBUFFER
+DRAW_FRAMEBUFFER                     :: 0x8CA9      // GL_DRAW_FRAMEBUFFER
+
+// Default shader vertex attribute locations
+DEFAULT_SHADER_ATTRIB_LOCATION_POSITION          :: 0
+DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD          :: 1
+DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL            :: 2
+DEFAULT_SHADER_ATTRIB_LOCATION_COLOR             :: 3
+DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT           :: 4
+DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD2         :: 5
+DEFAULT_SHADER_ATTRIB_LOCATION_INDICES           :: 6
+DEFAULT_SHADER_ATTRIB_LOCATION_BONEINDICES       :: 7
+DEFAULT_SHADER_ATTRIB_LOCATION_BONEWEIGHTS       :: 8
+DEFAULT_SHADER_ATTRIB_LOCATION_INSTANCETRANSFORM :: 9
+
 
 //----------------------------------------------------------------------------------
 // Types and Structures Definition
