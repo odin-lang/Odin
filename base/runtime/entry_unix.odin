@@ -57,9 +57,9 @@ when ODIN_BUILD_MODE == .Dynamic {
 			args__ = argv[:argc]
 			context = default_context()
 			when !ODIN_BEDROCK { #force_no_inline _startup_runtime() }
-			intrinsics.__entry_point()
+			exit_code := intrinsics.__entry_point()
 			when !ODIN_BEDROCK { #force_no_inline _cleanup_runtime() }
-			intrinsics.syscall(SYS_exit, 0)
+			intrinsics.syscall(SYS_exit, uintptr(exit_code))
 			unreachable()
 		}
 	} else {
@@ -68,9 +68,9 @@ when ODIN_BUILD_MODE == .Dynamic {
 			args__ = argv[:argc]
 			context = default_context()
 			when !ODIN_BEDROCK { #force_no_inline _startup_runtime() }
-			intrinsics.__entry_point()
+			exit_code := intrinsics.__entry_point()
 			when !ODIN_BEDROCK { #force_no_inline _cleanup_runtime() }
-			return 0
+			return exit_code
 		}
 	}
 }

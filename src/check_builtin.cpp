@@ -3332,8 +3332,8 @@ gb_internal bool check_builtin_procedure(CheckerContext *c, Operand *operand, As
 		return check_builtin_c_procedure(c, operand, call, id, type_hint);
 
 	case BuiltinProc___entry_point:
-		operand->mode = Addressing_NoValue;
-		operand->type = nullptr;
+		operand->mode = Addressing_Value;
+		operand->type = t_i32;
 		mpsc_enqueue(&c->info->intrinsics_entry_point_usage, call);
 		break;
 

@@ -1761,10 +1761,10 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 
 	if (e->pkg != nullptr && e->token.string == "main" && !build_context.no_entry_point) {
 		if (e->pkg->kind != Package_Runtime) {
-			if (pt->param_count != 0 ||
-			    pt->result_count != 0) {
+			if (pt->param_count != 0 || pt->result_count > 1 ||
+			    (pt->result_count == 1 && !are_types_identical(pt->results->Tuple.variables[0]->type, t_i32))) {
 				gbString str = type_to_string(proc_type);
-				error(e->token, "Procedure type of 'main' was expected to be 'proc()', got %s", str);
+				error(e->token, "Procedure type of 'main' was expected to be 'proc()' or 'proc() -> i32', got %s", str);
 				gb_string_free(str);
 			}
 			if (build_context.bedrock) {
