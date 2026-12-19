@@ -63,7 +63,7 @@ Returns:
 - ok: `false` if the chunk type or length is invalid
 */
 gamma :: proc(c: image.PNG_Chunk) -> (res: f32, ok: bool) {
-	if c.header.type != .gAMA || len(c.data) != size_of(gAMA) {
+	if c.header.type != .gAMA || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	gama := (^gAMA)(raw_data(c.data))^
@@ -78,10 +78,10 @@ Inputs:
 
 Returns:
 - res: Parsed pixel density and unit
-- ok: `false` if the chunk type or length is invalid
+- ok: `false` if the chunk type, length, or unit specifier is invalid
 */
 phys :: proc(c: image.PNG_Chunk) -> (res: pHYs, ok: bool) {
-	if c.header.type != .pHYs || len(c.data) != size_of(pHYs) {
+	if c.header.type != .pHYs || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 
@@ -110,10 +110,10 @@ Inputs:
 
 Returns:
 - res: Parsed `tIME` fields
-- ok: `false` if the chunk type or length is invalid
+- ok: `false` if the chunk type, length, or date fields are invalid
 */
 time :: proc(c: image.PNG_Chunk) -> (res: tIME, ok: bool) {
-	if c.header.type != .tIME || len(c.data) != size_of(tIME) {
+	if c.header.type != .tIME || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 
@@ -127,14 +127,15 @@ Inputs:
 - c: A `tIME` chunk
 
 Returns:
-- t: Parsed UTC timestamp
-- ok: `false` if the chunk type, length, or date fields are invalid
+- t: Parsed UTC timestamp; a leap second (60) becomes 59
+- ok: `false` if the chunk type, length, or date fields are invalid, the day is past the end of
+  its month, or the year is outside what `core:time.Time` covers (about 1678..=2262)
 */
 core_time :: proc(c: image.PNG_Chunk) -> (t: coretime.Time, ok: bool) {
 	if t, png_ok := time(c); png_ok {
 		return coretime.datetime_to_time(
 			int(t.year), int(t.month),  int(t.day),
-			int(t.hour), int(t.minute), int(t.second),
+			int(t.hour), int(t.minute), min(int(t.second), 59),
 		)
 	} else {
 		return {}, false
@@ -151,7 +152,8 @@ Inputs:
 
 Returns:
 - res: Decoded strings, freed with `text_destroy`
-- ok: `false` if the chunk type, layout, zlib stream, or allocation fails
+- ok: `false` if the chunk type, keyword, layout, or zlib stream is invalid, the text inflates
+  past `MAX_CHUNK_SIZE`, or allocation fails
 */
 text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == context.allocator)
@@ -161,7 +163,7 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		text_destroy(out)
 	}
 
-	if len(c.data) != int(c.header.length) {
+	if len(c.data) != int(c.header.length) || !is_valid_chunk_data(c, decoding = true) {
 		return {}, false
 	}
 	#partial switch c.header.type {
@@ -187,7 +189,7 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 
 		// Set up ZLIB context and decompress text payload.
 		buf: [dynamic]u8
-		zlib_error := deflate.decompress_zlib(&buf, fields[2])
+		zlib_error := inflate_chunk_payload(&buf, fields[2])
 		defer delete(buf)
 		if zlib_error != nil {
 			return {}, false
@@ -201,38 +203,18 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		}
 		return out, true
 	case .iTXt:
-		s := string(c.data)
-		null := strings.index_byte(s, 0)
-		if null == -1 {
-			return {}, false
-		}
-		if len(c.data) < null + 4 {
-			// At a minimum, including the \0 following the keyword, we require 5 more bytes.
-			return {}, false
-		}
+		keyword, rest, _ := split_keyword(c.data)
 		kw_err: runtime.Allocator_Error
-		out.keyword, kw_err = strings.clone(string(c.data[:null]))
+		out.keyword, kw_err = strings.clone(keyword)
 		if kw_err != nil {
 			return {}, false
 		}
-		rest := c.data[null+1:]
 
-		compression_flag := rest[:1][0]
-		if compression_flag > 1 {
-			return {}, false
-		}
-		compression_method := rest[1:2][0]
-		if compression_flag == 1 && compression_method > 0 {
-			// Only Deflate is supported
-			return {}, false
-		}
+		compression_flag := rest[0]
 		rest = rest[2:]
 
 		// We now expect an optional language keyword and translated keyword, both followed by a \0
-		null = strings.index_byte(string(rest), 0)
-		if null == -1 {
-			return {}, false
-		}
+		null := strings.index_byte(string(rest), 0)
 		lang_err: runtime.Allocator_Error
 		out.language, lang_err = strings.clone(string(rest[:null]))
 		if lang_err != nil {
@@ -241,9 +223,6 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		rest = rest[null+1:]
 
 		null = strings.index_byte(string(rest), 0)
-		if null == -1 {
-			return {}, false
-		}
 		loc_err: runtime.Allocator_Error
 		out.keyword_localized, loc_err = strings.clone(string(rest[:null]))
 		if loc_err != nil {
@@ -259,7 +238,7 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		} else {
 			// Set up ZLIB context and decompress text payload.
 			buf: [dynamic]u8
-			zlib_error := deflate.decompress_zlib(&buf, rest)
+			zlib_error := inflate_chunk_payload(&buf, rest)
 			defer delete(buf)
 			if zlib_error != nil {
 				return {}, false
@@ -302,36 +281,24 @@ Inputs:
 
 Returns:
 - res: Profile name and uncompressed bytes, freed with `iccp_destroy`
-- ok: `false` if the chunk type, layout, zlib stream, or allocation fails
+- ok: `false` if the chunk type, profile name, layout, or zlib stream is invalid, the profile
+  inflates past `MAX_CHUNK_SIZE` or is not an RGB or greyscale ICC profile, or allocation fails
 */
 iccp :: proc(c: image.PNG_Chunk, allocator := context.allocator) -> (res: iCCP, ok: bool) {
-	if c.header.type != .iCCP {
+	if c.header.type != .iCCP || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	context.allocator = allocator
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
 
-	fields := bytes.split_n(c.data, sep=[]u8{0}, n=3, allocator=context.temp_allocator)
-	if len(fields) != 3 {
-		return
-	}
-
-	if len(fields[0]) < 1 || len(fields[0]) > 79 {
-		return
-	}
-
-	if len(fields[1]) != 0 {
-		return
-	}
-
+	keyword, rest, _ := split_keyword(c.data)
 	buf: [dynamic]u8
-	zlib_error := deflate.decompress_zlib(&buf, fields[2])
-	if zlib_error != nil {
+	zlib_error := inflate_chunk_payload(&buf, rest[1:])
+	if zlib_error != nil || !is_valid_icc_profile(buf[:]) {
 		delete(buf)
 		return
 	}
 
-	name, clone_err := strings.clone(string(fields[0]))
+	name, clone_err := strings.clone(keyword)
 	if clone_err != nil {
 		delete(buf)
 		return
@@ -365,15 +332,10 @@ Returns:
 - ok: `false` if the chunk type, length, or intent value is invalid
 */
 srgb :: proc(c: image.PNG_Chunk) -> (res: sRGB, ok: bool) {
-	if c.header.type != .sRGB || len(c.data) != size_of(sRGB_Rendering_Intent) {
+	if c.header.type != .sRGB || !is_valid_chunk_data(c) {
 		return {}, false
 	}
-
-	res.intent = sRGB_Rendering_Intent(c.data[0])
-	if res.intent > max(sRGB_Rendering_Intent) {
-		ok = false; return
-	}
-	return res, true
+	return {intent = sRGB_Rendering_Intent(c.data[0])}, true
 }
 
 /*
@@ -384,10 +346,10 @@ Inputs:
 
 Returns:
 - res: Palette entries with `res.used` set to the entry count
-- ok: `false` if the chunk type is not `.PLTE`, length is not a multiple of 3, or length exceeds 768
+- ok: `false` if the chunk type is not `.PLTE`, or the length is not a multiple of 3 in `3..=768`
 */
 plte :: proc(c: image.PNG_Chunk) -> (res: PLTE, ok: bool) {
-	if c.header.type != .PLTE || len(c.data) % 3 != 0 || len(c.data) > 768 {
+	if c.header.type != .PLTE || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 
@@ -413,51 +375,28 @@ Inputs:
 
 Returns:
 - res: Parsed suggested palette, whose name is freed with `splt_destroy`
-- ok: `false` if the chunk type, depth, entry alignment, or allocation fails
+- ok: `false` if the chunk type, palette name, depth, or entry alignment is invalid, there are
+  more than 65535 entries, or allocation fails
 */
 splt :: proc(c: image.PNG_Chunk, allocator := context.allocator) -> (res: sPLT, ok: bool) {
-	if c.header.type != .sPLT {
+	if c.header.type != .sPLT || !is_valid_chunk_data(c) {
 		return
 	}
 	context.allocator = allocator
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
 
-	fields := bytes.split_n(c.data, sep=[]u8{0}, n=2, allocator=context.temp_allocator)
-	if len(fields) != 2 || len(fields[0]) < 1 || len(fields[0]) > 79 || len(fields[1]) < 1 {
-		return
-	}
-
-	res.depth = fields[1][0]
-	if res.depth != 8 && res.depth != 16 {
-		return
-	}
-
-	data := fields[1][1:]
+	keyword, rest, _ := split_keyword(c.data)
+	data             := rest[1:]
 	count: int
-
+	res.depth = rest[0]
 	if res.depth == 8 {
-		if len(data) % size_of(sPLT_Entry_8) != 0 {
-			return
-		}
-		count = len(data) / size_of(sPLT_Entry_8)
-		if count > int(max(u16)) {
-			return
-		}
-
+		count       = len(data) / size_of(sPLT_Entry_8)
 		res.entries = mem.slice_data_cast([]sPLT_Entry_8, data)
 	} else {
-		if len(data) % size_of(sPLT_Entry_16) != 0 {
-			return
-		}
-		count = len(data) / size_of(sPLT_Entry_16)
-		if count > int(max(u16)) {
-			return
-		}
-
+		count       = len(data) / size_of(sPLT_Entry_16)
 		res.entries = mem.slice_data_cast([]sPLT_Entry_16, data)
 	}
 
-	name, clone_err := strings.clone(string(fields[0]))
+	name, clone_err := strings.clone(keyword)
 	if clone_err != nil {
 		return {}, false
 	}
@@ -488,7 +427,8 @@ Inputs:
 
 Returns:
 - res: Significant bit count for each channel
-- ok: `false` if the chunk type is not `.sBIT` or `len(c.data)` is not in `1..=4`
+- ok: `false` if the chunk type is not `.sBIT`, `len(c.data)` is not in `1..=4`, or any count is
+  outside `1..=16`
 */
 sbit :: proc(c: image.PNG_Chunk) -> (res: [4]u8, ok: bool) {
 	/*
@@ -496,7 +436,7 @@ sbit :: proc(c: image.PNG_Chunk) -> (res: [4]u8, ok: bool) {
 		A channel will contain zero if not applicable to the PNG color type.
 	*/
 
-	if c.header.type != .sBIT || len(c.data) < 1 || len(c.data) > 4 {
+	if c.header.type != .sBIT || !is_valid_chunk_data(c) {
 		ok = false; return
 	}
 	ok = true
@@ -516,15 +456,10 @@ Inputs:
 
 Returns:
 - res: Unpacked entry frequencies with `res.used` set to the entry count
-- ok: `false` if the chunk type is not `.hIST`, length is odd, or length exceeds 512 bytes
+- ok: `false` if the chunk type is not `.hIST`, or the length is not even and in `2..=512`
 */
 hist :: proc(c: image.PNG_Chunk) -> (res: hIST, ok: bool) {
-	if c.header.type != .hIST {
-		return {}, false
-	}
-	if len(c.data) & 1 == 1 || len(c.data) > 512 {
-		// The entries are u16be, so the length must be even.
-		// At most 256 entries must be present
+	if c.header.type != .hIST || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 
@@ -551,7 +486,7 @@ Returns:
 - ok: `false` if the chunk type or length is invalid
 */
 chrm :: proc(c: image.PNG_Chunk) -> (res: cHRM, ok: bool) {
-	if c.header.type != .cHRM || len(c.data) != size_of(cHRM_Raw) {
+	if c.header.type != .cHRM || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	ok = true
@@ -579,27 +514,12 @@ Returns:
 - ok: `false` if the chunk type, length, or Exif header signature is invalid
 */
 exif :: proc(c: image.PNG_Chunk) -> (res: image.Exif, ok: bool) {
-	if c.header.type != .eXIf || len(c.data) < 4 {
+	if c.header.type != .eXIf || !is_valid_chunk_data(c) {
 		return {}, false
 	}
-	ok = true
-
-	if c.data[0] == 'M' && c.data[1] == 'M' {
-		res.byte_order = .big_endian
-		if c.data[2] != 0 || c.data[3] != 42 {
-			ok = false; return
-		}
-	} else if c.data[0] == 'I' && c.data[1] == 'I' {
-		res.byte_order = .little_endian
-		if c.data[2] != 42 || c.data[3] != 0 {
-			ok = false; return
-		}
-	} else {
-		ok = false; return
-	}
-
-	res.data = c.data
-	return
+	res.byte_order = .big_endian if c.data[0] == 'M' else .little_endian
+	res.data       = c.data
+	return res, true
 }
 
 /*
@@ -613,14 +533,10 @@ Returns:
 - ok: `false` if the chunk type, length, `matrix_coefficients`, or `video_full_range_flag` is invalid
 */
 cicp :: proc(c: image.PNG_Chunk) -> (res: cICP, ok: bool) {
-	if c.header.type != .cICP || len(c.data) != size_of(cICP) {
+	if c.header.type != .cICP || !is_valid_chunk_data(c) {
 		return {}, false
 	}
-	parsed := (^cICP)(raw_data(c.data))^
-	if parsed.matrix_coefficients != 0 || parsed.video_full_range_flag > 1 {
-		return {}, false
-	}
-	return parsed, true
+	return (^cICP)(raw_data(c.data))^, true
 }
 
 /*
@@ -634,7 +550,7 @@ Returns:
 - ok: `false` if the chunk type or length is invalid
 */
 mdcv :: proc(c: image.PNG_Chunk) -> (res: mDCV, ok: bool) {
-	if c.header.type != .mDCV || len(c.data) != size_of(mDCV_Raw) {
+	if c.header.type != .mDCV || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	raw := (^mDCV_Raw)(raw_data(c.data))^
@@ -658,7 +574,7 @@ Returns:
 - ok: `false` if the chunk type or length is invalid
 */
 clli :: proc(c: image.PNG_Chunk) -> (res: cLLI, ok: bool) {
-	if c.header.type != .cLLI || len(c.data) != size_of(cLLI_Raw) {
+	if c.header.type != .cLLI || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	raw := (^cLLI_Raw)(raw_data(c.data))^
@@ -815,21 +731,25 @@ Builds a `Chunk` with a copied payload, length header, and computed CRC-32
 *Allocates Using Provided Allocator*
 
 Inputs:
-- type: 4-byte ASCII-letter chunk type
+- type: 4-byte ASCII-letter ancillary chunk type with an uppercase third letter, or `.PLTE`
 - data: Raw payload bytes to copy
 - allocator: For `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `type` is not four ASCII letters, `.Invalid_Chunk_Length` if
-  `len(data) > max(i32)`, an allocation error, or `nil`
+- err: `.Incompatible_Options` if `type` is not one of the types listed under `type`, or `data` is
+  malformed for a chunk type this package reads; `.Invalid_Chunk_Length` if `data` is longer than
+  `MAX_CHUNK_SIZE`; an allocation error; or `nil`
 */
 make_chunk :: proc(type: image.PNG_Chunk_Type, data: []u8, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if !is_valid_chunk_type(type) {
+	if !is_writable_chunk_type(type) {
 		return {}, compress.General_Error.Incompatible_Options
 	}
-	if len(data) > int(max(i32)) {
+	if u64(len(data)) > max_chunk_payload(type) {
 		return {}, .Invalid_Chunk_Length
+	}
+	if !is_valid_chunk_data({header = {type = type}, data = data}) {
+		return {}, compress.General_Error.Incompatible_Options
 	}
 	buf := non_zero_make([]u8, len(data), allocator) or_return
 	copy(buf, data)
@@ -1061,9 +981,6 @@ Returns:
 - err: `.Incompatible_Options` if `intent` is out of range, an allocation error, or `nil`
 */
 make_srgb :: proc(intent: sRGB_Rendering_Intent, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if intent > max(sRGB_Rendering_Intent) {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_fixed_chunk(.sRGB, sRGB{intent = intent}, allocator)
 }
 
@@ -1074,18 +991,21 @@ Builds an `iCCP` chunk, zlib-compressing `profile`
 
 Inputs:
 - name: PNG keyword (1..=79 printable Latin-1 bytes, no leading, trailing, or consecutive spaces)
-- profile: Non-empty uncompressed ICC profile bytes
+- profile: Uncompressed RGB or greyscale ICC profile, at most `MAX_CHUNK_SIZE` bytes
 - level: Deflate compression level (default: DEFAULT_LEVEL)
 - allocator: For temporary compression buffers and `chunk.data` (default: context.allocator)
 
 Returns:
 - chunk: Ready-to-save `iCCP` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `name` is invalid or `profile` is empty, `.Invalid_Chunk_Length`,
-  a deflate error, an allocation error, or `nil`
+- err: `.Incompatible_Options` if `name` is invalid or `profile` is not an RGB or greyscale ICC
+  profile, `.Invalid_Chunk_Length`, a deflate error, an allocation error, or `nil`
 */
 make_iccp :: proc(name: string, profile: []u8, level := DEFAULT_LEVEL, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if !is_valid_png_keyword(name) || len(profile) == 0 {
+	if !is_valid_png_keyword(name) || !is_valid_icc_profile(profile) {
 		return {}, compress.General_Error.Incompatible_Options
+	}
+	if u64(len(profile)) > u64(MAX_CHUNK_SIZE) {
+		return {}, .Invalid_Chunk_Length
 	}
 	compressed: [dynamic]u8
 	defer delete(compressed)
@@ -1094,7 +1014,7 @@ make_iccp :: proc(name: string, profile: []u8, level := DEFAULT_LEVEL, allocator
 	}
 
 	total_len := u64(len(name)) + 2 + u64(len(compressed))
-	if total_len > u64(max(i32)) {
+	if total_len > max_chunk_payload(.iCCP) {
 		return {}, .Invalid_Chunk_Length
 	}
 	buf := non_zero_make([]u8, int(total_len), allocator) or_return
@@ -1119,9 +1039,6 @@ Returns:
 - err: `.Incompatible_Options` if `value` violates PNG constraints, an allocation error, or `nil`
 */
 make_cicp :: proc(value: cICP, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if value.matrix_coefficients != 0 || value.video_full_range_flag > 1 {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_fixed_chunk(.cICP, value, allocator)
 }
 
@@ -1190,12 +1107,9 @@ Inputs:
 
 Returns:
 - chunk: Ready-to-save `pHYs` chunk, freed with `chunk_destroy`
-- err: `.Incompatible_Options` if `value.unit` is unknown, an allocation error, or `nil`
+- err: `.Incompatible_Options` if `value.unit` is out of range, an allocation error, or `nil`
 */
 make_phys :: proc(value: pHYs, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if value.unit > .Meter {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_fixed_chunk(.pHYs, value, allocator)
 }
 
@@ -1218,9 +1132,6 @@ Returns:
 - err: `.Incompatible_Options` if any field is out of range, an allocation error, or `nil`
 */
 make_time_raw :: proc(value: tIME, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if value.month < 1 || value.month > 12 || value.day < 1 || value.day > 31 || value.hour > 23 || value.minute > 59 || value.second > 60 {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_fixed_chunk(.tIME, value, allocator)
 }
 
@@ -1269,14 +1180,6 @@ Returns:
   an allocation error, or `nil`
 */
 make_exif :: proc(data: []u8, allocator := context.allocator) -> (chunk: Chunk, err: Error) {
-	if len(data) < 4 {
-		return {}, compress.General_Error.Incompatible_Options
-	}
-	valid_be := data[0] == 'M' && data[1] == 'M' && data[2] == 0  && data[3] == 42
-	valid_le := data[0] == 'I' && data[1] == 'I' && data[2] == 42 && data[3] == 0
-	if !valid_be && !valid_le {
-		return {}, compress.General_Error.Incompatible_Options
-	}
 	return make_chunk(.eXIf, data, allocator)
 }
 
@@ -1300,7 +1203,7 @@ make_text :: proc(keyword, value: string, allocator := context.allocator) -> (ch
 		return {}, compress.General_Error.Incompatible_Options
 	}
 	total_len := u64(len(keyword)) + 1 + u64(len(value))
-	if total_len > u64(max(i32)) {
+	if total_len > max_chunk_payload(.tEXt) {
 		return {}, .Invalid_Chunk_Length
 	}
 	buf := non_zero_make([]u8, int(total_len), allocator) or_return
@@ -1330,6 +1233,9 @@ make_ztxt :: proc(keyword, value: string, level := DEFAULT_LEVEL, allocator := c
 	if !is_valid_png_keyword(keyword) || strings.index_byte(value, 0) != -1 {
 		return {}, compress.General_Error.Incompatible_Options
 	}
+	if u64(len(value)) > u64(MAX_CHUNK_SIZE) {
+		return {}, .Invalid_Chunk_Length
+	}
 	compressed: [dynamic]u8
 	defer delete(compressed)
 	if comp_err := deflate.compress_zlib(&compressed, transmute([]u8)value, level, allocator = allocator); comp_err != nil {
@@ -1337,7 +1243,7 @@ make_ztxt :: proc(keyword, value: string, level := DEFAULT_LEVEL, allocator := c
 	}
 
 	total_len := u64(len(keyword)) + 2 + u64(len(compressed))
-	if total_len > u64(max(i32)) {
+	if total_len > max_chunk_payload(.zTXt) {
 		return {}, .Invalid_Chunk_Length
 	}
 	buf := non_zero_make([]u8, int(total_len), allocator) or_return
@@ -1373,6 +1279,10 @@ make_itxt :: proc(value: Text, compressed := false, level := DEFAULT_LEVEL, allo
 		return {}, compress.General_Error.Incompatible_Options
 	}
 
+	if compressed && u64(len(value.text)) > u64(MAX_CHUNK_SIZE) {
+		return {}, .Invalid_Chunk_Length
+	}
+
 	zbuf: [dynamic]u8
 	defer delete(zbuf)
 	payload := transmute([]u8)value.text
@@ -1384,7 +1294,7 @@ make_itxt :: proc(value: Text, compressed := false, level := DEFAULT_LEVEL, allo
 	}
 
 	total_len := u64(len(value.keyword)) + 1 + 2 + u64(len(value.language)) + 1 + u64(len(value.keyword_localized)) + 1 + u64(len(payload))
-	if total_len > u64(max(i32)) {
+	if total_len > max_chunk_payload(.iTXt) {
 		return {}, .Invalid_Chunk_Length
 	}
 	buf    := non_zero_make([]u8, int(total_len), allocator) or_return
@@ -1478,7 +1388,7 @@ make_splt :: proc(value: sPLT, allocator := context.allocator) -> (chunk: Chunk,
 	}
 
 	total_len := u64(len(value.name)) + 2 + u64(len(entry_bytes))
-	if total_len > u64(max(i32)) {
+	if total_len > max_chunk_payload(.sPLT) {
 		return {}, .Invalid_Chunk_Length
 	}
 	buf := non_zero_make([]u8, int(total_len), allocator) or_return

@@ -437,71 +437,9 @@ read_header :: proc(ctx: ^compress.Context, allocator := context.temp_allocator)
 	}
 
 	header := (^image.PNG_IHDR)(raw_data(c.data))^
-	// Validate IHDR
-	if header.width == 0 || header.height == 0 {
-		return {}, .Invalid_Image_Dimensions
+	if err := validate_ihdr(header); err != nil {
+		return {}, err
 	}
-
-	if u128(header.width) * u128(header.height) > image.MAX_DIMENSIONS {
-		return {}, .Image_Dimensions_Too_Large
-	}
-
-	if header.compression_method != 0 {
-		return {}, compress.General_Error.Unknown_Compression_Method
-	}
-
-	if header.filter_method != 0 {
-		return {}, .Unknown_Filter_Method
-	}
-
-	if header.interlace_method != .None && header.interlace_method != .Adam7 {
-		return {}, .Unknown_Interlace_Method
-	}
-
-	switch transmute(u8)header.color_type {
-	case 0:
-		/*
-			Grayscale.
-			Allowed bit depths: 1, 2, 4, 8 and 16.
-		*/
-		allowed := false
-		for i in ([]u8{1, 2, 4, 8, 16}) {
-			if header.bit_depth == i {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-	case 2, 4, 6:
-		/*
-			RGB, Grayscale+Alpha, RGBA.
-			Allowed bit depths: 8 and 16
-		*/
-		if header.bit_depth != 8 && header.bit_depth != 16 {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-	case 3:
-		/*
-			Paletted. PLTE chunk must appear.
-			Allowed bit depths: 1, 2, 4 and 8.
-		*/
-		allowed := false
-		for i in ([]u8{1, 2, 4, 8}) {
-			if header.bit_depth == i {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-
-	case:
-		return {}, .Unknown_Color_Type
-	}
-
 	return header, nil
 }
 
