@@ -417,8 +417,8 @@ png_save_chunk_builders_and_ordering :: proc(t: ^testing.T) {
 		text              = "Compressed UTF-8 \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e",
 	}, compressed = true)
 	splt8_entries := [?]png.sPLT_Entry_8{
-		{color = {1, 2, 3, 255}, frequency = 10},
 		{color = {4, 5, 6, 128}, frequency = 20},
+		{color = {1, 2, 3, 255}, frequency = 10},
 	}
 	splt16_entries := [?]png.sPLT_Entry_16{
 		{color = {1000, 2000, 3000, 65535}, frequency = 5},
@@ -459,7 +459,7 @@ png_save_chunk_builders_and_ordering :: proc(t: ^testing.T) {
 	info := loaded.metadata.(^image.PNG_Info)
 	testing.expect_value(t, info.header.bit_depth, u8(2))
 	testing.expect_value(t, len(info.chunks), len(scrambled))
-	testing.expect_value(t, info.pre_idat_chunk_count, 14)
+	testing.expect_value(t, info.pre_idat_chunk_count, 15)
 
 	ci, ci_ok := png.color_info(info)
 	defer png.color_info_destroy(ci)
@@ -670,8 +670,6 @@ png_save_conflicts_and_builder_validation :: proc(t: ^testing.T) {
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_plte(nil)
 	testing.expect_value(t, e, incompat)
-	_, e = png.make_trns([]u8{})
-	testing.expect_value(t, e, incompat)
 	_, e = png.make_sbit(nil)
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_sbit([]u8{0})
@@ -700,7 +698,13 @@ png_save_conflicts_and_builder_validation :: proc(t: ^testing.T) {
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_clli({max_content_light_level = -1})
 	testing.expect_value(t, e, incompat)
+	_, e = png.make_clli({max_content_light_level = 300_000})
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_gamma(30_000)
+	testing.expect_value(t, e, incompat)
 	_, e = png.make_phys({unit = png.pHYs_Unit(9)})
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_phys({ppu_x = 0x8000_0000, ppu_y = 1})
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_time(png.tIME{year = 2026, month = 0, day = 1})
 	testing.expect_value(t, e, incompat)
@@ -731,6 +735,14 @@ png_save_conflicts_and_builder_validation :: proc(t: ^testing.T) {
 	_, e = png.make_text("k", "has\x00nul")
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_ztxt("k", "has\x00nul")
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_text("k", "tab\tchar")
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_text("k", "crlf\r\n")
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_text("k", "nbsp\xa0")
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_ztxt("k", "tab\tchar")
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_itxt({keyword = "k", language = "e\x00n", text = "v"})
 	testing.expect_value(t, e, incompat)
@@ -916,6 +928,8 @@ png_save_rejects_malformed_ancillary_chunks :: proc(t: ^testing.T) {
 
 	bad := [?]Raw_Chunk{
 		{.gAMA, {0, 0, 0xB1}},
+		{.gAMA, {0, 0, 0, 0}},
+		{.tEXt, {'a', 0, 'b', '\t'}},
 		{.cHRM, {1, 2, 3}},
 		{.mDCV, {1, 2, 3}},
 		{.cLLI, {1, 2, 3}},
@@ -1033,7 +1047,7 @@ png_save_rejects_malformed_ancillary_chunks :: proc(t: ^testing.T) {
 	ignored_method := raw_chunk({.iTXt, {'a', 0, 0, 5, 0, 0, 'b'}})
 	_, ignored_err := png.make_chunk(.iTXt, ignored_method.data)
 	testing.expect_value(t, ignored_err, incompat)
-	testing.expect(t, reader_accepts(ignored_method))
+	testing.expect(t, !reader_accepts(ignored_method))
 
 	same_name := [?]image.PNG_Chunk{raw_chunk(good[8]), raw_chunk(good[8])}
 	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = same_name[:]}), incompat)

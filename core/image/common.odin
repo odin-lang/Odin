@@ -132,6 +132,11 @@ Image_Option:
 		color. As this negates the use for an alpha channel, we'll drop it _unless_
 		you also specify `.alpha_add_if_missing`.
 
+	`.skip_corrupt_ancillary`
+		Drop ancillary chunks whose CRC doesn't match instead of failing the load
+		with `.Checksum_Failed`. Useful to recover the image from an otherwise
+		intact file. Critical chunks with a bad CRC always fail the load.
+
 	Options that don't apply to an image format will be ignored by their loader.
 */
 
@@ -150,6 +155,7 @@ Option :: enum {
 	do_not_expand_channels,        // Applies both above, plus 12-bit `jpeg`
 	ignore_duplicate_chunks,       // Used in `png`, applies `libpng`'s more forgiving approach.
 	                               // By default we follow the spec strictly.
+	skip_corrupt_ancillary,        // Applies to PNG only, at present
 
 	// SAVE OPTIONS
 	qoi_all_channels_linear,       // QOI, informative only. If not set, defaults to sRGB with linear alpha.
@@ -390,6 +396,9 @@ PNG_Error :: enum {
 	Unknown_Critical_Chunk,
 	Duplicate_Chunk,
 	Chunk_Out_Of_Order,
+	Invalid_Chunk_Data,
+	Invalid_Palette_Index,
+	Data_After_IEND,
 }
 
 PNG_Info :: struct {
