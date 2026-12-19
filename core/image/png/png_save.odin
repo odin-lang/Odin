@@ -553,6 +553,7 @@ assemble :: proc(
 		channels += 1
 	}
 	validate_save_chunks(set, channels, int(header.bit_depth), paletted) or_return
+	check_saved_animation(set, pre_idat, post_idat, header.width, header.height) or_return
 
 	if total_size > u64(max(int)) {
 		return .Image_Dimensions_Too_Large
@@ -642,6 +643,7 @@ validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Sa
 		return {}, compress.General_Error.Incompatible_Options
 	}
 	validate_save_chunks(set, img.channels, out_depth, paletted) or_return
+	check_saved_animation(set, nil, save_options.chunks, u32be(img.width), u32be(img.height)) or_return
 
 	if paletted {
 		plte_entries := len(set.data[.PLTE]) / 3
@@ -697,47 +699,15 @@ validate_save_chunks :: proc(set: Save_Chunk_Set, channels, depth: int, paletted
 		return compress.General_Error.Incompatible_Options
 	}
 
-	if .tRNS in set.seen {
-		trns := set.data[.tRNS]
-		if channels == 2 || channels == 4 {
-			return compress.General_Error.Incompatible_Options
-		}
-		if paletted {
-			if len(trns) == 0 || len(trns) > plte_entries {
-				return compress.General_Error.Incompatible_Options
-			}
-		} else if !is_valid_save_sample(trns, channels, depth) {
+	for slot in ([]Seen_Chunk{.tRNS, .bKGD, .sBIT, .hIST}) {
+		if slot in set.seen && check_against_header(slot, set.data[slot], channels, depth, paletted, plte_entries) != .None {
 			return compress.General_Error.Incompatible_Options
 		}
 	}
-
-	if .bKGD in set.seen {
-		bkgd := set.data[.bKGD]
-		if paletted {
-			if len(bkgd) != 1 || int(bkgd[0]) >= plte_entries {
-				return compress.General_Error.Incompatible_Options
-			}
-		} else if !is_valid_save_sample(bkgd, channels, depth) {
+	for slot in ([]Seen_Chunk{.tRNS, .bKGD}) {
+		if slot in set.seen && !paletted && !is_valid_save_sample(set.data[slot], channels, depth) {
 			return compress.General_Error.Incompatible_Options
 		}
-	}
-
-	if .sBIT in set.seen {
-		sbit          := set.data[.sBIT]
-		expected_sbit := 3 if paletted else channels
-		max_bits      := u8(8) if paletted else u8(depth)
-		if len(sbit) != expected_sbit {
-			return compress.General_Error.Incompatible_Options
-		}
-		for b in sbit {
-			if b > max_bits {
-				return compress.General_Error.Incompatible_Options
-			}
-		}
-	}
-
-	if .hIST in set.seen && (.PLTE not_in set.seen || len(set.data[.hIST]) != plte_entries * 2) {
-		return compress.General_Error.Incompatible_Options
 	}
 
 	icc_space := set.icc_space

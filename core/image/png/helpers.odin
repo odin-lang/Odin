@@ -163,7 +163,7 @@ text :: proc(c: image.PNG_Chunk) -> (res: Text, ok: bool) {
 		text_destroy(out)
 	}
 
-	if len(c.data) != int(c.header.length) || !is_valid_chunk_data(c, decoding = true) {
+	if len(c.data) != int(c.header.length) || !is_valid_chunk_data(c) {
 		return {}, false
 	}
 	#partial switch c.header.type {
@@ -924,7 +924,7 @@ Builds a `gAMA` chunk from a floating-point gamma value, scaled by 100,000
 *Allocates Using Provided Allocator*
 
 Inputs:
-- value: Finite positive gamma value whose rounded `value * 100_000` fits in `1..=max(u32)`
+- value: Finite positive gamma value whose rounded `value * 100_000` fits in `1..=max(i32)`
 - allocator: For `chunk.data` (default: context.allocator)
 
 Returns:
@@ -1461,7 +1461,7 @@ scale_f32_to_u32be :: proc(v: f32, scale: f64, allow_zero: bool) -> (res: u32be,
 		return 0, false
 	}
 	scaled := math.round(f64(v) * scale)
-	if (!allow_zero && scaled < 1.0) || scaled > f64(max(u32)) {
+	if (!allow_zero && scaled < 1.0) || scaled > f64(max(i32)) {
 		return 0, false
 	}
 	return u32be(u32(scaled)), true

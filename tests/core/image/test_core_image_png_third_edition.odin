@@ -186,15 +186,21 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 		data := png_build_1x1(2, {{"cICP", CICP_BAD}, {"iCCP", iccp_data[:]}, {"sRGB", SRGB}, {"IDAT", nil}, {"IEND", nil}})
 		defer delete(data)
 		img, err := png.load_from_bytes(data[:], {.return_metadata})
-		defer png.destroy(img)
-		if testing.expect_value(t, err, nil) {
-			info := img.metadata.(^image.PNG_Info)
-			ci, ok := png.color_info(info)
-			defer png.color_info_destroy(ci)
-			testing.expect(t, ok)
-			got_iccp, is_iccp := ci.space.(png.iCCP)
-			testing.expect(t, is_iccp && got_iccp.name == "DisplayP3" && bytes.equal(got_iccp.profile, profile_bytes))
+		png.destroy(img)
+		testing.expect_value(t, err, image.Error(image.PNG_Error.Invalid_Chunk_Data))
+
+		chunks: [dynamic]image.PNG_Chunk
+		defer delete(chunks)
+		for c in ([]Png_Test_Chunk{{"cICP", CICP_BAD}, {"iCCP", iccp_data[:]}, {"sRGB", SRGB}}) {
+			type := transmute(image.PNG_Chunk_Type)[4]u8{c.type[0], c.type[1], c.type[2], c.type[3]}
+			append(&chunks, image.PNG_Chunk{header = {length = u32be(len(c.data)), type = type}, data = c.data})
 		}
+		info := image.PNG_Info{chunks = chunks}
+		ci, ok := png.color_info(&info)
+		defer png.color_info_destroy(ci)
+		testing.expect(t, ok)
+		got_iccp, is_iccp := ci.space.(png.iCCP)
+		testing.expect(t, is_iccp && got_iccp.name == "DisplayP3" && bytes.equal(got_iccp.profile, profile_bytes))
 	}
 
 	{

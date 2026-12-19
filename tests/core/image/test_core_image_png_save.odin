@@ -700,7 +700,13 @@ png_save_conflicts_and_builder_validation :: proc(t: ^testing.T) {
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_clli({max_content_light_level = -1})
 	testing.expect_value(t, e, incompat)
+	_, e = png.make_clli({max_content_light_level = 300_000})
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_gamma(30_000)
+	testing.expect_value(t, e, incompat)
 	_, e = png.make_phys({unit = png.pHYs_Unit(9)})
+	testing.expect_value(t, e, incompat)
+	_, e = png.make_phys({ppu_x = 0x8000_0000, ppu_y = 1})
 	testing.expect_value(t, e, incompat)
 	_, e = png.make_time(png.tIME{year = 2026, month = 0, day = 1})
 	testing.expect_value(t, e, incompat)
@@ -1033,7 +1039,7 @@ png_save_rejects_malformed_ancillary_chunks :: proc(t: ^testing.T) {
 	ignored_method := raw_chunk({.iTXt, {'a', 0, 0, 5, 0, 0, 'b'}})
 	_, ignored_err := png.make_chunk(.iTXt, ignored_method.data)
 	testing.expect_value(t, ignored_err, incompat)
-	testing.expect(t, reader_accepts(ignored_method))
+	testing.expect(t, !reader_accepts(ignored_method))
 
 	same_name := [?]image.PNG_Chunk{raw_chunk(good[8]), raw_chunk(good[8])}
 	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = same_name[:]}), incompat)

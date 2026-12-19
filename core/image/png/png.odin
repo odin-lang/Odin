@@ -17,6 +17,7 @@ import "core:hash"
 import "core:image"
 import "core:io"
 import "core:mem"
+import "core:strings"
 
 /*
 Decodes a PNG image from an in-memory byte slice
@@ -89,6 +90,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	c:	image.PNG_Chunk
 	ch:     image.PNG_Chunk_Header
 	skip_chunk: bool
+	skip_corrupt := .skip_corrupt_ancillary in options
 	e:      io.Error
 
 	header:	image.PNG_IHDR
@@ -100,6 +102,8 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 	_plte := PLTE{}
 	trns := image.PNG_Chunk{}
 	trns_gray_key: [2]u8
+	splt_names := make([dynamic]string, context.temp_allocator)
+	anim: Animation
 
 	final_image_channels := 0
 
@@ -115,7 +119,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if .ignore_duplicate_chunks not_in options {
 					return nil, placement
 				}
-				_, _ = read_ancillary_chunk(ctx, ch.type) or_return
+				_, _ = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 				first = false
 				continue
 			}
@@ -202,6 +206,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if c.header.length == 0 || c.header.length % 3 != 0 || c.header.length > 768 {
 				return nil, .PLTE_Invalid_Length
 			}
+			if ct == 3 && c.header.length / 3 > 1 << header.bit_depth {
+				return nil, .PLTE_Invalid_Length
+			}
 			plte_ok: bool
 			_plte, plte_ok = plte(c)
 			if !plte_ok {
@@ -274,12 +281,18 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 		case .IEND:
 			c = read_chunk(ctx) or_return
+			if len(c.data) != 0 {
+				return nil, .Invalid_Chunk_Length
+			}
 			seen += {.IEND}
 
 		case .bKGD:
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
+			}
+			if e := check_against_header(.bKGD, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+				return nil, e
 			}
 			seen += {.bKGD}
 			if .return_metadata in options {
@@ -289,9 +302,6 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			ct := transmute(u8)header.color_type
 			switch ct {
 			case 3:
-				if c.header.length != 1 {
-					return nil, .BKGD_Invalid_Length
-				}
 				col := _plte.entries[c.data[0]]
 				loaded_img.background = [3]u16{
 					u16(col[0]) << 8 | u16(col[0]),
@@ -299,20 +309,14 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					u16(col[2]) << 8 | u16(col[2]),
 				}
 			case 0, 4:
-				if c.header.length != 2 {
-					return nil, .BKGD_Invalid_Length
-				}
 				col := endian.unchecked_get_u16be(c.data)
 				if header.bit_depth < 16 {
 					dsc := depth_scale_table
-					v8  := u8((col * u16(dsc[header.bit_depth])) & 0xff)
+					v8  := u8(col & (u16(1) << header.bit_depth - 1)) * dsc[header.bit_depth]
 					col  = u16(v8) << 8 | u16(v8)
 				}
 				loaded_img.background = [3]u16{col, col, col}
 			case 2, 6:
-				if c.header.length != 6 {
-					return nil, .BKGD_Invalid_Length
-				}
 				r := endian.unchecked_get_u16be(c.data[0:])
 				g := endian.unchecked_get_u16be(c.data[2:])
 				b := endian.unchecked_get_u16be(c.data[4:])
@@ -325,15 +329,14 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			}
 
 		case .tRNS:
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
 			}
-			seen += {.tRNS}
-
-			if .Alpha in header.color_type {
-				return nil, .TRNS_Encountered_Unexpectedly
+			if e := check_against_header(.tRNS, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+				return nil, e
 			}
+			seen += {.tRNS}
 
 			if .return_metadata in options {
 				append_chunk(&info.chunks, c) or_return
@@ -341,24 +344,12 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 			final_image_channels += 1
 
-			if .Paletted in header.color_type {
-				if len(c.data) > int(_plte.used) {
-					return nil, .TNRS_Invalid_Length
-				}
-			} else if .Color in header.color_type {
-				if len(c.data) != 6 {
-					return nil, .TNRS_Invalid_Length
-				}
-			} else if len(c.data) != 2 {
-				return nil, .TNRS_Invalid_Length
-			}
-
 			if header.bit_depth < 8 && .Paletted not_in header.color_type {
 				dsc   := depth_scale_table
 				scale := dsc[header.bit_depth]
 				if scale != 1 {
-					key := endian.unchecked_get_u16be(c.data) * u16(scale)
-					trns_gray_key = {0, u8(key & 255)}
+					key := endian.unchecked_get_u16be(c.data) & (u16(1) << header.bit_depth - 1)
+					trns_gray_key = {0, u8(key) * scale}
 					c.data        = trns_gray_key[:]
 				}
 			}
@@ -376,12 +367,33 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if (transmute([4]u8)ch.type)[0] & 0x20 == 0 {
 				return nil, .Unknown_Critical_Chunk
 			}
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			if !is_valid_chunk_type(ch.type) {
+				return nil, .Invalid_Chunk_Data
+			}
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
 			}
-			if ch.type == .hIST && len(c.data) != 2 * int(_plte.used) {
-				return nil, .Invalid_Chunk_Length
+			if !is_valid_chunk_data(c) {
+				return nil, .Invalid_Chunk_Data
+			}
+			if tracked {
+				if e := check_against_header(slot, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+					return nil, e
+				}
+			}
+			if e := check_animation_chunk(&anim, c, header.width, header.height, .IDAT in seen); e != .None {
+				return nil, e
+			}
+			check_compressed_payload(c, .Color in header.color_type || .Paletted in header.color_type) or_return
+			if ch.type == .sPLT {
+				name, _, _ := split_keyword(c.data)
+				for other in splt_names {
+					if other == name {
+						return nil, .Duplicate_Chunk
+					}
+				}
+				append(&splt_names, strings.clone(name, context.temp_allocator) or_return) or_return
 			}
 			if tracked {
 				seen += {slot}
@@ -392,6 +404,10 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		}
 
 		first = false
+	}
+
+	if e := check_animation_end(anim); e != .None {
+		return nil, e
 	}
 
 	if .do_not_decompress_image in options {
@@ -515,23 +531,26 @@ read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, 
 
 /*
 Reads a chunk via `read_chunk`, turning a CRC mismatch on an ancillary chunk into `skip = true`
+when `skip_corrupt` is set
 
 *Allocates Using Provided Allocator*
 
 Inputs:
 - ctx: Input stream positioned at the chunk header
 - type: Peeked chunk type used to distinguish ancillary from critical chunks
+- skip_corrupt: Skip an ancillary chunk with a bad CRC instead of returning `.Checksum_Failed`
+  (default: true)
 - allocator: For `chunk.data` when `ctx` is not a memory context (default: context.temp_allocator)
 - loc: Caller location for allocations (default: #caller_location)
 
 Returns:
 - chunk: The parsed chunk, or zeroed when skipped or on error
-- skip: `true` if an ancillary chunk failed its CRC check and was skipped
+- skip: `true` if `skip_corrupt` is set and an ancillary chunk failed its CRC check
 - err: Any non-skipped error from `read_chunk`, or `nil`
 */
-read_ancillary_chunk :: proc(ctx: ^compress.Context, type: image.PNG_Chunk_Type, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, skip: bool, err: Error) {
+read_ancillary_chunk :: proc(ctx: ^compress.Context, type: image.PNG_Chunk_Type, skip_corrupt := true, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, skip: bool, err: Error) {
 	chunk, err = read_chunk(ctx, allocator, loc)
-	if err == compress.General_Error.Checksum_Failed && (transmute([4]u8)type)[0] & 0x20 != 0 {
+	if skip_corrupt && err == compress.General_Error.Checksum_Failed && (transmute([4]u8)type)[0] & 0x20 != 0 {
 		return {}, true, nil
 	}
 	return
@@ -962,6 +981,11 @@ post_process :: proc(img: ^Image, header: ^image.PNG_IHDR, pal: ^PLTE, trns_data
 	}
 
 	if .Paletted in header.color_type {
+		for index in img.pixels {
+			if u16(index) >= pal.used {
+				return .Invalid_Palette_Index
+			}
+		}
 		if .do_not_expand_indexed in options {
 			if .alpha_add_if_missing in options {
 				if !image.alpha_add_if_missing(img) {
