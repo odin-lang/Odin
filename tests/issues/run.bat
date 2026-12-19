@@ -36,6 +36,7 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 @rem #########################################################################################################
 
 @rem "odin check" tests:
+%ODIN% check "..\test_main_return\invalid_result.odin" -file %COMMON% 2>&1 | find /c "Error: Procedure type of 'main' was expected" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_1909" %COMMON% 2>&1 | find /c "of a built-in procedure cannot be determined" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_2602" %COMMON% 2>&1 | find /c "Error:" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_3443" %COMMON% 2>&1 | find /c "Error:" | findstr /x "6" || exit /b
@@ -223,6 +224,12 @@ set "ODIN_LLD_PATH="
 @rem #########################################################################################################
 
 @rem "odin run" tests:
+%ODIN% run "..\test_main_return\returns_i32.odin" -file %COMMON%
+if !ERRORLEVEL! neq 42 (
+	echo Expected main to exit with 42, got !ERRORLEVEL!
+	exit /b 1
+)
+%ODIN% run "..\test_main_return\returns_void.odin" -file %COMMON% || exit /b
 %ODIN% run "..\test_issue_7442" %COMMON% || exit /b
 %ODIN% run "..\test_issue_7442" %COMMON% -no-crt -no-thread-local || exit /b
 %ODIN% run "..\test_issue_7442" %COMMON% -subsystem:windows || exit /b

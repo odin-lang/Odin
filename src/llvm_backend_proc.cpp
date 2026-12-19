@@ -5849,9 +5849,12 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 		if (p->module->info->entry_point) {
 			lbValue entry_point = lb_find_procedure_value_from_entity(p->module, p->module->info->entry_point);
 			GB_ASSERT(entry_point.value != nullptr);
-			lb_emit_call(p, entry_point, {});
+			lbValue result = lb_emit_call(p, entry_point, {});
+			if (base_type(entry_point.type)->Proc.result_count == 1) {
+				return result;
+			}
 		}
-		return {};
+		return lb_const_int(p->module, t_i32, 0);
 
 	case BuiltinProc_syscall:
 		{

@@ -43,11 +43,11 @@ when ODIN_BUILD_MODE == .Dynamic {
 				old_console_codepage = GetConsoleOutputCP()
 				SetConsoleOutputCP(UTF_8)
 			}
-			intrinsics.__entry_point()
+			exit_code := intrinsics.__entry_point()
 			when !ODIN_BEDROCK       { #force_no_inline _cleanup_runtime() }
 			when ODIN_CODEPAGE_MAGIC { SetConsoleOutputCP(old_console_codepage) }
 			_windows_delete_args()
-			return 0
+			return exit_code
 		}
 	} else {
 		@(link_name="wmain", linkage="strong", require)
@@ -59,10 +59,10 @@ when ODIN_BUILD_MODE == .Dynamic {
 				old_console_codepage = GetConsoleOutputCP()
 				SetConsoleOutputCP(UTF_8)
 			}
-			intrinsics.__entry_point()
+			exit_code := intrinsics.__entry_point()
 			when !ODIN_BEDROCK       { #force_no_inline _cleanup_runtime() }
 			when ODIN_CODEPAGE_MAGIC { SetConsoleOutputCP(old_console_codepage) }
-			return 0
+			return exit_code
 		}
 	}
 }
