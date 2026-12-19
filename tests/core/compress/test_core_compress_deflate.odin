@@ -528,3 +528,50 @@ compress_deflate_optimal_options_and_errors :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, deflate.compress_raw_optimal(&out, sample, {iterations = 2}, {progress = cancel_progress}), compress.Error(compress.General_Error.Canceled))
 }
+
+@(test)
+compress_deflate_optimal_progress :: proc(t: ^testing.T) {
+	Log :: struct {
+		calls:     int,
+		cancel_at: int,
+		last_in:   i64,
+		monotone:  bool,
+		total_in:  i64,
+	}
+	log_progress :: proc(p: compress.Progress, user_data: rawptr) -> bool {
+		l := (^Log)(user_data)
+		l.calls   += 1
+		l.monotone = l.monotone && p.bytes_in >= l.last_in && p.bytes_in <= p.total_in
+		l.last_in  = p.bytes_in
+		l.total_in = p.total_in
+		return l.calls == l.cancel_at
+	}
+
+	sample := make([]byte, 40_000)
+	defer delete(sample)
+	for &b, i in sample {
+		b = u8((i * 13 + i / 257) & 0xFF)
+	}
+
+	plain: [dynamic]byte
+	defer delete(plain)
+	testing.expect_value(t, deflate.compress_zlib_optimal(&plain, sample, {iterations = 5}), nil)
+
+	l := Log{monotone = true}
+	logged: [dynamic]byte
+	defer delete(logged)
+	testing.expect_value(t, deflate.compress_zlib_optimal(&logged, sample, {iterations = 5}, {progress = log_progress, progress_data = &l, progress_interval = 4096}), nil)
+	testing.expect(t, bytes.equal(plain[:], logged[:]))
+	testing.expect(t, l.monotone)
+	testing.expect(t, l.calls > 10)
+	testing.expect_value(t, l.last_in, i64(len(sample)))
+	testing.expect_value(t, l.total_in, i64(len(sample)))
+
+	for cancel_at in 1 ..= l.calls {
+		canceled := Log{monotone = true, cancel_at = cancel_at}
+		out: [dynamic]byte
+		err := deflate.compress_zlib_optimal(&out, sample, {iterations = 5}, {progress = log_progress, progress_data = &canceled, progress_interval = 4096})
+		testing.expectf(t, err == compress.General_Error.Canceled && len(out) == 0, "cancel at %d: %v, %d bytes", cancel_at, err, len(out))
+		delete(out)
+	}
+}
