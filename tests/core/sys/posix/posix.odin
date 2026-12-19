@@ -230,6 +230,25 @@ test_pthreads :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_setjmp :: proc(t: ^testing.T) {
+	env: posix.sigjmp_buf
+	ret := posix.sigsetjmp(&env, true)
+	if ret == 0 {
+		posix.siglongjmp(&env, 7)
+	}
+	testing.expect_value(t, ret, 7)
+}
+
+when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+	@(test)
+	test_crypt :: proc(t: ^testing.T) {
+		// From Ulrich Drepper's SHA-crypt specification. SHA-512 is the one scheme every glibc and libxcrypt build supports.
+		hash := posix.crypt("Hello world!", "$6$saltstring")
+		testing.expect_value(t, hash, "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1")
+	}
+}
+
+@(test)
 open_permissions :: proc(t: ^testing.T) {
 	in_mode := posix.mode_t{.IRUSR, .IWUSR, .IROTH, .IRGRP}
 	fd := posix.open("test_posix_permissions.txt", {.CREAT, .RDWR}, in_mode)
