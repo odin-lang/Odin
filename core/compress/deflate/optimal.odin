@@ -84,6 +84,15 @@ Optimal_DP_Scratch :: struct {
 }
 
 @(private="file")
+Optimal_Progress :: struct {
+	options:      compress.Options,
+	input_len:    int,
+	bytes_out:    int,
+	master_start: int,
+	master_end:   int,
+}
+
+@(private="file")
 optimal_compress_framed :: proc(output: ^[dynamic]u8, input: []u8, format: Format, optimal_options: Optimal_Options, options: compress.Options) -> (err: Error) {
 	if output == nil || optimal_options.iterations < 0 || optimal_options.max_block_splits < 0 || options.max_output_size < 0 || options.max_memory < 0 || options.progress_interval < 0 {
 		return General_Error.Incompatible_Options
@@ -180,15 +189,20 @@ optimal_compress_framed :: proc(output: ^[dynamic]u8, input: []u8, format: Forma
 		block_scratch: []u8
 		defer delete(block_scratch)
 
+		progress := Optimal_Progress{options = options, input_len = len(input)}
 		pos := 0
 		for pos < len(input) {
 			master_end := min(pos + chunk_limit, len(input))
 			is_final_master := master_end == len(input)
+			progress.bytes_out    = len(out_buf)
+			progress.master_start = pos
+			progress.master_end   = master_end
 
-			optimal_build_match_cache(&cache, input, pos, master_end, hash3_head, hash3_prev, hash4_head, hash4_prev) or_return
+			optimal_build_match_cache(&cache, input, pos, master_end, hash3_head, hash3_prev, hash4_head, hash4_prev, &progress) or_return
 
 			split_bounds: [OPTIMAL_MAX_SPLITS_CAP + 2]int
 			block_count := optimal_split_master_block(split_bounds[:], &cache, &dp_scratch, input, pos, master_end, max_splits) or_return
+			optimal_report_progress(&progress, master_end, refining = false) or_return
 
 			parses := make([]Optimal_Parse, block_count) or_return
 			defer {
@@ -201,8 +215,8 @@ optimal_compress_framed :: proc(output: ^[dynamic]u8, input: []u8, format: Forma
 			for b in 0 ..< block_count {
 				b_start := split_bounds[b]
 				b_end   := split_bounds[b + 1]
-				optimal_refine_block(&parses[b], &cache, &dp_scratch, input, pos, b_start, b_end, iterations) or_return
-				compress.report_progress(options, i64(b_end), i64(len(out_buf)), i64(len(input)), -1) or_return
+				optimal_refine_block(&parses[b], &cache, &dp_scratch, input, pos, b_start, b_end, iterations, &progress) or_return
+				optimal_report_progress(&progress, b_end, refining = true) or_return
 			}
 
 			merged_count := optimal_merge_adjacent_blocks(parses[:block_count]) or_return
@@ -278,7 +292,17 @@ optimal_hash_run :: #force_inline proc "contextless" (b: u8, run_len: int) -> u3
 }
 
 @(private="file")
-optimal_build_match_cache :: proc(cache: ^Optimal_Cache, input: []u8, master_start, master_end: int, hash3_head, hash3_prev, hash4_head, hash4_prev: []i32) -> (err: Error) #no_bounds_check {
+optimal_report_progress :: proc(progress: ^Optimal_Progress, position: int, refining: bool) -> (err: Error) {
+	if progress.options.progress == nil {
+		return nil
+	}
+	length := progress.master_end - progress.master_start
+	done   := (position - progress.master_start + (length if refining else 0)) / 2
+	return compress.report_progress(progress.options, i64(progress.master_start + done), i64(progress.bytes_out), i64(progress.input_len), -1)
+}
+
+@(private="file")
+optimal_build_match_cache :: proc(cache: ^Optimal_Cache, input: []u8, master_start, master_end: int, hash3_head, hash3_prev, hash4_head, hash4_prev: []i32, progress: ^Optimal_Progress) -> (err: Error) #no_bounds_check {
 	block_len := master_end - master_start
 	if len(cache.offsets) < block_len + 1 {
 		delete(cache.offsets)
@@ -327,7 +351,13 @@ optimal_build_match_cache :: proc(cache: ^Optimal_Cache, input: []u8, master_sta
 		}
 	}
 
+	interval    := compress.progress_interval(progress.options)
+	next_report := master_start + interval
 	for p := master_start; p < master_end; p += 1 {
+		if p >= next_report {
+			optimal_report_progress(progress, p, refining = false) or_return
+			next_report += interval
+		}
 		rel := p - master_start
 		cache.offsets[rel] = u32(len(cache.matches))
 
@@ -679,7 +709,7 @@ optimal_block_cost :: proc(frequencies: ^Deflate_Frequency, block_length: int) -
 }
 
 @(private="file")
-optimal_refine_block :: proc(best: ^Optimal_Parse, cache: ^Optimal_Cache, scratch: ^Optimal_DP_Scratch, input: []u8, master_start, block_start, block_end, iterations: int) -> (err: Error) {
+optimal_refine_block :: proc(best: ^Optimal_Parse, cache: ^Optimal_Cache, scratch: ^Optimal_DP_Scratch, input: []u8, master_start, block_start, block_end, iterations: int, progress: ^Optimal_Progress) -> (err: Error) {
 	model: Optimal_Cost_Model
 	optimal_init_fixed_model(&model)
 
@@ -696,6 +726,7 @@ optimal_refine_block :: proc(best: ^Optimal_Parse, cache: ^Optimal_Cache, scratc
 	discrete_start   := max(2, (iterations + 1) / 2)
 
 	for iter in 1 ..< iterations {
+		optimal_report_progress(progress, block_start + (block_end - block_start) * iter / iterations, refining = true) or_return
 		if iter == discrete_start {
 			blended = best.frequencies
 			prev_frequencies = {}
