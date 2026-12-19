@@ -583,7 +583,7 @@ foreign lib {
 	UnloadFramebuffer   :: proc(id: c.uint) ---                                                               // Delete framebuffer from GPU
 
 	// Shaders management
-	LoadShader               :: proc(code: cstring, type: c.int) -> c.uint ---                            // Load (compile) shader and return shader id (type: RL_VERTEX_SHADER, RL_FRAGMENT_SHADER, RL_COMPUTE_SHADER)
+	LoadShader               :: proc(code: cstring, type: c.int) -> c.uint ---                            // Load (compile) shader and return shader id (type: VERTEX_SHADER, FRAGMENT_SHADER, COMPUTE_SHADER)
 	LoadShaderProgram        :: proc(vsCode, fsCode: cstring) -> c.uint ---                               // Load shader from code strings
 	LoadShaderProgramEx      :: proc(vsId, fsId: c.uint) -> c.uint ---                                    // Load shader program, using already loaded shader ids
 	LoadShaderProgramCompute :: proc(csId: c.uint) -> c.uint ---                                          // Load compute shader program
