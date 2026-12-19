@@ -38,7 +38,7 @@ memory_block_alloc :: proc(allocator: Allocator, capacity: uint, alignment: uint
 	base_offset := align_forward_uint(uint(size_of(Memory_Block)), min_alignment)
 
 	total_size, size_ok := safe_add(capacity, base_offset)
-	if !size_ok {
+	if !size_ok || total_size > uint(max(int)) {
 		return nil, .Out_Of_Memory
 	}
 
@@ -108,27 +108,31 @@ arena_alloc :: proc(arena: ^Arena, size, alignment: uint, loc := #caller_locatio
 	if size == 0 {
 		return
 	}
+	align := max(alignment, 1)
 
 	prev_used := 0 if arena.curr_block == nil else arena.curr_block.used
-	data, err = alloc_from_memory_block(arena.curr_block, size, alignment)
+	data, err = alloc_from_memory_block(arena.curr_block, size, align)
 	if err == .Out_Of_Memory {
 		if arena.minimum_block_size == 0 {
 			arena.minimum_block_size = DEFAULT_ARENA_GROWING_MINIMUM_BLOCK_SIZE
 		}
 
-		needed := align_forward_uint(size, alignment)
+		if size > max(uint) - (align-1) {
+			return nil, .Out_Of_Memory
+		}
+		needed := align_forward_uint(size, align)
 		block_size := max(needed, arena.minimum_block_size)
 
 		if arena.backing_allocator.procedure == nil {
 			arena.backing_allocator = default_allocator()
 		}
 
-		new_block := memory_block_alloc(arena.backing_allocator, block_size, alignment, loc) or_return
+		new_block := memory_block_alloc(arena.backing_allocator, block_size, align, loc) or_return
 		new_block.prev = arena.curr_block
 		arena.curr_block = new_block
 		arena.total_capacity += new_block.capacity
 		prev_used = 0
-		data, err = alloc_from_memory_block(arena.curr_block, size, alignment)
+		data, err = alloc_from_memory_block(arena.curr_block, size, align)
 	}
 	arena.total_used += arena.curr_block.used - prev_used
 	return
@@ -152,6 +156,7 @@ arena_free_last_memory_block :: proc(arena: ^Arena, loc := #caller_location) {
 	if free_block := arena.curr_block; free_block != nil {
 		arena.curr_block = free_block.prev
 
+		arena.total_used     -= free_block.used
 		arena.total_capacity -= free_block.capacity
 		memory_block_dealloc(free_block, loc)
 	}
@@ -311,6 +316,8 @@ arena_temp_end :: proc(temp: Arena_Temp, loc := #caller_location) {
 			block.used = temp.used
 			arena.total_used -= amount_to_zero
 		}
+	} else {
+		arena_free_all(arena, loc)
 	}
 
 	assert(arena.temp_count > 0, "double-use of arena_temp_end", loc)

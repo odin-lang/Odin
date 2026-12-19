@@ -188,7 +188,7 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		// * Range Construction
 		//
 		// DO: `[abc]` => `[a-c]`
-		slice.sort(specific.runes[:])
+		slice.cold_sort(specific.runes[:])
 		if len(specific.runes) > 1 {
 			new_range: Rune_Class_Range
 			new_range.lower = specific.runes[0]
@@ -243,7 +243,7 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		// DO: `[a-cc-e]` => `[a-e]`
 		// DO: `[a-cd-e]` => `[a-e]`
 		// DO: `[a-cb-e]` => `[a-e]`
-		slice.sort_by(specific.ranges[:], class_range_sorter)
+		slice.cold_sort_by(specific.ranges[:], class_range_sorter)
 		#no_bounds_check for i := 0; i < len(specific.ranges) - 1; i += 1 {
 			for j := i + 1; j < len(specific.ranges); j += 1 {
 				left_range  := &specific.ranges[i]
@@ -276,8 +276,8 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 			return nil, 1
 		}
 
-		slice.sort(specific.runes[:])
-		slice.sort_by(specific.ranges[:], class_range_sorter)
+		slice.cold_sort(specific.runes[:])
+		slice.cold_sort_by(specific.ranges[:], class_range_sorter)
 
 	case ^Node_Alternation:
 		// Perform recursive optimization first.

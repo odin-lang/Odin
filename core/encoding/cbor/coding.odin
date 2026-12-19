@@ -54,6 +54,15 @@ Decoder_Flag :: enum {
 	
 	// Makes the decoder shrink of excess capacity from allocated buffers/containers before returning.
 	Shrink_Excess,
+
+	// Accepts a key that occurs twice in a map unmarshalled into a struct or an Odin map, rather
+	// than returning `.Multiple_Use_Field`. The first occurrence is kept; later ones are skipped.
+	Allow_Duplicate_Fields,
+
+	// Returns an `Unsupported_Type_Error` when unmarshalling an integer that doesn't fit its
+	// integer type, rather than wrapping it as a conversion would. A negative integer into
+	// an unsigned type is rejected either way.
+	Disallow_Integer_Wrap,
 }
 
 Decoder_Flags :: bit_set[Decoder_Flag]
@@ -122,16 +131,26 @@ decode_from_decoder :: proc(d: Decoder, allocator := context.allocator, loc := #
 		d.max_pre_alloc = DEFAULT_MAX_PRE_ALLOC
 	}
 
-	v, err = _decode_from_decoder(d, {}, allocator, loc)
+	v, err = _decode_from_decoder(d, nil, 0, allocator, loc)
 	// Normal EOF does not exist here, we try to read the exact amount that is said to be provided.
 	if err == .EOF { err = .Unexpected_EOF }
+	if err != nil { v = nil }
 	return
 }
 
-_decode_from_decoder :: proc(d: Decoder, hdr: Header = Header(0), allocator := context.allocator, loc := #caller_location) -> (v: Value, err: Decode_Error) {
-	hdr := hdr
+_decode_from_decoder :: proc(d: Decoder, hdr: Maybe(Header), depth: int, allocator := context.allocator, loc := #caller_location) -> (v: Value, err: Decode_Error) {
+	hdr := hdr.? or_else (_decode_header(d.reader) or_return)
+	maj, add := _header_split(hdr)
+	#partial switch maj {
+	case .Array: return _decode_array_ptr(d, add, depth, allocator, loc)
+	case .Map:   return _decode_map_ptr(d, add, depth, allocator, loc)
+	case .Tag:   return _decode_tag_ptr(d, add, depth, allocator, loc)
+	}
+	return _decode_scalar(d, hdr, allocator, loc)
+}
+
+_decode_scalar :: #force_no_inline proc(d: Decoder, hdr: Header, allocator := context.allocator, loc := #caller_location) -> (v: Value, err: Decode_Error) {
 	r := d.reader
-	if hdr == Header(0) { hdr = _decode_header(r) or_return }
 	switch hdr {
 	case .U8:  return _decode_u8 (r)
 	case .U16: return _decode_u16(r)
@@ -159,17 +178,14 @@ _decode_from_decoder :: proc(d: Decoder, hdr: Header = Header(0), allocator := c
 	}
 
 	maj, add := _header_split(hdr)
-	switch maj {
+	#partial switch maj {
 	case .Unsigned: return _decode_tiny_u8(add)
 	case .Negative: return Negative_U8(_decode_tiny_u8(add) or_return), nil
 	case .Bytes:    return _decode_bytes_ptr(d, add, .Bytes, allocator, loc)
 	case .Text:     return _decode_text_ptr(d, add, allocator, loc)
-	case .Array:    return _decode_array_ptr(d, add, allocator, loc)
-	case .Map:      return _decode_map_ptr(d, add, allocator, loc)
-	case .Tag:      return _decode_tag_ptr(d, add, allocator, loc)
 	case .Other:    return _decode_tiny_simple(add)
-	case:           return nil, .Bad_Major
 	}
+	return nil, .Bad_Major
 }
 
 /*
@@ -206,6 +222,7 @@ encode :: encode_into
 // See the docs on the proc group `encode_into` for more info.
 encode_into_bytes :: proc(v: Value, flags := ENCODE_SMALL, allocator := context.allocator, temp_allocator := context.temp_allocator, loc := #caller_location) -> (data: []byte, err: Encode_Error) {
 	b := strings.builder_make(allocator, loc) or_return
+	defer if err != nil { strings.builder_destroy(&b) }
 	encode_into_builder(&b, v, flags, temp_allocator) or_return
 	return b.buf[:], nil
 }
@@ -213,7 +230,7 @@ encode_into_bytes :: proc(v: Value, flags := ENCODE_SMALL, allocator := context.
 // Encodes the CBOR value into binary CBOR written to the given builder.
 // See the docs on the proc group `encode_into` for more info.
 encode_into_builder :: proc(b: ^strings.Builder, v: Value, flags := ENCODE_SMALL, temp_allocator := context.temp_allocator, loc := #caller_location) -> Encode_Error {
-	return encode_into_writer(strings.to_stream(b), v, flags, temp_allocator, loc=loc)
+	return _builder_err(encode_into_writer(strings.to_stream(b), v, flags, temp_allocator, loc=loc))
 }
 
 // Encodes the CBOR value into binary CBOR written to the given writer.
@@ -232,7 +249,7 @@ encode_into_encoder :: proc(e: Encoder, v: Value, loc := #caller_location) -> En
 	}
 
 	if .Self_Described_CBOR in e.flags {
-		_encode_u64(e, TAG_SELF_DESCRIBED_CBOR, .Tag) or_return
+		_encode_self_described(e.writer) or_return
 		e.flags -= { .Self_Described_CBOR }
 	}
 
@@ -257,8 +274,13 @@ encode_into_encoder :: proc(e: Encoder, v: Value, loc := #caller_location) -> En
 	case bool:         return _encode_bool(e.writer, v_spec)
 	case Nil:          return _encode_nil(e.writer)
 	case Undefined:    return _encode_undefined(e.writer)
-	case:              return nil
+	case:              return _encode_nil(e.writer)
 	}
+}
+
+_encode_self_described :: proc(w: io.Writer) -> (err: io.Error) {
+	_, err = io.write_full(w, {0xd9, 0xd9, 0xf7})
+	return
 }
 
 _decode_header :: proc(r: io.Reader) -> (hdr: Header, err: io.Error) {
@@ -368,11 +390,11 @@ _encode_u64_exact :: proc(w: io.Writer, v: u64, major: Major = .Unsigned) -> (er
 }
 
 _decode_bytes_ptr :: proc(d: Decoder, add: Add, type: Major = .Bytes, allocator := context.allocator, loc := #caller_location) -> (v: ^Bytes, err: Decode_Error) {
-	v = new(Bytes, allocator, loc) or_return
-	defer if err != nil { free(v, allocator, loc) }
+	p := new(Bytes, allocator, loc) or_return
+	defer if err != nil { free(p, allocator, loc) }
 
-	v^ = _decode_bytes(d, add, type, allocator, loc) or_return
-	return
+	p^ = _decode_bytes(d, add, type, allocator, loc) or_return
+	return p, nil
 }
 
 _decode_bytes :: proc(d: Decoder, add: Add, type: Major = .Bytes, allocator := context.allocator, loc := #caller_location) -> (v: Bytes, err: Decode_Error) {
@@ -397,7 +419,7 @@ _decode_bytes :: proc(d: Decoder, add: Add, type: Major = .Bytes, allocator := c
 					return nil, .Nested_Indefinite_Length
 				}
 				reserve(&buf.buf, len(buf.buf) + iter_cap) or_return
-				io.copy_n(buf_stream, d.reader, i64(iter_n)) or_return
+				_copy_into_builder(buf_stream, d.reader, iter_n) or_return
 
 			case .Other:
 				if add != .Break { return nil, .Bad_Argument }
@@ -408,11 +430,11 @@ _decode_bytes :: proc(d: Decoder, add: Add, type: Major = .Bytes, allocator := c
 			}
 		}
 	} else {
-		io.copy_n(buf_stream, d.reader, i64(n)) or_return
+		_copy_into_builder(buf_stream, d.reader, n) or_return
 	}
 
 	// Write zero byte so this can be converted to cstring.
-	strings.write_byte(&buf, 0)
+	strings.write_byte(&buf, 0) or_return
 
 	if .Shrink_Excess in d.flags { shrink(&buf.buf) }
 
@@ -421,19 +443,23 @@ _decode_bytes :: proc(d: Decoder, add: Add, type: Major = .Bytes, allocator := c
 	return
 }
 
+_copy_into_builder :: proc(w: io.Writer, r: io.Reader, n: int) -> Decode_Error {
+	_, err := io.copy_n(w, r, i64(n))
+	return _builder_err(Decode_Error(err))
+}
+
 _encode_bytes :: proc(e: Encoder, val: Bytes, major: Major = .Bytes) -> (err: Encode_Error) {
-	assert(len(val) >= 0)
 	_encode_u64(e, u64(len(val)), major) or_return
 	_, err = io.write_full(e.writer, val[:])
 	return
 }
 
 _decode_text_ptr :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: ^Text, err: Decode_Error) {
-	v = new(Text, allocator, loc) or_return
-	defer if err != nil { free(v) }
+	p := new(Text, allocator, loc) or_return
+	defer if err != nil { free(p, allocator, loc) }
 
-	v^ = _decode_text(d, add, allocator, loc) or_return
-	return
+	p^ = _decode_text(d, add, allocator, loc) or_return
+	return p, nil
 }
 
 _decode_text :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: Text, err: Decode_Error) {
@@ -444,92 +470,94 @@ _encode_text :: proc(e: Encoder, val: Text) -> Encode_Error {
 	return _encode_bytes(e, transmute([]byte)val, .Text)
 }
 
-_decode_array_ptr :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: ^Array, err: Decode_Error) {
-	v = new(Array, allocator, loc) or_return
-	defer if err != nil { free(v) }
+_decode_array_ptr :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: ^Array, err: Decode_Error) {
+	p := new(Array, allocator, loc) or_return
+	defer if err != nil { free(p, allocator, loc) }
 
-	v^ = _decode_array(d, add, allocator, loc) or_return
-	return
+	p^ = _decode_array(d, add, depth, allocator, loc) or_return
+	return p, nil
 }
 
-_decode_array :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: Array, err: Decode_Error) {
+_decode_array :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: Array, err: Decode_Error) {
+	if depth >= MAX_DEPTH { return nil, .Max_Depth_Exceeded }
+
 	n, scap := _decode_len_container(d, add) or_return
 	array := make([dynamic]Value, 0, scap, allocator, loc) or_return
 	defer if err != nil {
 		for entry in array { destroy(entry, allocator) }
 		delete(array, loc)
 	}
-	
-	for i := 0; n == -1 || i < n; i += 1 {
-		val, verr := _decode_from_decoder(d, {}, allocator, loc)
-		if n == -1 && verr == .Break {
-			break
-		} else if verr != nil {
-			err = verr
-			return
-		}
 
-		append(&array, val) or_return
+	for i := 0; n == -1 || i < n; i += 1 {
+		hdr := _decode_header(d.reader) or_return
+		if n == -1 && hdr == .Break { break }
+
+		val := _decode_from_decoder(d, hdr, depth + 1, allocator, loc) or_return
+		if _, aerr := append(&array, val, loc); aerr != nil {
+			destroy(val, allocator)
+			return nil, aerr
+		}
 	}
 
 	if .Shrink_Excess in d.flags { shrink(&array) }
-	
+
 	v = array[:]
 	return
 }
 
 _encode_array :: proc(e: Encoder, arr: Array) -> Encode_Error {
-	assert(len(arr) >= 0)
-	_encode_u64(e, u64(len(arr)), .Array)
+	_encode_u64(e, u64(len(arr)), .Array) or_return
 	for val in arr {
 		encode(e, val) or_return
 	}
 	return nil
 }
 
-_decode_map_ptr :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: ^Map, err: Decode_Error) {
-	v = new(Map, allocator, loc) or_return
-	defer if err != nil { free(v) }
+_decode_map_ptr :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: ^Map, err: Decode_Error) {
+	p := new(Map, allocator, loc) or_return
+	defer if err != nil { free(p, allocator, loc) }
 
-	v^ = _decode_map(d, add, allocator, loc) or_return
-	return
+	p^ = _decode_map(d, add, depth, allocator, loc) or_return
+	return p, nil
 }
 
-_decode_map :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: Map, err: Decode_Error) {
+_decode_map :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: Map, err: Decode_Error) {
+	if depth >= MAX_DEPTH { return nil, .Max_Depth_Exceeded }
+
 	n, scap := _decode_len_container(d, add) or_return
 	items := make([dynamic]Map_Entry, 0, scap, allocator, loc) or_return
-	defer if err != nil { 
+	defer if err != nil {
 		for entry in items {
-			destroy(entry.key)
-			destroy(entry.value)
+			destroy(entry.key, allocator)
+			destroy(entry.value, allocator)
 		}
 		delete(items, loc)
 	}
 
 	for i := 0; n == -1 || i < n; i += 1 {
-		key, kerr := _decode_from_decoder(d, {}, allocator, loc)
-		if n == -1 && kerr == .Break {
-			break
-		} else if kerr != nil {
-			return nil, kerr
-		} 
+		hdr := _decode_header(d.reader) or_return
+		if n == -1 && hdr == .Break { break }
 
-		value := _decode_from_decoder(d, {}, allocator, loc) or_return
-
-		append(&items, Map_Entry{
-			key   = key,
-			value = value,
-		}, loc) or_return
+		key := _decode_from_decoder(d, hdr, depth + 1, allocator, loc) or_return
+		value, verr := _decode_from_decoder(d, nil, depth + 1, allocator, loc)
+		if verr != nil {
+			destroy(key, allocator)
+			return nil, verr
+		}
+		if _, aerr := append(&items, Map_Entry{key, value}, loc); aerr != nil {
+			destroy(key, allocator)
+			destroy(value, allocator)
+			return nil, aerr
+		}
 	}
 
 	if .Shrink_Excess in d.flags { shrink(&items) }
-	
+
 	v = items[:]
 	return
 }
 
 _encode_map :: proc(e: Encoder, m: Map) -> (err: Encode_Error) {
-	assert(len(m) >= 0)
 	_encode_u64(e, u64(len(m)), .Map) or_return
 	
 	if .Deterministic_Map_Sorting not_in e.flags {
@@ -552,27 +580,34 @@ _encode_map :: proc(e: Encoder, m: Map) -> (err: Encode_Error) {
 
 	entries := make([]Map_Entry_With_Key, len(m), e.temp_allocator) or_return
 	defer delete(entries, e.temp_allocator)
+	defer for entry in entries {
+		delete(entry.encoded_key, e.temp_allocator)
+	}
 
 	for &entry, i in entries {
 		entry.entry = m[i]
 
 		buf := strings.builder_make(e.temp_allocator) or_return
-		
+
 		ke := e
 		ke.writer = strings.to_stream(&buf)
 
-		encode(ke, entry.entry.key) or_return
+		if kerr := encode(ke, entry.entry.key); kerr != nil {
+			strings.builder_destroy(&buf)
+			return _builder_err(kerr)
+		}
 		entry.encoded_key = buf.buf[:]
 	}
-	
+
 	// Sort lexicographic on the bytes of the key.
-	slice.sort_by_cmp(entries, proc(a, b: Map_Entry_With_Key) -> slice.Ordering {
+	slice.cold_sort_by_cmp(entries, proc(a, b: Map_Entry_With_Key) -> slice.Ordering {
 		return slice.Ordering(bytes.compare(a.encoded_key, b.encoded_key))
 	})
 
-	for entry in entries {
+	for &entry in entries {
 		io.write_full(e.writer, entry.encoded_key) or_return
 		delete(entry.encoded_key, e.temp_allocator)
+		entry.encoded_key = nil
 
 		encode(e, entry.entry.value) or_return
 	}
@@ -580,20 +615,22 @@ _encode_map :: proc(e: Encoder, m: Map) -> (err: Encode_Error) {
 	return nil
 }
 
-_decode_tag_ptr :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: Value, err: Decode_Error) {
-	tag := _decode_tag(d, add, allocator, loc) or_return
+_decode_tag_ptr :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: Value, err: Decode_Error) {
+	tag := _decode_tag(d, add, depth, allocator, loc) or_return
 	if t, ok := tag.?; ok {
-		defer if err != nil { destroy(t.value) }
+		defer if err != nil { destroy(t.value, allocator) }
 		tp := new(Tag, allocator, loc) or_return
 		tp^ = t
 		return tp, nil
 	}
 
 	// no error, no tag, this was the self described CBOR tag, skip it.
-	return _decode_from_decoder(d, {}, allocator, loc)
+	return _decode_from_decoder(d, nil, depth + 1, allocator, loc)
 }
 
-_decode_tag :: proc(d: Decoder, add: Add, allocator := context.allocator, loc := #caller_location) -> (v: Maybe(Tag), err: Decode_Error) {
+_decode_tag :: proc(d: Decoder, add: Add, depth: int, allocator := context.allocator, loc := #caller_location) -> (v: Maybe(Tag), err: Decode_Error) {
+	if depth >= MAX_DEPTH { return nil, .Max_Depth_Exceeded }
+
 	num := _decode_uint_as_u64(d.reader, add) or_return
 
 	// CBOR can be wrapped in a tag that decoders can use to see/check if the binary data is CBOR.
@@ -602,17 +639,10 @@ _decode_tag :: proc(d: Decoder, add: Add, allocator := context.allocator, loc :=
 		return
 	}
 
-	t := Tag{
+	return Tag{
 		number = num,
-		value = _decode_from_decoder(d, {}, allocator, loc) or_return,
-	}
-
-	if nested, ok := t.value.(^Tag); ok {
-		destroy(nested)
-		return nil, .Nested_Tag
-	}
-
-	return t, nil
+		value  = _decode_from_decoder(d, nil, depth + 1, allocator, loc) or_return,
+	}, nil
 }
 
 _decode_uint_as_u64 :: proc(r: io.Reader, add: Add) -> (nr: u64, err: Decode_Error) {
@@ -630,9 +660,10 @@ _encode_tag :: proc(e: Encoder, val: Tag) -> Encode_Error {
 	return encode(e, val.value)
 }
 
-_decode_simple :: proc(r: io.Reader) -> (v: Simple, err: io.Error) {
+_decode_simple :: proc(r: io.Reader) -> (v: Simple, err: Decode_Error) {
 	buf: [1]byte = ---
 	io.read_full(r, buf[:]) or_return
+	if buf[0] < 32 { return 0, .Bad_Argument }
 	return Simple(buf[0]), nil
 }
 
@@ -778,6 +809,9 @@ _decode_len_str :: proc(d: Decoder, add: Add) -> (n: int, scap: int, err: Decode
 	n = int(_n)
 
 	scap = n + 1 // Space for zero byte.
+	if scap < 0 {
+		scap = n
+	}
 	if .Trusted_Input not_in d.flags {
 		scap = min(d.max_pre_alloc, scap)
 	}
@@ -788,7 +822,7 @@ _decode_len_str :: proc(d: Decoder, add: Add) -> (n: int, scap: int, err: Decode
 // For `Array` and `Map` types: Decodes the number of items the header says follows.
 // If the number is not specified -1 is returned and streaming should be initiated.
 // A suitable starting capacity is also returned for a buffer that is allocated up the stack.
-_decode_len_container :: proc(d: Decoder, add: Add) -> (n: int, scap: int, err: Decode_Error) {
+_decode_len_container :: proc(d: Decoder, add: Add, elem_size := size_of(Value)) -> (n: int, scap: int, err: Decode_Error) {
 	if add == .Length_Unknown {
 		if .Disallow_Streaming in d.flags {
 			return -1, -1, .Disallowed_Streaming
@@ -803,7 +837,7 @@ _decode_len_container :: proc(d: Decoder, add: Add) -> (n: int, scap: int, err: 
 	scap = n
 	if .Trusted_Input not_in d.flags {
 		// NOTE: if this is a map it will be twice this.
-		scap = min(d.max_pre_alloc / size_of(Value), scap)
+		scap = min(d.max_pre_alloc / max(elem_size, 1), scap)
 	}
 
 	return
@@ -855,11 +889,6 @@ _encode_deterministic_u128 :: proc(w: io.Writer, v: u128, major: Major = .Unsign
 	}
 }
 
-_encode_deterministic_negative :: #force_inline proc(w: io.Writer, v: $T) -> Encode_Error
-	where T == Negative_U8 || T == Negative_U16 || T == Negative_U32 || T == Negative_U64 {
-	return _encode_deterministic_uint(w, v, .Negative)
-}
-
 // A Deterministic float is a float in the smallest type that stays the same after down casting.
 _encode_deterministic_float :: proc {
 	_encode_f16,
@@ -868,7 +897,7 @@ _encode_deterministic_float :: proc {
 }
 
 _encode_deterministic_f32 :: proc(w: io.Writer, v: f32) -> io.Error {
-	if (f32(f16(v)) == v) {
+	if transmute(u32)f32(f16(v)) == transmute(u32)v {
 		return _encode_f16(w, f16(v))
 	}
 
@@ -876,11 +905,11 @@ _encode_deterministic_f32 :: proc(w: io.Writer, v: f32) -> io.Error {
 }
 
 _encode_deterministic_f64 :: proc(w: io.Writer, v: f64) -> io.Error {
-	if (f64(f16(v)) == v) {
+	if transmute(u64)f64(f16(v)) == transmute(u64)v {
 		return _encode_f16(w, f16(v))
 	}
 
-	if (f64(f32(v)) == v) {
+	if transmute(u64)f64(f32(v)) == transmute(u64)v {
 		return _encode_f32_exact(w, f32(v))
 	}
 

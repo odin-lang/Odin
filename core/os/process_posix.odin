@@ -75,14 +75,8 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 		if !found {
 			// check in cwd to match windows behavior
 			strings.builder_reset(&exe_builder)
-			strings.write_string(&exe_builder, desc.working_dir)
-			if len(desc.working_dir) > 0 && desc.working_dir[len(desc.working_dir)-1] != '/' {
-			strings.write_byte(&exe_builder, '/')
-			}
 			strings.write_string(&exe_builder, "./")
 			strings.write_string(&exe_builder, exe_name)
-
-			// "hello/./world" is fine right?
 
 			if exe_fd := posix.open(strings.to_cstring(&exe_builder) or_return, {.CLOEXEC, .EXEC}); exe_fd == -1 {
 				err = .Not_Exist
@@ -105,6 +99,16 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 	cwd: cstring; if desc.working_dir != "" {
 		cwd = clone_to_cstring(desc.working_dir, temp_allocator) or_return
+
+		// A relative executable is relative to the current directory of this
+		// process, as on Windows. The child changes into `working_dir` before
+		// it runs the executable, so give it the absolute path.
+		if exe_path := strings.to_string(exe_builder); !strings.has_prefix(exe_path, "/") {
+			current_dir := get_working_directory(temp_allocator) or_return
+			exe_path     = concatenate({current_dir, "/", exe_path}, temp_allocator) or_return
+			strings.builder_reset(&exe_builder)
+			strings.write_string(&exe_builder, exe_path)
+		}
 	}
 
 	cmd := make([]cstring, len(desc.command) + 1, temp_allocator)
@@ -124,6 +128,21 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 		env = raw_data(cenv)
 	}
 
+	exe := strings.to_cstring(&exe_builder) or_return
+
+	when ODIN_OS == .Darwin {
+		return _process_spawn(desc, exe, raw_data(cmd), env, cwd)
+	} else {
+		return _process_fork(desc, exe, raw_data(cmd), env, cwd)
+	}
+}
+
+/*
+	Starts the process with `fork` and `execve`. The child reports a failure before or in `execve`
+	by writing its `errno` to a close-on-exec pipe, so `execve` succeeded if the pipe closes empty.
+*/
+@(private="file")
+_process_fork :: proc(desc: Process_Desc, exe: cstring, cmd: [^]cstring, env: [^]cstring, cwd: cstring) -> (process: Process, err: Error) {
 	READ  :: 0
 	WRITE :: 1
 
@@ -174,7 +193,7 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 			if posix.chdir(cwd) != .OK { abort(pipe[WRITE]) }
 		}
 
-		res := posix.execve(strings.to_cstring(&exe_builder) or_return, raw_data(cmd), env)
+		res := posix.execve(exe, cmd, env)
 		assert(res == -1)
 		abort(pipe[WRITE])
 
@@ -188,14 +207,13 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 			case  1:
 				errno = posix.Errno(errno_byte)
 			case -1:
-				errno = posix.errno()
-				if errno == .EINTR {
+				// Retry without keeping EINTR in `errno`: the next read can return 0,
+				// which means `execve` succeeded and leaves `errno` as it is.
+				if posix.errno() == .EINTR {
 					continue
-				} else {
-					// If the read failed, something weird happened. Do not return the read
-					// error so the user knows to wait on it.
-					errno = nil
 				}
+				// If the read failed, something weird happened. Do not return the read
+				// error so the user knows to wait on it.
 			}
 			break
 		}
@@ -205,7 +223,7 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 
 			for {
 				info: posix.siginfo_t
-				wpid := posix.waitid(.P_PID, posix.id_t(process.pid), &info, {.EXITED})
+				wpid := posix.waitid(.P_PID, posix.id_t(pid), &info, {.EXITED})
 				if wpid == -1 && posix.errno() == .EINTR {
 					continue
 				}
@@ -323,6 +341,7 @@ _process_wait :: proc(process: Process, timeout: time.Duration) -> (process_stat
 	case .KILLED, .DUMPED, .TRAPPED:
 		process_state.exited    = true
 		process_state.exit_code = int(info.si_status)
+		process_state.signal    = int(info.si_status)
 		process_state.success   = false
 	}
 

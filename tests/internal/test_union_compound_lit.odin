@@ -43,3 +43,51 @@ union_declared_from_a_variant_compound_literal :: proc(t: ^testing.T) {
 	ps := S{9}
 	testing.expect_value(t, ps.a, 9)
 }
+
+@(private="file") Broadcast_Union :: union { [4]int, string }
+@(private="file") Broadcast_Struct :: struct { u: Broadcast_Union, n: int }
+@(private="file") broadcast_global := Broadcast_Struct{u = 1}
+
+@(test)
+union_array_variant_broadcast_in_compound_literal :: proc(t: ^testing.T) {
+	ONES :: [4]int{1, 1, 1, 1}
+	Single :: struct { u: union { [4]int } }
+	Floats :: struct { u: union { [4]f32, string } }
+	Matrix :: struct { u: union { matrix[2, 2]f32, string } }
+	Bools :: struct { u: union { [4]bool, string } }
+
+	expect_ones :: proc(t: ^testing.T, u: Broadcast_Union, loc := #caller_location) {
+		v, _ := u.([4]int)
+		testing.expect_value(t, v, ONES, loc)
+	}
+
+	n := 3
+	s := Broadcast_Struct{u = 1, n = n}
+	expect_ones(t, s.u)
+	testing.expect_value(t, s.n, 3)
+
+	a := [2]Broadcast_Union{1, "x"}
+	expect_ones(t, a[0])
+	testing.expect_value(t, a[1].(string), "x")
+
+	sl := []Broadcast_Union{1}
+	expect_ones(t, sl[0])
+
+	nested := [1]Broadcast_Struct{{u = 1}}
+	expect_ones(t, nested[0].u)
+
+	expect_ones(t, broadcast_global.u)
+
+	single := Single{u = 1}
+	testing.expect_value(t, single.u.([4]int), ONES)
+
+	floats := Floats{u = 1.5}
+	testing.expect_value(t, floats.u.([4]f32), [4]f32{1.5, 1.5, 1.5, 1.5})
+
+	m := Matrix{u = 2}
+	testing.expect_value(t, m.u.(matrix[2, 2]f32), matrix[2, 2]f32{2, 0, 0, 2})
+
+	x, y := 1, 1
+	bools := Bools{u = x == y}
+	testing.expect_value(t, bools.u.([4]bool), [4]bool{true, true, true, true})
+}

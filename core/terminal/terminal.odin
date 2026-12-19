@@ -24,6 +24,16 @@ is_terminal :: proc(f: $T) -> bool {
 }
 
 /*
+Returns the width(columns) and height(rows) of the current terminal window.
+
+`ok` will be `false` in case of an error.
+*/
+@(require_results)
+get_terminal_size :: proc() -> (width, height: int, ok: bool) {
+	return _get_terminal_size()
+}
+
+/*
 This is true if the terminal is dumb, i.e. cannot process ANSI control sequences.
 */
 is_dumb: bool
@@ -38,3 +48,24 @@ This value reports the color depth support as reported by the terminal at the
 start of the program.
 */
 color_depth: Color_Depth
+
+/*
+Signal/Ctrl handler callback registered with `set_termination_handler`.
+
+Return `true` if the signal was handled (suppressing default termination), or `false` to fall
+through to the OS's default termination behavior.
+*/
+Termination_Handler :: #type proc "contextless" (user_data: rawptr) -> bool
+
+/*
+Sets a termination handler to handle CTRL+C like signals.
+
+Set handler to `nil` to remove the custom handler.
+
+The given handler must be signal-safe and must not call `set_termination_handler`.
+
+Returns `false` on error or when a handler has already been set.
+*/
+set_termination_handler :: proc(handler: Termination_Handler, user_data: rawptr) -> bool {
+	return _set_termination_handler(handler, user_data)
+}

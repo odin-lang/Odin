@@ -2,7 +2,6 @@
 #+private
 package thread
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:sync"
 import win32 "core:sys/windows"
@@ -17,7 +16,6 @@ Thread_Os_Specific :: struct {
 	win32_thread:    win32.HANDLE,
 	win32_thread_id: win32.DWORD,
 	mutex:           sync.Mutex,
-	start_ok:        sync.Sema,
 }
 
 _thread_priority_map := [Thread_Priority]i32{
@@ -31,10 +29,6 @@ _create :: proc(procedure: Thread_Proc, priority: Thread_Priority, name: Maybe(s
 
 	__windows_thread_entry_proc :: proc "system" (t_: rawptr) -> win32.DWORD {
 		t := (^Thread)(t_)
-
-		for (.Started not_in sync.atomic_load(&t.flags)) {
-			sync.wait(&t.start_ok)
-		}
 
 		{
 			init_context := t.init_context
@@ -53,7 +47,7 @@ _create :: proc(procedure: Thread_Proc, priority: Thread_Priority, name: Maybe(s
 			t.procedure(t)
 		}
 
-		intrinsics.atomic_or(&t.flags, {.Done})
+		sync.atomic_or(&t.flags, {.Done})
 
 		if .Self_Cleanup in sync.atomic_load(&t.flags) {
 			win32.CloseHandle(t.win32_thread)
@@ -90,10 +84,26 @@ _create :: proc(procedure: Thread_Proc, priority: Thread_Priority, name: Maybe(s
 	return thread
 }
 
+_prepare_start_unlocked :: proc(t: ^Thread) -> win32.HANDLE {
+	if .Joined in sync.atomic_load(&t.flags) || t.win32_thread == win32.INVALID_HANDLE {
+		return win32.INVALID_HANDLE
+	}
+	if .Started not_in sync.atomic_or(&t.flags, {.Started}) {
+		return t.win32_thread
+	}
+	return win32.INVALID_HANDLE
+}
+
 _start :: proc(t: ^Thread) {
-	sync.guard(&t.mutex)
-	t.flags += {.Started}
-	win32.ResumeThread(t.win32_thread)
+	if .Started in sync.atomic_load(&t.flags) {
+		return
+	}
+	sync.mutex_lock(&t.mutex)
+	handle := _prepare_start_unlocked(t)
+	sync.mutex_unlock(&t.mutex)
+	if handle != win32.INVALID_HANDLE {
+		win32.ResumeThread(handle)
+	}
 }
 
 _is_done :: proc(t: ^Thread) -> bool {
@@ -104,49 +114,43 @@ _is_done :: proc(t: ^Thread) -> bool {
 }
 
 _join :: proc(t: ^Thread) {
-	sync.guard(&t.mutex)
-
-	if .Joined in t.flags || t.win32_thread == win32.INVALID_HANDLE {
+	if t.win32_thread_id == win32.GetCurrentThreadId() {
 		return
 	}
 
-	for (.Started not_in sync.atomic_load(&t.flags)) {
-		_start(t)
+	sync.guard(&t.mutex)
+
+	if .Joined in sync.atomic_load(&t.flags) || t.win32_thread == win32.INVALID_HANDLE {
+		return
+	}
+
+	if handle := _prepare_start_unlocked(t); handle != win32.INVALID_HANDLE {
+		win32.ResumeThread(handle)
 	}
 
 	win32.WaitForSingleObject(t.win32_thread, win32.INFINITE)
 	win32.CloseHandle(t.win32_thread)
 	t.win32_thread = win32.INVALID_HANDLE
 
-	t.flags += {.Joined}
+	sync.atomic_or(&t.flags, {.Joined})
 }
 
 _join_multiple :: proc(threads: ..^Thread) {
-	MAXIMUM_WAIT_OBJECTS :: 64
-
-	handles: [MAXIMUM_WAIT_OBJECTS]win32.HANDLE
-
-	for k := 0; k < len(threads); k += MAXIMUM_WAIT_OBJECTS {
-		count := min(len(threads) - k, MAXIMUM_WAIT_OBJECTS)
-		j := 0
-		for i in 0..<count {
-			handle := threads[i+k].win32_thread
-			if handle != win32.INVALID_HANDLE {
-				handles[j] = handle
-				j += 1
-			}
-		}
-		win32.WaitForMultipleObjects(u32(j), &handles[0], true, win32.INFINITE)
-	}
-
+	self_id := win32.GetCurrentThreadId()
 	for t in threads {
-		win32.CloseHandle(t.win32_thread)
-		t.win32_thread = win32.INVALID_HANDLE
-		t.flags += {.Joined}
+		if t.win32_thread_id != self_id && .Joined not_in sync.atomic_load(&t.flags) {
+			_start(t)
+		}
+	}
+	for t in threads {
+		_join(t)
 	}
 }
 
 _destroy :: proc(thread: ^Thread) {
+	if thread == nil {
+		return
+	}
 	_join(thread)
 	free(thread, thread.creation_allocator)
 }
@@ -187,9 +191,21 @@ _set_name :: proc(thread: ^Thread) {
 	t_handle := thread.win32_thread
 
 	// _THREAD_DESCRIPTION_LENGTH includes terminating null
-	buflen := len(name) + 1 < _THREAD_DESCRIPTION_LENGTH ? len(name) + 1 : _THREAD_DESCRIPTION_LENGTH
-	buf :=  make([]u16, buflen)
-	defer delete(buf)
+	buflen := min(len(name) + 1, _THREAD_DESCRIPTION_LENGTH)
+	stack_buf: [256]u16
+	buf: []u16
+	if buflen <= len(stack_buf) {
+		buf = stack_buf[:buflen]
+	} else {
+		alloc_err: runtime.Allocator_Error
+		buf, alloc_err = make([]u16, buflen)
+		if alloc_err != nil {
+			return
+		}
+	}
+	defer if buflen > len(stack_buf) {
+		delete(buf)
+	}
 	utf16.encode_string(buf[:len(buf) - 1], name)
 	win32.SetThreadDescription(t_handle, cstring16(raw_data(buf[:])))
 }

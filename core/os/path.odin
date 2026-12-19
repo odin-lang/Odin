@@ -72,10 +72,26 @@ mkdir :: make_directory
 /*
 Make a new directory.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
+An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
-make_directory :: proc(name: string, perm := Permissions_Default_Directory) -> Error {
-	return _mkdir(name, perm)
+make_directory :: proc(name: string, perm := Permissions_Default_Directory, vfs: ^File = nil) -> (err: Error) {
+	if vfs == nil {
+		return _mkdir(name, perm)
+	}
+	if name == "" {
+		return .Invalid_Path
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		err = vf.vtable.mkdir(vf.data, vf.handle, name, perm) if vf.vtable.mkdir != nil else .Unsupported
+	} else {
+		err = _mkdir_at(vfs, name, perm)
+	}
+	if err == .Exist {
+		return mkdir_check_directory(name, vfs)
+	}
+	return err
 }
 
 mkdir_all :: make_directory_all
@@ -83,19 +99,28 @@ mkdir_all :: make_directory_all
 /*
 Make a new directory, creating new intervening directories when needed.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
+An error of `General_Error.Exist` means that `path` is not a directory, therefore should not be ignored.
 */
-make_directory_all :: proc(path: string, perm := Permissions_Default_Directory) -> Error {
-	return _mkdir_all(path, perm)
+make_directory_all :: proc(path: string, perm := Permissions_Default_Directory, vfs: ^File = nil) -> Error {
+	if vfs == nil {
+		return _mkdir_all(path, perm)
+	}
+	return _vfs_mkdir_all(vfs, path, perm)
 }
 
 /*
 Delete `path` and all files and directories inside of `path` if it is a directory.
 
-If `path` is relative, it will be relative to the process's current working directory.
+If `path` is relative, it will be relative to the process's current working directory,
+or to `vfs` if that is set.
 */
-remove_all :: proc(path: string) -> Error {
-	return _remove_all(path)
+remove_all :: proc(path: string, vfs: ^File = nil) -> Error {
+	if vfs == nil {
+		return _remove_all(path)
+	}
+	return _vfs_remove_all(vfs, path)
 }
 
 getwd :: get_working_directory
@@ -123,6 +148,8 @@ set_working_directory :: proc(dir: string) -> (err: Error) {
 
 /*
 Get the path for the currently running executable.
+
+An Android app's executable is the system's `app_process64` or `app_process32`, which loads the app's library.
 
 *Allocates Using Provided Allocator*
 */
@@ -244,11 +271,22 @@ is_absolute_path :: proc(path: string) -> bool {
 /*
 Get the absolute path to `path` with respect to the process's current directory.
 
+If `vfs` is set, `path` is resolved inside that directory or VFS root, and the result is in its terms.
+
 *Allocates Using Provided Allocator*
 */
 @(require_results)
-get_absolute_path :: proc(path: string, allocator: runtime.Allocator) -> (absolute_path: string, err: Error) {
-	return _get_absolute_path(path, allocator)
+get_absolute_path :: proc(path: string, allocator: runtime.Allocator, vfs: ^File = nil) -> (absolute_path: string, err: Error) {
+	if vfs == nil {
+		return _get_absolute_path(path, allocator)
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		if vf.vtable.abspath == nil {
+			return "", .Unsupported
+		}
+		return vf.vtable.abspath(vf.data, vf.handle, path, allocator)
+	}
+	return _get_absolute_path_at(vfs, path, allocator)
 }
 
 /*
@@ -528,14 +566,25 @@ For example, `join_path({"/home", "foo", "bar.txt"})` will result in `"/home/foo
 */
 @(require_results)
 join_path :: proc(elems: []string, allocator: runtime.Allocator) -> (joined: string, err: runtime.Allocator_Error) {
-	for e, i in elems {
-		if e != "" {
-			temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
-			p := strings.join(elems[i:], Path_Separator_String, temp_allocator) or_return
-			return clean_path(p, allocator)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
+
+	b := strings.builder_make(temp_allocator) or_return
+	for elem in elems {
+		e := elem
+		if len(b.buf) > 0 && is_path_separator(b.buf[len(b.buf)-1]) {
+			for len(e) > 0 && is_path_separator(e[0]) {
+				e = e[1:]
+			}
+		} else if len(b.buf) > 0 && e != "" {
+			strings.write_byte(&b, Path_Separator) or_return
 		}
+		strings.write_string(&b, e) or_return
 	}
-	return "", nil
+
+	if len(b.buf) == 0 {
+		return "", nil
+	}
+	return clean_path(strings.to_string(b), allocator)
 }
 
 /*
@@ -638,7 +687,14 @@ split_path_list :: proc(path: string, allocator: runtime.Allocator) -> (list: []
 	}
 
 	start, quote = 0, false
-	list = make([]string, count + 1, allocator) or_return
+	l := make([]string, count + 1, allocator) or_return
+	cloned := 0
+	defer if err != nil {
+		for s in l[:cloned] {
+			delete(s, allocator)
+		}
+		delete(l, allocator)
+	}
 	index := 0
 	for i := 0; i < len(path); i += 1 {
 		c := path[i]
@@ -646,23 +702,31 @@ split_path_list :: proc(path: string, allocator: runtime.Allocator) -> (list: []
 		case c == '"':
 			quote = !quote
 		case c == Path_List_Separator && !quote:
-			list[index] = path[start:i]
+			l[index] = path[start:i]
 			index += 1
 			start = i + 1
 		}
 	}
 	assert(index == count)
-	list[index] = path[start:]
+	l[index] = path[start:]
 
-	for s0, i in list {
-		s, new := strings.replace_all(s0, `"`, ``, allocator)
-		if !new {
-			s = strings.clone(s, allocator) or_return
+	for s0, i in l {
+		s: string
+		if strings.index_byte(s0, '"') < 0 {
+			s = strings.clone(s0, allocator) or_return
+		} else {
+			new: bool
+			s, new = strings.replace_all(s0, `"`, ``, allocator)
+			if !new {
+				err = runtime.Allocator_Error.Out_Of_Memory
+				return
+			}
 		}
-		list[i] = s
+		l[i] = s
+		cloned = i + 1
 	}
 
-	return list, nil
+	return l, nil
 }
 
 /*
@@ -745,8 +809,13 @@ glob :: proc(pattern: string, allocator := context.allocator) -> (matches: []str
 
 	if !has_meta(pattern) {
 		// TODO(bill): os.lstat on here to check for error
-		m := make([]string, 1)
-		m[0] = strings.clone(pattern)
+		m := make([]string, 1) or_return
+		cloned, clone_err := strings.clone(pattern)
+		if clone_err != nil {
+			delete(m)
+			return nil, clone_err
+		}
+		m[0] = cloned
 		return m[:], nil
 	}
 
@@ -772,9 +841,13 @@ glob :: proc(pattern: string, allocator := context.allocator) -> (matches: []str
 
 	dmatches := make([dynamic]string, 0, 0)
 	for d in m {
-		dmatches, err = _glob(d, file, &dmatches)
+		_, err = _glob(d, file, &dmatches)
 		if err != nil {
-			break
+			for s in dmatches {
+				delete(s)
+			}
+			delete(dmatches)
+			return nil, err
 		}
 	}
 	if len(dmatches) > 0 {
@@ -787,11 +860,11 @@ glob :: proc(pattern: string, allocator := context.allocator) -> (matches: []str
 	Returns leading volume name.
 
 	e.g.
-		"C:\foo\bar\baz" will return "C:" on Windows.
+		"C:\foo\bar\baz" will return "C:" on Windows, and "fs0:\foo" will return "fs0:" on UEFI.
 		Everything else will be "".
 */
 volume_name :: proc(path: string) -> string {
-	when ODIN_OS == .Windows {
+	when _Path_Separator == '\\' {
 		return path[:_volume_name_len(path)]
 	} else {
 		return ""
@@ -811,7 +884,7 @@ scan_chunk :: proc(pattern: string) -> (star: bool, chunk, rest: string) {
 	scan_loop: for i = 0; i < len(pattern); i += 1 {
 		switch pattern[i] {
 		case '\\':
-			when ODIN_OS != .Windows {
+			when _Path_Separator != '\\' {
 				if i+1 < len(pattern) {
 					i += 1
 				}
@@ -889,7 +962,7 @@ match_chunk :: proc(chunk, s: string) -> (rest: string, ok: bool, err: Error) {
 			chunk = chunk[1:]
 
 		case '\\':
-			when ODIN_OS != .Windows {
+			when _Path_Separator != '\\' {
 				chunk = chunk[1:]
 				if len(chunk) == 0 {
 					err = .Pattern_Syntax_Error
@@ -916,7 +989,7 @@ get_escape :: proc(chunk: string) -> (r: rune, next_chunk: string, err: Error) {
 		return
 	}
 	chunk := chunk
-	if chunk[0] == '\\' && ODIN_OS != .Windows {
+	if chunk[0] == '\\' && _Path_Separator != '\\' {
 		chunk = chunk[1:]
 		if len(chunk) == 0 {
 			err = .Pattern_Syntax_Error
@@ -942,10 +1015,21 @@ get_escape :: proc(chunk: string) -> (r: rune, next_chunk: string, err: Error) {
 _glob :: proc(dir, pattern: string, matches: ^[dynamic]string, allocator := context.allocator) -> (m: [dynamic]string, e: Error) {
 	context.allocator = allocator
 
-	if matches != nil {
-		m = matches^
-	} else {
-		m = make([dynamic]string, 0, 0)
+	local := make([dynamic]string, 0, 0)
+	out := matches
+	if out == nil {
+		out = &local
+	}
+	start := len(out)
+	defer if e != nil {
+		for s in out[start:] {
+			delete(s)
+		}
+		if matches != nil {
+			resize(out, start)
+		} else {
+			delete(local)
+		}
 	}
 
 
@@ -956,11 +1040,15 @@ _glob :: proc(dir, pattern: string, matches: ^[dynamic]string, allocator := cont
 	defer file_info_delete(file_info, allocator)
 
 	if file_info.type != .Directory {
-		return
+		return out^, nil
 	}
 
-	fis, _ := read_dir(d, -1, allocator)
-	slice.sort_by(fis, proc(a, b: File_Info) -> bool {
+	fis, read_err := read_dir(d, -1, allocator)
+	if _, is_alloc_err := read_err.(runtime.Allocator_Error); is_alloc_err {
+		e = read_err
+		return
+	}
+	slice.cold_sort_by(fis, proc(a, b: File_Info) -> bool {
 		return a.name < b.name
 	})
 	defer file_info_slice_delete(fis, allocator)
@@ -969,15 +1057,19 @@ _glob :: proc(dir, pattern: string, matches: ^[dynamic]string, allocator := cont
 		matched := match(pattern, fi.name) or_return
 		if matched {
 			matched_path := join_path({dir, fi.name}, allocator) or_return
-			append(&m, matched_path)
+			if _, append_err := append(out, matched_path); append_err != nil {
+				delete(matched_path)
+				e = append_err
+				return
+			}
 		}
 	}
-	return
+	return out^, nil
 }
 
 @(private)
 has_meta :: proc(path: string) -> bool {
-	when ODIN_OS == .Windows {
+	when _Path_Separator == '\\' {
 		CHARS :: `*?[`
 	} else {
 		CHARS :: `*?[\`
@@ -987,7 +1079,7 @@ has_meta :: proc(path: string) -> bool {
 
 @(private)
 clean_glob_path :: proc(path: string, temp_buf: []byte) -> (int, string) {
-	when ODIN_OS == .Windows {
+	when _Path_Separator == '\\' {
 		vol_len := _volume_name_len(path)
 		switch {
 		case path == "":
@@ -1013,4 +1105,17 @@ clean_glob_path :: proc(path: string, temp_buf: []byte) -> (int, string) {
 		}
 		return 0, path[:len(path)-1]
 	}
+}
+
+@(private)
+mkdir_check_directory :: proc(path: string, vfs: ^File = nil) -> Error {
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_stat, err := stat(path, temp_allocator, vfs)
+	if err == nil {
+		if dir_stat.type == .Directory {
+			return nil
+		}
+		return .Exist
+	}
+	return err
 }

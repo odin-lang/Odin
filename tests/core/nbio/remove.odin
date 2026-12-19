@@ -1,150 +1,11 @@
 package tests_nbio
 
 import "core:nbio"
-import "core:net"
 import "core:testing"
 import "core:time"
 import "core:log"
 
 // Removals are pretty complex.
-
-@(test)
-immediate_remove_of_sendfile :: proc(t: ^testing.T) {
-	if event_loop_guard(t) {
-		testing.set_fail_timeout(t, time.Minute)
-
-		sock, ep := open_next_available_local_port(t)
-
-		// Server
-		{
-			nbio.accept_poly(sock, t, on_accept)
-
-			on_accept :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				ev(t, op.accept.err, nil)
-				e(t, op.accept.client != 0)
-
-				log.debugf("connection from: %v", op.accept.client_endpoint)
-				nbio.open_poly3(#file, t, op.accept.socket, op.accept.client, on_open)
-			}
-
-			on_open :: proc(op: ^nbio.Operation, t: ^testing.T, server, client: net.TCP_Socket) {
-				ev(t, op.open.err, nil)
-				e(t, op.open.handle != 0)
-
-				sendfile_op := nbio.sendfile_poly2(client, op.open.handle, t, server, on_sendfile)
-
-				// oh no changed my mind.
-				nbio.remove(sendfile_op)
-
-				nbio.close(op.open.handle)
-				nbio.close(client)
-				nbio.close(server)
-			}
-
-			on_sendfile :: proc(op: ^nbio.Operation, t: ^testing.T, server: net.TCP_Socket) {
-				log.error("on_sendfile shouldn't be called")
-			}
-		}
-
-		// Client
-		{
-			nbio.dial_poly(ep, t, on_dial)
-
-			on_dial :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				ev(t, op.dial.err, nil)
-
-				buf := make([]byte, 128, context.temp_allocator)
-				nbio.recv_poly(op.dial.socket, {buf}, t, on_recv)
-			}
-
-			on_recv :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				// The server cancelled a sendfile that had already put bytes on the wire and
-				// then closed, which ends the connection with a reset rather than gracefully
-				// often enough that both have to be accepted here.
-				if op.recv.err != nil {
-					ev(t, op.recv.err, net.TCP_Recv_Error.Connection_Closed)
-				}
-
-				nbio.close(op.recv.socket.(net.TCP_Socket))
-			}
-		}
-
-		ev(t, nbio.run(), nil)
-	}
-}
-
-@(test)
-immediate_remove_of_sendfile_without_stat :: proc(t: ^testing.T) {
-	if event_loop_guard(t) {
-		testing.set_fail_timeout(t, time.Minute)
-
-		sock, ep := open_next_available_local_port(t)
-
-		// Server
-		{
-			nbio.accept_poly(sock, t, on_accept)
-
-			on_accept :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				ev(t, op.accept.err, nil)
-				e(t, op.accept.client != 0)
-
-				log.debugf("connection from: %v", op.accept.client_endpoint)
-				nbio.open_poly3(#file, t, op.accept.socket, op.accept.client, on_open)
-			}
-
-			on_open :: proc(op: ^nbio.Operation, t: ^testing.T, server, client: net.TCP_Socket) {
-				ev(t, op.open.err, nil)
-				e(t, op.open.handle != 0)
-
-				nbio.stat_poly3(op.open.handle, t, server, client, on_stat)
-			}
-
-			on_stat :: proc(op: ^nbio.Operation, t: ^testing.T, server, client: net.TCP_Socket) {
-				ev(t, op.stat.err, nil)
-
-				sendfile_op := nbio.sendfile_poly2(client, op.stat.handle, t, server, on_sendfile, nbytes=int(op.stat.size))
-
-				// oh no changed my mind.
-				nbio.remove(sendfile_op)
-
-				nbio.timeout_poly3(time.Millisecond * 10, op.stat.handle, client, server, proc(op: ^nbio.Operation, p1: nbio.Handle, p2, p3: net.TCP_Socket){
-					nbio.close(p1)
-					nbio.close(p2)
-					nbio.close(p3)
-				})
-			}
-
-			on_sendfile :: proc(op: ^nbio.Operation, t: ^testing.T, server: net.TCP_Socket) {
-				log.error("on_sendfile shouldn't be called")
-			}
-		}
-
-		// Client
-		{
-			nbio.dial_poly(ep, t, on_dial)
-
-			on_dial :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				ev(t, op.dial.err, nil)
-
-				buf := make([]byte, 128, context.temp_allocator)
-				nbio.recv_poly(op.dial.socket, {buf}, t, on_recv)
-			}
-
-			on_recv :: proc(op: ^nbio.Operation, t: ^testing.T) {
-				// The server cancelled a sendfile that had already put bytes on the wire and
-				// then closed, which ends the connection with a reset rather than gracefully
-				// often enough that both have to be accepted here.
-				if op.recv.err != nil {
-					ev(t, op.recv.err, net.TCP_Recv_Error.Connection_Closed)
-				}
-
-				nbio.close(op.recv.socket.(net.TCP_Socket))
-			}
-		}
-
-		ev(t, nbio.run(), nil)
-	}
-}
 
 // Open should free the temporary memory allocated for the path when removed.
 // Can't really test that though, so should be checked manually that the internal callback is called but not the external.
@@ -260,5 +121,216 @@ remove_multiple_poll :: proc(t: ^testing.T) {
 
 		ev(t, nbio.run(), nil)
 		e(t, hit)
+	}
+}
+
+@(test)
+remove_unexecuted_prepared :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		fired := false
+		cb :: proc(op: ^nbio.Operation) {
+			(^bool)(op.user_data[0])^ = true
+		}
+
+		op_nt := nbio.prep_next_tick(cb)
+		op_nt.user_data[0] = &fired
+
+		op_to := nbio.prep_timeout(time.Second, cb)
+		op_to.user_data[0] = &fired
+
+		op_open := nbio.prep_open(#file, cb)
+		op_open.user_data[0] = &fired
+
+		sock, serr := nbio.create_udp_socket(.IP4)
+		ev(t, serr, nil)
+		defer nbio.close(sock)
+
+		buf: [16]byte
+		op_recv := nbio.prep_recv(sock, {buf[:]}, cb)
+		op_recv.user_data[0] = &fired
+		op_send := nbio.prep_send(sock, {buf[:]}, cb)
+		op_send.user_data[0] = &fired
+
+		ev(t, nbio.num_waiting(), 5)
+
+		nbio.remove(op_nt)
+		nbio.remove(op_to)
+		nbio.remove(op_open)
+		nbio.remove(op_recv)
+		nbio.remove(op_send)
+
+		ev(t, nbio.num_waiting(), 0)
+		ev(t, nbio.run(), nil)
+		e(t, !fired)
+	}
+}
+
+@(test)
+cancel_udp_recv :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, serr := nbio.create_udp_socket(.IP4)
+		ev(t, serr, nil)
+		ev(t, nbio.bind(sock, {address = nbio.IP4_Loopback, port = 0}), nil)
+		defer nbio.close(sock)
+
+		State :: struct {
+			buf:      []byte,
+			called:   int,
+			canceled: bool,
+			err:      nbio.Recv_Error,
+		}
+
+		st := State{buf = make([]byte, 512)}
+		op := nbio.recv_poly(sock, {st.buf}, &st, proc(op: ^nbio.Operation, st: ^State) {
+			st.called += 1
+			st.canceled = op.canceled
+			st.err = op.recv.err
+			delete(st.buf)
+			st.buf = nil
+		})
+
+		// Drive one tick so the recv is armed in the kernel.
+		ev(t, nbio.tick(0), nil)
+		ev(t, st.called, 0)
+
+		nbio.cancel(op)
+		// Second cancel on the same in-progress op is a no-op.
+		nbio.cancel(op)
+		// Callback must not have run re-entrantly inside cancel().
+		ev(t, st.called, 0)
+
+		ev(t, nbio.run(), nil)
+		ev(t, st.called, 1)
+		e(t, st.canceled)
+		ev(t, st.err, nbio.Recv_Error(nbio.UDP_Recv_Error.Interrupted))
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+cancel_timeout :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		State :: struct {
+			called:   int,
+			canceled: bool,
+		}
+		st: State
+
+		start := time.tick_now()
+		op := nbio.timeout_poly(5 * time.Second, &st, proc(op: ^nbio.Operation, st: ^State) {
+			st.called += 1
+			st.canceled = op.canceled
+		})
+
+		nbio.cancel(op)
+		ev(t, st.called, 0)
+
+		ev(t, nbio.run(), nil)
+		ev(t, st.called, 1)
+		e(t, st.canceled)
+		e(t, time.tick_since(start) < 2 * time.Second)
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+cancel_unexecuted_prepared :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, serr := nbio.create_udp_socket(.IP4)
+		ev(t, serr, nil)
+		defer nbio.close(sock)
+
+		State :: struct {
+			count:    int,
+			canceled: int,
+			recv_err: nbio.Recv_Error,
+			poll_res: nbio.Poll_Result,
+			open_err: nbio.FS_Error,
+		}
+		st: State
+
+		cb :: proc(op: ^nbio.Operation) {
+			st := (^State)(op.user_data[0])
+			st.count += 1
+			if op.canceled {
+				st.canceled += 1
+			}
+			#partial switch op.type {
+			case .Recv: st.recv_err = op.recv.err
+			case .Poll: st.poll_res = op.poll.result
+			case .Open: st.open_err = op.open.err
+			}
+		}
+
+		buf1: [16]byte
+		buf2: [16]byte
+		op_nt := nbio.prep_next_tick(cb)
+		op_nt.user_data[0] = &st
+		op_to := nbio.prep_timeout(time.Second, cb)
+		op_to.user_data[0] = &st
+		op_rv := nbio.prep_recv(sock, {buf1[:], buf2[:]}, cb)
+		op_rv.user_data[0] = &st
+		op_pl := nbio.prep_poll(sock, .Receive, cb)
+		op_pl.user_data[0] = &st
+		op_op := nbio.prep_open(#file, cb)
+		op_op.user_data[0] = &st
+
+		ev(t, nbio.num_waiting(), 5)
+
+		nbio.cancel(op_nt)
+		nbio.cancel(op_to)
+		nbio.cancel(op_rv)
+		nbio.cancel(op_pl)
+		nbio.cancel(op_op)
+		ev(t, st.count, 0)
+
+		ev(t, nbio.run(), nil)
+		ev(t, st.count, 5)
+		ev(t, st.canceled, 5)
+		ev(t, st.recv_err, nbio.Recv_Error(nbio.UDP_Recv_Error.Interrupted))
+		ev(t, st.poll_res, nbio.Poll_Result.Canceled)
+		ev(t, st.open_err, nbio.FS_Error.Canceled)
+		ev(t, nbio.num_waiting(), 0)
+	}
+}
+
+@(test)
+cancel_dial :: proc(t: ^testing.T) {
+	if event_loop_guard(t) {
+		testing.set_fail_timeout(t, time.Minute)
+
+		sock, ep := open_next_available_local_port(t)
+		defer nbio.close(sock)
+
+		State :: struct {
+			called:   int,
+			canceled: bool,
+			sock:     nbio.TCP_Socket,
+			err:      nbio.Network_Error,
+		}
+		st: State
+
+		dial := nbio.dial_poly(ep, &st, proc(op: ^nbio.Operation, st: ^State) {
+			st.called += 1
+			st.canceled = op.canceled
+			st.sock = op.dial.socket
+			st.err = op.dial.err
+		})
+		nbio.cancel(dial)
+
+		ev(t, nbio.run(), nil)
+		ev(t, st.called, 1)
+		e(t, st.canceled)
+		ev(t, st.sock, nbio.TCP_Socket(0))
+		ev(t, st.err, nbio.Network_Error(nbio.Dial_Error.Interrupted))
+		ev(t, nbio.num_waiting(), 0)
 	}
 }

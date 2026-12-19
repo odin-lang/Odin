@@ -26,8 +26,9 @@ File_Info :: struct {
 
 @(require_results)
 file_info_clone :: proc(fi: File_Info, allocator: runtime.Allocator) -> (cloned: File_Info, err: runtime.Allocator_Error) {
+	fullpath := strings.clone(fi.fullpath, allocator) or_return
 	cloned = fi
-	cloned.fullpath = strings.clone(fi.fullpath, allocator) or_return
+	cloned.fullpath = fullpath
 	_, cloned.name = split_path(cloned.fullpath)
 	return
 }
@@ -59,10 +60,20 @@ fstat :: proc(f: ^File, allocator: runtime.Allocator) -> (File_Info, Error) {
 /*
 	`stat` returns a `File_Info` describing the named file from the file system.
 	The resulting `File_Info` must be deleted with `file_info_delete`.
+	If `vfs` is set, `name` is resolved inside that directory or VFS root.
 */
 @(require_results)
-stat :: proc(name: string, allocator: runtime.Allocator) -> (File_Info, Error) {
-	return _stat(name, allocator)
+stat :: proc(name: string, allocator: runtime.Allocator, vfs: ^File = nil) -> (File_Info, Error) {
+	if vfs == nil {
+		return _stat(name, allocator)
+	}
+	if vf := _vfs_of(vfs); vf != nil {
+		if vf.vtable.stat == nil {
+			return {}, .Unsupported
+		}
+		return vf.vtable.stat(vf.data, vf.handle, name, allocator)
+	}
+	return _stat_at(vfs, name, true, allocator)
 }
 
 lstat :: stat_do_not_follow_links

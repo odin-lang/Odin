@@ -24,7 +24,7 @@ XkbAnyActionDataSize   :: 7
 XkbUseCoreKbd          :: 0x0100
 XkbActionMessageLength :: 6
 
-XkbInfoMask :: bit_set[XkbInfoMaskBits; int]
+XkbInfoMask :: bit_set[XkbInfoMaskBits; u32]
 XkbInfoMaskBits :: enum u32 {
 	KeyTypes           = 0,
 	KeySyms            = 1,
@@ -50,7 +50,7 @@ XkbAllServerInfoMask :: XkbInfoMask {
 	.VirtualModMap,
 }
 
-XkbEventMask :: bit_set[XkbEventType; int]
+XkbEventMask :: bit_set[XkbEventType; u32]
 XkbEventType :: enum i32 {
 	NewKeyboardNotify     = 0,
 	MapNotify             = 1,
@@ -109,6 +109,15 @@ PropModeReplace :: 0
 PropModePrepend :: 1
 PropModeAppend  :: 2
 
+StaticGray      :: 0
+GrayScale       :: 1
+StaticColor     :: 2
+PseudoColor     :: 3
+TrueColor       :: 4
+DirectColor     :: 5
+
+AllPlanes       :: ~uint(0)
+
 XA_ATOM              :: Atom(4)
 XA_CARDINAL          :: Atom(6)
 XA_INTEGER           :: Atom(19)
@@ -124,8 +133,8 @@ XA_WM_SIZE_HINTS     :: Atom(41)
 XA_WM_TRANSIENT_FOR  :: Atom(68)
 XA_WM_ZOOM_HINTS     :: Atom(42)
 
-// NOTE(flysand): Some implementations return Status as enum, other return it
-// as an integer. I will make it a status.
+// `Status` is for the procs that return `Success` or an X error code. Xlib's
+// `Status` procs return a boolean (`b32`), Xcms ones return `XcmsStatus`.
 Status :: enum i32 {
 	Success             = 0,
 	BadRequest          = 1,
@@ -147,6 +156,12 @@ Status :: enum i32 {
 	BadImplementation   = 17,
 	FirstExtensionError = 128,
 	LastExtensionError  = 255,
+}
+
+XcmsStatus :: enum i32 {
+	Failure                = 0,
+	Success                = 1,
+	SuccessWithCompression = 2,
 }
 
 LookupStringStatus :: enum i32 {
@@ -192,6 +207,7 @@ MouseButton :: enum i32 {
 }
 
 EventMask :: bit_set[EventMaskBits; int]
+PointerEventMask :: bit_set[EventMaskBits; u32]
 EventMaskBits :: enum i32 {
 	KeyPress             =  0,
 	KeyRelease           =  1,
@@ -257,7 +273,7 @@ EventType :: enum i32 {
 	GenericEvent     = 35,
 }
 
-InputMask :: bit_set[InputMaskBits; i32]
+InputMask :: bit_set[InputMaskBits; u32]
 InputMaskBits :: enum {
 	ShiftMask   = 0,
 	LockMask    = 1,
@@ -327,7 +343,7 @@ EventQueueMode :: enum i32 {
 	QueuedAfterFlush   = 2,
 }
 
-WindowAttributeMask :: bit_set[WindowAttributeMaskBits; int]
+WindowAttributeMask :: bit_set[WindowAttributeMaskBits; uint]
 WindowAttributeMaskBits :: enum {
 	CWBackPixmap       = 0,
 	CWBackPixel        = 1,
@@ -352,7 +368,7 @@ WindowClass :: enum i32 {
 	InputOnly      = 2,
 }
 
-WindowChangesMask :: bit_set[WindowChangesMaskBits; i32]
+WindowChangesMask :: bit_set[WindowChangesMaskBits; u32]
 WindowChangesMaskBits :: enum {
 	CWX           = 0,
 	CWY           = 1,
@@ -385,17 +401,6 @@ WindowMapState :: enum i32 {
 	IsUnmapped   = 0,
 	IsUnviewable = 1,
 	IsViewable   = 2,
-}
-
-KeyMask :: enum u32 {
-	ShiftMask   = 0,
-	LockMask    = 1,
-	ControlMask = 2,
-	Mod1Mask    = 3,
-	Mod2Mask    = 4,
-	Mod3Mask    = 5,
-	Mod4Mask    = 6,
-	Mod5Mask    = 7,
 }
 
 CursorShape :: enum u32 {
@@ -662,7 +667,7 @@ FocusRevert :: enum i32 {
 	RevertToParent      = 2,
 }
 
-KeyboardControlMask :: bit_set[KeyboardControlMaskBits; int]
+KeyboardControlMask :: bit_set[KeyboardControlMaskBits; uint]
 KeyboardControlMaskBits :: enum {
 	KBKeyClickPercent = 0,
 	KBBellPercent     = 1,

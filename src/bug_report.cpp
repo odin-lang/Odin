@@ -25,126 +25,196 @@
 */
 #if defined(GB_SYSTEM_WINDOWS)
 gb_internal void report_windows_product_type(DWORD ProductType) {
-	switch (ProductType) {
-	case PRODUCT_ULTIMATE:
-		gb_printf("Ultimate");
-		break;
+	struct Windows_Product_Type { DWORD id; char const *name; };
+	Windows_Product_Type const product_types[] = {
+		{0x00000001, "Ultimate"},
+		{0x00000002, "Home Basic"},
+		{0x00000003, "Home Premium"},
+		{0x00000004, "Enterprise"},
+		{0x00000005, "Home Basic N"},
+		{0x00000006, "Business"},
+		{0x00000007, "Server Standard"},
+		{0x00000008, "Server Datacenter"},
+		{0x00000009, "Small Business Server"},
+		{0x0000000A, "Server Enterprise"},
+		{0x0000000B, "Starter"},
+		{0x0000000C, "Server Datacenter (core installation)"},
+		{0x0000000D, "Server Standard (core installation)"},
+		{0x0000000E, "Server Enterprise (core installation)"},
+		{0x0000000F, "Server Enterprise for Itanium-based Systems"},
+		{0x00000010, "Business N"},
+		{0x00000011, "Web Server"},
+		{0x00000012, "HPC Edition"},
+		{0x00000013, "Home Server"},
+		{0x00000014, "Storage Server Express"},
+		{0x00000015, "Storage Server Standard"},
+		{0x00000016, "Storage Server Workgroup"},
+		{0x00000017, "Storage Server Enterprise"},
+		{0x00000018, "Server for Essential Server Solutions"},
+		{0x00000019, "Small Business Server Premium"},
+		{0x0000001A, "Home Premium N"},
+		{0x0000001B, "Enterprise N"},
+		{0x0000001C, "Ultimate N"},
+		{0x0000001D, "Web Server (core installation)"},
+		{0x0000001E, "Essential Business Server Management Server"},
+		{0x0000001F, "Essential Business Server Security Server"},
+		{0x00000020, "Essential Business Server Messaging Server"},
+		{0x00000021, "Server Foundation"},
+		{0x00000022, "Home Server 2011"},
+		{0x00000023, "Server for Essential Server Solutions without Hyper-V"},
+		{0x00000024, "Server Standard without Hyper-V"},
+		{0x00000025, "Server Datacenter without Hyper-V"},
+		{0x00000026, "Server Enterprise without Hyper-V"},
+		{0x00000027, "Server Datacenter without Hyper-V (core installation)"},
+		{0x00000028, "Server Standard without Hyper-V (core installation)"},
+		{0x00000029, "Server Enterprise without Hyper-V (core installation)"},
+		{0x0000002A, "Hyper-V Server"},
+		{0x0000002B, "Storage Server Express (core installation)"},
+		{0x0000002C, "Storage Server Standard (core installation)"},
+		{0x0000002D, "Storage Server Workgroup (core installation)"},
+		{0x0000002E, "Storage Server Enterprise (core installation)"},
+		{0x0000002F, "Starter N"},
+		{0x00000030, "Pro"},
+		{0x00000031, "Pro N"},
+		{0x00000032, "Small Business Server 2011 Essentials"},
+		{0x00000033, "Server for SB Solutions"},
+		{0x00000034, "Server Solutions Premium"},
+		{0x00000035, "Server Solutions Premium (core installation)"},
+		{0x00000036, "Server for SB Solutions EM"},
+		{0x00000037, "Server for SB Solutions EM"},
+		{0x00000038, "MultiPoint Server"},
+		{0x00000039, "MultiPoint Server (core installation)"},
+		{0x0000003A, "Professional Embedded"},
+		{0x0000003B, "Essential Server Solution Management"},
+		{0x0000003C, "Essential Server Solution Additional"},
+		{0x0000003D, "Essential Server Solution Management SVC"},
+		{0x0000003E, "Essential Server Solution Additional SVC"},
+		{0x0000003F, "Small Business Server Premium (core installation)"},
+		{0x00000040, "Server Hyper Core V"},
+		{0x00000041, "Embedded"},
+		{0x00000042, "Starter E"},
+		{0x00000043, "Home Basic E"},
+		{0x00000044, "Home Premium E"},
+		{0x00000045, "Pro E"},
+		{0x00000046, "Enterprise E"},
+		{0x00000047, "Ultimate E"},
+		{0x00000048, "Enterprise Evaluation"},
+		{0x0000004C, "MultiPoint Server Standard"},
+		{0x0000004D, "MultiPoint Server Premium"},
+		{0x0000004F, "Server Standard Evaluation"},
+		{0x00000050, "Server Datacenter Evaluation"},
+		{0x00000054, "Enterprise N Evaluation"},
+		{0x00000055, "Embedded Automotive"},
+		{0x00000056, "Embedded Industry A"},
+		{0x00000057, "Thin PC"},
+		{0x00000058, "Embedded A"},
+		{0x00000059, "Embedded Industry"},
+		{0x0000005A, "Embedded E"},
+		{0x0000005B, "Embedded Industry E"},
+		{0x0000005C, "Embedded Industry A E"},
+		{0x0000005F, "Storage Server Workgroup Evaluation"},
+		{0x00000060, "Storage Server Standard Evaluation"},
+		{0x00000061, "RT"},
+		{0x00000062, "Home N"},
+		{0x00000063, "Home China"},
+		{0x00000064, "Home Single Language"},
+		{0x00000065, "Home"},
+		{0x00000067, "Pro with Media Center"},
+		{0x00000068, "Mobile"},
+		{0x00000069, "Embedded Industry Evaluation"},
+		{0x0000006A, "Embedded Industry E Evaluation"},
+		{0x0000006B, "Embedded Evaluation"},
+		{0x0000006C, "Embedded E Evaluation"},
+		{0x0000006D, "Nano Server"},
+		{0x0000006E, "Cloud Storage Server"},
+		{0x0000006F, "Home Connected"},
+		{0x00000070, "Pro Student"},
+		{0x00000071, "Home Connected N"},
+		{0x00000072, "Pro Student N"},
+		{0x00000073, "Home Connected Single Language"},
+		{0x00000074, "Home Connected China"},
+		{0x00000075, "Connected Car"},
+		{0x00000076, "Embedded Handheld"},
+		{0x00000077, "Team"},
+		{0x00000078, "Server ARM64"},
+		{0x00000079, "Education"},
+		{0x0000007A, "Education N"},
+		{0x0000007B, "IoT Core"},
+		{0x0000007C, "Cloud Host Infrastructure Server"},
+		{0x0000007D, "Enterprise LTSC"},
+		{0x0000007E, "Enterprise LTSC N"},
+		{0x0000007F, "Pro S"},
+		{0x00000080, "Pro S N"},
+		{0x00000081, "Enterprise LTSC Evaluation"},
+		{0x00000082, "Enterprise LTSC N Evaluation"},
+		{0x00000083, "IoT Core Commercial"},
+		{0x00000085, "Mobile Enterprise"},
+		{0x00000087, "Holographic"},
+		{0x00000088, "Holographic for Business"},
+		{0x0000008A, "Pro Single Language"},
+		{0x0000008B, "Pro China"},
+		{0x0000008C, "Enterprise Subscription"},
+		{0x0000008D, "Enterprise Subscription N"},
+		{0x0000008F, "Server Datacenter (Nano Server installation)"},
+		{0x00000090, "Server Standard (Nano Server installation)"},
+		{0x00000091, "Server Datacenter, Semi-Annual Channel (core installation)"},
+		{0x00000092, "Server Standard, Semi-Annual Channel (core installation)"},
+		{0x00000093, "Server Datacenter (Server Core installation)"},
+		{0x00000094, "Server Standard (Server Core installation)"},
+		{0x00000095, "Utility VM"},
+		{0x0000009F, "Server Datacenter Evaluation (core installation)"},
+		{0x000000A0, "Server Standard Evaluation (core installation)"},
+		{0x000000A1, "Pro for Workstations"},
+		{0x000000A2, "Pro for Workstations N"},
+		{0x000000A4, "Pro Education"},
+		{0x000000A5, "Pro Education N"},
+		{0x000000A8, "Azure Server Core"},
+		{0x000000A9, "Azure Nano Server"},
+		{0x000000AB, "Enterprise G"},
+		{0x000000AC, "Enterprise G N"},
+		{0x000000AF, "Enterprise multi-session"},
+		{0x000000B2, "S"},
+		{0x000000B3, "S N"},
+		{0x000000B4, "Hub OS"},
+		{0x000000B6, "OneCore Update OS"},
+		{0x000000B7, "Cloud E"},
+		{0x000000B9, "IoT OS"},
+		{0x000000BA, "Cloud E N"},
+		{0x000000BB, "IoT Edge OS"},
+		{0x000000BC, "IoT Enterprise"},
+		{0x000000BD, "Lite"},
+		{0x000000BF, "IoT Enterprise LTSC"},
+		{0x000000C0, "Xbox System OS"},
+		{0x000000C2, "Xbox Game OS"},
+		{0x000000C3, "Xbox ERA OS"},
+		{0x000000C4, "Xbox Durango Host OS"},
+		{0x000000C5, "Xbox Scarlett Host OS"},
+		{0x000000C6, "Xbox Keystone"},
+		{0x000000C7, "Azure Server Cloud Host"},
+		{0x000000C8, "Azure Server Cloud MOS"},
+		{0x000000CA, "SE N"},
+		{0x000000CB, "SE"},
+		{0x000000CC, "Validation"},
+		{0x000000CD, "IoT Enterprise Subscription LTSC"},
+		{0x000000CE, "IoT Enterprise Subscription"},
+		{0x000000CF, "IoT Enterprise LTSC Evaluation"},
+		{0x000000D0, "Azure Server Agent Bridge"},
+		{0x000000D1, "Azure Server Nano Host"},
+		{0x000000D2, "WNC"},
+		{0x00000196, "Azure Stack HCI"},
+		{0x00000197, "Server Datacenter: Azure Edition"},
+		{0x00000198, "Server Datacenter: Azure Edition (core installation)"},
+		{0x00000199, "Server Datacenter: Azure Edition (Server Core installation)"},
+		{0xABCDABCD, "Unlicensed"},
+	};
 
-	case PRODUCT_HOME_BASIC:
-		gb_printf("Home Basic");
-		break;
-
-	case PRODUCT_HOME_PREMIUM:
-		gb_printf("Home Premium");
-		break;
-
-	case PRODUCT_ENTERPRISE:
-		gb_printf("Enterprise");
-		break;
-
-	case PRODUCT_CORE:
-		gb_printf("Home Basic");
-		break;
-
-	case PRODUCT_HOME_BASIC_N:
-		gb_printf("Home Basic N");
-		break;
-
-	case PRODUCT_EDUCATION:
-		gb_printf("Education");
-		break;
-
-	case PRODUCT_EDUCATION_N:
-		gb_printf("Education N");
-		break;
-
-	case PRODUCT_BUSINESS:
-		gb_printf("Business");
-		break;
-
-	case PRODUCT_STANDARD_SERVER:
-		gb_printf("Standard Server");
-		break;
-
-	case PRODUCT_DATACENTER_SERVER:
-		gb_printf("Datacenter");
-		break;
-
-	case PRODUCT_SMALLBUSINESS_SERVER:
-		gb_printf("Windows Small Business Server");
-		break;
-
-	case PRODUCT_ENTERPRISE_SERVER:
-		gb_printf("Enterprise Server");
-		break;
-
-	case PRODUCT_STARTER:
-		gb_printf("Starter");
-		break;
-
-	case PRODUCT_DATACENTER_SERVER_CORE:
-		gb_printf("Datacenter Server Core");
-		break;
-
-	case PRODUCT_STANDARD_SERVER_CORE:
-		gb_printf("Server Standard Core");
-		break;
-
-	case PRODUCT_ENTERPRISE_SERVER_CORE:
-		gb_printf("Enterprise Server Core");
-		break;
-
-	case PRODUCT_BUSINESS_N:
-		gb_printf("Business N");
-		break;
-
-	case PRODUCT_HOME_SERVER:
-		gb_printf("Home Server");
-		break;
-
-	case PRODUCT_SERVER_FOR_SMALLBUSINESS:
-		gb_printf("Windows Server 2008 for Windows Essential Server Solutions");
-		break;
-
-	case PRODUCT_SMALLBUSINESS_SERVER_PREMIUM:
-		gb_printf("Small Business Server Premium");
-		break;
-
-	case PRODUCT_HOME_PREMIUM_N:
-		gb_printf("Home Premium N");
-		break;
-
-	case PRODUCT_ENTERPRISE_N:
-		gb_printf("Enterprise N");
-		break;
-
-	case PRODUCT_ULTIMATE_N:
-		gb_printf("Ultimate N");
-		break;
-
-	case PRODUCT_HYPERV:
-		gb_printf("HyperV");
-		break;
-
-	case PRODUCT_STARTER_N:
-		gb_printf("Starter N");
-		break;
-
-	case PRODUCT_PROFESSIONAL:
-		gb_printf("Professional");
-		break;
-
-	case PRODUCT_PROFESSIONAL_N:
-		gb_printf("Professional N");
-		break;
-
-	case PRODUCT_UNLICENSED:
-		gb_printf("Unlicensed");
-		break;
-
-	default:
-		gb_printf("Unknown Edition (%08x)", cast(unsigned)ProductType);
+	for (auto const &product_type : product_types) {
+		if (product_type.id == ProductType) {
+			gb_printf("%s", product_type.name);
+			return;
+		}
 	}
+	gb_printf("Unknown Edition (0x%x)", cast(unsigned)ProductType);
 }
 #endif
 
@@ -356,6 +426,9 @@ gb_internal void report_os_info() {
 				case 20348:
 					gb_printf("2022 Server");
 					break;
+				case 26100:
+					gb_printf("2025 Server");
+					break;
 				default:
 					gb_printf("Unknown Server");
 					break;
@@ -367,11 +440,11 @@ gb_internal void report_os_info() {
 				case 0:
 					switch (osvi.wProductType) {
 						case VER_NT_WORKSTATION:
-							gb_printf("Windows Vista ");
+							gb_printf("Vista ");
 							report_windows_product_type(ProductType);
 							break;
-						case 3:
-							gb_printf("Windows Server 2008");
+						default:
+							gb_printf("Server 2008");
 							break;
 					}
 					break;
@@ -379,33 +452,33 @@ gb_internal void report_os_info() {
 				case 1:
 					switch (osvi.wProductType) {
 						case VER_NT_WORKSTATION:
-							gb_printf("Windows 7 ");
+							gb_printf("7 ");
 							report_windows_product_type(ProductType);
 							break;
-						case 3:
-							gb_printf("Windows Server 2008 R2");
+						default:
+							gb_printf("Server 2008 R2");
 							break;
 					}
 					break;
 				case 2:
 					switch (osvi.wProductType) {
 						case VER_NT_WORKSTATION:
-							gb_printf("Windows 8 ");
+							gb_printf("8 ");
 							report_windows_product_type(ProductType);
 							break;
-						case 3:
-							gb_printf("Windows Server 2012");
+						default:
+							gb_printf("Server 2012");
 							break;
 					}
 					break;
 				case 3:
 					switch (osvi.wProductType) {
 						case VER_NT_WORKSTATION:
-							gb_printf("Windows 8.1 ");
+							gb_printf("8.1 ");
 							report_windows_product_type(ProductType);
 							break;
-						case 3:
-							gb_printf("Windows Server 2012 R2");
+						default:
+							gb_printf("Server 2012 R2");
 							break;
 					}
 					break;
@@ -414,13 +487,13 @@ gb_internal void report_os_info() {
 		case 5:
 			switch (osvi.dwMinorVersion) {
 				case 0:
-					gb_printf("Windows 2000");
+					gb_printf("2000");
 					break;
 				case 1:
-					gb_printf("Windows XP");
+					gb_printf("XP");
 					break;
 				case 2:
-					gb_printf("Windows Server 2003");
+					gb_printf("Server 2003");
 					break;
 			}
 			break;

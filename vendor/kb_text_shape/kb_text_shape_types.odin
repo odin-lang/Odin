@@ -1236,6 +1236,7 @@ shape_error :: enum u32 {
 	INVALID_FONT,
 	GAVE_TEXT_BEFORE_CALLING_BEGIN,
 	OUT_OF_MEMORY,
+	GENERATED_TOO_MANY_GLYPHS,
 }
 
 allocator_op_kind :: enum u32 {
@@ -1420,12 +1421,13 @@ font_info_string_id :: enum u32 {
 	LIGHT_BACKGROUND_PALETTE,
 	DARK_BACKGROUND_PALETTE,
 	VARIATIONS_POSTSCRIPT_NAME_PREFIX,
+	RESERVED,
 }
 
 // `font_info` and `font_info2` only have room for the strings up to TYPOGRAPHIC_SUBFAMILY (KBTS_FONT_INFO_STRING_ID_COUNT0).
 // The others can only be queried with LookupFontString.
 FONT_INFO_STRING_ID_COUNT0 :: int(font_info_string_id.TYPOGRAPHIC_SUBFAMILY) + 1
-FONT_INFO_STRING_ID_COUNT1 :: int(font_info_string_id.VARIATIONS_POSTSCRIPT_NAME_PREFIX) + 1
+FONT_INFO_STRING_ID_COUNT1 :: int(font_info_string_id.RESERVED) + 1
 
 variation_axis_flags :: distinct bit_set[variation_axis_flag; u16]
 variation_axis_flag :: enum u16 {
@@ -1459,6 +1461,7 @@ unicode_flag :: enum u8 {
 	PART_OF_WORD            = 4,
 	DECIMAL_DIGIT           = 5,
 	NON_SPACING_MARK        = 6,
+	RECOMPOSITION_RHS       = 7,
 }
 
 UNICODE_FLAG_MODIFIER_COMBINING_MARK :: unicode_flags{.MODIFIER_COMBINING_MARK}
@@ -1468,6 +1471,7 @@ UNICODE_FLAG_CLOSE_BRACKET           :: unicode_flags{.CLOSE_BRACKET}
 UNICODE_FLAG_PART_OF_WORD            :: unicode_flags{.PART_OF_WORD}
 UNICODE_FLAG_DECIMAL_DIGIT           :: unicode_flags{.DECIMAL_DIGIT}
 UNICODE_FLAG_NON_SPACING_MARK        :: unicode_flags{.NON_SPACING_MARK}
+UNICODE_FLAG_RECOMPOSITION_RHS       :: unicode_flags{.RECOMPOSITION_RHS}
 UNICODE_FLAG_MIRRORED                :: unicode_flags{.OPEN_BRACKET, .CLOSE_BRACKET}
 
 unicode_bidirectional_class :: enum u8 {
@@ -1517,7 +1521,7 @@ line_break_class :: enum u8 {
 	/* 29 */ B2,
 	/* 30 */ CB,
 	/* 31 */ HY,
-	/* 32 */ HYPHEN,
+	/* 32 */ HH,
 	/* 33 */ INnea,
 	/* 34 */ INea,
 	/* 35 */ BB,
@@ -1547,19 +1551,20 @@ line_break_class :: enum u8 {
 	/* 59 */ VF,
 	/* 60 */ VI,
 	/* 61 */ RI,
+	/* 62 */ ALpe,
 
-	/* 62 */ COUNT,
+	/* 63 */ COUNT,
 
-	/* 63 */ CM,
-	/* 64 */ ZWJ,
+	/* 64 */ CM,
+	/* 65 */ ZWJ,
 
 	// CJ resolves to either NS or ID depending on the (Japanese) line break style.
 	// NS is strict line breaking, used for long lines.
 	// ID is normal line breaking, used for normal body text.
-	/* 65 */ CJ,
+	/* 66 */ CJ,
 
-	/* 66 */ SOT,
-	/* 67 */ EOT,
+	/* 67 */ SOT,
+	/* 68 */ EOT,
 }
 
 // @Cleanup: Merge EX and FO.
@@ -1793,6 +1798,14 @@ script_tag :: enum u32 {
 	YEZIDI                    = 'y' | 'e'<<8 | 'z'<<16 | 'i'<<24,
 	YI                        = 'y' | 'i'<<8 | ' '<<16 | ' '<<24,
 	ZANABAZAR_SQUARE          = 'z' | 'a'<<8 | 'n'<<16 | 'b'<<24,
+	BRAILLE                   = 'b' | 'r'<<8 | 'a'<<16 | 'i'<<24,
+	SIDETIC                   = 's' | 'i'<<8 | 'd'<<16 | 't'<<24,
+	TOLONG_SIKI               = 't' | 'o'<<8 | 'l'<<16 | 's'<<24,
+	BERIA_ERFE                = 'b' | 'e'<<8 | 'r'<<16 | 'f'<<24,
+	TAI_YO                    = 't' | 'a'<<8 | 'y'<<16 | 'o'<<24,
+	JURCHEN                   = 'j' | 'u'<<8 | 'r'<<16 | 'c'<<24,
+	SEAL                      = 's' | 'e'<<8 | 'a'<<16 | 'l'<<24,
+	PROTO_CUNEIFORM           = 'p' | 'c'<<8 | 'u'<<16 | 'n'<<24,
 }
 
 script :: enum u32 {
@@ -1966,6 +1979,14 @@ script :: enum u32 {
 	YEZIDI,
 	YI,
 	ZANABAZAR_SQUARE,
+	BRAILLE,
+	SIDETIC,
+	TOLONG_SIKI,
+	BERIA_ERFE,
+	TAI_YO,
+	JURCHEN,
+	SEAL,
+	PROTO_CUNEIFORM,
 }
 
 feature_tag :: enum u32 {
@@ -2516,8 +2537,6 @@ glyph :: struct {
 	AttachGlyph: ^glyph, // Set by GPOS attachments.
 
 	Config: ^glyph_config,
-
-	Decomposition: u64,
 
 	Classes: glyph_classes,
 

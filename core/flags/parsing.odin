@@ -6,7 +6,7 @@ package flags
 Parsing_Style :: enum {
 	// Odin-style: `-flag`, `-flag:option`, `-map:key=value`
 	Odin,
-	// UNIX-style: `-flag` or `--flag`, `--flag=argument`, `--flag argument (manifold-argument)`
+	// UNIX-style: `-f`, bundled shorts (`-abc`), `--flag`, `--flag=argument`, `--flag argument`
 	Unix,
 }
 
@@ -49,6 +49,7 @@ parse :: proc(
 	defer {
 		bit_array.destroy(&parser.filled_pos)
 		bit_array.destroy(&parser.fields_set)
+		delete(parser.owned_values)
 	}
 
 	switch style {
@@ -61,7 +62,7 @@ parse :: proc(
 		}
 
 	case .Unix:
-		// Support for `-flag argument (manifold-argument ...)`
+		// Support for `--flag argument (manifold-argument ...)`
 		future_args: int
 		current_flag: string
 

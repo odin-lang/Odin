@@ -1,4 +1,4 @@
-package test_issues
+package test_issue_loaded_pointer_alignment
 
 import "core:simd"
 import "core:testing"

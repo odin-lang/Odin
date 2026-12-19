@@ -108,6 +108,13 @@ test_strict_known :: proc(t: ^testing.T) {
 		{"Zm9vYg", {.Strict, .No_Padding}, "foob"},
 		{"Zm9vYmE", {.Strict, .No_Padding}, "fooba"},
 		{"Zm9vYmFy", {.Strict, .No_Padding}, "foobar"},
+		{"", {.Strict, .Optional_Padding}, ""},
+		{"Zg", {.Strict, .Optional_Padding}, "f"},
+		{"Zg==", {.Strict, .Optional_Padding}, "f"},
+		{"Zm8", {.Strict, .Optional_Padding}, "fo"},
+		{"Zm8=", {.Strict, .Optional_Padding}, "fo"},
+		{"Zm9vYmFy", {.Strict, .Optional_Padding}, "foobar"},
+		{"Zg=", {.Optional_Padding}, "f"},
 	}
 	for c in cases {
 		decoded, err := base64.decode(c.src, options = c.options)
@@ -142,6 +149,15 @@ test_strict_reject :: proc(t: ^testing.T) {
 		{"Zm8=", {.Strict, .No_Padding}, .Invalid_Padding},
 		{"Z", {.Strict, .No_Padding}, .Malformed_Quantum},
 		{"QR", {.Strict, .No_Padding}, .Non_Canonical},
+		{"Zg=", {.Strict, .Optional_Padding}, .Invalid_Padding},
+		{"Zg===", {.Strict, .Optional_Padding}, .Invalid_Padding},
+		{"Zm8==", {.Strict, .Optional_Padding}, .Invalid_Padding},
+		{"Zm9v=", {.Strict, .Optional_Padding}, .Invalid_Padding},
+		{"Zm=8", {.Strict, .Optional_Padding}, .Invalid_Padding},
+		{"Z", {.Strict, .Optional_Padding}, .Malformed_Quantum},
+		{"QR", {.Strict, .Optional_Padding}, .Non_Canonical},
+		{"QR==", {.Strict, .Optional_Padding}, .Non_Canonical},
+		{"Zg==", {.Strict, .No_Padding, .Optional_Padding}, .Invalid_Padding},
 		{"!!!!", {.Strict}, .Invalid_Character},
 		{"Zm9!", {.Strict}, .Invalid_Character},
 	}

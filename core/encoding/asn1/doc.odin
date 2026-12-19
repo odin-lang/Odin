@@ -16,7 +16,7 @@ Scope & limitations:
 
 - DER only (no BER/CER); strict (minimal lengths, minimal integers, ...).
 - PKIX subset: no typed readers for STRING/REAL/... (walk with `read_any`);
-  the writer emits low-tag-number identifiers only (tag number <= 30).
+  tag numbers up to 30 only, read and written; TLS uses no others.
 
 Times use core:time.Time per the RFC 5280 DER profile (Zulu, seconds present,
 no fractional seconds). time.Time is i64 nanoseconds (tops out near year 2262)

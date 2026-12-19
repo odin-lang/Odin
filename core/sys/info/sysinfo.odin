@@ -114,6 +114,8 @@ OS_Version_Platform :: enum {
 	FreeBSD,
 	OpenBSD,
 	NetBSD,
+	Android,
+	UEFI,
 }
 
 Version :: struct {

@@ -118,6 +118,11 @@ local_shared :: proc() -> u32 {
 	return intrinsics.atomic_load(&x)
 }
 local_store :: proc(p: ^u32) { intrinsics.atomic_store(p, 1) }
+local_shared_by_loop :: proc(s: []u32) -> u32 {
+	x: u32
+	for p := &x; _ in s { local_store(p) }
+	return intrinsics.atomic_load(&x)
+}
 
 // Atomics on a @(thread_local) whose address is never taken
 @(thread_local) tls_count: u32

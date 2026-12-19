@@ -6,6 +6,7 @@ package compress_shoco
 	which is an English word model.
 */
 
+// shoco's English word model, the default `model` argument
 DEFAULT_MODEL :: Shoco_Model {
 	min_char = 39,
 	max_char = 122,

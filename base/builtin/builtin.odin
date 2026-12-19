@@ -232,6 +232,11 @@ ODIN_WINDOWS_SUBSYSTEM_STRING   :: ODIN_WINDOWS_SUBSYSTEM_STRING
 */
 __ODIN_LLVM_F16_SUPPORTED       :: __ODIN_LLVM_F16_SUPPORTED
 
+/*
+	`true` with the hidden `-internal-by-reference` flag, which passes parameters over 16 bytes by reference.
+*/
+__ODIN_INTERNAL_BY_REFERENCE    :: __ODIN_INTERNAL_BY_REFERENCE
+
 
 
 byte :: u8 // alias

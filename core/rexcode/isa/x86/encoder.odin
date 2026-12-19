@@ -281,6 +281,7 @@ encode :: proc(
 						has_spl   ||= cls == REG_GPR8 && hw >= 4 && hw <= 7
 					}
 				}
+				has_gpr16 ||= op == .RM16 || op == .AX_IMPL
 				// Slot roles (parallel array enc.enc[i]) gathered in the same pass.
 				#partial switch enc.enc[i] {
 				case .MR:   mr_slot  = i
@@ -292,19 +293,31 @@ encode :: proc(
 		}
 		has_modrm := mr_slot >= 0 || reg_slot >= 0
 
-		// MOVSX/MOVZX/MOVSXD are *widening* moves: the r/m source is a fixed
-		// narrower width selected by the opcode (0F BE/BF/B6/B7, 63), so it must
-		// NOT drive the operand-size (66h) prefix -- only the destination width
-		// does. The generic "any GPR16 operand" scan above would otherwise treat a
-		// 16-bit *source* (e.g. `movsx eax, ax`) as a request for 16-bit operand
-		// size and emit 66h, mis-encoding it as `movsx ax, ax`. (Contrast CRC32,
-		// whose r/m source width legitimately selects operand size -- it keeps the
-		// generic behavior.) The destination is always op0 and always a register.
+		// Per-mnemonic operand-size (66h) overrides:
+		// - MOVSX/MOVZX/MOVSXD are widening moves whose source r/m width is fixed
+		//   by the opcode, so only a 16-bit destination drives 66h. (Contrast CRC32,
+		//   whose 16-bit r/m source legitimately selects operand size.)
+		// - MOV with SREG and SLDT/STR/SMSW take 66h only for a 16-bit register
+		//   operand, not for m16 memory forms; LLDT/LTR/LMSW/VERR/VERW never take 66h.
+		// - PUSH imm16 carries no GPR16/RM16 operand and needs 66h explicitly.
 		#partial switch inst.mnemonic {
 		case .MOVSX, .MOVZX, .MOVSXD:
 			has_gpr16 = inst.operand_count > 0 &&
 				inst.ops[0].kind == .REGISTER &&
 				reg_class(inst.ops[0].reg) == REG_GPR16
+		case .MOV:
+			if enc.ops[0] == .SREG || enc.ops[1] == .SREG {
+				has_gpr16 = (inst.ops[0].kind == .REGISTER && reg_class(inst.ops[0].reg) == REG_GPR16) ||
+				            (inst.ops[1].kind == .REGISTER && reg_class(inst.ops[1].reg) == REG_GPR16)
+			}
+		case .SLDT, .STR, .SMSW:
+			has_gpr16 = inst.operand_count > 0 &&
+				inst.ops[0].kind == .REGISTER &&
+				reg_class(inst.ops[0].reg) == REG_GPR16
+		case .LLDT, .LTR, .LMSW, .VERR, .VERW:
+			has_gpr16 = false
+		case .PUSH:
+			has_gpr16 ||= enc.ops[0] == .IMM16
 		}
 
 		// --- Legacy Prefixes ---
@@ -1010,7 +1023,7 @@ implicit_operand_matches :: #force_inline proc "contextless" (op: ^Operand, op_t
 	case .DX_IMPL:   return op.kind == .REGISTER && op.reg == DX
 	case .ST0_IMPL:  return op.kind == .REGISTER && op.reg == ST0
 	case .XMM0_IMPL: return op.kind == .REGISTER && op.reg == XMM0
-	case .ONE_IMPL:  return op.kind == .IMMEDIATE && op.immediate == 1
+	case .ONE_IMPL:  return op.kind == .IMMEDIATE && !op.flags.imm_is_label && op.immediate == 1
 	// AL/AX/EAX/RAX are deliberately NOT matched here: the accumulator short
 	// forms (04/05/0C.../A8/A9) are reached via the explicit-omitted path, and
 	// the decoder does not materialize the implicit accumulator -- so hand-built

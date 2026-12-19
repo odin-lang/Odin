@@ -58,13 +58,13 @@ XIMaskIsSet :: proc(ptr: [^]u8, event: i32) -> bool {
 @(default_calling_convention="c", link_prefix="X")
 foreign xlib {
 	// Free data allocated by Xlib
-	Free              :: proc(ptr: rawptr) ---
+	Free              :: proc(ptr: rawptr) -> i32 ---
 	// Opening/closing a display
 	OpenDisplay       :: proc(name: cstring) -> ^Display ---
-	CloseDisplay      :: proc(display: ^Display) ---
-	SetCloseDownMode  :: proc(display: ^Display, mode: CloseMode) ---
+	CloseDisplay      :: proc(display: ^Display) -> i32 ---
+	SetCloseDownMode  :: proc(display: ^Display, mode: CloseMode) -> i32 ---
 	// Generate a no-op request
-	NoOp              :: proc(display: ^Display) ---
+	NoOp              :: proc(display: ^Display) -> i32 ---
 	// Display macros (connection)
 	ConnectionNumber  :: proc(display: ^Display) -> i32 ---
 	ExtendedMaxRequestSize :: proc(display: ^Display) -> int ---
@@ -106,8 +106,8 @@ foreign xlib {
 	DisplayWidth      :: proc(display: ^Display, screen_no: i32) -> i32 ---
 	DisplayWidthMM    :: proc(display: ^Display, screen_no: i32) -> i32 ---
 	// Screen macros
-	BlackPixelsOfScreen :: proc(screen: ^Screen) -> uint ---
-	WhitePixelsOfScreen :: proc(screen: ^Screen) -> uint ---
+	BlackPixelOfScreen  :: proc(screen: ^Screen) -> uint ---
+	WhitePixelOfScreen  :: proc(screen: ^Screen) -> uint ---
 	CellsOfScreen       :: proc(screen: ^Screen) -> i32 ---
 	DefaultColormapOfScreen :: proc(screen: ^Screen) -> Colormap ---
 	DefaultDepthOfScreen    :: proc(screen: ^Screen) -> i32 ---
@@ -127,7 +127,7 @@ foreign xlib {
 	PlanesOfScreen      :: proc(screen: ^Screen) -> i32 ---
 	RootWindowOfScreen  :: proc(screen: ^Screen) -> Window ---
 	// Threading functions
-	InitThreads         :: proc() -> Status ---
+	InitThreads         :: proc() -> b32 ---
 	LockDisplay         :: proc(display: ^Display) ---
 	UnlockDisplay       :: proc(display: ^Display) ---
 	// Internal connections
@@ -135,13 +135,13 @@ foreign xlib {
 		display:   ^Display,
 		procedure: XConnectionWatchProc,
 		data:      rawptr,
-		) -> Status ---
+		) -> b32 ---
 	RemoveConnectionWatch :: proc(
 		display:   ^Display,
 		procedure: XConnectionWatchProc,
 		data:      rawptr,
-		) -> Status ---
-	ProcessInternalConnections :: proc(
+		) ---
+	ProcessInternalConnection :: proc(
 		display:   ^Display,
 		fd:        i32,
 		) ---
@@ -149,7 +149,7 @@ foreign xlib {
 		display:   ^Display,
 		fds:       ^[^]i32,
 		count:     ^i32,
-		) -> Status ---
+		) -> b32 ---
 	// Windows functions
 	VisualIDFromVisual :: proc(visual: ^Visual) -> VisualID ---
 	// Windows: creation/destruction
@@ -178,8 +178,8 @@ foreign xlib {
 		border:    uint,
 		bg:        uint,
 		) -> Window ---
-	DestroyWindow     :: proc(display: ^Display, window: Window) ---
-	DestroySubwindows :: proc(display: ^Display, window: Window) ---
+	DestroyWindow     :: proc(display: ^Display, window: Window) -> i32 ---
+	DestroySubwindows :: proc(display: ^Display, window: Window) -> i32 ---
 	// Windows: mapping/unmapping
 	MapWindow         :: proc(display: ^Display, window: Window) -> b32 ---
 	MapRaised         :: proc(display: ^Display, window: Window) -> b32 ---
@@ -198,13 +198,13 @@ foreign xlib {
 		window:  Window,
 		x:       i32,
 		y:       i32,
-		) ---
+		) -> i32 ---
 	ResizeWindow :: proc(
 		display: ^Display,
 		window:  Window,
 		width:   u32,
 		height:  u32,
-		) ---
+		) -> i32 ---
 	MoveResizeWindow :: proc(
 		display: ^Display,
 		window:  Window,
@@ -212,46 +212,46 @@ foreign xlib {
 		y:       i32,
 		width:   u32,
 		height:  u32,
-		) ---
+		) -> i32 ---
 	SetWindowBorderWidth :: proc(
 		display: ^Display,
 		window:  Window,
 		width:   u32,
-		) ---
+		) -> i32 ---
 	SetWindowBorder :: proc(
 		display: ^Display,
 		window: Window,
 		pixel: uint,
-		) ---
+		) -> i32 ---
 	// Window: changing stacking order
-	RaiseWindow :: proc(display: ^Display, window: Window) ---
-	LowerWindow :: proc(display: ^Display, window: Window) ---
-	CirculateSubwindows :: proc(display: ^Display, window: Window, direction: CirculationDirection) ---
-	CirculateSubwindowsUp :: proc(display: ^Display, window: Window) ---
-	CirculateSubwindowsDown :: proc(display: ^Display, window: Window) ---
-	RestackWindows :: proc(display: ^Display, windows: [^]Window, nwindows: i32) ---
+	RaiseWindow :: proc(display: ^Display, window: Window) -> i32 ---
+	LowerWindow :: proc(display: ^Display, window: Window) -> i32 ---
+	CirculateSubwindows :: proc(display: ^Display, window: Window, direction: CirculationDirection) -> i32 ---
+	CirculateSubwindowsUp :: proc(display: ^Display, window: Window) -> i32 ---
+	CirculateSubwindowsDown :: proc(display: ^Display, window: Window) -> i32 ---
+	RestackWindows :: proc(display: ^Display, windows: [^]Window, nwindows: i32) -> i32 ---
 	// Window: changing attributes
 	ChangeWindowAttributes :: proc(
 		display:   ^Display,
 		window:    Window,
 		attr_mask: WindowAttributeMask,
 		attr:      ^XSetWindowAttributes,
-		) ---
+		) -> i32 ---
 	SetWindowBackground :: proc(
 		display:   ^Display,
 		window:    Window,
 		pixel:     uint,
-		) ---
+		) -> i32 ---
 	SetWindowBackgroundPixmap :: proc(
 		display:   ^Display,
 		window:    Window,
 		pixmap:    Pixmap,
-		) ---
+		) -> i32 ---
 	SetWindowColormap :: proc(
 		display:   ^Display,
 		window:    Window,
 		colormap:  Colormap,
-		) ---
+		) -> i32 ---
 	DefineCursor :: proc(
 		display:   ^Display,
 		window:    Window,
@@ -269,12 +269,12 @@ foreign xlib {
 		parent:    ^Window,
 		children:  ^[^]Window,
 		nchildren: ^u32,
-		) -> Status ---
+		) -> b32 ---
 	GetWindowAttributes :: proc(
 		display: ^Display,
 		window:  Window,
 		attr:    ^XWindowAttributes,
-		) -> i32 ---
+		) -> b32 ---
 	GetGeometry :: proc(
 		display:   ^Display,
 		drawable:  Drawable,
@@ -285,7 +285,7 @@ foreign xlib {
 		height:    ^u32,
 		border_sz: ^u32,
 		depth:     ^u32,
-		) -> Status ---
+		) -> b32 ---
 	// Windows: translating screen coordinates
 	TranslateCoordinates :: proc(
 		display: ^Display,
@@ -306,7 +306,7 @@ foreign xlib {
 		root_y:  ^i32,
 		x:       ^i32,
 		y:       ^i32,
-		mask:    ^KeyMask,
+		mask:    ^InputMask,
 		) -> b32 ---
 	// Atoms
 	InternAtom :: proc(
@@ -320,7 +320,7 @@ foreign xlib {
 		count:          i32,
 		only_if_exists: b32,
 		atoms_return:   [^]Atom,
-		) -> Status ---
+		) -> b32 ---
 	GetAtomName :: proc(
 		display: ^Display,
 		atom:    Atom,
@@ -330,7 +330,7 @@ foreign xlib {
 		atoms:   [^]Atom,
 		count:   i32,
 		names:   [^]cstring,
-		) -> Status ---
+		) -> b32 ---
 	// Windows: Obtaining and changing properties
 	GetWindowProperty :: proc(
 		display:     ^Display,
@@ -344,7 +344,7 @@ foreign xlib {
 		act_format:  ^i32,
 		nitems:      ^uint,
 		bytes_after: ^uint,
-		props:       ^rawptr,
+		props:       ^[^]u8,
 	) -> i32 ---
 	ListProperties :: proc(
 		display:     ^Display,
@@ -379,7 +379,7 @@ foreign xlib {
 		selection:   Atom,
 		owner:       Window,
 		time:        Time,
-		) ---
+		) -> i32 ---
 	GetSelectionOwner :: proc(
 		display:     ^Display,
 		selection:   Atom,
@@ -391,13 +391,13 @@ foreign xlib {
 		property:    Atom,
 		requestor:   Window,
 		time:        Time,
-		) ---
+		) -> i32 ---
 	GetTextProperty :: proc(
 		display:            ^Display,
 		window:             Window,
 		text_prop_return:   ^XTextProperty,
 		property:           Atom,
-		) -> Status ---
+		) -> b32 ---
 	SetTextProperty :: proc(
 		display:     ^Display,
 		window:      Window,
@@ -415,7 +415,7 @@ foreign xlib {
 	FreePixmap :: proc(
 		display:   ^Display,
 		pixmap:    Pixmap,
-		) ---
+		) -> i32 ---
 	// Creating recoloring and freeing cursors
 	CreateFontCursor :: proc(
 		display:   ^Display,
@@ -434,7 +434,7 @@ foreign xlib {
 		display:   ^Display,
 		source:    Pixmap,
 		mask:      Pixmap,
-		fg:        XColor,
+		fg:        ^XColor,
 		bg:        ^XColor,
 		x:         u32,
 		y:         u32,
@@ -446,14 +446,14 @@ foreign xlib {
 		height:     u32,
 		out_width:  ^u32,
 		out_height: ^u32,
-		) -> Status ---
+		) -> b32 ---
 	RecolorCursor :: proc(
 		display:    ^Display,
 		cursor:     Cursor,
 		fg:         ^XColor,
 		bg:         ^XColor,
-		) ---
-	FreeCursor :: proc(display: ^Display, cursor: Cursor) ---
+		) -> i32 ---
+	FreeCursor :: proc(display: ^Display, cursor: Cursor) -> i32 ---
 	// Creation/destruction of colormaps
 	CreateColormap :: proc(
 		display:  ^Display,
@@ -468,7 +468,7 @@ foreign xlib {
 	FreeColormap :: proc(
 		display:  ^Display,
 		colormap: Colormap,
-		) ---
+		) -> i32 ---
 	// Mapping color names to values
 	LookupColor :: proc(
 		display:  ^Display,
@@ -476,20 +476,20 @@ foreign xlib {
 		name:     cstring,
 		exact:    ^XColor,
 		screen:   ^XColor,
-		) -> Status ---
+		) -> b32 ---
 	// Allocating and freeing color cells
 	AllocColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		screen:   ^XColor,
-		) -> Status ---
+		) -> b32 ---
 	AllocNamedColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		name:     cstring,
 		screen:   ^XColor,
 		exact:    ^XColor,
-		) -> Status ---
+		) -> b32 ---
 	AllocColorCells :: proc(
 		display:  ^Display,
 		colormap: Colormap,
@@ -498,7 +498,7 @@ foreign xlib {
 		np:       u32,
 		pixels:   [^]uint,
 		npixels:  u32,
-		) -> Status ---
+		) -> b32 ---
 	AllocColorPlanes :: proc(
 		display:  ^Display,
 		colormap: Colormap,
@@ -511,26 +511,26 @@ foreign xlib {
 		rmask:    [^]uint,
 		gmask:    [^]uint,
 		bmask:    [^]uint,
-		) -> Status ---
+		) -> b32 ---
 	FreeColors :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		pixels:   [^]uint,
 		npixels:  i32,
 		planes:   uint,
-		) ---
+		) -> i32 ---
 	// Modifying and querying colormap cells
 	StoreColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    ^XColor,
-		) ---
+		) -> i32 ---
 	StoreColors :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    [^]XColor,
 		ncolors:  i32,
-		) ---
+		) -> i32 ---
 	// Graphics context functions
 	CreateGC :: proc(
 		display:  ^Display,
@@ -541,23 +541,23 @@ foreign xlib {
 	CopyGC :: proc(
 		display:  ^Display,
 		src:      GC,
-		dst:      GC,
 		mask:     GCAttributeMask,
-		) ---
+		dst:      GC,
+		) -> i32 ---
 	ChangeGC :: proc(
 		display:  ^Display,
 		gc:       GC,
 		mask:     GCAttributeMask,
 		values:   ^XGCValues,
-		) ---
+		) -> i32 ---
 	GetGCValues :: proc(
 		display:  ^Display,
 		gc:       GC,
 		mask:     GCAttributeMask,
 		values:   ^XGCValues,
-		) -> Status ---
-	FreeGC :: proc(display: ^Display, gc: GC) ---
-	GCContextFromGC :: proc(gc: GC) -> GContext ---
+		) -> b32 ---
+	FreeGC :: proc(display: ^Display, gc: GC) -> i32 ---
+	GContextFromGC :: proc(gc: GC) -> GContext ---
 	FlushGC :: proc(display: ^Display, gc: GC) ---
 	// Convenience routines for GC
 	SetState :: proc(
@@ -567,27 +567,27 @@ foreign xlib {
 		bg:      uint,
 		fn:      GCFunction,
 		pmask:   uint,
-		) ---
+		) -> i32 ---
 	SetForeground :: proc(
 		display: ^Display,
 		gc:      GC,
 		fg:      uint,
-		) ---
+		) -> i32 ---
 	SetBackground :: proc(
 		display: ^Display,
 		gc:      GC,
 		bg:      uint,
-		) ---
+		) -> i32 ---
 	SetFunction :: proc(
 		display: ^Display,
 		gc:      GC,
 		fn:      GCFunction,
-		) ---
+		) -> i32 ---
 	SetPlaneMask :: proc(
 		display: ^Display,
 		gc:      GC,
 		pmask:   uint,
-		) ---
+		) -> i32 ---
 	SetLineAttributes :: proc(
 		display:    ^Display,
 		gc:         GC,
@@ -595,24 +595,24 @@ foreign xlib {
 		line_style: LineStyle,
 		cap_style:  CapStyle,
 		join_style: JoinStyle,
-		) ---
+		) -> i32 ---
 	SetDashes :: proc(
 		display:   ^Display,
 		gc:        GC,
 		dash_offs: i32,
 		dash_list: [^]i8,
 		n:         i32,
-		) ---
+		) -> i32 ---
 	SetFillStyle :: proc(
 		display: ^Display,
 		gc:      GC,
 		style:   FillStyle,
-		) ---
+		) -> i32 ---
 	SetFillRule :: proc(
 		display: ^Display,
 		gc:      GC,
 		rule:    FillRule,
-		) ---
+		) -> i32 ---
 	QueryBestSize :: proc(
 		display:    ^Display,
 		class:      i32,
@@ -621,7 +621,7 @@ foreign xlib {
 		height:     u32,
 		out_width:  ^u32,
 		out_height: ^u32,
-		) -> Status ---
+		) -> b32 ---
 	QueryBestTile :: proc(
 		display:    ^Display,
 		which:      Drawable,
@@ -629,21 +629,21 @@ foreign xlib {
 		height:     u32,
 		out_width:  ^u32,
 		out_height: ^u32,
-		) -> Status ---
-	QueryBestStripple :: proc(
+		) -> b32 ---
+	QueryBestStipple :: proc(
 		display:    ^Display,
 		which:      Drawable,
 		width:      u32,
 		height:     u32,
-		out_width:  u32,
-		out_height: u32,
-		) -> Status ---
-	SetTile       :: proc(display: ^Display, gc: GC, tile: Pixmap) ---
-	SetStripple   :: proc(display: ^Display, gc: GC, stripple: Pixmap) ---
-	SetTSOrigin   :: proc(display: ^Display, gc: GC, x: i32, y: i32) ---
-	SetFont       :: proc(display: ^Display, gc: GC, font: Font) ---
-	SetClipOrigin :: proc(display: ^Display, gc: GC, x: i32, y: i32) ---
-	SetClipMask   :: proc(display: ^Display, gc: GC, pixmap: Pixmap) ---
+		out_width:  ^u32,
+		out_height: ^u32,
+		) -> b32 ---
+	SetTile       :: proc(display: ^Display, gc: GC, tile: Pixmap) -> i32 ---
+	SetStipple    :: proc(display: ^Display, gc: GC, stipple: Pixmap) -> i32 ---
+	SetTSOrigin   :: proc(display: ^Display, gc: GC, x: i32, y: i32) -> i32 ---
+	SetFont       :: proc(display: ^Display, gc: GC, font: Font) -> i32 ---
+	SetClipOrigin :: proc(display: ^Display, gc: GC, x: i32, y: i32) -> i32 ---
+	SetClipMask   :: proc(display: ^Display, gc: GC, pixmap: Pixmap) -> i32 ---
 	SetClipRectangles :: proc(
 		display:  ^Display,
 		gc:       GC,
@@ -652,10 +652,10 @@ foreign xlib {
 		rects:    [^]XRectangle,
 		n:        i32,
 		ordering: i32,
-		) ---
-	SetArcMode           :: proc(display: ^Display, gc: GC, mode: ArcMode) ---
-	SetSubwindowMode     :: proc(display: ^Display, gc: GC, mode: SubwindowMode) ---
-	SetGraphicsExposures :: proc(display: ^Display, gc: GC, exp: b32) ---
+		) -> i32 ---
+	SetArcMode           :: proc(display: ^Display, gc: GC, mode: ArcMode) -> i32 ---
+	SetSubwindowMode     :: proc(display: ^Display, gc: GC, mode: SubwindowMode) -> i32 ---
+	SetGraphicsExposures :: proc(display: ^Display, gc: GC, exp: b32) -> i32 ---
 	// Graphics functions
 	ClearArea :: proc(
 		display: ^Display,
@@ -665,11 +665,11 @@ foreign xlib {
 		width:   u32,
 		height:  u32,
 		exp:     b32,
-		) ---
+		) -> i32 ---
 	ClearWindow :: proc(
 		display: ^Display,
 		window: Window,
-		) ---
+		) -> i32 ---
 	CopyArea :: proc(
 		display: ^Display,
 		src:     Drawable,
@@ -681,7 +681,7 @@ foreign xlib {
 		height:  u32,
 		dst_x:   i32,
 		dst_y:   i32,
-		) ---
+		) -> i32 ---
 	CopyPlane :: proc(
 		display: ^Display,
 		src:     Drawable,
@@ -694,7 +694,7 @@ foreign xlib {
 		dst_x:   i32,
 		dst_y:   i32,
 		plane:   uint,
-		) ---
+		) -> i32 ---
 	// Drawing lines, points, rectangles and arc
 	DrawPoint :: proc(
 		display:  ^Display,
@@ -702,15 +702,15 @@ foreign xlib {
 		gc:       GC,
 		x:        i32,
 		y:        i32,
-		) ---
+		) -> i32 ---
 	DrawPoints :: proc(
-		display:  Display,
+		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		point:    [^]XPoint,
 		npoints:  i32,
 		mode:     CoordMode,
-		) ---
+		) -> i32 ---
 	DrawLine :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -719,21 +719,22 @@ foreign xlib {
 		y1:       i32,
 		x2:       i32,
 		y2:       i32,
-		) ---
+		) -> i32 ---
 	DrawLines :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		points:   [^]XPoint,
 		npoints:  i32,
-		) ---
+		mode:     CoordMode,
+		) -> i32 ---
 	DrawSegments :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		segs:     [^]XSegment,
 		nsegs:    i32,
-		) ---
+		) -> i32 ---
 	DrawRectangle :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -742,14 +743,14 @@ foreign xlib {
 		y:        i32,
 		width:    u32,
 		height:   u32,
-		) ---
+		) -> i32 ---
 	DrawRectangles :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		rects:    [^]XRectangle,
 		nrects:   i32,
-		) ---
+		) -> i32 ---
 	DrawArc :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -760,14 +761,14 @@ foreign xlib {
 		height:   u32,
 		angle1:   i32,
 		angle2:   i32,
-		) ---
+		) -> i32 ---
 	DrawArcs :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		arcs:     [^]XArc,
 		narcs:    i32,
-		) ---
+		) -> i32 ---
 	// Filling areas
 	FillRectangle :: proc(
 		display:  ^Display,
@@ -777,14 +778,14 @@ foreign xlib {
 		y:        i32,
 		width:    u32,
 		height:   u32,
-		) ---
+		) -> i32 ---
 	FillRectangles :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		rects:    [^]XRectangle,
 		nrects:   i32,
-		) ---
+		) -> i32 ---
 	FillPolygon :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -793,7 +794,7 @@ foreign xlib {
 		npoints:  i32,
 		shape:    Shape,
 		mode:     CoordMode,
-		) ---
+		) -> i32 ---
 	FillArc :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -804,23 +805,23 @@ foreign xlib {
 		height:   u32,
 		angle1:   i32,
 		angle2:   i32,
-		) ---
+		) -> i32 ---
 	FillArcs :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		arcs:     [^]XArc,
 		narcs:    i32,
-		) ---
+		) -> i32 ---
 	// Font metrics
 	LoadFont        :: proc(display: ^Display, name: cstring) -> Font ---
 	QueryFont       :: proc(display: ^Display, id: XID) -> ^XFontStruct ---
 	LoadQueryFont   :: proc(display: ^Display, name: cstring) -> ^XFontStruct ---
-	FreeFont        :: proc(display: ^Display, font_struct: ^XFontStruct) ---
+	FreeFont        :: proc(display: ^Display, font_struct: ^XFontStruct) -> i32 ---
 	GetFontProperty :: proc(font_struct: ^XFontStruct, atom: Atom, ret: ^uint) -> b32 ---
-	UnloadFont      :: proc(display: ^Display, font: Font) ---
+	UnloadFont      :: proc(display: ^Display, font: Font) -> i32 ---
 	ListFonts       :: proc(display: ^Display, pat: cstring, max: i32, count: ^i32) -> [^]cstring ---
-	FreeFontNames   :: proc(display: ^Display, list: [^]cstring) ---
+	FreeFontNames   :: proc(list: [^]cstring) -> i32 ---
 	ListFontsWithInfo :: proc(
 		display: ^Display,
 		pat:     cstring,
@@ -828,7 +829,7 @@ foreign xlib {
 		count:   ^i32,
 		info:    ^[^]XFontStruct,
 		) -> [^]cstring ---
-	FreeFontInfo :: proc(names: [^]cstring, info: [^]XFontStruct, count: i32) ---
+	FreeFontInfo :: proc(names: [^]cstring, info: [^]XFontStruct, count: i32) -> i32 ---
 	// Computing character string sizes
 	TextWidth :: proc(font_struct: ^XFontStruct, string: [^]u8, count: i32) -> i32 ---
 	TextWidth16 :: proc(font_struct: ^XFontStruct, string: [^]XChar2b, count: i32) -> i32 ---
@@ -840,7 +841,7 @@ foreign xlib {
 		ascent:      ^i32,
 		descent:     ^i32,
 		ret:         ^XCharStruct,
-		) ---
+		) -> i32 ---
 	TextExtents16 :: proc(
 		font_struct: ^XFontStruct,
 		string:      [^]XChar2b,
@@ -849,7 +850,7 @@ foreign xlib {
 		ascent:      ^i32,
 		descent:     ^i32,
 		ret:         ^XCharStruct,
-		) ---
+		) -> i32 ---
 	QueryTextExtents :: proc(
 		display:     ^Display,
 		font_id:     XID,
@@ -859,7 +860,7 @@ foreign xlib {
 		ascent:      ^i32,
 		descent:     ^i32,
 		ret:         ^XCharStruct,
-		) ---
+		) -> i32 ---
 	QueryTextExtents16 :: proc(
 		display:     ^Display,
 		font_id:     XID,
@@ -869,7 +870,7 @@ foreign xlib {
 		ascent:      ^i32,
 		descent:     ^i32,
 		ret:         ^XCharStruct,
-		) ---
+		) -> i32 ---
 	// Drawing complex text
 	DrawText :: proc(
 		display:  ^Display,
@@ -877,18 +878,18 @@ foreign xlib {
 		gc:       GC,
 		x:        i32,
 		y:        i32,
-		items:    XTextItem,
+		items:    [^]XTextItem,
 		nitems:   i32,
-		) ---
+		) -> i32 ---
 	DrawText16 :: proc(
 		display:  ^Display,
 		drawable: Drawable,
 		gc:       GC,
 		x:        i32,
 		y:        i32,
-		items:    XTextItem16,
+		items:    [^]XTextItem16,
 		nitems:   i32,
-		) ---
+		) -> i32 ---
 	// Drawing text characters
 	DrawString :: proc(
 		display:  ^Display,
@@ -898,7 +899,7 @@ foreign xlib {
 		y:        i32,
 		string:   [^]u8,
 		length:   i32,
-		) ---
+		) -> i32 ---
 	DrawString16 :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -907,7 +908,7 @@ foreign xlib {
 		y:        i32,
 		string:   [^]XChar2b,
 		length:   i32,
-		) ---
+		) -> i32 ---
 	DrawImageString :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -916,7 +917,7 @@ foreign xlib {
 		y:        i32,
 		string:   [^]u8,
 		length:   i32,
-		) ---
+		) -> i32 ---
 	DrawImageString16 :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -925,9 +926,9 @@ foreign xlib {
 		y:        i32,
 		string:   [^]XChar2b,
 		length:   i32,
-		) ---
+		) -> i32 ---
 	// Transferring images between client and server
-	InitImage :: proc(image: ^XImage) -> Status ---
+	InitImage :: proc(image: ^XImage) -> b32 ---
 	PutImage :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -939,7 +940,7 @@ foreign xlib {
 		dst_y:    i32,
 		width:    u32,
 		height:   u32,
-		) ---
+		) -> i32 ---
 	GetImage :: proc(
 		display:  ^Display,
 		drawable: Drawable,
@@ -970,33 +971,33 @@ foreign xlib {
 		parent:  Window,
 		x:       i32,
 		y:       i32,
-		) ---
+		) -> i32 ---
 	ChangeSaveSet :: proc(
 		display: ^Display,
 		window:  Window,
 		mode:    SaveSetChangeMode,
-		) ---
+		) -> i32 ---
 	AddToSaveSet :: proc(
 		display: ^Display,
 		window:  Window,
-		) ---
+		) -> i32 ---
 	RemoveFromSaveSet :: proc(
 		display: ^Display,
 		window:  Window,
-		) ---
+		) -> i32 ---
 	// Managing installed colormaps
-	InstallColormap        :: proc(display: ^Display, colormap: Colormap) ---
-	UninstallColormap      :: proc(display: ^Display, colormap: Colormap) ---
+	InstallColormap        :: proc(display: ^Display, colormap: Colormap) -> i32 ---
+	UninstallColormap      :: proc(display: ^Display, colormap: Colormap) -> i32 ---
 	ListInstalledColormaps :: proc(display: ^Display, window: Window, n: ^i32) -> [^]Colormap ---
 	// Setting and retrieving font search paths
-	SetFontPath            :: proc(display: ^Display, dirs: [^]cstring, ndirs: i32) ---
+	SetFontPath            :: proc(display: ^Display, dirs: [^]cstring, ndirs: i32) -> i32 ---
 	GetFontPath            :: proc(display: ^Display, npaths: ^i32) -> [^]cstring ---
-	FreeFontPath           :: proc(list: [^]cstring) ---
+	FreeFontPath           :: proc(list: [^]cstring) -> i32 ---
 	// Grabbing the server
-	GrabServer             :: proc(display: ^Display) ---
-	UngrabServer           :: proc(display: ^Display) ---
+	GrabServer             :: proc(display: ^Display) -> i32 ---
+	UngrabServer           :: proc(display: ^Display) -> i32 ---
 	// Killing clients
-	KillClient             :: proc(display: ^Display, resource: XID) ---
+	KillClient             :: proc(display: ^Display, resource: XID) -> i32 ---
 	// Controlling the screen saver
 	SetScreenSaver :: proc(
 		display:   ^Display,
@@ -1004,35 +1005,35 @@ foreign xlib {
 		interval:  i32,
 		blanking:  ScreenSaverBlanking,
 		exposures: ScreenSavingExposures,
-		) ---
-	ForceScreenSaver    :: proc(display: ^Display, mode: ScreenSaverForceMode) ---
-	ActivateScreenSaver :: proc(display: ^Display) ---
-	ResetScreenSaver    :: proc(display: ^Display) ---
+		) -> i32 ---
+	ForceScreenSaver    :: proc(display: ^Display, mode: ScreenSaverForceMode) -> i32 ---
+	ActivateScreenSaver :: proc(display: ^Display) -> i32 ---
+	ResetScreenSaver    :: proc(display: ^Display) -> i32 ---
 	GetScreenSaver :: proc(
 		display: ^Display,
 		timeout: ^i32,
 		interval: ^i32,
 		blanking: ^ScreenSaverBlanking,
 		exposures: ^ScreenSavingExposures,
-		) ---
+		) -> i32 ---
 	// Controlling host address
-	AddHost     :: proc(display: ^Display, addr: ^XHostAddress) ---
-	AddHosts    :: proc(display: ^Display, hosts: [^]XHostAddress, nhosts: i32) ---
-	ListHosts   :: proc(display: ^Display, nhosts: ^i32, state: [^]b32) -> [^]XHostAddress ---
-	RemoveHost  :: proc(display: ^Display, host: XHostAddress) ---
-	RemoveHosts :: proc(display: ^Display, hosts: [^]XHostAddress, nhosts: i32) ---
+	AddHost     :: proc(display: ^Display, addr: ^XHostAddress) -> i32 ---
+	AddHosts    :: proc(display: ^Display, hosts: [^]XHostAddress, nhosts: i32) -> i32 ---
+	ListHosts   :: proc(display: ^Display, nhosts: ^i32, state: ^b32) -> [^]XHostAddress ---
+	RemoveHost  :: proc(display: ^Display, host: ^XHostAddress) -> i32 ---
+	RemoveHosts :: proc(display: ^Display, hosts: [^]XHostAddress, nhosts: i32) -> i32 ---
 	// Access control list
-	SetAccessControl     :: proc(display: ^Display, mode: AccessControlMode) ---
-	EnableAccessControl  :: proc(display: ^Display) ---
-	DisableAccessControl :: proc(display: ^Display) ---
+	SetAccessControl     :: proc(display: ^Display, mode: AccessControlMode) -> i32 ---
+	EnableAccessControl  :: proc(display: ^Display) -> i32 ---
+	DisableAccessControl :: proc(display: ^Display) -> i32 ---
 	// Events
-	SelectInput   :: proc(display: ^Display, window: Window, mask: EventMask) ---
+	SelectInput   :: proc(display: ^Display, window: Window, mask: EventMask) -> i32 ---
 	Flush         :: proc(display: ^Display) -> i32 ---
 	Sync          :: proc(display: ^Display, discard: b32) -> i32 ---
 	EventsQueued  :: proc(display: ^Display, mode: EventQueueMode) -> i32 ---
 	Pending       :: proc(display: ^Display) -> i32 ---
-	NextEvent     :: proc(display: ^Display, event: ^XEvent) ---
-	PeekEvent     :: proc(display: ^Display, event: ^XEvent) ---
+	NextEvent     :: proc(display: ^Display, event: ^XEvent) -> i32 ---
+	PeekEvent     :: proc(display: ^Display, event: ^XEvent) -> i32 ---
 	FilterEvent   :: proc(event: ^XEvent, window: Window) -> b32 ---
 	GetEventData  :: proc(display: ^Display, cookie: ^XGenericEventCookie) -> b32 ---
 	FreeEventData :: proc(display: ^Display, cookie: ^XGenericEventCookie) ---
@@ -1042,7 +1043,7 @@ foreign xlib {
 		event:     ^XEvent,
 		predicate: #type proc "c" (display: ^Display, event: ^XEvent, ctx: rawptr) -> b32,
 		ctx:       rawptr,
-		) ---
+		) -> i32 ---
 	CheckIfEvent :: proc(
 		display:   ^Display,
 		event:     ^XEvent,
@@ -1054,14 +1055,14 @@ foreign xlib {
 		event:     ^XEvent,
 		predicate: #type proc "c" (display: ^Display, event: ^XEvent, ctx: rawptr) -> b32,
 		ctx:       rawptr,
-		) ---
+		) -> i32 ---
 	// Selecting events using a window or event mask
 	WindowEvent :: proc(
 		display:   ^Display,
 		window:    Window,
 		mask:      EventMask,
 		event:     ^XEvent,
-		) ---
+		) -> i32 ---
 	CheckWindowEvent :: proc(
 		display:   ^Display,
 		window:    Window,
@@ -1072,7 +1073,7 @@ foreign xlib {
 		display: ^Display,
 		mask:    EventMask,
 		event:   ^XEvent,
-		) ---
+		) -> i32 ---
 	CheckMaskEvent :: proc(
 		display: ^Display,
 		mask:    EventMask,
@@ -1093,7 +1094,7 @@ foreign xlib {
 	PutBackEvent :: proc(
 		display: ^Display,
 		event:   ^XEvent,
-		) ---
+		) -> i32 ---
 	// Sending events to other applications
 	SendEvent :: proc(
 		display:   ^Display,
@@ -1101,7 +1102,7 @@ foreign xlib {
 		propagate: b32,
 		mask:      EventMask,
 		event:     ^XEvent,
-		) -> Status ---
+		) -> b32 ---
 	// Getting the history of pointer motion
 	DisplayMotionBufferSize :: proc(display: ^Display) -> uint ---
 	GetMotionEvents :: proc(
@@ -1129,7 +1130,7 @@ foreign xlib {
 		code: i32,
 		buffer: [^]u8,
 		size: i32,
-		) ---
+		) -> i32 ---
 	GetErrorDatabaseText :: proc(
 		display: ^Display,
 		name: cstring,
@@ -1137,7 +1138,7 @@ foreign xlib {
 		default_string: cstring,
 		buffer: [^]u8,
 		size: i32,
-		) ---
+		) -> i32 ---
 	DisplayName :: proc(string: cstring) -> cstring ---
 	SetIOErrorHandler :: proc(
 		handler: #type proc "c" (display: ^Display) -> i32,
@@ -1147,7 +1148,7 @@ foreign xlib {
 		display:       ^Display,
 		grab_window:   Window,
 		owner_events:  b32,
-		mask:          EventMask,
+		mask:          PointerEventMask,
 		pointer_mode:  GrabMode,
 		keyboard_mode: GrabMode,
 		confine_to:    Window,
@@ -1160,28 +1161,28 @@ foreign xlib {
 		) -> i32 ---
 	ChangeActivePointerGrab :: proc(
 		display:       ^Display,
-		event_mask:    EventMask,
+		event_mask:    PointerEventMask,
 		cursor:        Cursor,
 		time:          Time,
-		) ---
+		) -> i32 ---
 	GrabButton :: proc(
 		display:       ^Display,
 		button:        u32,
 		modifiers:     InputMask,
 		grab_window:   Window,
 		owner_events:  b32,
-		event_mask:    EventMask,
+		event_mask:    PointerEventMask,
 		pointer_mode:  GrabMode,
 		keyboard_mode: GrabMode,
 		confine_to:    Window,
 		cursor:        Cursor,
-		) ---
+		) -> i32 ---
 	UngrabButton :: proc(
 		display:       ^Display,
 		button:        u32,
 		modifiers:     InputMask,
 		grab_window:   Window,
-		) ---
+		) -> i32 ---
 	GrabKeyboard :: proc(
 		display:       ^Display,
 		grab_window:   Window,
@@ -1193,7 +1194,7 @@ foreign xlib {
 	UngrabKeyboard :: proc(
 		display:       ^Display,
 		time:          Time,
-		) ---
+		) -> i32 ---
 	GrabKey :: proc(
 		display:       ^Display,
 		keycode:       i32,
@@ -1202,15 +1203,15 @@ foreign xlib {
 		owner_events:  b32,
 		pointer_mode:  GrabMode,
 		keyboard_mode: GrabMode,
-		) ---
+		) -> i32 ---
 	UngrabKey :: proc(
 		display:       ^Display,
 		keycode:       i32,
 		modifiers:     InputMask,
 		grab_window:   Window,
-		) ---
+		) -> i32 ---
 	// Resuming event processing
-	AllowEvents :: proc(display: ^Display, evend_mode: AllowEventsMode, time: Time) ---
+	AllowEvents :: proc(display: ^Display, evend_mode: AllowEventsMode, time: Time) -> i32 ---
 	// Moving the pointer
 	WarpPointer :: proc(
 		display:    ^Display,
@@ -1222,33 +1223,33 @@ foreign xlib {
 		src_height: u32,
 		dst_x:      i32,
 		dst_y:      i32,
-		) ---
+		) -> i32 ---
 	// Controlling input focus
 	SetInputFocus :: proc(
 		display: ^Display,
 		focus: Window,
 		revert_to: FocusRevert,
 		time: Time,
-		) ---
+		) -> i32 ---
 	GetInputFocus :: proc(
 		display: ^Display,
 		focus: ^Window,
 		revert_to: ^FocusRevert,
-		) ---
+		) -> i32 ---
 	// Manipulating the keyboard and pointer settings
 	ChangeKeyboardControl :: proc(
 		display: ^Display,
 		mask: KeyboardControlMask,
 		values: ^XKeyboardControl,
-		) ---
+		) -> i32 ---
 	GetKeyboardControl :: proc(
 		display: ^Display,
 		values: ^XKeyboardState,
-		) ---
-	AutoRepeatOn  :: proc(display: ^Display) ---
-	AutoRepeatOff :: proc(display: ^Display) ---
-	Bell          :: proc(display: ^Display, percent: i32) ---
-	QueryKeymap   :: proc(display: ^Display, keys: [^]u32) ---
+		) -> i32 ---
+	AutoRepeatOn  :: proc(display: ^Display) -> i32 ---
+	AutoRepeatOff :: proc(display: ^Display) -> i32 ---
+	Bell          :: proc(display: ^Display, percent: i32) -> i32 ---
+	QueryKeymap   :: proc(display: ^Display, keys: ^[32]u8) -> i32 ---
 	SetPointerMapping :: proc(display: ^Display, map_should_not_be_a_keyword: [^]u8, nmap: i32) -> i32 ---
 	GetPointerMapping :: proc(display: ^Display, map_should_not_be_a_keyword: [^]u8, nmap: i32) -> i32 ---
 	ChangePointerControl :: proc(
@@ -1258,32 +1259,32 @@ foreign xlib {
 		accel_numerator:   i32,
 		accel_denominator: i32,
 		threshold:         i32,
-		) ---
+		) -> i32 ---
 	GetPointerControl :: proc(
 		display: ^Display,
 		accel_numerator:   ^i32,
 		accel_denominator: ^i32,
 		threshold:         ^i32,
-		) ---
+		) -> i32 ---
 	// Manipulating the keyboard encoding
 	DisplayKeycodes :: proc(
 		display:      ^Display,
 		min_keycodes: ^i32,
 		max_keycodes: ^i32,
-		) ---
+		) -> i32 ---
 	GetKeyboardMapping :: proc(
 		display:     ^Display,
 		first:       KeyCode,
 		count:       i32,
 		keysyms_per: ^i32,
-		) -> ^KeySym ---
+		) -> [^]KeySym ---
 	ChangeKeyboardMapping :: proc(
 		display:     ^Display,
-		first:       KeyCode,
+		first:       i32,
 		keysyms_per: i32,
 		keysyms:     [^]KeySym,
 		num_codes:   i32,
-		) ---
+		) -> i32 ---
 	NewModifiermap :: proc(max_keys_per_mode: i32) -> ^XModifierKeymap ---
 	InsertModifiermapEntry :: proc(
 		modmap:        ^XModifierKeymap,
@@ -1295,7 +1296,7 @@ foreign xlib {
 		keycode_entry: KeyCode,
 		modifier: i32,
 		) -> ^XModifierKeymap ---
-	FreeModifiermap :: proc(modmap: ^XModifierKeymap) ---
+	FreeModifiermap :: proc(modmap: ^XModifierKeymap) -> i32 ---
 	SetModifierMapping :: proc(display: ^Display, modmap: ^XModifierKeymap) -> i32 ---
 	GetModifierMapping :: proc(display: ^Display) -> ^XModifierKeymap ---
 	// Manipulating top-level windows
@@ -1308,14 +1309,14 @@ foreign xlib {
 		dipslay:   ^Display,
 		window:    Window,
 		screen_no: i32,
-		) -> Status ---
+		) -> b32 ---
 	ReconfigureWMWindow :: proc(
 		dipslay:   ^Display,
 		window:    Window,
 		screen_no: i32,
 		mask:      WindowChangesMask,
 		changes:   ^XWindowChanges,
-		) -> Status ---
+		) -> b32 ---
 	// Getting and setting the WM_NAME property
 	SetWMName :: proc(
 		display:   ^Display,
@@ -1326,17 +1327,17 @@ foreign xlib {
 		display: ^Display,
 		window:  Window,
 		prop:    ^XTextProperty,
-		) -> Status ---
+		) -> b32 ---
 	StoreName :: proc(
 		display: ^Display,
 		window:  Window,
 		name:    cstring,
-		) ---
+		) -> i32 ---
 	FetchName :: proc(
 		display: ^Display,
 		window:  Window,
 		name:    ^cstring,
-		) -> Status ---
+		) -> b32 ---
 	SetWMIconName :: proc(
 		display: ^Display,
 		window:  Window,
@@ -1346,24 +1347,24 @@ foreign xlib {
 		display: ^Display,
 		window:  Window,
 		prop:    ^XTextProperty,
-		) -> Status ---
+		) -> b32 ---
 	SetIconName :: proc(
 		display: ^Display,
 		window:  Window,
 		name:    cstring,
-		) ---
+		) -> i32 ---
 	GetIconName :: proc(
 		display: ^Display,
 		window:  Window,
 		prop:    ^cstring,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading WM_HINTS property
 	AllocWMHints :: proc() -> ^XWMHints ---
 	SetWMHints :: proc(
 		display: ^Display,
 		window:  Window,
 		hints:   ^XWMHints,
-		) ---
+		) -> i32 ---
 	GetWMHints :: proc(
 		display: ^Display,
 		window:  Window,
@@ -1380,7 +1381,7 @@ foreign xlib {
 		window: Window,
 		hints: ^XSizeHints,
 		flags: ^SizeHints,
-		) -> Status ---
+		) -> b32 ---
 	SetWMSizeHints :: proc(
 		display: ^Display,
 		window:  Window,
@@ -1393,56 +1394,56 @@ foreign xlib {
 		hints:   ^XSizeHints,
 		masks:   ^SizeHints,
 		prop:    Atom,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading the WM_CLASS property
 	AllocClassHint :: proc() -> ^XClassHint ---
 	SetClassHint :: proc(
 		display: ^Display,
 		window:  Window,
 		hint:    ^XClassHint,
-		) ---
+		) -> i32 ---
 	GetClassHint :: proc(
 		display: ^Display,
 		window:  Window,
 		hint:    ^XClassHint,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading WM_TRANSIENT_FOR property
 	SetTransientForHint :: proc(
 		display:     ^Display,
 		window:      Window,
 		prop_window: Window,
-		) ---
+		) -> i32 ---
 	GetTransientForHint :: proc(
 		display:     ^Display,
 		window:      Window,
 		prop_window: ^Window,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading the WM_PROTOCOLS property
 	SetWMProtocols :: proc(
 		display:   ^Display,
 		window:    Window,
 		protocols: [^]Atom,
 		count:     i32,
-		) -> Status ---
+		) -> b32 ---
 	GetWMProtocols :: proc(
 		display:   ^Display,
 		window:    Window,
 		protocols: ^[^]Atom,
 		count:     ^i32,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading the WM_COLORMAP_WINDOWS property
 	SetWMColormapWindows :: proc(
 		display:          ^Display,
 		window:           Window,
 		colormap_windows: [^]Window,
 		count:            i32,
-		) -> Status ---
+		) -> b32 ---
 	GetWMColormapWindows :: proc(
 		display:          ^Display,
 		window:           Window,
 		colormap_windows: ^[^]Window,
 		count:            ^i32,
-		) -> Status ---
+		) -> b32 ---
 	// Setting and reading the WM_ICON_SIZE_PROPERTY
 	AllocIconSize :: proc() -> ^XIconSize ---
 	SetIconSizes :: proc(
@@ -1450,13 +1451,13 @@ foreign xlib {
 		window:    Window,
 		size_list: [^]XIconSize,
 		count:     i32,
-		) ---
+		) -> i32 ---
 	GetIconSizes :: proc(
 		display:   ^Display,
 		window:    Window,
 		size_list: ^[^]XIconSize,
 		count:     ^i32,
-		) -> Status ---
+		) -> b32 ---
 	// Using window manager convenience functions
 	mbSetWMProperties :: proc(
 		display:      ^Display,
@@ -1473,11 +1474,12 @@ foreign xlib {
 		display:      ^Display,
 		window:       Window,
 		window_name:  ^XTextProperty,
+		icon_name:    ^XTextProperty,
 		argv:         [^]cstring,
 		argc:         i32,
 		normal_hints: ^XSizeHints,
 		wm_hints:     ^XWMHints,
-		class_hints:  ^XWMHints,
+		class_hints:  ^XClassHint,
 		) ---
 	// Client to session manager communication
 	SetCommand :: proc(
@@ -1485,13 +1487,13 @@ foreign xlib {
 		window:  Window,
 		argv:    [^]cstring,
 		argc:    i32,
-		) ---
+		) -> i32 ---
 	GetCommand :: proc(
 		display: ^Display,
 		window:  Window,
 		argv:    ^[^]cstring,
 		argc:    ^i32,
-		) -> Status ---
+		) -> b32 ---
 	SetWMClientMachine :: proc(
 		display: ^Display,
 		window:  Window,
@@ -1501,11 +1503,12 @@ foreign xlib {
 		display: ^Display,
 		window:  Window,
 		prop:    ^XTextProperty,
-		) -> Status ---
+		) -> b32 ---
 	SetRGBColormaps :: proc(
 		display:  ^Display,
 		window:   Window,
-		colormap: ^XStandardColormap,
+		colormap: [^]XStandardColormap,
+		count:    i32,
 		prop:     Atom,
 		) ---
 	GetRGBColormaps :: proc(
@@ -1514,7 +1517,7 @@ foreign xlib {
 		colormap: ^[^]XStandardColormap,
 		count:    ^i32,
 		prop:     Atom,
-		) -> Status ---
+		) -> b32 ---
 	// Keyboard utility functions
 	LookupKeysym :: proc(
 		event: ^XKeyEvent,
@@ -1529,7 +1532,7 @@ foreign xlib {
 		display: ^Display,
 		keysym: KeySym,
 		) -> KeyCode ---
-	RefreshKeyboardMapping :: proc(event_map: ^XMappingEvent) ---
+	RefreshKeyboardMapping :: proc(event_map: ^XMappingEvent) -> i32 ---
 	ConvertCase :: proc(
 		keysym: KeySym,
 		lower:  ^KeySym,
@@ -1551,8 +1554,9 @@ foreign xlib {
 		mod_count: i32,
 		string: [^]u8,
 		num_bytes: i32,
-		) ---
+		) -> i32 ---
 	// Allocating permanent storage
+	@(link_name="Xpermalloc")
 	Permalloc :: proc(size: u32) -> rawptr ---
 	// Parsing the window geometry
 	ParseGeometry :: proc(
@@ -1586,25 +1590,25 @@ foreign xlib {
 		display: ^Display,
 		gc:      GC,
 		region:  Region,
-		) ---
-	DestroyRegion :: proc(r: Region) ---
+		) -> i32 ---
+	DestroyRegion :: proc(r: Region) -> i32 ---
 	// Moving or shrinking regions
-	OffsetRegion :: proc(region: Region, dx, dy: i32) ---
-	ShrinkRegion :: proc(region: Region, dx, dy: i32) ---
+	OffsetRegion :: proc(region: Region, dx, dy: i32) -> i32 ---
+	ShrinkRegion :: proc(region: Region, dx, dy: i32) -> i32 ---
 	// Computing with regions
-	ClipBox :: proc(region: Region, rect: ^XRectangle) ---
-	IntersectRegion :: proc(sra, srb, ret: Region) ---
-	UnionRegion :: proc(sra, srb, ret: Region) ---
-	UnionRectWithRegion :: proc(rect: ^XRectangle, src, dst: Region) ---
-	SubtractRegion :: proc(sra, srb, ret: Region) ---
-	XorRegion :: proc(sra, srb, ret: Region) ---
+	ClipBox :: proc(region: Region, rect: ^XRectangle) -> i32 ---
+	IntersectRegion :: proc(sra, srb, ret: Region) -> i32 ---
+	UnionRegion :: proc(sra, srb, ret: Region) -> i32 ---
+	UnionRectWithRegion :: proc(rect: ^XRectangle, src, dst: Region) -> i32 ---
+	SubtractRegion :: proc(sra, srb, ret: Region) -> i32 ---
+	XorRegion :: proc(sra, srb, ret: Region) -> i32 ---
 	EmptyRegion :: proc(reg: Region) -> b32 ---
 	EqualRegion :: proc(a,b: Region) -> b32 ---
 	PointInRegion :: proc(reg: Region, x,y: i32) -> b32 ---
 	RectInRegion :: proc(reg: Region, x,y: i32, w,h: u32) -> b32 ---
 	// Using cut buffers
-	StoreBytes :: proc(display: ^Display, bytes: [^]u8, nbytes: i32) ---
-	StoreBuffer :: proc(display: ^Display, bytes: [^]u8, nbytes: i32, buffer: i32) ---
+	StoreBytes :: proc(display: ^Display, bytes: [^]u8, nbytes: i32) -> i32 ---
+	StoreBuffer :: proc(display: ^Display, bytes: [^]u8, nbytes: i32, buffer: i32) -> i32 ---
 	FetchBytes :: proc(display: ^Display, nbytes: ^i32) -> [^]u8 ---
 	FetchBuffer :: proc(display: ^Display, nbytes: ^i32, buffer: i32) -> [^]u8 ---
 	// Determining the appropriate visual types
@@ -1620,7 +1624,7 @@ foreign xlib {
 		depth:     i32,
 		class:     i32,
 		ret:       ^XVisualInfo,
-		) -> Status ---
+		) -> b32 ---
 	// Manipulating images
 	CreateImage :: proc(
 		display: ^Display,
@@ -1644,7 +1648,7 @@ foreign xlib {
 		x:     i32,
 		y:     i32,
 		pixel: uint,
-		) ---
+		) -> i32 ---
 	SubImage :: proc(
 		image: ^XImage,
 		x: i32,
@@ -1655,25 +1659,25 @@ foreign xlib {
 	AddPixel :: proc(
 		image: ^XImage,
 		value: int,
-		) ---
+		) -> i32 ---
 	StoreNamedColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		name:     cstring,
 		pixel:    uint,
 		flags:    ColorFlags,
-		) ---
+		) -> i32 ---
 	QueryColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    ^XColor,
-		) ---
+		) -> i32 ---
 	QueryColors :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		colors:   [^]XColor,
 		ncolors:  i32,
-		) ---
+		) -> i32 ---
 	QueryExtension :: proc(
 		display:             ^Display,
 		name:                cstring,
@@ -1681,14 +1685,14 @@ foreign xlib {
 		first_event_return:  ^i32,
 		first_error_return:  ^i32,
 		) -> b32 ---
-	DestroyImage :: proc(image: ^XImage) ---
+	DestroyImage :: proc(image: ^XImage) -> i32 ---
 	ResourceManagerString :: proc(display: ^Display) -> cstring ---
 	utf8SetWMProperties :: proc(
 		display:      ^Display,
 		window:       Window,
 		window_name:  cstring,
 		icon_name:    cstring,
-		argv:         ^cstring,
+		argv:         [^]cstring,
 		argc:         i32,
 		normal_hints: ^XSizeHints,
 		wm_hints:     ^XWMHints,
@@ -1727,35 +1731,35 @@ foreign xlib {
 		display:  ^Display,
 		colormap: Colormap,
 		name:     cstring,
-		exact:    XcmsColor,
-		screen:   XcmsColor,
+		exact:    ^XcmsColor,
+		screen:   ^XcmsColor,
 		format:   XcmsColorFormat,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsStoreColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsStoreColors :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		colors:   [^]XcmsColor,
-		ncolors:  XcmsColor,
+		ncolors:  u32,
 		cflags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    ^XcmsColor,
 		format:   XcmsColorFormat,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryColors :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    [^]XcmsColor,
-		ncolors:  i32,
+		ncolors:  u32,
 		format:   XcmsColorFormat,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// Getting and setting the color conversion context (CCC) of a colormap
 	XcmsCCCOfColormap :: proc(
 		display:  ^Display,
@@ -1770,13 +1774,13 @@ foreign xlib {
 	XcmsDisplayOfCCC :: proc(ccc: XcmsCCC) -> ^Display ---
 	XcmsVisualOfCCC  :: proc(ccc: XcmsCCC) -> ^Visual ---
 	XcmsScreenNumberOfCCC :: proc(ccc: XcmsCCC) -> i32 ---
-	XcmsScreenWhitePointOfCCC :: proc(ccc: XcmsCCC) -> XcmsColor ---
-	XcmsClientWhitePointOfCCC :: proc(ccc: XcmsCCC) -> XcmsColor ---
+	XcmsScreenWhitePointOfCCC :: proc(ccc: XcmsCCC) -> ^XcmsColor ---
+	XcmsClientWhitePointOfCCC :: proc(ccc: XcmsCCC) -> ^XcmsColor ---
 	// Modifying the attributes of color conversion context
 	XcmsSetWhitePoint :: proc(
 		ccc: XcmsCCC,
 		color: ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsSetCompressionProc :: proc(
 		ccc: XcmsCCC,
 		cproc: XcmsCompressionProc,
@@ -1806,7 +1810,7 @@ foreign xlib {
 		ncolors: u32,
 		format:  XcmsColorFormat,
 		cflags:  [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// Pre-defined gamut compression callbacks
 	XcmsCIELabClipL :: proc(
 		ctx:     XcmsCCC,
@@ -1814,63 +1818,63 @@ foreign xlib {
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELabClipab :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELabClipLab :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvClipL :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvClipuv :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvClipLuv :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCClipV :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCClipC :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCClipVC :: proc(
 		ctx:     XcmsCCC,
 		colors:  [^]XcmsColor,
 		ncolors: u32,
 		index:   u32,
 		flags:   [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// Pre-defined white-point adjustment procedures
 	XcmsCIELabWhiteShiftColors :: proc(
 		ctx:                 XcmsCCC,
@@ -1880,7 +1884,7 @@ foreign xlib {
 		colors:              [^]XcmsColor,
 		ncolors:             u32,
 		compression:         [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvWhiteShiftColors :: proc(
 		ctx:                 XcmsCCC,
 		initial_white_point: ^XcmsColor,
@@ -1889,7 +1893,7 @@ foreign xlib {
 		colors:              [^]XcmsColor,
 		ncolors:             u32,
 		compression:         [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCWhiteShiftColors :: proc(
 		ctx:                 XcmsCCC,
 		initial_white_point: ^XcmsColor,
@@ -1898,111 +1902,111 @@ foreign xlib {
 		colors:              [^]XcmsColor,
 		ncolors:             u32,
 		compression:         [^]b32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// Color querying
 	XcmsQueryBlack :: proc(
 		ccc:    XcmsCCC,
 		format: XcmsColorFormat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryBlue :: proc(
 		ccc:    XcmsCCC,
 		format: XcmsColorFormat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryGreen :: proc(
 		ccc:    XcmsCCC,
 		format: XcmsColorFormat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryRed :: proc(
 		ccc:    XcmsCCC,
 		format: XcmsColorFormat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsQueryWhite :: proc(
 		ccc:    XcmsCCC,
 		format: XcmsColorFormat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// CIELab queries
 	XcmsCIELabQueryMaxC :: proc(
 		ccc:   XcmsCCC,
 		hue:   XcmsFloat,
 		lstar: XcmsFloat,
 		color: ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELabQueryMaxL :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELabQueryMaxLC :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELabQueryMinL :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// CIEluv queries
 	XcmsCIELuvQueryMaxC :: proc(
 		ccc:   XcmsCCC,
 		hue:   XcmsFloat,
 		lstar: XcmsFloat,
 		color: ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvQueryMaxL :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvQueryMaxLC :: proc(
 		ccc:   XcmsCCC,
 		hue:   XcmsFloat,
 		color: ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsCIELuvQueryMinL :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	// TexHVX queries
 	XcmsTekHVCQueryMaxC :: proc(
 		ccc:   XcmsCCC,
 		hue:   XcmsFloat,
 		value: XcmsFloat,
 		color: ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCQueryMaxV :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCQueryMaxVC :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCQueryMaxVSamples :: proc(
 		ccc:      XcmsCCC,
 		hue:      XcmsFloat,
 		colors:   [^]XcmsColor,
 		nsamples: u32,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsTekHVCQueryMinV :: proc(
 		ccc:    XcmsCCC,
 		hue:    XcmsFloat,
 		chroma: XcmsFloat,
 		color:  ^XcmsColor,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsAllocNamedColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
@@ -2010,13 +2014,13 @@ foreign xlib {
 		screen:   ^XcmsColor,
 		exact:    ^XcmsColor,
 		format:   XcmsColorFormat,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XcmsAllocColor :: proc(
 		display:  ^Display,
 		colormap: Colormap,
 		color:    ^XcmsColor,
 		format:   XcmsColorFormat,
-		) -> Status ---
+		) -> XcmsStatus ---
 	XrmInitialize :: proc() ---
 	XrmGetStringDatabase :: proc(data: cstring) -> XrmDatabase ---
 	XrmGetResource :: proc(db: XrmDatabase, name: cstring, class: cstring, type_return: ^cstring, val_return: ^XrmValue) -> b32 ---
@@ -2039,13 +2043,13 @@ foreign xlib {
 	XkbGetMap :: proc(
 		display: ^Display,
 		which: XkbInfoMask,
-		device_spec: i32,
+		device_spec: u32,
 	) -> XkbDescPtr ---
 	XkbGetUpdatedMap :: proc(
 		display: ^Display,
 		which: XkbInfoMask,
 		desc: XkbDescPtr,
-	) -> b32 ---
+	) -> Status ---
 	XkbSelectEvents :: proc(
 		display: ^Display,
 		deviceID: u32,

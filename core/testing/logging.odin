@@ -14,7 +14,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:strings"
-import "core:sync/chan"
+import "core:sync"
 import "core:time"
 
 when USING_SHORT_LOGS {
@@ -56,7 +56,7 @@ test_logger_proc :: proc(logger_data: rawptr, level: runtime.Logger_Level, text:
 
 	now := time.now()
 
-	chan.send(t.channel, Event_Log_Message {
+	send_event(t, Event_Log_Message {
 		level = level,
 		text = cloned_text,
 		time = now,
@@ -88,6 +88,11 @@ format_log_text :: proc(level: runtime.Logger_Level, text: string, options: runt
 	} else {
 		log.do_location_header(options, &buf, location)
 	}
+
+	if .Thread_Id in options {
+		fmt.sbprintf(&buf, "[%v] ", sync.current_thread_id())
+	}
+
 	return fmt.aprintf("%s%s", strings.to_string(buf), text, allocator = allocator)
 }
 

@@ -7,7 +7,7 @@ import "core:testing"
 
 @(test)
 test_split_list :: proc(t: ^testing.T) {
-	when ODIN_OS == .Windows {
+	when filepath.LIST_SEPARATOR == ';' {
 		test_split_list_windows(t)
 	} else {
 		test_split_list_unix(t)
@@ -136,19 +136,27 @@ test_stem :: proc(t: ^testing.T) {
 
 @(test)
 test_dir :: proc(t: ^testing.T) {
+	@static dirs := [][2]string{
+		{"../bin/css",   "../bin"},
+		{"/bin/usr/",    "/bin/usr"},
+		{"W:/Odin/odin", "W:/Odin"},
+		{"",             "."},
+	}
 	when ODIN_OS == .Windows {
-		@static dirs := [][2]string{
-			{"../bin/css",   "..\\bin"},
-			{"W:/Odin/odin", "W:\\Odin"},
+		@static os_dirs := [][2]string{
+			{"W:\\Odin\\odin", "W:\\Odin"},
+			{"W:/odin",        "W:/"},
 		}
 	} else {
-		@static dirs := [][2]string{
-			{"../bin/css", "../bin"},
-			{"/bin/usr/",  "/bin/usr"},
+		@static os_dirs := [][2]string{
+			{"/bin", "/"},
 		}
 	}
 
 	for d in dirs {
-		testing.expect_value(t, filepath.dir(d[0], context.temp_allocator), d[1])
+		testing.expect_value(t, filepath.dir(d[0]), d[1])
+	}
+	for d in os_dirs {
+		testing.expect_value(t, filepath.dir(d[0]), d[1])
 	}
 }

@@ -202,6 +202,7 @@ walk :: proc(v: ^Visitor, node: ^Node) {
 		if n.label != nil {
 			walk(v, n.label)
 		}
+		walk_expr_list(v, n.unroll_args)
 		if n.init != nil {
 			walk(v, n.init)
 		}
@@ -216,6 +217,7 @@ walk :: proc(v: ^Visitor, node: ^Node) {
 		if n.label != nil {
 			walk(v, n.label)
 		}
+		walk_expr_list(v, n.unroll_args)
 		if n.init != nil {
 			walk(v, n.init)
 		}
@@ -223,18 +225,6 @@ walk :: proc(v: ^Visitor, node: ^Node) {
 			if val != nil {
 				walk(v, val)
 			}
-		}
-		walk(v, n.expr)
-		walk(v, n.body)
-	case ^Inline_Range_Stmt:
-		if n.label != nil {
-			walk(v, n.label)
-		}
-		if n.val0 != nil {
-			walk(v, n.val0)
-		}
-		if n.val1 != nil {
-			walk(v, n.val1)
 		}
 		walk(v, n.expr)
 		walk(v, n.body)

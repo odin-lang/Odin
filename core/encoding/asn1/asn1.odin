@@ -32,7 +32,7 @@ Tag_Number :: enum u32 {
 	BMP_String        = 30,
 }
 
-// Tag is a decoded identifier octet (plus high-tag-number form).
+// Tag is a decoded identifier octet; tag numbers above 30 aren't read or written.
 Tag :: struct {
 	class:       Class,
 	constructed: bool,
@@ -42,7 +42,7 @@ Tag :: struct {
 Error :: enum {
 	None, 
 	Truncated, // The element (or its header) extends past the end of the input.
-	Invalid_Tag, // Malformed identifier octets (non-minimal high-tag-number form, or a tag number that overflows u32).
+	Invalid_Tag, // A tag number above 30 (the high-tag-number form), which TLS doesn't use.
 	Invalid_Length, // Indefinite length, non-minimal length encoding, or a length beyond what this implementation supports.
 	Unexpected_Tag, // An expect_*/read_* procedure found a different tag than required.
 	Invalid_Boolean, // BOOLEAN content was not exactly one octet of 0x00 or 0xFF.

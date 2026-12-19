@@ -137,13 +137,13 @@ IXAPOHrtfParameters_VTable :: struct {
 
 	// HRTF params
 	//! The position of the sound relative to the listener.
-	SetSourcePosition: proc "system" (this: ^IXAPOHrtfParameters, position: ^HrtfPosition) -> HRESULT,
+	SetSourcePosition:    proc "com" (this: ^IXAPOHrtfParameters, position: ^HrtfPosition) -> HRESULT,
 	//! The rotation matrix for the source orientation, with respect to the listener's frame of reference (the listener's coordinate system).
-	SetSourceOrientation: proc "system" (this: ^IXAPOHrtfParameters, orientation: ^HrtfOrientation) -> HRESULT,
+	SetSourceOrientation: proc "com" (this: ^IXAPOHrtfParameters, orientation: ^HrtfOrientation) -> HRESULT,
 	//! The custom direct path gain value for the current source position. Valid only for sounds played with the HrtfDistanceDecayType. Custom decay type.
-	SetSourceGain: proc "system" (this: ^IXAPOHrtfParameters, gain: f32) -> HRESULT,
+	SetSourceGain:        proc "com" (this: ^IXAPOHrtfParameters, gain: f32) -> HRESULT,
 
 	// Distance cue params
 	//! Selects the acoustic environment to simulate.
-	SetEnvironment: proc "system" (this: ^IXAPOHrtfParameters, environment: HrtfEnvironment) -> HRESULT,
+	SetEnvironment:       proc "com" (this: ^IXAPOHrtfParameters, environment: HrtfEnvironment) -> HRESULT,
 }

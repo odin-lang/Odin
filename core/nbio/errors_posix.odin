@@ -13,5 +13,6 @@ PLATFORM_ERR_NOT_FOUND         :: posix.Errno.ENOENT
 PLATFORM_ERR_EXISTS            :: posix.Errno.EEXIST
 PLATFORM_ERR_PERMISSION_DENIED :: posix.Errno.EPERM
 PLATFORM_ERR_EOF               :: -100 // There is no EOF errno, we use negative for our own error codes.
+PLATFORM_ERR_CANCELED          :: -101 // ECANCELED is used by PLATFORM_ERR_TIMEOUT on POSIX.
 
 _Platform_Error :: posix.Errno

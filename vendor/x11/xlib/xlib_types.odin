@@ -94,7 +94,7 @@ Visual :: struct {
 Depth :: struct {
 	depth:                 i32,
 	nvisuals:              i32,
-	visuals:               ^Visual,
+	visuals:               [^]Visual,
 }
 
 XDisplay :: distinct struct {}
@@ -108,7 +108,7 @@ Screen :: struct {
 	mwidth:                i32,
 	mheight:               i32,
 	ndepths:               i32,
-	depths:                ^Depth,
+	depths:                [^]Depth,
 	root_depth:            i32,
 	root_visual:           ^Visual,
 	default_gc:            GC,
@@ -299,7 +299,7 @@ XTimeCoord :: struct {
 
 XModifierKeymap :: struct {
 	max_keypermod:      i32,
-	modifiermap:        ^KeyCode,
+	modifiermap:        [^]KeyCode,
 }
 
 Display :: distinct struct {}
@@ -782,10 +782,10 @@ XFontStruct :: struct {
 	all_chars_exist:   i32,
 	default_char:      u32,
 	n_properties:      i32,
-	properties:        ^XFontProp,
+	properties:        [^]XFontProp,
 	min_bounds:        XCharStruct,
 	max_bounds:        XCharStruct,
-	per_char:          ^XCharStruct,
+	per_char:          [^]XCharStruct,
 	ascent:            i32,
 	descent:           i32,
 }
@@ -803,7 +803,7 @@ XChar2b :: struct {
 }
 
 XTextItem16 :: struct {
-	chars:  ^XChar2b,
+	chars:  [^]XChar2b,
 	nchars: i32,
 	delta:  i32,
 	font:   Font,
@@ -895,7 +895,7 @@ XIMFeedback :: uint
 
 XIMText :: struct {
 	length:            u16,
-	feedback:          ^XIMFeedback,
+	feedback:          [^]XIMFeedback,
 	encoding_is_wchar: b32,
 	string: struct #raw_union {
 		multi_byte: [^]u8,
@@ -915,7 +915,7 @@ XIMStringConversionFeedback :: uint
 
 XIMStringConversionText :: struct {
 	length: u16,
-	feedback: ^XIMStringConversionFeedback,
+	feedback: [^]XIMStringConversionFeedback,
 	encoding_is_wchar: b32,
 	string: struct #raw_union {
 		mbs: [^]u8,
@@ -1860,7 +1860,7 @@ XcmsCompressionProc :: #type proc "c" (
 	colors: [^]XcmsColor,
 	ncolors: u32,
 	index: u32,
-	flags: [^]b32) -> Status
+	flags: [^]b32) -> XcmsStatus
 
 XcmsWhiteAdjustProc :: #type proc "c" (
 	ctx: XcmsCCC,
@@ -1869,7 +1869,7 @@ XcmsWhiteAdjustProc :: #type proc "c" (
 	target_format:       XcmsColorFormat,
 	colors:              [^]XcmsColor,
 	ncolors:             u32,
-	compression: [^]b32) -> Status
+	compression: [^]b32) -> XcmsStatus
 
 XcmsCCCRec :: struct {
 	dpy:                  ^Display,
@@ -1899,7 +1899,7 @@ XcmsDDConversionProc :: #type proc "c" (
 XcmsDIConversionProc :: #type proc "c" (
 	ctx: XcmsCCC,
 	white_point: ^XcmsColor,
-	colors: ^XcmsColor,
+	colors: [^]XcmsColor,
 	ncolors: u32) -> i32
 
 
@@ -2268,5 +2268,5 @@ CursorImage  :: struct {
 	xhot:    CursorDim,
 	yhot:    CursorDim,
 	delay:   CursorUInt,
-	pixels:  ^CursorPixel, // ARGB
+	pixels:  [^]CursorPixel, // ARGB
 }

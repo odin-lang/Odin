@@ -32,6 +32,7 @@ FS_Error :: enum i32 {
 	EOF                = i32(PLATFORM_ERR_EOF),
 	Exists             = i32(PLATFORM_ERR_EXISTS),
 	Not_Found          = i32(PLATFORM_ERR_NOT_FOUND),
+	Canceled           = i32(PLATFORM_ERR_CANCELED),
 }
 
 Platform_Error :: _Platform_Error

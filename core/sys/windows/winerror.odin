@@ -250,6 +250,24 @@ E_INVALIDARG   :: 0x80070057 // One or more arguments are not valid
 
 SEC_E_INCOMPLETE_MESSAGE :: 0x80090318
 
+CRYPT_E_REVOKED             :: 0x80092010
+CRYPT_E_NO_REVOCATION_CHECK :: 0x80092012
+CRYPT_E_REVOCATION_OFFLINE  :: 0x80092013
+TRUST_E_CERT_SIGNATURE      :: 0x80096004
+TRUST_E_BASIC_CONSTRAINTS   :: 0x80096019
+CERT_E_EXPIRED              :: 0x800B0101
+CERT_E_PURPOSE              :: 0x800B0106
+CERT_E_UNTRUSTEDROOT        :: 0x800B0109
+CERT_E_CHAINING             :: 0x800B010A
+CERT_E_REVOKED              :: 0x800B010C
+CERT_E_UNTRUSTEDTESTROOT    :: 0x800B010D
+CERT_E_REVOCATION_FAILURE   :: 0x800B010E
+CERT_E_CN_NO_MATCH          :: 0x800B010F
+CERT_E_WRONG_USAGE          :: 0x800B0110
+TRUST_E_EXPLICIT_DISTRUST   :: 0x800B0111
+CERT_E_INVALID_POLICY       :: 0x800B0113
+CERT_E_INVALID_NAME         :: 0x800B0114
+
 SEC_I_INCOMPLETE_CREDENTIALS :: 0x00090320
 SEC_I_CONTINUE_NEEDED        :: 0x00090312
 SEC_I_CONTEXT_EXPIRED        :: 0x00090317
@@ -262,21 +280,21 @@ SEVERITY :: enum DWORD {
 }
 
 // Generic test for success on any status value (non-negative numbers indicate success).
-SUCCEEDED :: #force_inline proc "contextless" (#any_int result: int) -> bool { return result >= S_OK }
+SUCCEEDED :: #force_inline proc "contextless" (#any_int result: i64) -> bool { return result >= S_OK }
 // and the inverse
-FAILED :: #force_inline proc "contextless" (#any_int result: int) -> bool { return result < S_OK }
+FAILED :: #force_inline proc "contextless" (#any_int result: i64) -> bool { return result < S_OK }
 
 // Generic test for error on any status value.
-IS_ERROR :: #force_inline proc "contextless" (#any_int status: int) -> bool { return u32(status) >> 31 == u32(SEVERITY.ERROR) }
+IS_ERROR :: #force_inline proc "contextless" (#any_int status: i64) -> bool { return u32(status) >> 31 == u32(SEVERITY.ERROR) }
 
 // Return the code
-HRESULT_CODE :: #force_inline proc "contextless" (#any_int hr: int) -> int { return int(u32(hr) & 0xFFFF) }
+HRESULT_CODE :: #force_inline proc "contextless" (#any_int hr: i64) -> int { return int(u32(hr) & 0xFFFF) }
 
 //  Return the facility
-HRESULT_FACILITY :: #force_inline proc "contextless" (#any_int hr: int) -> FACILITY { return FACILITY((u32(hr) >> 16) & 0x1FFF) }
+HRESULT_FACILITY :: #force_inline proc "contextless" (#any_int hr: i64) -> FACILITY { return FACILITY((u32(hr) >> 16) & 0x1FFF) }
 
 //  Return the severity
-HRESULT_SEVERITY :: #force_inline proc "contextless" (#any_int hr: int) -> SEVERITY { return SEVERITY((u32(hr) >> 31) & 0x1) }
+HRESULT_SEVERITY :: #force_inline proc "contextless" (#any_int hr: i64) -> SEVERITY { return SEVERITY((u32(hr) >> 31) & 0x1) }
 
 // Create an HRESULT value from component pieces
 MAKE_HRESULT :: #force_inline proc "contextless" (#any_int sev: int, #any_int fac: int, #any_int code: int) -> HRESULT {
@@ -287,7 +305,7 @@ HRESULT_FROM_WIN32 :: #force_inline proc "contextless" (#any_int code: int) -> H
 	return HRESULT(code) <= 0 ? HRESULT(code) : HRESULT(uint(code & 0x0000FFFF) | (uint(FACILITY.WIN32) << 16) | 0x80000000)
 }
 
-DECODE_HRESULT :: #force_inline proc "contextless" (#any_int hr: int) -> (SEVERITY, FACILITY, int) {
+DECODE_HRESULT :: #force_inline proc "contextless" (#any_int hr: i64) -> (SEVERITY, FACILITY, int) {
 	return HRESULT_SEVERITY(hr), HRESULT_FACILITY(hr), HRESULT_CODE(hr)
 }
 

@@ -595,13 +595,13 @@ decode_opcode :: proc(state: ^Decoder_State) -> (entry: ^Decode_Entry, vex_entry
 				if rexw {
 					match = e.flags.force_rex_w || opsize_class_of(e.ops[0]) == .RM64
 				} else if state.prefix_66 {
-					match = e.flags.opsize_16 || opsize_class_of(e.ops[0]) == .RM16
+					match = e.flags.opsize_16 || opsize_class_of(e.ops[0]) == .RM16 || e.ops[0] == .IMM16
 				} else {
 					// No size prefix: the 32-bit accumulator form, or the plain
 					// no-flag form matching the mode default (PUSHFQ = 64-bit in
 					// long mode; CWDE/CDQ/IRETD = 32-bit).
-					match = opsize_class_of(e.ops[0]) == .RM32 ||
-						(!e.flags.force_rex_w && !e.flags.opsize_16 && bool(e.flags.default_64) == (state.mode == ._64))
+					match = opsize_class_of(e.ops[0]) == .RM32 || e.ops[0] == .IMM32 ||
+						(!e.flags.force_rex_w && !e.flags.opsize_16 && e.ops[0] != .IMM16 && bool(e.flags.default_64) == (state.mode == ._64))
 				}
 				if match { return e, nil, .NONE }
 			}
@@ -613,7 +613,7 @@ decode_opcode :: proc(state: ^Decoder_State) -> (entry: ^Decode_Entry, vex_entry
 					continue
 				}
 				sz := opsize_class_of(e.ops[0])
-				if !e.flags.force_rex_w && !e.flags.opsize_16 && sz != .RM16 && sz != .RM64 {
+				if !e.flags.force_rex_w && !e.flags.opsize_16 && sz != .RM16 && sz != .RM64 && e.ops[0] != .IMM16 {
 					return e, nil, .NONE
 				}
 			}

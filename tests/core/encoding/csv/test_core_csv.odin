@@ -17,39 +17,36 @@ read_final_record :: proc(t: ^testing.T) {
 	}
 
 	for c in cases {
-		for multiline in ([2]bool{false, true}) {
-			r := csv.Reader{
-				multiline_fields    = multiline,
-				reuse_record        = true,
-				reuse_record_buffer = true,
-			}
-			csv.reader_init_with_string(&r, c.input)
-			defer csv.reader_destroy(&r)
-
-			record, err := csv.read(&r)
-			testing.expect_value(t, err, nil)
-			if testing.expect_value(t, len(record), 2) {
-				testing.expect_value(t, record[0], "first")
-				testing.expect_value(t, record[1], "second")
-			}
-
-			record, err = csv.read(&r)
-			testing.expectf(t, err == nil, "input %q, multiline %v: %v", c.input, multiline, err)
-			if testing.expect_value(t, len(record), 2) {
-				testing.expect_value(t, record[0], c.last[0])
-				testing.expect_value(t, record[1], c.last[1])
-			}
-
-			record, err = csv.read(&r)
-			testing.expect(t, csv.is_io_error(err, .EOF))
-			testing.expect_value(t, len(record), 0)
+		r := csv.Reader{
+			reuse_record        = true,
+			reuse_record_buffer = true,
 		}
+		csv.reader_init_with_string(&r, c.input)
+		defer csv.reader_destroy(&r)
+
+		record, err := csv.read(&r)
+		testing.expect_value(t, err, nil)
+		if testing.expect_value(t, len(record), 2) {
+			testing.expect_value(t, record[0], "first")
+			testing.expect_value(t, record[1], "second")
+		}
+
+		record, err = csv.read(&r)
+		testing.expectf(t, err == nil, "input %q: %v", c.input, err)
+		if testing.expect_value(t, len(record), 2) {
+			testing.expect_value(t, record[0], c.last[0])
+			testing.expect_value(t, record[1], c.last[1])
+		}
+
+		record, err = csv.read(&r)
+		testing.expect(t, csv.is_io_error(err, .EOF))
+		testing.expect_value(t, len(record), 0)
 	}
 }
 
 @(test)
-read_empty_multiline_input :: proc(t: ^testing.T) {
-	r := csv.Reader{multiline_fields = true}
+read_empty_input :: proc(t: ^testing.T) {
+	r: csv.Reader
 	csv.reader_init_with_string(&r, "")
 	defer csv.reader_destroy(&r)
 
@@ -59,8 +56,8 @@ read_empty_multiline_input :: proc(t: ^testing.T) {
 }
 
 @(test)
-read_unterminated_multiline_quote :: proc(t: ^testing.T) {
-	r := csv.Reader{multiline_fields = true, reuse_record = true, reuse_record_buffer = true}
+read_unterminated_quote :: proc(t: ^testing.T) {
+	r := csv.Reader{reuse_record = true, reuse_record_buffer = true}
 	csv.reader_init_with_string(&r, "\"unfinished")
 	defer csv.reader_destroy(&r)
 

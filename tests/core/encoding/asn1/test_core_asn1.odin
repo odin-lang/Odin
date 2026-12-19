@@ -32,9 +32,8 @@ test_tag_forms :: proc(t: ^testing.T) {
 	{
 		r: asn1.Cursor
 		asn1.cursor_init(&r, []byte{0x9F, 0x1F, 0x00})
-		tag, _, err := asn1.read_any(&r)
-		testing.expect_value(t, err, asn1.Error.None)
-		testing.expect_value(t, tag.number, u32(31))
+		_, _, err := asn1.read_any(&r)
+		testing.expect_value(t, err, asn1.Error.Invalid_Tag)
 	}
 	// High-tag form used for a number < 31 is non-minimal → invalid.
 	{

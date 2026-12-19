@@ -217,6 +217,7 @@ struct ProcDeclInfo {
 
 	Type *  gen_proc_type; // Precalculated
 	Entity *para_poly_original;
+	Type *  enclosing_signature;
 	std::atomic<struct ProcInfo *> gen_proc_info; // a specialization's body, queued for checking when it is first used
 	struct ProcInfo *proc_info; // its body, once checked
 
@@ -599,6 +600,7 @@ enum ScopeFlag : u32 {
 	ScopeFlag_Init    = 1<<5,
 	ScopeFlag_Proc    = 1<<6,
 	ScopeFlag_Type    = 1<<7,
+	ScopeFlag_ProcSignature = 1<<8, // set on a procedure's scope whilst its signature is checked
 
 	ScopeFlag_HasBeenImported = 1<<10, // This is only applicable to file scopes
 	ScopeFlag_ReadOnly        = 1<<11, // file, package and universe scopes once every global is declared: read without locking
@@ -620,6 +622,9 @@ struct Scope {
 	PtrMap<u64, struct GlobalDeclSource *> *placeholders; // multi-map; names a global 'when' or 'foreign' block may declare, until all are resolved
 
 	DeclInfo *decl_info;
+
+	Futex            pending_using;
+	std::atomic<i32> pending_using_owner;
 
 	std::atomic<u32> flags;
 	union {
@@ -722,6 +727,8 @@ struct LoadFileCache {
 	BlockingMutex  mutex; // for everything below
 	String         path;
 	gbFileError    file_error;
+	bool           is_dir;
+	bool           outside;
 	String         data;
 	StringMap<u64> hashes;
 };
@@ -959,6 +966,7 @@ struct CheckerContext {
 	bool       in_proc_group;
 	bool       in_proc_group_decl;
 	bool       in_procedure_of;
+	bool       in_type_only_operand;
 	bool       allow_polymorphic_types;
 	bool       disallow_polymorphic_return_types; // NOTE(zen3ger): no poly type decl in return types
 	bool       no_polymorphic_errors;
@@ -1006,7 +1014,6 @@ struct Checker {
 
 gb_global AstPackage *builtin_pkg    = nullptr;
 gb_global AstPackage *intrinsics_pkg = nullptr;
-gb_global AstPackage *config_pkg      = nullptr;
 
 
 // CheckerInfo API

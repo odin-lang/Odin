@@ -129,7 +129,7 @@ submit :: proc(ring: ^Ring, wait_nr: u32 = 0, timeout: ^linux.Time_Spec = nil) -
 	n_submitted = flush_sq(ring)
 	flags: linux.IO_Uring_Enter_Flags
 	if sq_ring_needs_enter(ring, &flags) || wait_nr > 0 {
-		if wait_nr > 0 || .IOPOLL in ring.flags {
+		if wait_nr > 0 || .IOPOLL in ring.flags || (timeout == nil && (.DEFER_TASKRUN in ring.flags || cq_ring_needs_flush(ring))) {
 			flags += {.GETEVENTS}
 		}
 
@@ -190,7 +190,7 @@ copy_cqes_ready :: proc(ring: ^Ring, cqes: []linux.IO_Uring_CQE) -> (n_copied: u
 }
 
 cq_ring_needs_flush :: proc(ring: ^Ring) -> bool {
-	return .CQ_OVERFLOW in sync.atomic_load_explicit(ring.sq.flags, .Relaxed)
+	return ({.CQ_OVERFLOW, .TASKRUN} & sync.atomic_load_explicit(ring.sq.flags, .Relaxed)) != {}
 }
 
 // For advanced use cases only that implement custom completion queue methods.

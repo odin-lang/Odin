@@ -31,7 +31,7 @@ AudioDecoder :: struct {}
 
 MAJOR_VERSION :: 3
 MINOR_VERSION :: 2
-MICRO_VERSION :: 4
+MICRO_VERSION :: 6
 
 PROP_MIXER_DEVICE_NUMBER :: "SDL_mixer.mixer.device"
 

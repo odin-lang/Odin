@@ -41,11 +41,11 @@ socklen_t :: c.int
 COPYRIGHT :: "Daniel Stenberg, <daniel@haxx.se>."
 
 /* This is the version number of the libcurl package from which this header file origins: */
-VERSION :: "8.23.0"
+VERSION :: "8.24.0"
 
 /* The numeric version number is also available "in parts" by using these defines: */
 VERSION_MAJOR :: 8
-VERSION_MINOR :: 23
+VERSION_MINOR :: 24
 VERSION_PATCH :: 0
 
 /*
@@ -68,7 +68,7 @@ VERSION_PATCH :: 0
 	CURL_VERSION_BITS() macro since curl's own configure script greps for it
 	and needs it to contain the full number.
 */
-VERSION_NUM :: 0x081700
+VERSION_NUM :: 0x081800
 
 /*
  * This is the date and time when the full source package was created. The
@@ -1272,9 +1272,9 @@ option :: enum c.int {
 	*/
 	HTTPGET = OPTTYPE_LONG + 80,
 
-	/* Set if we should verify the Common name from the peer certificate in ssl
-	* handshake, set 1 to check existence, 2 to ensure that it matches the
-	* provided hostname. */
+	/* Set to 1 or 2 to check if some name in the peer certificate in the SSL
+	   handshake matches the provided hostname. Set to 0 to disable this security
+	   check. It is enabled by default. */
 	SSL_VERIFYHOST = OPTTYPE_LONG + 81,
 
 	/* Specify which filename to write all known cookies in after completed
@@ -1815,9 +1815,9 @@ option :: enum c.int {
 	set 1 to verify. */
 	PROXY_SSL_VERIFYPEER = OPTTYPE_LONG + 248,
 
-	/* Set if we should verify the Common name from the proxy certificate in ssl
-	* handshake, set 1 to check existence, 2 to ensure that it matches
-	* the provided hostname. */
+	/* Set to 1 or 2 to check if some name in the proxy certificate in the SSL
+	   handshake matches the provided hostname. Set to 0 to disable this security
+	   check. It is enabled by default. */
 	PROXY_SSL_VERIFYHOST = OPTTYPE_LONG + 249,
 
 	/* What version to specifically try to use for proxy.

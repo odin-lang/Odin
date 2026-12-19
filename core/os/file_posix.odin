@@ -51,8 +51,24 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 		return
 	}
 
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	cname := clone_to_cstring(name, temp_allocator) or_return
+
+	fd := posix.open(cname, _posix_open_flags(flags), transmute(posix.mode_t)posix._mode_t(transmute(u32)perm))
+	if fd < 0 {
+		err = _get_platform_error()
+		return
+	}
+
+	f, err = _new_file(uintptr(fd), name, file_allocator())
+	if err != nil {
+		posix.close(fd)
+	}
+	return
+}
+
+_posix_open_flags :: proc "contextless" (flags: File_Flags) -> posix.O_Flags {
 	sys_flags := posix.O_Flags{.NOCTTY, .CLOEXEC}
-	
 	if .Write in flags {
 		if .Read in flags {
 			sys_flags += {.RDWR}
@@ -60,7 +76,6 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 			sys_flags += {.WRONLY}
 		}
 	}
-
 	if .Append       in flags { sys_flags += {.APPEND} }
 	if .Create       in flags { sys_flags += {.CREAT} }
 	if .Excl         in flags { sys_flags += {.EXCL} }
@@ -68,17 +83,7 @@ _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, 
 	if .Trunc        in flags { sys_flags += {.TRUNC} }
 	if .Non_Blocking in flags { sys_flags += {.NONBLOCK} }
 	if .Inheritable  in flags { sys_flags -= {.CLOEXEC} }
-
-	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	cname := clone_to_cstring(name, temp_allocator) or_return
-
-	fd := posix.open(cname, sys_flags, transmute(posix.mode_t)posix._mode_t(transmute(u32)perm))
-	if fd < 0 {
-		err = _get_platform_error()
-		return
-	}
-
-	return _new_file(uintptr(fd), name, file_allocator())
+	return sys_flags
 }
 
 _new_file :: proc(handle: uintptr, name: string, allocator: runtime.Allocator) -> (f: ^File, err: Error) {
@@ -91,9 +96,10 @@ _new_file :: proc(handle: uintptr, name: string, allocator: runtime.Allocator) -
 	}
 
 	crname := _posix_absolute_path(posix.FD(handle), name, allocator) or_return
+	defer if err != nil { delete(crname, allocator) }
 	rname  := string(crname)
 
-	f = __new_file(posix.FD(handle), allocator)
+	f = __new_file(posix.FD(handle), allocator) or_return
 	impl := (^File_Impl)(f.impl)
 	impl.name  = rname
 	impl.cname = crname
@@ -101,8 +107,20 @@ _new_file :: proc(handle: uintptr, name: string, allocator: runtime.Allocator) -
 	return f, nil
 }
 
-__new_file :: proc(handle: posix.FD, allocator: runtime.Allocator) -> ^File {
-	impl := new(File_Impl, allocator)
+_posix_absolute_path_from_name :: proc(name: string, allocator: runtime.Allocator) -> (path: cstring, err: Error) {
+	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
+	abs_path, abs_err := _get_absolute_path(name, temp_allocator)
+	if abs_err == nil {
+		return clone_to_cstring(abs_path, allocator)
+	}
+	if _, is_alloc_err := abs_err.(runtime.Allocator_Error); is_alloc_err {
+		return nil, abs_err
+	}
+	return clone_to_cstring(name, allocator)
+}
+
+__new_file :: proc(handle: posix.FD, allocator: runtime.Allocator) -> (f: ^File, err: runtime.Allocator_Error) {
+	impl := new(File_Impl, allocator) or_return
 	impl.file.impl = impl
 	impl.fd = posix.FD(handle)
 	impl.allocator = allocator
@@ -110,7 +128,7 @@ __new_file :: proc(handle: posix.FD, allocator: runtime.Allocator) -> ^File {
 		data = impl,
 		procedure = _file_stream_proc,
 	}
-	return &impl.file
+	return &impl.file, nil
 }
 
 _clone :: proc(f: ^File) -> (clone: ^File, err: Error) {
@@ -122,16 +140,19 @@ _clone :: proc(f: ^File) -> (clone: ^File, err: Error) {
 	impl := (^File_Impl)(f.impl)
 
 	fd := posix.dup(impl.fd)
-	if fd <= 0 {
+	if fd < 0 {
 		err = _get_platform_error()
 		return
 	}
 	defer if err != nil { posix.close(fd) }
 
-	clone = __new_file(fd, file_allocator())	
+	cname := clone_to_cstring(impl.name, file_allocator()) or_return
+	defer if err != nil { delete(cname, file_allocator()) }
+
+	clone = __new_file(fd, file_allocator()) or_return
 	clone_impl := (^File_Impl)(clone.impl)
-	clone_impl.cname = clone_to_cstring(impl.name, file_allocator()) or_return
-	clone_impl.name  = string(clone_impl.cname)
+	clone_impl.cname = cname
+	clone_impl.name  = string(cname)
 
 	return
 }
@@ -388,16 +409,22 @@ _file_stream_proc :: proc(stream_data: rawptr, mode: File_Stream_Mode, p: []byte
 		}
 
 		to_read := uint(min(len(p), MAX_RW))
-		_n := i64(posix.read(fd, raw_data(p), to_read))
-		switch {
-		case _n == 0:
-			err = .EOF
-		case _n < 0:
-			err = .Unknown
-		case:
-			n = _n
+		for {
+			_n := i64(posix.read(fd, raw_data(p), to_read))
+			switch {
+			case _n == 0:
+				err = .EOF
+			case _n < 0:
+				errno := posix.errno()
+				if errno == .EINTR {
+					continue
+				}
+				err = _get_platform_error(errno)
+			case:
+				n = _n
+			}
+			return
 		}
-		return
 
 	case .Read_At:
 		if len(p) <= 0 {
@@ -409,15 +436,26 @@ _file_stream_proc :: proc(stream_data: rawptr, mode: File_Stream_Mode, p: []byte
 			return
 		}
 
-		to_read := uint(min(len(p), MAX_RW))
-		_n := i64(posix.pread(fd, raw_data(p), to_read, posix.off_t(offset)))
-		switch {
-		case _n == 0:
-			err = .EOF
-		case _n < 0:
-			err = .Unknown
-		case:
-			n = _n
+		p := p
+		offset := offset
+		for len(p) > 0 {
+			to_read := uint(min(len(p), MAX_RW))
+			_n := i64(posix.pread(fd, raw_data(p), to_read, posix.off_t(offset)))
+			switch {
+			case _n == 0:
+				err = .EOF
+				return
+			case _n < 0:
+				errno := posix.errno()
+				if errno == .EINTR {
+					continue
+				}
+				err = _get_platform_error(errno)
+				return
+			}
+			p = p[_n:]
+			n += _n
+			offset += _n
 		}
 		return
 
@@ -425,13 +463,21 @@ _file_stream_proc :: proc(stream_data: rawptr, mode: File_Stream_Mode, p: []byte
 		p := p
 		for len(p) > 0 {
 			to_write := uint(min(len(p), MAX_RW))
-			if _n := i64(posix.write(fd, raw_data(p), to_write)); _n <= 0 {
-				err = .Unknown
+			_n := i64(posix.write(fd, raw_data(p), to_write))
+			switch {
+			case _n == 0:
+				err = .Short_Write
 				return
-			} else {
-				p = p[_n:]
-				n += _n
+			case _n < 0:
+				errno := posix.errno()
+				if errno == .EINTR {
+					continue
+				}
+				err = _get_platform_error(errno)
+				return
 			}
+			p = p[_n:]
+			n += _n
 		}
 		return
 
@@ -446,14 +492,22 @@ _file_stream_proc :: proc(stream_data: rawptr, mode: File_Stream_Mode, p: []byte
 
 		for len(p) > 0 {
 			to_write := uint(min(len(p), MAX_RW))
-			if _n := i64(posix.pwrite(fd, raw_data(p), to_write, posix.off_t(offset))); _n <= 0 {
-				err = .Unknown
+			_n := i64(posix.pwrite(fd, raw_data(p), to_write, posix.off_t(offset)))
+			switch {
+			case _n == 0:
+				err = .Short_Write
 				return
-			} else {
-				p = p[_n:]
-				n += _n
-				offset += _n
+			case _n < 0:
+				errno := posix.errno()
+				if errno == .EINTR {
+					continue
+				}
+				err = _get_platform_error(errno)
+				return
 			}
+			p = p[_n:]
+			n += _n
+			offset += _n
 		}
 		return
 

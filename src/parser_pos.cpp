@@ -86,8 +86,11 @@ gb_internal Token ast_token(Ast *node) {
 	case Ast_WhenStmt:           return node->WhenStmt.token;
 	case Ast_ReturnStmt:         return node->ReturnStmt.token;
 	case Ast_ForStmt:            return node->ForStmt.token;
-	case Ast_RangeStmt:          return node->RangeStmt.token;
-	case Ast_UnrollRangeStmt:    return node->UnrollRangeStmt.unroll_token;
+	case Ast_RangeStmt:
+		if (node->RangeStmt.unroll_token.kind != Token_Invalid) {
+			return node->RangeStmt.unroll_token;
+		}
+		return node->RangeStmt.token;
 	case Ast_CaseClause:         return node->CaseClause.token;
 	case Ast_SwitchStmt:         return node->SwitchStmt.token;
 	case Ast_TypeSwitchStmt:     return node->TypeSwitchStmt.token;
@@ -299,7 +302,6 @@ Token ast_end_token(Ast *node) {
 		return node->ReturnStmt.token;
 	case Ast_ForStmt:            return ast_end_token(node->ForStmt.body);
 	case Ast_RangeStmt:          return ast_end_token(node->RangeStmt.body);
-	case Ast_UnrollRangeStmt:    return ast_end_token(node->UnrollRangeStmt.body);
 	case Ast_CaseClause:
 		if (node->CaseClause.stmts.count) {
 			return ast_end_token(node->CaseClause.stmts[node->CaseClause.stmts.count-1]);

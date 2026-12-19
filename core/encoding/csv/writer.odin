@@ -24,8 +24,9 @@ writer_init :: proc(writer: ^Writer, w: io.Writer) {
 	writer.w = w
 }
 
-// write writes a single CSV records to w with any of the necessarily quoting.
+// write writes a single CSV record to w with any necessary quoting.
 // A record is a slice of strings, where each string is a single field.
+// A record of one empty field is written as "" so that it reads back.
 //
 // If the underlying io.Writer requires flushing, make sure to call io.flush
 write :: proc(w: ^Writer, record: []string) -> io.Error {
@@ -62,6 +63,8 @@ write :: proc(w: ^Writer, record: []string) -> io.Error {
 		return .No_Progress // TODO(bill): Is this a good error?
 	}
 
+	lone_empty := len(record) == 1 && record[0] == ""
+
 	for _, field_idx in record {
 		// NOTE(bill): declared like this so that the field can be modified later if necessary
 		field := record[field_idx]
@@ -70,7 +73,7 @@ write :: proc(w: ^Writer, record: []string) -> io.Error {
 			io.write_rune(w.w, w.comma) or_return
 		}
 
-		if !field_needs_quoting(w, field) {
+		if !lone_empty && !field_needs_quoting(w, field) {
 			io.write_string(w.w, field) or_return
 			continue
 		}
@@ -89,7 +92,7 @@ write :: proc(w: ^Writer, record: []string) -> io.Error {
 			if len(field) > 0 {
 				switch field[0] {
 				case '\r':
-					if !w.use_crlf {
+					if !w.use_crlf || !strings.has_prefix(field[1:], "\n") {
 						io.write_byte(w.w, '\r') or_return
 					}
 				case '\n':
@@ -125,5 +128,6 @@ write_all :: proc(w: ^Writer, records: [][]string) -> io.Error {
 // writer_flush flushes the underlying io.Writer.
 // If the underlying io.Writer does not support flush, nil is returned.
 writer_flush :: proc(w: ^Writer) -> io.Error {
-	return io.flush(auto_cast w.w)
+	err := io.flush(auto_cast w.w)
+	return nil if err == .Unsupported else err
 }

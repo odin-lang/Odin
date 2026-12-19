@@ -102,6 +102,18 @@ demo :: proc() {
 					if res, ok_srgb := png.srgb(c); ok_srgb {
 						fmt.printfln("[sRGB] Rendering intent: %v", res)
 					}
+				case .cICP:
+					if res, ok_cicp := png.cicp(c); ok_cicp {
+						fmt.printfln("[cICP] %v", res)
+					}
+				case .mDCV:
+					if res, ok_mdcv := png.mdcv(c); ok_mdcv {
+						fmt.printfln("[mDCV] %v", res)
+					}
+				case .cLLI:
+					if res, ok_clli := png.clli(c); ok_clli {
+						fmt.printfln("[cLLI] %v", res)
+					}
 				case:
 					type := c.header.type
 					name := png.chunk_type_to_name(&type)
@@ -117,7 +129,7 @@ demo :: proc() {
 		if err = tga.save("out.tga", img); err == nil {
 			fmt.println("Saved decoded image.")
 		} else {
-			fmt.eprintfln("Error %v saving out.ppm.", err)
+			fmt.eprintfln("Error %v saving out.tga.", err)
 		}
 	}
 }

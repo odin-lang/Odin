@@ -29,7 +29,9 @@
 #include <sys/time.h>
 #include <utime.h>
 
+#ifndef __OpenBSD__
 #include <wordexp.h>
+#endif
 
 #include <sys/socket.h>
 
@@ -44,6 +46,7 @@ int main(int argc, char *argv[])
     printf("pthread_t %zu %zu\n", sizeof(pthread_t), _Alignof(pthread_t));
     printf("pthread_attr_t %zu %zu\n", sizeof(pthread_attr_t), _Alignof(pthread_attr_t));
     printf("pthread_key_t %zu %zu\n", sizeof(pthread_key_t), _Alignof(pthread_key_t));
+    printf("pthread_mutex_t %zu %zu\n", sizeof(pthread_mutex_t), _Alignof(pthread_mutex_t));
 
 #ifndef __linux__
     printf("sched_param %zu %zu\n", sizeof(struct sched_param), _Alignof(struct sched_param));
@@ -108,7 +111,9 @@ int main(int argc, char *argv[])
 
 	printf("utimbuf %zu %zu\n", sizeof(struct utimbuf), _Alignof(struct utimbuf));
 
+#ifndef __OpenBSD__
 	printf("wordexp_t %zu %zu\n", sizeof(wordexp_t), _Alignof(wordexp_t));
+#endif
 
 	printf("time_t %zu %zu\n", sizeof(time_t), _Alignof(time_t));
 	printf("timespec %zu %zu\n", sizeof(struct timespec), _Alignof(struct timespec));

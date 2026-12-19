@@ -1,7 +1,6 @@
 package test_core_hxa
 
 import "core:encoding/hxa"
-import "core:fmt"
 import "core:testing"
 
 TEAPOT_PATH :: ODIN_ROOT + "tests/core/assets/HXA/teapot.hxa"
@@ -14,7 +13,7 @@ test_read :: proc(t: ^testing.T) {
 	file, err := hxa.read(data)
 	file.backing = data
 	file.allocator = context.allocator
-	hxa.file_destroy(file)
+	defer hxa.file_destroy(file)
 
 	e :: hxa.Read_Error.None
 	testing.expectf(t, err == e, "read_from_file(%v) -> %v != %v", TEAPOT_PATH, err, e)
@@ -36,7 +35,7 @@ test_read :: proc(t: ^testing.T) {
 		m_v, m_v_ok := m[0].value.([]i64le)
 		testing.expectf(t, m_v_ok,           "m_v_ok %v != %v",   m_v_ok,   true)
 		testing.expectf(t, len(m_v) == 1,    "len(m_v) %v != %v", len(m_v), 1)
-		testing.expectf(t, m_v[0]   == 1024, "m_v[0] %v != %v",   len(m_v), 1024)
+		testing.expectf(t, m_v[0]   == 1024, "m_v[0] %v != %v",   m_v[0],   1024)
 	}
 	{
 		e :: "Validate"
@@ -45,7 +44,7 @@ test_read :: proc(t: ^testing.T) {
 		m_v, m_v_ok := m[37].value.([]i64le)
 		testing.expectf(t, m_v_ok,                  "m_v_ok %v != %v",   m_v_ok,   true)
 		testing.expectf(t, len(m_v) == 1,           "len(m_v) %v != %v", len(m_v), 1)
-		testing.expectf(t, m_v[0]   == -2054847231, "m_v[0] %v != %v",   len(m_v), -2054847231)
+		testing.expectf(t, m_v[0]   == -2054847231, "m_v[0] %v != %v",   m_v[0],   -2054847231)
 	}
 
 	/* Node content */
@@ -121,63 +120,63 @@ test_write :: proc(t: ^testing.T) {
 
 	n, write_err := hxa.write(buf, w_file)
 	write_e :: hxa.Write_Error.None
-	testing.expectf(t, write_err == write_e, fmt.tprintf("write_err %v != %v", write_err, write_e))
-	testing.expectf(t, n == required_size, fmt.tprintf("n %v != %v", n, required_size))
+	testing.expectf(t, write_err == write_e, "write_err %v != %v", write_err, write_e)
+	testing.expectf(t, n == required_size, "n %v != %v", n, required_size)
 
 	file, read_err := hxa.read(buf)
 	read_e :: hxa.Read_Error.None
-	testing.expectf(t, read_err == read_e, fmt.tprintf("read_err %v != %v", read_err, read_e))
+	testing.expectf(t, read_err == read_e, "read_err %v != %v", read_err, read_e)
 	defer hxa.file_destroy(file)
 
-	testing.expectf(t, file.magic_number == 0x417848, fmt.tprintf("file.magic_number %v != %v", file.magic_number, 0x417848))
-	testing.expectf(t, file.version == 3, fmt.tprintf("file.version %v != %v", file.version, 3))
-	testing.expectf(t, file.internal_node_count == 1, fmt.tprintf("file.internal_node_count %v != %v", file.internal_node_count, 1))
+	testing.expectf(t, file.magic_number == 0x417848, "file.magic_number %v != %v", file.magic_number, 0x417848)
+	testing.expectf(t, file.version == 3, "file.version %v != %v", file.version, 3)
+	testing.expectf(t, file.internal_node_count == 1, "file.internal_node_count %v != %v", file.internal_node_count, 1)
 
-	testing.expectf(t, len(file.nodes) == len(w_file.nodes), fmt.tprintf("len(file.nodes) %v != %v", len(file.nodes), len(w_file.nodes)))
+	testing.expectf(t, len(file.nodes) == len(w_file.nodes), "len(file.nodes) %v != %v", len(file.nodes), len(w_file.nodes))
 
 	m := &file.nodes[0].meta_data
 	w_m := &w_file.nodes[0].meta_data
-	testing.expectf(t, len(m^) == len(w_m^), fmt.tprintf("len(m^) %v != %v", len(m^), len(w_m^)))
-	testing.expectf(t, m[0].name == w_m[0].name, fmt.tprintf("m[0].name %v != %v", m[0].name, w_m[0].name))
+	testing.expectf(t, len(m^) == len(w_m^), "len(m^) %v != %v", len(m^), len(w_m^))
+	testing.expectf(t, m[0].name == w_m[0].name, "m[0].name %v != %v", m[0].name, w_m[0].name)
 
 	m_v, m_v_ok := m[0].value.([]f64le)
-	testing.expectf(t, m_v_ok, fmt.tprintf("m_v_ok %v != %v", m_v_ok, true))
-	testing.expectf(t, len(m_v) == len(n1_m1_value), fmt.tprintf("%v != len(m_v) %v", len(m_v), len(n1_m1_value)))
+	testing.expectf(t, m_v_ok, "m_v_ok %v != %v", m_v_ok, true)
+	testing.expectf(t, len(m_v) == len(n1_m1_value), "len(m_v) %v != %v", len(m_v), len(n1_m1_value))
 	for i := 0; i < len(m_v); i += 1 {
-		testing.expectf(t, m_v[i] == n1_m1_value[i], fmt.tprintf("m_v[%d] %v != %v", i, m_v[i], n1_m1_value[i]))
+		testing.expectf(t, m_v[i] == n1_m1_value[i], "m_v[%d] %v != %v", i, m_v[i], n1_m1_value[i])
 	}
 
 	v, v_ok := file.nodes[0].content.(hxa.Node_Image)
-	testing.expectf(t, v_ok, fmt.tprintf("v_ok %v != %v", v_ok, true))
-	testing.expectf(t, v.type == n1_content.type, fmt.tprintf("v.type %v != %v", v.type, n1_content.type))
-	testing.expectf(t, len(v.resolution) == 3, fmt.tprintf("len(v.resolution) %v != %v", len(v.resolution), 3))
-	testing.expectf(t, len(v.image_stack) == len(n1_content.image_stack), fmt.tprintf("len(v.image_stack) %v != %v", len(v.image_stack), len(n1_content.image_stack)))
+	testing.expectf(t, v_ok, "v_ok %v != %v", v_ok, true)
+	testing.expectf(t, v.type == n1_content.type, "v.type %v != %v", v.type, n1_content.type)
+	testing.expectf(t, len(v.resolution) == 3, "len(v.resolution) %v != %v", len(v.resolution), 3)
+	testing.expectf(t, len(v.image_stack) == len(n1_content.image_stack), "len(v.image_stack) %v != %v", len(v.image_stack), len(n1_content.image_stack))
 	for i := 0; i < len(v.image_stack); i += 1 {
 		testing.expectf(t, v.image_stack[i].name == n1_content.image_stack[i].name,
-				  fmt.tprintf("v.image_stack[%d].name %v != %v",
-							  i, v.image_stack[i].name, n1_content.image_stack[i].name))
+		                "v.image_stack[%d].name %v != %v",
+		                i, v.image_stack[i].name, n1_content.image_stack[i].name)
 		testing.expectf(t, v.image_stack[i].components == n1_content.image_stack[i].components,
-				  fmt.tprintf("v.image_stack[%d].components %v != %v",
-				  			  i, v.image_stack[i].components, n1_content.image_stack[i].components))
+		                "v.image_stack[%d].components %v != %v",
+		                i, v.image_stack[i].components, n1_content.image_stack[i].components)
 
 		switch n1_t in n1_content.image_stack[i].data {
 		case []u8:
-			testing.expectf(t, false, fmt.tprintf("n1_content.image_stack[i].data []u8", #procedure))
+			testing.expectf(t, false, "n1_content.image_stack[%d].data []u8", i)
 		case []i32le:
-			testing.expectf(t, false, fmt.tprintf("n1_content.image_stack[i].data []i32le", #procedure))
+			testing.expectf(t, false, "n1_content.image_stack[%d].data []i32le", i)
 		case []f32le:
 			l, l_ok := v.image_stack[i].data.([]f32le)
-			testing.expectf(t, l_ok, fmt.tprintf("l_ok %v != %v", l_ok, true))
-			testing.expectf(t, len(l) == len(n1_t), fmt.tprintf("len(l) %v != %v", len(l), len(n1_t)))
+			testing.expectf(t, l_ok, "l_ok %v != %v", l_ok, true)
+			testing.expectf(t, len(l) == len(n1_t), "len(l) %v != %v", len(l), len(n1_t))
 			for j := 0; j < len(l); j += 1 {
-				testing.expectf(t, l[j] == n1_t[j], fmt.tprintf("l[%d] %v (%h) != %v (%h)", j, l[j], l[j], n1_t[j], n1_t[j]))
+				testing.expectf(t, l[j] == n1_t[j], "l[%d] %v (%h) != %v (%h)", j, l[j], l[j], n1_t[j], n1_t[j])
 			}
 		case []f64le:
 			l, l_ok := v.image_stack[i].data.([]f64le)
-			testing.expectf(t, l_ok, fmt.tprintf("l_ok %v != %v", l_ok, true))
-			testing.expectf(t, len(l) == len(n1_t), fmt.tprintf("len(l) %v != %v", len(l), len(n1_t)))
+			testing.expectf(t, l_ok, "l_ok %v != %v", l_ok, true)
+			testing.expectf(t, len(l) == len(n1_t), "len(l) %v != %v", len(l), len(n1_t))
 			for j := 0; j < len(l); j += 1 {
-				testing.expectf(t, l[j] == n1_t[j], fmt.tprintf("l[%d] %v != %v", j, l[j], n1_t[j]))
+				testing.expectf(t, l[j] == n1_t[j], "l[%d] %v != %v", j, l[j], n1_t[j])
 			}
 		}
 	}

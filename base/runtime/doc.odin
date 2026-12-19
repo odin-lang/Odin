@@ -84,6 +84,11 @@ required if the `-no-bounds-check` option is specified.
 * `multi_pointer_slice_expr_error_contextless`
 * `multi_pointer_slice_expr_error_with_context`
 
+These are also required if `#unroll(N, tail=.None)` is used:
+
+* `unroll_tail_error_contextless`
+* `unroll_tail_error_with_context`
+
 ### cstring calls
 
 If `cstring` or `cstring16` types are used, these procedures are required.

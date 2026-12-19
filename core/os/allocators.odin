@@ -12,8 +12,15 @@ file_allocator :: proc() -> runtime.Allocator {
 MAX_TEMP_ARENA_COUNT :: 2
 @(private="file")
 MAX_TEMP_ARENA_COLLISIONS :: MAX_TEMP_ARENA_COUNT - 1
-@(private="file", thread_local)
-global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+// A freestanding target may have no thread-local storage (the runtime has no default temp
+// allocator there for the same reason), so its arenas are ordinary globals.
+when ODIN_OS == .Freestanding {
+	@(private="file")
+	global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+} else {
+	@(private="file", thread_local)
+	global_default_temp_allocator_arenas: [MAX_TEMP_ARENA_COUNT]runtime.Arena
+}
 
 @(fini, private)
 temp_allocator_fini :: proc "contextless" () {
@@ -50,7 +57,7 @@ TEMP_ALLOCATOR_GUARD :: #force_inline proc(collisions: []runtime.Allocator, loc 
 		}
 	}
 	assert(good_arena != nil)
-	if good_arena.backing_allocator.procedure == nil {
+	if good_arena.curr_block == nil {
 		good_arena.backing_allocator = heap_allocator()
 	}
 	tmp := runtime.arena_temp_begin(good_arena, loc)
@@ -68,7 +75,10 @@ _temp_allocator_end :: proc(tmp: runtime.Arena_Temp) {
 	temp_allocator_end(tmp)
 }
 
-@(init, private)
-init_thread_local_cleaner :: proc "contextless" () {
-	runtime.add_thread_local_cleaner(temp_allocator_fini)
+// Shared global arenas must outlive any one thread, so only thread-local ones are cleaned when a thread ends.
+when ODIN_OS != .Freestanding {
+	@(init, private)
+	init_thread_local_cleaner :: proc "contextless" () {
+		runtime.add_thread_local_cleaner(temp_allocator_fini)
+	}
 }

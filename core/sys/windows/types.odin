@@ -37,6 +37,7 @@ HGDIOBJ         :: distinct HANDLE
 HBITMAP         :: distinct HANDLE
 HPALETTE        :: distinct HANDLE
 HGLOBAL         :: distinct HANDLE
+HPCON           :: distinct HANDLE
 HHOOK           :: distinct HANDLE
 HWINEVENTHOOK   :: distinct HANDLE
 HKEY            :: distinct HANDLE
@@ -115,42 +116,45 @@ ATOM       :: distinct WORD
 wstring :: cstring16
 PWSTR   :: cstring16
 
-PBYTE                 :: ^BYTE
-LPBYTE                :: ^BYTE
-PBOOL                 :: ^BOOL
-LPBOOL                :: ^BOOL
-LPCSTR                :: cstring
-LPCWSTR               :: wstring
-LPCTSTR               :: wstring
-LPDWORD               :: ^DWORD
-PCSTR                 :: cstring
-PCWSTR                :: wstring
-PDWORD                :: ^DWORD
-LPHANDLE              :: ^HANDLE
-LPOVERLAPPED          :: ^OVERLAPPED
-LPPROCESS_INFORMATION :: ^PROCESS_INFORMATION
-PSECURITY_ATTRIBUTES  :: ^SECURITY_ATTRIBUTES
-LPSECURITY_ATTRIBUTES :: ^SECURITY_ATTRIBUTES
-LPSTARTUPINFOW        :: ^STARTUPINFOW
-LPTRACKMOUSEEVENT     :: ^TRACKMOUSEEVENT
-VOID                  :: rawptr
-PVOID                 :: rawptr
-PVOID64               :: rawptr
-LPVOID                :: rawptr
-PINT                  :: ^INT
-LPINT                 :: ^INT
-PUINT                 :: ^UINT
-LPUINT                :: ^UINT
-LPWCH                 :: ^WCHAR
-LPWORD                :: ^WORD
-PULONG                :: ^ULONG
-LPWIN32_FIND_DATAW    :: ^WIN32_FIND_DATAW
-LPWSADATA             :: ^WSADATA
-LPWSAPROTOCOL_INFO    :: ^WSAPROTOCOL_INFO
-LPSTR                 :: ^CHAR
-LPWSTR                :: ^WCHAR
-OLECHAR               :: WCHAR
-BSTR                  :: ^OLECHAR
+PBYTE                        :: ^BYTE
+LPBYTE                       :: ^BYTE
+PBOOL                        :: ^BOOL
+LPBOOL                       :: ^BOOL
+LPCSTR                       :: cstring
+LPCWSTR                      :: wstring
+LPCTSTR                      :: wstring
+LPDWORD                      :: ^DWORD
+PCSTR                        :: cstring
+PCWSTR                       :: wstring
+PDWORD                       :: ^DWORD
+LPHANDLE                     :: ^HANDLE
+LPOVERLAPPED                 :: ^OVERLAPPED
+LPPROCESS_INFORMATION        :: ^PROCESS_INFORMATION
+PSECURITY_ATTRIBUTES         :: ^SECURITY_ATTRIBUTES
+LPSECURITY_ATTRIBUTES        :: ^SECURITY_ATTRIBUTES
+LPSTARTUPINFOW               :: ^STARTUPINFOW
+LPSTARTUPINFOEXW             :: ^STARTUPINFOEXW
+PPROC_THREAD_ATTRIBUTE_LIST  :: rawptr
+LPPROC_THREAD_ATTRIBUTE_LIST :: rawptr
+LPTRACKMOUSEEVENT            :: ^TRACKMOUSEEVENT
+VOID                         :: rawptr
+PVOID                        :: rawptr
+PVOID64                      :: rawptr
+LPVOID                       :: rawptr
+PINT                         :: ^INT
+LPINT                        :: ^INT
+PUINT                        :: ^UINT
+LPUINT                       :: ^UINT
+LPWCH                        :: ^WCHAR
+LPWORD                       :: ^WORD
+PULONG                       :: ^ULONG
+LPWIN32_FIND_DATAW           :: ^WIN32_FIND_DATAW
+LPWSADATA                    :: ^WSADATA
+LPWSAPROTOCOL_INFO           :: ^WSAPROTOCOL_INFO
+LPSTR                        :: ^CHAR
+LPWSTR                       :: ^WCHAR
+OLECHAR                      :: WCHAR
+BSTR                         :: ^OLECHAR
 
 LPOLESTR   :: cstring16
 LPCOLESTR  :: LPCSTR
@@ -522,6 +526,13 @@ BROADCAST_QUERY_DENY :: 0x424D5144
 // Special HWND value for use with PostMessage() and SendMessage()
 HWND_BROADCAST :: HWND(uintptr(0xffff))
 HWND_MESSAGE   :: HWND(~uintptr(0) - 2) // -3
+
+// SendMessageTimeout() flags
+SMTO_NORMAL           :: 0x0000
+SMTO_BLOCK              :: 0x0001
+SMTO_ABORTIFHUNG        :: 0x0002
+SMTO_NOTIMEOUTIFNOTHUNG :: 0x0008
+SMTO_ERRORONEXIT        :: 0x0020
 
 // Color Types
 CTLCOLOR_MSGBOX    :: 0
@@ -1704,7 +1715,7 @@ NCCALCSIZE_PARAMS :: struct {
 }
 
 // Generic WM_NOTIFY notification codes
-NM_OUTOFMEMORY          :: ~uintptr(0) // -1
+NM_OUTOFMEMORY          :: ~DWORD(0) // -1
 NM_CLICK                :: NM_OUTOFMEMORY-1  // uses NMCLICK struct
 NM_DBLCLK               :: NM_OUTOFMEMORY-2
 NM_RETURN               :: NM_OUTOFMEMORY-3
@@ -1731,15 +1742,28 @@ NM_TVSTATEIMAGECHANGING :: NM_OUTOFMEMORY-23 // uses NMTVSTATEIMAGECHANGING stru
 // Special care must be taken when converting to this type.
 PCZZWSTR :: cstring16
 
-SHFILEOPSTRUCTW :: struct {
-	hwnd:                  HWND,
-	wFunc:                 UINT,
-	pFrom:                 PCZZWSTR,
-	pTo:                   PCZZWSTR,
-	fFlags:                FILEOP_FLAGS,
-	fAnyOperationsAborted: BOOL,
-	hNameMappings:         LPVOID,
-	lpszProgressTitle:     PCWSTR, // only used if FOF_SIMPLEPROGRESS
+when ODIN_ARCH == .i386 {
+	SHFILEOPSTRUCTW :: struct #packed {
+		hwnd:                  HWND,
+		wFunc:                 UINT,
+		pFrom:                 PCZZWSTR,
+		pTo:                   PCZZWSTR,
+		fFlags:                FILEOP_FLAGS,
+		fAnyOperationsAborted: BOOL,
+		hNameMappings:         LPVOID,
+		lpszProgressTitle:     PCWSTR,
+	}
+} else {
+	SHFILEOPSTRUCTW :: struct {
+		hwnd:                  HWND,
+		wFunc:                 UINT,
+		pFrom:                 PCZZWSTR,
+		pTo:                   PCZZWSTR,
+		fFlags:                FILEOP_FLAGS,
+		fAnyOperationsAborted: BOOL,
+		hNameMappings:         LPVOID,
+		lpszProgressTitle:     PCWSTR, // only used if FOF_SIMPLEPROGRESS
+	}
 }
 LPSHFILEOPSTRUCTW :: ^SHFILEOPSTRUCTW
 
@@ -2339,6 +2363,8 @@ MONITORINFO :: struct {
 }
 LPMONITORINFO :: ^MONITORINFO
 
+MONITORINFOF_PRIMARY :: 0x00000001
+
 CCHDEVICENAME :: 32
 MONITORINFOEXW :: struct {
 	using _: MONITORINFO,
@@ -2542,6 +2568,12 @@ DC_BRUSH            :: 18
 DC_PEN              :: 19
 STOCK_LAST          :: 19
 
+// GetDeviceCaps() indices
+HORZSIZE   :: 4
+VERTSIZE   :: 6
+LOGPIXELSX :: 88
+LOGPIXELSY :: 90
+
 CLR_INVALID :: 0xFFFFFFFF
 
 RGBQUAD :: struct {
@@ -2653,7 +2685,12 @@ MAXIMUM_REPARSE_DATA_BUFFER_SIZE :: 16 * 1024
 FSCTL_GET_REPARSE_POINT: DWORD : 0x900a8
 IO_REPARSE_TAG_SYMLINK: DWORD : 0xa000000c
 IO_REPARSE_TAG_MOUNT_POINT: DWORD : 0xa0000003
+IO_REPARSE_TAG_LX_SYMLINK: DWORD : 0xa000001d
 SYMLINK_FLAG_RELATIVE: DWORD : 0x00000001
+
+IsReparseTagNameSurrogate :: #force_inline proc "contextless" (tag: DWORD) -> bool {
+	return tag & 0x20000000 != 0
+}
 FSCTL_SET_REPARSE_POINT: DWORD : 0x900a4
 
 SYMBOLIC_LINK_FLAG_DIRECTORY: DWORD : 0x1
@@ -3146,6 +3183,11 @@ STARTUPINFOW :: struct {
 	hStdError:       HANDLE,
 }
 
+STARTUPINFOEXW :: struct {
+	StartupInfo:     STARTUPINFOW,
+	lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
 FILETIME :: struct {
 	dwLowDateTime:  DWORD,
 	dwHighDateTime: DWORD,
@@ -3456,6 +3498,10 @@ FILE_STANDARD_INFO :: struct {
 FILE_ATTRIBUTE_TAG_INFO :: struct {
 	FileAttributes: DWORD,
 	ReparseTag: DWORD,
+}
+
+FILE_DISPOSITION_INFO :: struct {
+	DeleteFile: BOOLEAN,
 }
 
 // getaddrinfo flags https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-addrinfoa
@@ -4342,7 +4388,7 @@ IModalWindow :: struct #raw_union {
 }
 IModalWindowVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Show: proc "system" (this: ^IModalWindow, hwndOwner: HWND) -> HRESULT,
+	Show: proc "com" (this: ^IModalWindow, hwndOwner: HWND) -> HRESULT,
 }
 
 ISequentialStream :: struct #raw_union {
@@ -4351,8 +4397,8 @@ ISequentialStream :: struct #raw_union {
 }
 ISequentialStreamVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Read:  proc "system" (this: ^ISequentialStream, pv: rawptr, cb: ULONG, pcbRead: ^ULONG) -> HRESULT,
-	Write: proc "system" (this: ^ISequentialStream, pv: rawptr, cb: ULONG, pcbWritten: ^ULONG) -> HRESULT,
+	Read:  proc "com" (this: ^ISequentialStream, pv: rawptr, cb: ULONG, pcbRead: ^ULONG) -> HRESULT,
+	Write: proc "com" (this: ^ISequentialStream, pv: rawptr, cb: ULONG, pcbWritten: ^ULONG) -> HRESULT,
 }
 
 IStream :: struct #raw_union {
@@ -4361,15 +4407,15 @@ IStream :: struct #raw_union {
 }
 IStreamVtbl :: struct {
 	using ISequentialStreamVtbl: ISequentialStreamVtbl,
-	Seek:         proc "system" (this: ^IStream, dlibMove: LARGE_INTEGER, dwOrigin: DWORD, plibNewPosition: ^ULARGE_INTEGER) -> HRESULT,
-	SetSize:      proc "system" (this: ^IStream, libNewSize: ULARGE_INTEGER) -> HRESULT,
-	CopyTo:       proc "system" (this: ^IStream, pstm: ^IStream, cb: ULARGE_INTEGER, pcbRead: ^ULARGE_INTEGER, pcbWritten: ^ULARGE_INTEGER) -> HRESULT,
-	Commit:       proc "system" (this: ^IStream, grfCommitFlags: DWORD) -> HRESULT,
-	Revert:       proc "system" (this: ^IStream) -> HRESULT,
-	LockRegion:   proc "system" (this: ^IStream, libOffset: ULARGE_INTEGER, cb: ULARGE_INTEGER, dwLockType: DWORD) -> HRESULT,
-	UnlockRegion: proc "system" (this: ^IStream, libOffset: ULARGE_INTEGER, cb: ULARGE_INTEGER, dwLockType: DWORD) -> HRESULT,
-	Stat:         proc "system" (this: ^IStream, pstatstg: ^STATSTG, grfStatFlag: DWORD) -> HRESULT,
-	Clone:        proc "system" (this: ^IStream, ppstm: ^^IStream) -> HRESULT,
+	Seek:         proc "com" (this: ^IStream, dlibMove: LARGE_INTEGER, dwOrigin: DWORD, plibNewPosition: ^ULARGE_INTEGER) -> HRESULT,
+	SetSize:      proc "com" (this: ^IStream, libNewSize: ULARGE_INTEGER) -> HRESULT,
+	CopyTo:       proc "com" (this: ^IStream, pstm: ^IStream, cb: ULARGE_INTEGER, pcbRead: ^ULARGE_INTEGER, pcbWritten: ^ULARGE_INTEGER) -> HRESULT,
+	Commit:       proc "com" (this: ^IStream, grfCommitFlags: DWORD) -> HRESULT,
+	Revert:       proc "com" (this: ^IStream) -> HRESULT,
+	LockRegion:   proc "com" (this: ^IStream, libOffset: ULARGE_INTEGER, cb: ULARGE_INTEGER, dwLockType: DWORD) -> HRESULT,
+	UnlockRegion: proc "com" (this: ^IStream, libOffset: ULARGE_INTEGER, cb: ULARGE_INTEGER, dwLockType: DWORD) -> HRESULT,
+	Stat:         proc "com" (this: ^IStream, pstatstg: ^STATSTG, grfStatFlag: DWORD) -> HRESULT,
+	Clone:        proc "com" (this: ^IStream, ppstm: ^^IStream) -> HRESULT,
 }
 
 IPersist :: struct #raw_union {
@@ -4378,7 +4424,7 @@ IPersist :: struct #raw_union {
 }
 IPersistVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	GetClassID: proc "system" (this: ^IPersist, pClassID: ^CLSID) -> HRESULT,
+	GetClassID: proc "com" (this: ^IPersist, pClassID: ^CLSID) -> HRESULT,
 }
 
 IPersistStream :: struct #raw_union {
@@ -4387,10 +4433,10 @@ IPersistStream :: struct #raw_union {
 }
 IPersistStreamVtbl :: struct {
 	using IPersistVtbl: IPersistVtbl,
-	IsDirty:    proc "system" (this: ^IPersistStream) -> HRESULT,
-	Load:       proc "system" (this: ^IPersistStream, pStm: ^IStream) -> HRESULT,
-	Save:       proc "system" (this: ^IPersistStream, pStm: ^IStream, fClearDirty: BOOL) -> HRESULT,
-	GetSizeMax: proc "system" (this: ^IPersistStream, pcbSize: ^ULARGE_INTEGER) -> HRESULT,
+	IsDirty:    proc "com" (this: ^IPersistStream) -> HRESULT,
+	Load:       proc "com" (this: ^IPersistStream, pStm: ^IStream) -> HRESULT,
+	Save:       proc "com" (this: ^IPersistStream, pStm: ^IStream, fClearDirty: BOOL) -> HRESULT,
+	GetSizeMax: proc "com" (this: ^IPersistStream, pcbSize: ^ULARGE_INTEGER) -> HRESULT,
 }
 
 IMoniker :: struct #raw_union {
@@ -4399,21 +4445,21 @@ IMoniker :: struct #raw_union {
 }
 IMonikerVtbl :: struct {
 	using IPersistStreamVtbl: IPersistStreamVtbl,
-	BindToObject:        proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, riidResult: REFIID, ppvResult: ^rawptr) -> HRESULT,
-	BindToStorage:       proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, riid: REFIID, ppvObj: ^rawptr) -> HRESULT,
-	Reduce:              proc "system" (this: ^IMoniker, pbc: ^IBindCtx, dwReduceHowFar: DWORD, ppmkToLeft: ^^IMoniker, ppmkReduced: ^^IMoniker) -> HRESULT,
-	ComposeWith:         proc "system" (this: ^IMoniker, pmkRight: ^IMoniker, fOnlyIfNotGeneric: BOOL, ppmkComposite: ^^IMoniker) -> HRESULT,
-	Enum:                proc "system" (this: ^IMoniker, fForward: BOOL, ppenumMoniker: ^^IEnumMoniker) -> HRESULT,
-	IsEqual:             proc "system" (this: ^IMoniker, pmkOtherMoniker: ^IMoniker) -> HRESULT,
-	Hash:                proc "system" (this: ^IMoniker, pdwHash: ^DWORD) -> HRESULT,
-	IsRunning:           proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pmkNewlyRunning: ^IMoniker) -> HRESULT,
-	GetTimeOfLastChange: proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pFileTime: ^FILETIME) -> HRESULT,
-	Inverse:             proc "system" (this: ^IMoniker, ppmk: ^^IMoniker) -> HRESULT,
-	CommonPrefixWith:    proc "system" (this: ^IMoniker, pmkOther: ^IMoniker, ppmkPrefix: ^^IMoniker) -> HRESULT,
-	RelativePathTo:      proc "system" (this: ^IMoniker, pmkOther: ^IMoniker, ppmkRelPath: ^^IMoniker) -> HRESULT,
-	GetDisplayName:      proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, ppszDisplayName: ^LPOLESTR) -> HRESULT,
-	ParseDisplayName:    proc "system" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pszDisplayName: LPOLESTR, pchEaten: ^ULONG, ppmkOut: ^^IMoniker) -> HRESULT,
-	IsSystemMoniker:     proc "system" (this: ^IMoniker, pdwMksys: ^DWORD) -> HRESULT,
+	BindToObject:        proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, riidResult: REFIID, ppvResult: ^rawptr) -> HRESULT,
+	BindToStorage:       proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, riid: REFIID, ppvObj: ^rawptr) -> HRESULT,
+	Reduce:              proc "com" (this: ^IMoniker, pbc: ^IBindCtx, dwReduceHowFar: DWORD, ppmkToLeft: ^^IMoniker, ppmkReduced: ^^IMoniker) -> HRESULT,
+	ComposeWith:         proc "com" (this: ^IMoniker, pmkRight: ^IMoniker, fOnlyIfNotGeneric: BOOL, ppmkComposite: ^^IMoniker) -> HRESULT,
+	Enum:                proc "com" (this: ^IMoniker, fForward: BOOL, ppenumMoniker: ^^IEnumMoniker) -> HRESULT,
+	IsEqual:             proc "com" (this: ^IMoniker, pmkOtherMoniker: ^IMoniker) -> HRESULT,
+	Hash:                proc "com" (this: ^IMoniker, pdwHash: ^DWORD) -> HRESULT,
+	IsRunning:           proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pmkNewlyRunning: ^IMoniker) -> HRESULT,
+	GetTimeOfLastChange: proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pFileTime: ^FILETIME) -> HRESULT,
+	Inverse:             proc "com" (this: ^IMoniker, ppmk: ^^IMoniker) -> HRESULT,
+	CommonPrefixWith:    proc "com" (this: ^IMoniker, pmkOther: ^IMoniker, ppmkPrefix: ^^IMoniker) -> HRESULT,
+	RelativePathTo:      proc "com" (this: ^IMoniker, pmkOther: ^IMoniker, ppmkRelPath: ^^IMoniker) -> HRESULT,
+	GetDisplayName:      proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, ppszDisplayName: ^LPOLESTR) -> HRESULT,
+	ParseDisplayName:    proc "com" (this: ^IMoniker, pbc: ^IBindCtx, pmkToLeft: ^IMoniker, pszDisplayName: LPOLESTR, pchEaten: ^ULONG, ppmkOut: ^^IMoniker) -> HRESULT,
+	IsSystemMoniker:     proc "com" (this: ^IMoniker, pdwMksys: ^DWORD) -> HRESULT,
 }
 
 IEnumMoniker :: struct #raw_union {
@@ -4422,10 +4468,10 @@ IEnumMoniker :: struct #raw_union {
 }
 IEnumMonikerVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Next:  proc "system" (this: ^IEnumMoniker, celt: ULONG, rgelt: ^^IMoniker, pceltFetched: ^ULONG) -> HRESULT,
-	Skip:  proc "system" (this: ^IEnumMoniker, celt: ULONG) -> HRESULT,
-	Reset: proc "system" (this: ^IEnumMoniker) -> HRESULT,
-	Clone: proc "system" (this: ^IEnumMoniker, ppenum: ^^IEnumMoniker) -> HRESULT,
+	Next:  proc "com" (this: ^IEnumMoniker, celt: ULONG, rgelt: ^^IMoniker, pceltFetched: ^ULONG) -> HRESULT,
+	Skip:  proc "com" (this: ^IEnumMoniker, celt: ULONG) -> HRESULT,
+	Reset: proc "com" (this: ^IEnumMoniker) -> HRESULT,
+	Clone: proc "com" (this: ^IEnumMoniker, ppenum: ^^IEnumMoniker) -> HRESULT,
 }
 
 IRunningObjectTable :: struct #raw_union {
@@ -4434,13 +4480,13 @@ IRunningObjectTable :: struct #raw_union {
 }
 IRunningObjectTableVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Register:            proc "system" (this: ^IRunningObjectTable, grfFlags: DWORD, punkObject: ^IUnknown, pmkObjectName: ^IMoniker, pdwRegister: ^DWORD) -> HRESULT,
-	Revoke:              proc "system" (this: ^IRunningObjectTable, dwRegister: DWORD) -> HRESULT,
-	IsRunning:           proc "system" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker) -> HRESULT,
-	GetObject:           proc "system" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker, ppunkObject: ^^IUnknown) -> HRESULT,
-	NoteChangeTime:      proc "system" (this: ^IRunningObjectTable, dwRegister: DWORD, pfiletime: ^FILETIME) -> HRESULT,
-	GetTimeOfLastChange: proc "system" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker, pfiletime: ^FILETIME) -> HRESULT,
-	EnumRunning:         proc "system" (this: ^IRunningObjectTable, ppenumMoniker: ^^IEnumMoniker) -> HRESULT,
+	Register:            proc "com" (this: ^IRunningObjectTable, grfFlags: DWORD, punkObject: ^IUnknown, pmkObjectName: ^IMoniker, pdwRegister: ^DWORD) -> HRESULT,
+	Revoke:              proc "com" (this: ^IRunningObjectTable, dwRegister: DWORD) -> HRESULT,
+	IsRunning:           proc "com" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker) -> HRESULT,
+	GetObject:           proc "com" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker, ppunkObject: ^^IUnknown) -> HRESULT,
+	NoteChangeTime:      proc "com" (this: ^IRunningObjectTable, dwRegister: DWORD, pfiletime: ^FILETIME) -> HRESULT,
+	GetTimeOfLastChange: proc "com" (this: ^IRunningObjectTable, pmkObjectName: ^IMoniker, pfiletime: ^FILETIME) -> HRESULT,
+	EnumRunning:         proc "com" (this: ^IRunningObjectTable, ppenumMoniker: ^^IEnumMoniker) -> HRESULT,
 }
 
 IEnumString :: struct #raw_union {
@@ -4449,10 +4495,10 @@ IEnumString :: struct #raw_union {
 }
 IEnumStringVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Next:  proc "system" (this: ^IEnumString, celt: ULONG, rgelt: ^LPOLESTR, pceltFetched: ^ULONG) -> HRESULT,
-	Skip:  proc "system" (this: ^IEnumString, celt: ULONG) -> HRESULT,
-	Reset: proc "system" (this: ^IEnumString) -> HRESULT,
-	Clone: proc "system" (this: ^IEnumString, ppenum: ^^IEnumString) -> HRESULT,
+	Next:  proc "com" (this: ^IEnumString, celt: ULONG, rgelt: ^LPOLESTR, pceltFetched: ^ULONG) -> HRESULT,
+	Skip:  proc "com" (this: ^IEnumString, celt: ULONG) -> HRESULT,
+	Reset: proc "com" (this: ^IEnumString) -> HRESULT,
+	Clone: proc "com" (this: ^IEnumString, ppenum: ^^IEnumString) -> HRESULT,
 }
 
 IBindCtx :: struct #raw_union {
@@ -4461,16 +4507,16 @@ IBindCtx :: struct #raw_union {
 }
 IBindCtxVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	RegisterObjectBound:   proc "system" (this: ^IBindCtx, punk: ^IUnknown) -> HRESULT,
-	RevokeObjectBound:     proc "system" (this: ^IBindCtx, punk: ^IUnknown) -> HRESULT,
-	ReleaseBoundObjects:   proc "system" (this: ^IBindCtx) -> HRESULT,
-	SetBindOptions:        proc "system" (this: ^IBindCtx, pbindopts: ^BIND_OPTS) -> HRESULT,
-	GetBindOptions:        proc "system" (this: ^IBindCtx, pbindopts: ^BIND_OPTS) -> HRESULT,
-	GetRunningObjectTable: proc "system" (this: ^IBindCtx, pprot: ^^IRunningObjectTable) -> HRESULT,
-	RegisterObjectParam:   proc "system" (this: ^IBindCtx, pszKey: LPOLESTR, punk: ^IUnknown) -> HRESULT,
-	GetObjectParam:        proc "system" (this: ^IBindCtx, pszKey: LPOLESTR, ppunk: ^^IUnknown) -> HRESULT,
-	EnumObjectParam:       proc "system" (this: ^IBindCtx, ppenum: ^^IEnumString) -> HRESULT,
-	RevokeObjectParam:     proc "system" (this: ^IBindCtx, pszKey: LPOLESTR) -> HRESULT,
+	RegisterObjectBound:   proc "com" (this: ^IBindCtx, punk: ^IUnknown) -> HRESULT,
+	RevokeObjectBound:     proc "com" (this: ^IBindCtx, punk: ^IUnknown) -> HRESULT,
+	ReleaseBoundObjects:   proc "com" (this: ^IBindCtx) -> HRESULT,
+	SetBindOptions:        proc "com" (this: ^IBindCtx, pbindopts: ^BIND_OPTS) -> HRESULT,
+	GetBindOptions:        proc "com" (this: ^IBindCtx, pbindopts: ^BIND_OPTS) -> HRESULT,
+	GetRunningObjectTable: proc "com" (this: ^IBindCtx, pprot: ^^IRunningObjectTable) -> HRESULT,
+	RegisterObjectParam:   proc "com" (this: ^IBindCtx, pszKey: LPOLESTR, punk: ^IUnknown) -> HRESULT,
+	GetObjectParam:        proc "com" (this: ^IBindCtx, pszKey: LPOLESTR, ppunk: ^^IUnknown) -> HRESULT,
+	EnumObjectParam:       proc "com" (this: ^IBindCtx, ppenum: ^^IEnumString) -> HRESULT,
+	RevokeObjectParam:     proc "com" (this: ^IBindCtx, pszKey: LPOLESTR) -> HRESULT,
 }
 
 IEnumShellItems :: struct #raw_union {
@@ -4479,10 +4525,10 @@ IEnumShellItems :: struct #raw_union {
 }
 IEnumShellItemsVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Next:  proc "system" (this: ^IEnumShellItems, celt: ULONG, rgelt: ^^IShellItem, pceltFetched: ^ULONG) -> HRESULT,
-	Skip:  proc "system" (this: ^IEnumShellItems, celt: ULONG) -> HRESULT,
-	Reset: proc "system" (this: ^IEnumShellItems) -> HRESULT,
-	Clone: proc "system" (this: ^IEnumShellItems, ppenum: ^^IEnumShellItems) -> HRESULT,
+	Next:  proc "com" (this: ^IEnumShellItems, celt: ULONG, rgelt: ^^IShellItem, pceltFetched: ^ULONG) -> HRESULT,
+	Skip:  proc "com" (this: ^IEnumShellItems, celt: ULONG) -> HRESULT,
+	Reset: proc "com" (this: ^IEnumShellItems) -> HRESULT,
+	Clone: proc "com" (this: ^IEnumShellItems, ppenum: ^^IEnumShellItems) -> HRESULT,
 }
 
 IShellItem :: struct #raw_union {
@@ -4491,11 +4537,11 @@ IShellItem :: struct #raw_union {
 }
 IShellItemVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	BindToHandler:  proc "system" (this: ^IShellItem, pbc: ^IBindCtx, bhid: REFGUID, riid: REFIID, ppv: ^rawptr) -> HRESULT,
-	GetParent:      proc "system" (this: ^IShellItem, ppsiFolder: ^^IShellItem) -> HRESULT,
-	GetDisplayName: proc "system" (this: ^IShellItem, sigdnName: SIGDN, ppszName: ^LPWSTR) -> HRESULT,
-	GetAttributes:  proc "system" (this: ^IShellItem, sfgaoMask: SFGAOF, psfgaoAttribs: ^SFGAOF) -> HRESULT,
-	Compare:        proc "system" (this: ^IShellItem, psi: ^IShellItem, hint: SICHINTF, piOrder: ^c_int) -> HRESULT,
+	BindToHandler:  proc "com" (this: ^IShellItem, pbc: ^IBindCtx, bhid: REFGUID, riid: REFIID, ppv: ^rawptr) -> HRESULT,
+	GetParent:      proc "com" (this: ^IShellItem, ppsiFolder: ^^IShellItem) -> HRESULT,
+	GetDisplayName: proc "com" (this: ^IShellItem, sigdnName: SIGDN, ppszName: ^LPWSTR) -> HRESULT,
+	GetAttributes:  proc "com" (this: ^IShellItem, sfgaoMask: SFGAOF, psfgaoAttribs: ^SFGAOF) -> HRESULT,
+	Compare:        proc "com" (this: ^IShellItem, psi: ^IShellItem, hint: SICHINTF, piOrder: ^c_int) -> HRESULT,
 }
 
 IShellItemArray :: struct #raw_union {
@@ -4504,13 +4550,13 @@ IShellItemArray :: struct #raw_union {
 }
 IShellItemArrayVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	BindToHandler:              proc "system" (this: ^IShellItemArray, pbc: ^IBindCtx, bhid: REFGUID, riid: REFIID, ppvOut: ^rawptr) -> HRESULT,
-	GetPropertyStore:           proc "system" (this: ^IShellItemArray, flags: GETPROPERTYSTOREFLAGS, riid: REFIID, ppv: ^rawptr) -> HRESULT,
-	GetPropertyDescriptionList: proc "system" (this: ^IShellItemArray, keyType: REFPROPERTYKEY, riid: REFIID, ppv: ^rawptr) -> HRESULT,
-	GetAttributes:              proc "system" (this: ^IShellItemArray, AttribFlags: SIATTRIBFLAGS, sfgaoMask: SFGAOF, psfgaoAttribs: ^SFGAOF) -> HRESULT,
-	GetCount:                   proc "system" (this: ^IShellItemArray, pdwNumItems: ^DWORD) -> HRESULT,
-	GetItemAt:                  proc "system" (this: ^IShellItemArray, dwIndex: DWORD, ppsi: ^^IShellItem) -> HRESULT,
-	EnumItems:                  proc "system" (this: ^IShellItemArray, ppenumShellItems: ^^IEnumShellItems) -> HRESULT,
+	BindToHandler:              proc "com" (this: ^IShellItemArray, pbc: ^IBindCtx, bhid: REFGUID, riid: REFIID, ppvOut: ^rawptr) -> HRESULT,
+	GetPropertyStore:           proc "com" (this: ^IShellItemArray, flags: GETPROPERTYSTOREFLAGS, riid: REFIID, ppv: ^rawptr) -> HRESULT,
+	GetPropertyDescriptionList: proc "com" (this: ^IShellItemArray, keyType: REFPROPERTYKEY, riid: REFIID, ppv: ^rawptr) -> HRESULT,
+	GetAttributes:              proc "com" (this: ^IShellItemArray, AttribFlags: SIATTRIBFLAGS, sfgaoMask: SFGAOF, psfgaoAttribs: ^SFGAOF) -> HRESULT,
+	GetCount:                   proc "com" (this: ^IShellItemArray, pdwNumItems: ^DWORD) -> HRESULT,
+	GetItemAt:                  proc "com" (this: ^IShellItemArray, dwIndex: DWORD, ppsi: ^^IShellItem) -> HRESULT,
+	EnumItems:                  proc "com" (this: ^IShellItemArray, ppenumShellItems: ^^IEnumShellItems) -> HRESULT,
 }
 
 IFileDialogEvents :: struct #raw_union {
@@ -4519,13 +4565,13 @@ IFileDialogEvents :: struct #raw_union {
 }
 IFileDialogEventsVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	OnFileOk:          proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
-	OnFolderChanging:  proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psiFolder: ^IShellItem) -> HRESULT,
-	OnFolderChange:    proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
-	OnSelectionChange: proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
-	OnShareViolation:  proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psi: ^IShellItem, pResponse: ^FDE_SHAREVIOLATION_RESPONSE) -> HRESULT,
-	OnTypeChange:      proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
-	OnOverwrite:       proc "system" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psi: ^IShellItem, pResponse: ^FDE_SHAREVIOLATION_RESPONSE) -> HRESULT,
+	OnFileOk:          proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
+	OnFolderChanging:  proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psiFolder: ^IShellItem) -> HRESULT,
+	OnFolderChange:    proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
+	OnSelectionChange: proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
+	OnShareViolation:  proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psi: ^IShellItem, pResponse: ^FDE_SHAREVIOLATION_RESPONSE) -> HRESULT,
+	OnTypeChange:      proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog) -> HRESULT,
+	OnOverwrite:       proc "com" (this: ^IFileDialogEvents, pfd: ^IFileDialog, psi: ^IShellItem, pResponse: ^FDE_SHAREVIOLATION_RESPONSE) -> HRESULT,
 }
 
 IShellItemFilter :: struct #raw_union {
@@ -4534,8 +4580,8 @@ IShellItemFilter :: struct #raw_union {
 }
 IShellItemFilterVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	IncludeItem:         proc "system" (this: ^IShellItemFilter, psi: ^IShellItem) -> HRESULT,
-	GetEnumFlagsForItem: proc "system" (this: ^IShellItemFilter, psi: ^IShellItem, pgrfFlags: ^SHCONTF) -> HRESULT,
+	IncludeItem:         proc "com" (this: ^IShellItemFilter, psi: ^IShellItem) -> HRESULT,
+	GetEnumFlagsForItem: proc "com" (this: ^IShellItemFilter, psi: ^IShellItem, pgrfFlags: ^SHCONTF) -> HRESULT,
 }
 
 IFileDialog :: struct #raw_union {
@@ -4544,29 +4590,29 @@ IFileDialog :: struct #raw_union {
 }
 IFileDialogVtbl :: struct {
 	using IModalWindowVtbl: IModalWindowVtbl,
-	SetFileTypes:        proc "system" (this: ^IFileDialog, cFileTypes: UINT, rgFilterSpec: ^COMDLG_FILTERSPEC) -> HRESULT,
-	SetFileTypeIndex:    proc "system" (this: ^IFileDialog, iFileType: UINT) -> HRESULT,
-	GetFileTypeIndex:    proc "system" (this: ^IFileDialog, piFileType: ^UINT) -> HRESULT,
-	Advise:              proc "system" (this: ^IFileDialog, pfde: ^IFileDialogEvents, pdwCookie: ^DWORD) -> HRESULT,
-	Unadvise:            proc "system" (this: ^IFileDialog, dwCookie: DWORD) -> HRESULT,
-	SetOptions:          proc "system" (this: ^IFileDialog, fos: FILEOPENDIALOGOPTIONS) -> HRESULT,
-	GetOptions:          proc "system" (this: ^IFileDialog, pfos: ^FILEOPENDIALOGOPTIONS) -> HRESULT,
-	SetDefaultFolder:    proc "system" (this: ^IFileDialog, psi: ^IShellItem) -> HRESULT,
-	SetFolder:           proc "system" (this: ^IFileDialog, psi: ^IShellItem) -> HRESULT,
-	GetFolder:           proc "system" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
-	GetCurrentSelection: proc "system" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
-	SetFileName:         proc "system" (this: ^IFileDialog, pszName: LPCWSTR) -> HRESULT,
-	GetFileName:         proc "system" (this: ^IFileDialog, pszName: ^LPCWSTR) -> HRESULT,
-	SetTitle:            proc "system" (this: ^IFileDialog, pszTitle: LPCWSTR) -> HRESULT,
-	SetOkButtonLabel:    proc "system" (this: ^IFileDialog, pszText: LPCWSTR) -> HRESULT,
-	SetFileNameLabel:    proc "system" (this: ^IFileDialog, pszLabel: LPCWSTR) -> HRESULT,
-	GetResult:           proc "system" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
-	AddPlace:            proc "system" (this: ^IFileDialog, psi: ^IShellItem, fdap: FDAP) -> HRESULT,
-	SetDefaultExtension: proc "system" (this: ^IFileDialog, pszDefaultExtension: LPCWSTR) -> HRESULT,
-	Close:               proc "system" (this: ^IFileDialog, hr: HRESULT) -> HRESULT,
-	SetClientGuid:       proc "system" (this: ^IFileDialog, guid: REFGUID) -> HRESULT,
-	ClearClientData:     proc "system" (this: ^IFileDialog) -> HRESULT,
-	SetFilter:           proc "system" (this: ^IFileDialog, pFilter: ^IShellItemFilter) -> HRESULT,
+	SetFileTypes:        proc "com" (this: ^IFileDialog, cFileTypes: UINT, rgFilterSpec: ^COMDLG_FILTERSPEC) -> HRESULT,
+	SetFileTypeIndex:    proc "com" (this: ^IFileDialog, iFileType: UINT) -> HRESULT,
+	GetFileTypeIndex:    proc "com" (this: ^IFileDialog, piFileType: ^UINT) -> HRESULT,
+	Advise:              proc "com" (this: ^IFileDialog, pfde: ^IFileDialogEvents, pdwCookie: ^DWORD) -> HRESULT,
+	Unadvise:            proc "com" (this: ^IFileDialog, dwCookie: DWORD) -> HRESULT,
+	SetOptions:          proc "com" (this: ^IFileDialog, fos: FILEOPENDIALOGOPTIONS) -> HRESULT,
+	GetOptions:          proc "com" (this: ^IFileDialog, pfos: ^FILEOPENDIALOGOPTIONS) -> HRESULT,
+	SetDefaultFolder:    proc "com" (this: ^IFileDialog, psi: ^IShellItem) -> HRESULT,
+	SetFolder:           proc "com" (this: ^IFileDialog, psi: ^IShellItem) -> HRESULT,
+	GetFolder:           proc "com" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
+	GetCurrentSelection: proc "com" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
+	SetFileName:         proc "com" (this: ^IFileDialog, pszName: LPCWSTR) -> HRESULT,
+	GetFileName:         proc "com" (this: ^IFileDialog, pszName: ^LPCWSTR) -> HRESULT,
+	SetTitle:            proc "com" (this: ^IFileDialog, pszTitle: LPCWSTR) -> HRESULT,
+	SetOkButtonLabel:    proc "com" (this: ^IFileDialog, pszText: LPCWSTR) -> HRESULT,
+	SetFileNameLabel:    proc "com" (this: ^IFileDialog, pszLabel: LPCWSTR) -> HRESULT,
+	GetResult:           proc "com" (this: ^IFileDialog, ppsi: ^^IShellItem) -> HRESULT,
+	AddPlace:            proc "com" (this: ^IFileDialog, psi: ^IShellItem, fdap: FDAP) -> HRESULT,
+	SetDefaultExtension: proc "com" (this: ^IFileDialog, pszDefaultExtension: LPCWSTR) -> HRESULT,
+	Close:               proc "com" (this: ^IFileDialog, hr: HRESULT) -> HRESULT,
+	SetClientGuid:       proc "com" (this: ^IFileDialog, guid: REFGUID) -> HRESULT,
+	ClearClientData:     proc "com" (this: ^IFileDialog) -> HRESULT,
+	SetFilter:           proc "com" (this: ^IFileDialog, pFilter: ^IShellItemFilter) -> HRESULT,
 }
 
 IFileOpenDialog :: struct #raw_union {
@@ -4575,8 +4621,8 @@ IFileOpenDialog :: struct #raw_union {
 }
 IFileOpenDialogVtbl :: struct {
 	using IFileDialogVtbl: IFileDialogVtbl,
-	GetResults:       proc "system" (this: ^IFileOpenDialog, ppenum: ^^IShellItemArray) -> HRESULT,
-	GetSelectedItems: proc "system" (this: ^IFileOpenDialog, ppsai: ^^IShellItemArray) -> HRESULT,
+	GetResults:       proc "com" (this: ^IFileOpenDialog, ppenum: ^^IShellItemArray) -> HRESULT,
+	GetSelectedItems: proc "com" (this: ^IFileOpenDialog, ppsai: ^^IShellItemArray) -> HRESULT,
 }
 
 IPropertyStore :: struct #raw_union {
@@ -4585,11 +4631,11 @@ IPropertyStore :: struct #raw_union {
 }
 IPropertyStoreVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	GetCount: proc "system" (this: ^IPropertyStore, cProps: ^DWORD) -> HRESULT,
-	GetAt:    proc "system" (this: ^IPropertyStore, iProp: DWORD, pkey: ^PROPERTYKEY) -> HRESULT,
-	GetValue: proc "system" (this: ^IPropertyStore, key: REFPROPERTYKEY, pv: ^PROPVARIANT) -> HRESULT,
-	SetValue: proc "system" (this: ^IPropertyStore, key: REFPROPERTYKEY, propvar: REFPROPVARIANT) -> HRESULT,
-	Commit:   proc "system" (this: ^IPropertyStore) -> HRESULT,
+	GetCount: proc "com" (this: ^IPropertyStore, cProps: ^DWORD) -> HRESULT,
+	GetAt:    proc "com" (this: ^IPropertyStore, iProp: DWORD, pkey: ^PROPERTYKEY) -> HRESULT,
+	GetValue: proc "com" (this: ^IPropertyStore, key: REFPROPERTYKEY, pv: ^PROPVARIANT) -> HRESULT,
+	SetValue: proc "com" (this: ^IPropertyStore, key: REFPROPERTYKEY, propvar: REFPROPVARIANT) -> HRESULT,
+	Commit:   proc "com" (this: ^IPropertyStore) -> HRESULT,
 }
 
 IPropertyDescriptionList :: struct #raw_union {
@@ -4598,8 +4644,8 @@ IPropertyDescriptionList :: struct #raw_union {
 }
 IPropertyDescriptionListVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	GetCount: proc "system" (this: ^IPropertyDescriptionList, pcElem: ^UINT) -> HRESULT,
-	GetAt:    proc "system" (this: ^IPropertyDescriptionList, iElem: UINT, riid: REFIID, ppv: ^rawptr) -> HRESULT,
+	GetCount: proc "com" (this: ^IPropertyDescriptionList, pcElem: ^UINT) -> HRESULT,
+	GetAt:    proc "com" (this: ^IPropertyDescriptionList, iElem: UINT, riid: REFIID, ppv: ^rawptr) -> HRESULT,
 }
 
 IFileOperationProgressSink :: struct #raw_union {
@@ -4608,22 +4654,22 @@ IFileOperationProgressSink :: struct #raw_union {
 }
 IFileOperationProgressSinkVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	StartOperations:  proc "system" (this: ^IFileOperationProgressSink) -> HRESULT,
-	FinishOperations: proc "system" (this: ^IFileOperationProgressSink, hrResult: HRESULT) -> HRESULT,
-	PreRenameItem:    proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
-	PostRenameItem:   proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, pszNewName: LPCWSTR, hrRename: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
-	PreMoveItem:      proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
-	PostMoveItem:     proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, hrMove: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
-	PreCopyItem:      proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
-	PostCopyItem:     proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, hrMove: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
-	PreDeleteItem:    proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem) -> HRESULT,
-	PostDeleteItem:   proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, hrDelete: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
-	PreNewItem:       proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
-	PostNewItem:      proc "system" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, pszTemplateName: LPCWSTR, dwFileAttributes: DWORD, hrNew: HRESULT, psiNewItem: ^IShellItem) -> HRESULT,
-	UpdateProgress:   proc "system" (this: ^IFileOperationProgressSink, iWorkTotal: UINT, iWorkSoFar: UINT) -> HRESULT,
-	ResetTimer:       proc "system" (this: ^IFileOperationProgressSink) -> HRESULT,
-	PauseTimer:       proc "system" (this: ^IFileOperationProgressSink) -> HRESULT,
-	ResumeTimer:      proc "system" (this: ^IFileOperationProgressSink) -> HRESULT,
+	StartOperations:  proc "com" (this: ^IFileOperationProgressSink) -> HRESULT,
+	FinishOperations: proc "com" (this: ^IFileOperationProgressSink, hrResult: HRESULT) -> HRESULT,
+	PreRenameItem:    proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
+	PostRenameItem:   proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, pszNewName: LPCWSTR, hrRename: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
+	PreMoveItem:      proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
+	PostMoveItem:     proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, hrMove: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
+	PreCopyItem:      proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
+	PostCopyItem:     proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, hrMove: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
+	PreDeleteItem:    proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem) -> HRESULT,
+	PostDeleteItem:   proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiItem: ^IShellItem, hrDelete: HRESULT, psiNewlyCreated: ^IShellItem) -> HRESULT,
+	PreNewItem:       proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR) -> HRESULT,
+	PostNewItem:      proc "com" (this: ^IFileOperationProgressSink, dwFlags: DWORD, psiDestinationFolder: ^IShellItem, pszNewName: LPCWSTR, pszTemplateName: LPCWSTR, dwFileAttributes: DWORD, hrNew: HRESULT, psiNewItem: ^IShellItem) -> HRESULT,
+	UpdateProgress:   proc "com" (this: ^IFileOperationProgressSink, iWorkTotal: UINT, iWorkSoFar: UINT) -> HRESULT,
+	ResetTimer:       proc "com" (this: ^IFileOperationProgressSink) -> HRESULT,
+	PauseTimer:       proc "com" (this: ^IFileOperationProgressSink) -> HRESULT,
+	ResumeTimer:      proc "com" (this: ^IFileOperationProgressSink) -> HRESULT,
 }
 
 IFileSaveDialog :: struct #raw_union {
@@ -4632,11 +4678,11 @@ IFileSaveDialog :: struct #raw_union {
 }
 IFileSaveDialogVtbl :: struct {
 	using IFileDialogVtbl: IFileDialogVtbl,
-	SetSaveAsItem:          proc "system" (this: ^IFileSaveDialog, psi: ^IShellItem) -> HRESULT,
-	SetProperties:          proc "system" (this: ^IFileSaveDialog, pStore: ^IPropertyStore) -> HRESULT,
-	SetCollectedProperties: proc "system" (this: ^IFileSaveDialog, pList: ^IPropertyDescriptionList, fAppendDefault: BOOL) -> HRESULT,
-	GetProperties:          proc "system" (this: ^IFileSaveDialog, ppStore: ^^IPropertyStore) -> HRESULT,
-	ApplyProperties:        proc "system" (this: ^IFileSaveDialog, psi: ^IShellItem, pStore: ^IPropertyStore, hwnd: HWND, pSink: ^IFileOperationProgressSink) -> HRESULT,
+	SetSaveAsItem:          proc "com" (this: ^IFileSaveDialog, psi: ^IShellItem) -> HRESULT,
+	SetProperties:          proc "com" (this: ^IFileSaveDialog, pStore: ^IPropertyStore) -> HRESULT,
+	SetCollectedProperties: proc "com" (this: ^IFileSaveDialog, pList: ^IPropertyDescriptionList, fAppendDefault: BOOL) -> HRESULT,
+	GetProperties:          proc "com" (this: ^IFileSaveDialog, ppStore: ^^IPropertyStore) -> HRESULT,
+	ApplyProperties:        proc "com" (this: ^IFileSaveDialog, psi: ^IShellItem, pStore: ^IPropertyStore, hwnd: HWND, pSink: ^IFileOperationProgressSink) -> HRESULT,
 }
 
 ITaskbarList :: struct #raw_union {
@@ -4645,11 +4691,11 @@ ITaskbarList :: struct #raw_union {
 }
 ITaskbarListVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	HrInit: proc "system" (this: ^ITaskbarList) -> HRESULT,
-	AddTab: proc "system" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
-	DeleteTab: proc "system" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
-	ActivateTab: proc "system" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
-	SetActiveAlt: proc "system" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
+	HrInit:       proc "com" (this: ^ITaskbarList) -> HRESULT,
+	AddTab:       proc "com" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
+	DeleteTab:    proc "com" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
+	ActivateTab:  proc "com" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
+	SetActiveAlt: proc "com" (this: ^ITaskbarList, hwnd: HWND) -> HRESULT,
 }
 
 ITaskbarList2 :: struct #raw_union {
@@ -4658,7 +4704,7 @@ ITaskbarList2 :: struct #raw_union {
 }
 ITaskbarList2Vtbl :: struct {
 	using ITaskbarListVtbl: ITaskbarListVtbl,
-	MarkFullscreenWindow: proc "system" (this: ^ITaskbarList2, hwnd: HWND, fFullscreen: BOOL) -> HRESULT,
+	MarkFullscreenWindow: proc "com" (this: ^ITaskbarList2, hwnd: HWND, fFullscreen: BOOL) -> HRESULT,
 }
 
 TBPFLAG :: enum c_int {
@@ -4703,18 +4749,18 @@ ITaskbarList3 :: struct #raw_union {
 }
 ITaskbarList3Vtbl :: struct {
 	using ITaskbarList2Vtbl: ITaskbarList2Vtbl,
-	SetProgressValue: proc "system" (this: ^ITaskbarList3, hwnd: HWND, ullCompleted: ULONGLONG, ullTotal: ULONGLONG) -> HRESULT,
-	SetProgressState: proc "system" (this: ^ITaskbarList3, hwnd: HWND, tbpFlags: TBPFLAG) -> HRESULT,
-	RegisterTab: proc "system" (this: ^ITaskbarList3, hwndTab: HWND, hwndMDI: HWND) -> HRESULT,
-	UnregisterTab: proc "system" (this: ^ITaskbarList3, hwndTab: HWND) -> HRESULT,
-	SetTabOrder: proc "system" (this: ^ITaskbarList3, hwndTab: HWND, hwndInsertBefore: HWND) -> HRESULT,
-	SetTabActive: proc "system" (this: ^ITaskbarList3, hwndTab: HWND, hwndMDI: HWND, dwReserved: DWORD) -> HRESULT,
-	ThumbBarAddButtons: proc "system" (this: ^ITaskbarList3, hwnd: HWND, cButtons: UINT, pButton: LPTHUMBBUTTON) -> HRESULT,
-	ThumbBarUpdateButtons: proc "system" (this: ^ITaskbarList3, hwnd: HWND, cButtons: UINT, pButton: LPTHUMBBUTTON) -> HRESULT,
-	ThumbBarSetImageList: proc "system" (this: ^ITaskbarList3, hwnd: HWND, himl: HIMAGELIST) -> HRESULT,
-	SetOverlayIcon: proc "system" (this: ^ITaskbarList3, hwnd: HWND, hIcon: HICON, pszDescription: LPCWSTR) -> HRESULT,
-	SetThumbnailTooltip: proc "system" (this: ^ITaskbarList3, hwnd: HWND, pszTip: LPCWSTR) -> HRESULT,
-	SetThumbnailClip: proc "system" (this: ^ITaskbarList3, hwnd: HWND, prcClip: ^RECT) -> HRESULT,
+	SetProgressValue:      proc "com" (this: ^ITaskbarList3, hwnd: HWND, ullCompleted: ULONGLONG, ullTotal: ULONGLONG) -> HRESULT,
+	SetProgressState:      proc "com" (this: ^ITaskbarList3, hwnd: HWND, tbpFlags: TBPFLAG) -> HRESULT,
+	RegisterTab:           proc "com" (this: ^ITaskbarList3, hwndTab: HWND, hwndMDI: HWND) -> HRESULT,
+	UnregisterTab:         proc "com" (this: ^ITaskbarList3, hwndTab: HWND) -> HRESULT,
+	SetTabOrder:           proc "com" (this: ^ITaskbarList3, hwndTab: HWND, hwndInsertBefore: HWND) -> HRESULT,
+	SetTabActive:          proc "com" (this: ^ITaskbarList3, hwndTab: HWND, hwndMDI: HWND, dwReserved: DWORD) -> HRESULT,
+	ThumbBarAddButtons:    proc "com" (this: ^ITaskbarList3, hwnd: HWND, cButtons: UINT, pButton: LPTHUMBBUTTON) -> HRESULT,
+	ThumbBarUpdateButtons: proc "com" (this: ^ITaskbarList3, hwnd: HWND, cButtons: UINT, pButton: LPTHUMBBUTTON) -> HRESULT,
+	ThumbBarSetImageList:  proc "com" (this: ^ITaskbarList3, hwnd: HWND, himl: HIMAGELIST) -> HRESULT,
+	SetOverlayIcon:        proc "com" (this: ^ITaskbarList3, hwnd: HWND, hIcon: HICON, pszDescription: LPCWSTR) -> HRESULT,
+	SetThumbnailTooltip:   proc "com" (this: ^ITaskbarList3, hwnd: HWND, pszTip: LPCWSTR) -> HRESULT,
+	SetThumbnailClip:      proc "com" (this: ^ITaskbarList3, hwnd: HWND, prcClip: ^RECT) -> HRESULT,
 }
 
 ASSOCF_Bits :: enum c_int {
@@ -4795,11 +4841,11 @@ IQueryAssociations :: struct #raw_union {
 
 IQueryAssociationsVtbl :: struct {
 	using IUnknownVtbl: IUnknownVtbl,
-	Init:      proc "system" (this: ^IQueryAssociations, flags: ASSOCF, pszAssoc: LPCWSTR, hkProgid: HKEY, hwnd: HWND) -> HRESULT,
-	GetString: proc "system" (this: ^IQueryAssociations, flags: ASSOCF, str: ASSOCSTR, pszExtra: LPCWSTR, pszOut: LPWSTR, pcchOut: ^DWORD) -> HRESULT,
-	GetKey:    proc "system" (this: ^IQueryAssociations, flags: ASSOCF, key: ASSOCKEY, pszExtra: LPCWSTR, phkeyOut: ^HKEY) -> HRESULT,
-	GetData:   proc "system" (this: ^IQueryAssociations, flags: ASSOCF, data: ASSOCDATA, pszExtra: LPCWSTR, pvOut: rawptr, pcbOut: ^DWORD) -> HRESULT,
-	GetEnum:   proc "system" (this: ^IQueryAssociations, flags: ASSOCF, assocenum: ASSOCENUM, pszExtra: LPCWSTR, riid: REFIID, ppvOut: ^rawptr) -> HRESULT,
+	Init:      proc "com" (this: ^IQueryAssociations, flags: ASSOCF, pszAssoc: LPCWSTR, hkProgid: HKEY, hwnd: HWND) -> HRESULT,
+	GetString: proc "com" (this: ^IQueryAssociations, flags: ASSOCF, str: ASSOCSTR, pszExtra: LPCWSTR, pszOut: LPWSTR, pcchOut: ^DWORD) -> HRESULT,
+	GetKey:    proc "com" (this: ^IQueryAssociations, flags: ASSOCF, key: ASSOCKEY, pszExtra: LPCWSTR, phkeyOut: ^HKEY) -> HRESULT,
+	GetData:   proc "com" (this: ^IQueryAssociations, flags: ASSOCF, data: ASSOCDATA, pszExtra: LPCWSTR, pvOut: rawptr, pcbOut: ^DWORD) -> HRESULT,
+	GetEnum:   proc "com" (this: ^IQueryAssociations, flags: ASSOCF, assocenum: ASSOCENUM, pszExtra: LPCWSTR, riid: REFIID, ppvOut: ^rawptr) -> HRESULT,
 }
 
 MEMORYSTATUSEX :: struct {
@@ -4815,104 +4861,186 @@ MEMORYSTATUSEX :: struct {
 }
 
 Windows_Product_Type :: enum DWORD {
-	BUSINESS                            = 0x00000006, // Business
-	BUSINESS_N                          = 0x00000010, // Business N
-	CLUSTER_SERVER                      = 0x00000012, // HPC Edition
-	CLUSTER_SERVER_V                    = 0x00000040, // Server Hyper Core V
-	CORE                                = 0x00000065, // Windows 10 Home
-	CORE_COUNTRYSPECIFIC                = 0x00000063, // Windows 10 Home China
-	CORE_N                              = 0x00000062, // Windows 10 Home N
-	CORE_SINGLELANGUAGE                 = 0x00000064, // Windows 10 Home Single Language
-	DATACENTER_EVALUATION_SERVER        = 0x00000050, // Server Datacenter (evaluation installation)
-	DATACENTER_A_SERVER_CORE            = 0x00000091, // Server Datacenter, Semi-Annual Channel (core installation)
-	STANDARD_A_SERVER_CORE              = 0x00000092, // Server Standard, Semi-Annual Channel (core installation)
-	DATACENTER_SERVER                   = 0x00000008, // Server Datacenter (full installation. For Server Core installations of Windows Server 2012 and later, use the method, Determining whether Server Core is running.)
-	DATACENTER_SERVER_CORE              = 0x0000000C, // Server Datacenter (core installation, Windows Server 2008 R2 and earlier)
-	DATACENTER_SERVER_CORE_V            = 0x00000027, // Server Datacenter without Hyper-V (core installation)
-	DATACENTER_SERVER_V                 = 0x00000025, // Server Datacenter without Hyper-V (full installation)
-	EDUCATION                           = 0x00000079, // Windows 10 Education
-	EDUCATION_N                         = 0x0000007A, // Windows 10 Education N
-	ENTERPRISE                          = 0x00000004, // Windows 10 Enterprise
-	ENTERPRISE_E                        = 0x00000046, // Windows 10 Enterprise E
-	ENTERPRISE_EVALUATION               = 0x00000048, // Windows 10 Enterprise Evaluation
-	ENTERPRISE_N                        = 0x0000001B, // Windows 10 Enterprise N
-	ENTERPRISE_N_EVALUATION             = 0x00000054, // Windows 10 Enterprise N Evaluation
-	ENTERPRISE_S                        = 0x0000007D, // Windows 10 Enterprise 2015 LTSB
-	ENTERPRISE_S_EVALUATION             = 0x00000081, // Windows 10 Enterprise 2015 LTSB Evaluation
-	ENTERPRISE_S_N                      = 0x0000007E, // Windows 10 Enterprise 2015 LTSB N
-	ENTERPRISE_S_N_EVALUATION           = 0x00000082, // Windows 10 Enterprise 2015 LTSB N Evaluation
-	ENTERPRISE_SERVER                   = 0x0000000A, // Server Enterprise (full installation)
-	ENTERPRISE_SERVER_CORE              = 0x0000000E, // Server Enterprise (core installation)
-	ENTERPRISE_SERVER_CORE_V            = 0x00000029, // Server Enterprise without Hyper-V (core installation)
-	ENTERPRISE_SERVER_IA64              = 0x0000000F, // Server Enterprise for Itanium-based Systems
-	ENTERPRISE_SERVER_V                 = 0x00000026, // Server Enterprise without Hyper-V (full installation)
-	ESSENTIALBUSINESS_SERVER_ADDL       = 0x0000003C, // Windows Essential Server Solution Additional
-	ESSENTIALBUSINESS_SERVER_ADDLSVC    = 0x0000003E, // Windows Essential Server Solution Additional SVC
-	ESSENTIALBUSINESS_SERVER_MGMT       = 0x0000003B, // Windows Essential Server Solution Management
-	ESSENTIALBUSINESS_SERVER_MGMTSVC    = 0x0000003D, // Windows Essential Server Solution Management SVC
-	HOME_BASIC                          = 0x00000002, // Home Basic
-	HOME_BASIC_E                        = 0x00000043, // Not supported
-	HOME_BASIC_N                        = 0x00000005, // Home Basic N
-	HOME_PREMIUM                        = 0x00000003, // Home Premium
-	HOME_PREMIUM_E                      = 0x00000044, // Not supported
-	HOME_PREMIUM_N                      = 0x0000001A, // Home Premium N
-	HOME_PREMIUM_SERVER                 = 0x00000022, // Windows Home Server 2011
-	HOME_SERVER                         = 0x00000013, // Windows Storage Server 2008 R2 Essentials
-	HYPERV                              = 0x0000002A, // Microsoft Hyper-V Server
-	IOTENTERPRISE                       = 0x000000BC, // Windows IoT Enterprise
-	IOTENTERPRISE_S                     = 0x000000BF, // Windows IoT Enterprise LTSC
-	IOTUAP                              = 0x0000007B, // Windows 10 IoT Core
-	IOTUAPCOMMERCIAL                    = 0x00000083, // Windows 10 IoT Core Commercial
-	MEDIUMBUSINESS_SERVER_MANAGEMENT    = 0x0000001E, // Windows Essential Business Server Management Server
-	MEDIUMBUSINESS_SERVER_MESSAGING     = 0x00000020, // Windows Essential Business Server Messaging Server
-	MEDIUMBUSINESS_SERVER_SECURITY      = 0x0000001F, // Windows Essential Business Server Security Server
-	MOBILE_CORE                         = 0x00000068, // Windows 10 Mobile
-	MOBILE_ENTERPRISE                   = 0x00000085, // Windows 10 Mobile Enterprise
-	MULTIPOINT_PREMIUM_SERVER           = 0x0000004D, // Windows MultiPoint Server Premium (full installation)
-	MULTIPOINT_STANDARD_SERVER          = 0x0000004C, // Windows MultiPoint Server Standard (full installation)
-	PRO_WORKSTATION                     = 0x000000A1, // Windows 10 Pro for Workstations
-	PRO_WORKSTATION_N                   = 0x000000A2, // Windows 10 Pro for Workstations N
-	PROFESSIONAL                        = 0x00000030, // Windows 10 Pro
-	PROFESSIONAL_E                      = 0x00000045, // Not supported
-	PROFESSIONAL_N                      = 0x00000031, // Windows 10 Pro N
-	PROFESSIONAL_WMC                    = 0x00000067, // Professional with Media Center
-	SB_SOLUTION_SERVER                  = 0x00000032, // Windows Small Business Server 2011 Essentials
-	SB_SOLUTION_SERVER_EM               = 0x00000036, // Server For SB Solutions EM
-	SERVER_FOR_SB_SOLUTIONS             = 0x00000033, // Server For SB Solutions
-	SERVER_FOR_SB_SOLUTIONS_EM          = 0x00000037, // Server For SB Solutions EM
-	SERVER_FOR_SMALLBUSINESS            = 0x00000018, // Windows Server 2008 for Windows Essential Server Solutions
-	SERVER_FOR_SMALLBUSINESS_V          = 0x00000023, // Windows Server 2008 without Hyper-V for Windows Essential Server Solutions
-	SERVER_FOUNDATION                   = 0x00000021, // Server Foundation
-	SMALLBUSINESS_SERVER                = 0x00000009, // Windows Small Business Server
-	SMALLBUSINESS_SERVER_PREMIUM        = 0x00000019, // Small Business Server Premium
-	SMALLBUSINESS_SERVER_PREMIUM_CORE   = 0x0000003F, // Small Business Server Premium (core installation)
-	SOLUTION_EMBEDDEDSERVER             = 0x00000038, // Windows MultiPoint Server
-	STANDARD_EVALUATION_SERVER          = 0x0000004F, // Server Standard (evaluation installation)
-	STANDARD_SERVER                     = 0x00000007, // Server Standard (full installation. For Server Core installations of Windows Server 2012 and later, use the method, Determining whether Server Core is running.)
-	STANDARD_SERVER_CORE                = 0x0000000D, // Server Standard (core installation, Windows Server 2008 R2 and earlier)
-	STANDARD_SERVER_CORE_V              = 0x00000028, // Server Standard without Hyper-V (core installation)
-	STANDARD_SERVER_V                   = 0x00000024, // Server Standard without Hyper-V
-	STANDARD_SERVER_SOLUTIONS           = 0x00000034, // Server Solutions Premium
-	STANDARD_SERVER_SOLUTIONS_CORE      = 0x00000035, // Server Solutions Premium (core installation)
-	STARTER                             = 0x0000000B, // Starter
-	STARTER_E                           = 0x00000042, // Not supported
-	STARTER_N                           = 0x0000002F, // Starter N
-	STORAGE_ENTERPRISE_SERVER           = 0x00000017, // Storage Server Enterprise
-	STORAGE_ENTERPRISE_SERVER_CORE      = 0x0000002E, // Storage Server Enterprise (core installation)
-	STORAGE_EXPRESS_SERVER              = 0x00000014, // Storage Server Express
-	STORAGE_EXPRESS_SERVER_CORE         = 0x0000002B, // Storage Server Express (core installation)
-	STORAGE_STANDARD_EVALUATION_SERVER  = 0x00000060, // Storage Server Standard (evaluation installation)
-	STORAGE_STANDARD_SERVER             = 0x00000015, // Storage Server Standard
-	STORAGE_STANDARD_SERVER_CORE        = 0x0000002C, // Storage Server Standard (core installation)
-	STORAGE_WORKGROUP_EVALUATION_SERVER = 0x0000005F, // Storage Server Workgroup (evaluation installation)
-	STORAGE_WORKGROUP_SERVER            = 0x00000016, // Storage Server Workgroup
-	STORAGE_WORKGROUP_SERVER_CORE       = 0x0000002D, // Storage Server Workgroup (core installation)
-	ULTIMATE                            = 0x00000001, // Ultimate
-	ULTIMATE_E                          = 0x00000047, // Not supported
-	ULTIMATE_N                          = 0x0000001C, // Ultimate N
-	UNDEFINED                           = 0x00000000, // An unknown product
-	WEB_SERVER                          = 0x00000011, // Web Server (full installation)
-	WEB_SERVER_CORE                     = 0x0000001D, // Web Server (core installation)
+	UNDEFINED                               = 0x00000000,
+	ULTIMATE                                = 0x00000001,
+	HOME_BASIC                              = 0x00000002,
+	HOME_PREMIUM                            = 0x00000003,
+	ENTERPRISE                              = 0x00000004,
+	HOME_BASIC_N                            = 0x00000005,
+	BUSINESS                                = 0x00000006,
+	STANDARD_SERVER                         = 0x00000007,
+	DATACENTER_SERVER                       = 0x00000008,
+	SMALLBUSINESS_SERVER                    = 0x00000009,
+	ENTERPRISE_SERVER                       = 0x0000000A,
+	STARTER                                 = 0x0000000B,
+	DATACENTER_SERVER_CORE                  = 0x0000000C,
+	STANDARD_SERVER_CORE                    = 0x0000000D,
+	ENTERPRISE_SERVER_CORE                  = 0x0000000E,
+	ENTERPRISE_SERVER_IA64                  = 0x0000000F,
+	BUSINESS_N                              = 0x00000010,
+	WEB_SERVER                              = 0x00000011,
+	CLUSTER_SERVER                          = 0x00000012,
+	HOME_SERVER                             = 0x00000013,
+	STORAGE_EXPRESS_SERVER                  = 0x00000014,
+	STORAGE_STANDARD_SERVER                 = 0x00000015,
+	STORAGE_WORKGROUP_SERVER                = 0x00000016,
+	STORAGE_ENTERPRISE_SERVER               = 0x00000017,
+	SERVER_FOR_SMALLBUSINESS                = 0x00000018,
+	SMALLBUSINESS_SERVER_PREMIUM            = 0x00000019,
+	HOME_PREMIUM_N                          = 0x0000001A,
+	ENTERPRISE_N                            = 0x0000001B,
+	ULTIMATE_N                              = 0x0000001C,
+	WEB_SERVER_CORE                         = 0x0000001D,
+	MEDIUMBUSINESS_SERVER_MANAGEMENT        = 0x0000001E,
+	MEDIUMBUSINESS_SERVER_SECURITY          = 0x0000001F,
+	MEDIUMBUSINESS_SERVER_MESSAGING         = 0x00000020,
+	SERVER_FOUNDATION                       = 0x00000021,
+	HOME_PREMIUM_SERVER                     = 0x00000022,
+	SERVER_FOR_SMALLBUSINESS_V              = 0x00000023,
+	STANDARD_SERVER_V                       = 0x00000024,
+	DATACENTER_SERVER_V                     = 0x00000025,
+	ENTERPRISE_SERVER_V                     = 0x00000026,
+	DATACENTER_SERVER_CORE_V                = 0x00000027,
+	STANDARD_SERVER_CORE_V                  = 0x00000028,
+	ENTERPRISE_SERVER_CORE_V                = 0x00000029,
+	HYPERV                                  = 0x0000002A,
+	STORAGE_EXPRESS_SERVER_CORE             = 0x0000002B,
+	STORAGE_STANDARD_SERVER_CORE            = 0x0000002C,
+	STORAGE_WORKGROUP_SERVER_CORE           = 0x0000002D,
+	STORAGE_ENTERPRISE_SERVER_CORE          = 0x0000002E,
+	STARTER_N                               = 0x0000002F,
+	PROFESSIONAL                            = 0x00000030,
+	PROFESSIONAL_N                          = 0x00000031,
+	SB_SOLUTION_SERVER                      = 0x00000032,
+	SERVER_FOR_SB_SOLUTIONS                 = 0x00000033,
+	STANDARD_SERVER_SOLUTIONS               = 0x00000034,
+	STANDARD_SERVER_SOLUTIONS_CORE          = 0x00000035,
+	SB_SOLUTION_SERVER_EM                   = 0x00000036,
+	SERVER_FOR_SB_SOLUTIONS_EM              = 0x00000037,
+	SOLUTION_EMBEDDEDSERVER                 = 0x00000038,
+	SOLUTION_EMBEDDEDSERVER_CORE            = 0x00000039,
+	PROFESSIONAL_EMBEDDED                   = 0x0000003A,
+	ESSENTIALBUSINESS_SERVER_MGMT           = 0x0000003B,
+	ESSENTIALBUSINESS_SERVER_ADDL           = 0x0000003C,
+	ESSENTIALBUSINESS_SERVER_MGMTSVC        = 0x0000003D,
+	ESSENTIALBUSINESS_SERVER_ADDLSVC        = 0x0000003E,
+	SMALLBUSINESS_SERVER_PREMIUM_CORE       = 0x0000003F,
+	CLUSTER_SERVER_V                        = 0x00000040,
+	EMBEDDED                                = 0x00000041,
+	STARTER_E                               = 0x00000042,
+	HOME_BASIC_E                            = 0x00000043,
+	HOME_PREMIUM_E                          = 0x00000044,
+	PROFESSIONAL_E                          = 0x00000045,
+	ENTERPRISE_E                            = 0x00000046,
+	ULTIMATE_E                              = 0x00000047,
+	ENTERPRISE_EVALUATION                   = 0x00000048,
+	MULTIPOINT_STANDARD_SERVER              = 0x0000004C,
+	MULTIPOINT_PREMIUM_SERVER               = 0x0000004D,
+	STANDARD_EVALUATION_SERVER              = 0x0000004F,
+	DATACENTER_EVALUATION_SERVER            = 0x00000050,
+	ENTERPRISE_N_EVALUATION                 = 0x00000054,
+	EMBEDDED_AUTOMOTIVE                     = 0x00000055,
+	EMBEDDED_INDUSTRY_A                     = 0x00000056,
+	THINPC                                  = 0x00000057,
+	EMBEDDED_A                              = 0x00000058,
+	EMBEDDED_INDUSTRY                       = 0x00000059,
+	EMBEDDED_E                              = 0x0000005A,
+	EMBEDDED_INDUSTRY_E                     = 0x0000005B,
+	EMBEDDED_INDUSTRY_A_E                   = 0x0000005C,
+	STORAGE_WORKGROUP_EVALUATION_SERVER     = 0x0000005F,
+	STORAGE_STANDARD_EVALUATION_SERVER      = 0x00000060,
+	CORE_ARM                                = 0x00000061,
+	CORE_N                                  = 0x00000062,
+	CORE_COUNTRYSPECIFIC                    = 0x00000063,
+	CORE_SINGLELANGUAGE                     = 0x00000064,
+	CORE                                    = 0x00000065,
+	PROFESSIONAL_WMC                        = 0x00000067,
+	MOBILE_CORE                             = 0x00000068,
+	EMBEDDED_INDUSTRY_EVAL                  = 0x00000069,
+	EMBEDDED_INDUSTRY_E_EVAL                = 0x0000006A,
+	EMBEDDED_EVAL                           = 0x0000006B,
+	EMBEDDED_E_EVAL                         = 0x0000006C,
+	NANO_SERVER                             = 0x0000006D,
+	CLOUD_STORAGE_SERVER                    = 0x0000006E,
+	CORE_CONNECTED                          = 0x0000006F,
+	PROFESSIONAL_STUDENT                    = 0x00000070,
+	CORE_CONNECTED_N                        = 0x00000071,
+	PROFESSIONAL_STUDENT_N                  = 0x00000072,
+	CORE_CONNECTED_SINGLELANGUAGE           = 0x00000073,
+	CORE_CONNECTED_COUNTRYSPECIFIC          = 0x00000074,
+	CONNECTED_CAR                           = 0x00000075,
+	INDUSTRY_HANDHELD                       = 0x00000076,
+	PPI_PRO                                 = 0x00000077,
+	ARM64_SERVER                            = 0x00000078,
+	EDUCATION                               = 0x00000079,
+	EDUCATION_N                             = 0x0000007A,
+	IOTUAP                                  = 0x0000007B,
+	CLOUD_HOST_INFRASTRUCTURE_SERVER        = 0x0000007C,
+	ENTERPRISE_S                            = 0x0000007D,
+	ENTERPRISE_S_N                          = 0x0000007E,
+	PROFESSIONAL_S                          = 0x0000007F,
+	PROFESSIONAL_S_N                        = 0x00000080,
+	ENTERPRISE_S_EVALUATION                 = 0x00000081,
+	ENTERPRISE_S_N_EVALUATION               = 0x00000082,
+	IOTUAPCOMMERCIAL                        = 0x00000083,
+	MOBILE_ENTERPRISE                       = 0x00000085,
+	HOLOGRAPHIC                             = 0x00000087,
+	HOLOGRAPHIC_BUSINESS                    = 0x00000088,
+	PRO_SINGLE_LANGUAGE                     = 0x0000008A,
+	PRO_CHINA                               = 0x0000008B,
+	ENTERPRISE_SUBSCRIPTION                 = 0x0000008C,
+	ENTERPRISE_SUBSCRIPTION_N               = 0x0000008D,
+	DATACENTER_NANO_SERVER                  = 0x0000008F,
+	STANDARD_NANO_SERVER                    = 0x00000090,
+	DATACENTER_A_SERVER_CORE                = 0x00000091,
+	STANDARD_A_SERVER_CORE                  = 0x00000092,
+	DATACENTER_WS_SERVER_CORE               = 0x00000093,
+	STANDARD_WS_SERVER_CORE                 = 0x00000094,
+	UTILITY_VM                              = 0x00000095,
+	DATACENTER_EVALUATION_SERVER_CORE       = 0x0000009F,
+	STANDARD_EVALUATION_SERVER_CORE         = 0x000000A0,
+	PRO_WORKSTATION                         = 0x000000A1,
+	PRO_WORKSTATION_N                       = 0x000000A2,
+	PRO_FOR_EDUCATION                       = 0x000000A4,
+	PRO_FOR_EDUCATION_N                     = 0x000000A5,
+	AZURE_SERVER_CORE                       = 0x000000A8,
+	AZURE_NANO_SERVER                       = 0x000000A9,
+	ENTERPRISEG                             = 0x000000AB,
+	ENTERPRISEGN                            = 0x000000AC,
+	SERVERRDSH                              = 0x000000AF,
+	CLOUD                                   = 0x000000B2,
+	CLOUDN                                  = 0x000000B3,
+	HUBOS                                   = 0x000000B4,
+	ONECOREUPDATEOS                         = 0x000000B6,
+	CLOUDE                                  = 0x000000B7,
+	IOTOS                                   = 0x000000B9,
+	CLOUDEN                                 = 0x000000BA,
+	IOTEDGEOS                               = 0x000000BB,
+	IOTENTERPRISE                           = 0x000000BC,
+	LITE                                    = 0x000000BD,
+	IOTENTERPRISE_S                         = 0x000000BF,
+	XBOX_SYSTEMOS                           = 0x000000C0,
+	XBOX_GAMEOS                             = 0x000000C2,
+	XBOX_ERAOS                              = 0x000000C3,
+	XBOX_DURANGOHOSTOS                      = 0x000000C4,
+	XBOX_SCARLETTHOSTOS                     = 0x000000C5,
+	XBOX_KEYSTONE                           = 0x000000C6,
+	AZURE_SERVER_CLOUDHOST                  = 0x000000C7,
+	AZURE_SERVER_CLOUDMOS                   = 0x000000C8,
+	CLOUDEDITIONN                           = 0x000000CA,
+	CLOUDEDITION                            = 0x000000CB,
+	VALIDATION                              = 0x000000CC,
+	IOTENTERPRISESK                         = 0x000000CD,
+	IOTENTERPRISEK                          = 0x000000CE,
+	IOTENTERPRISESEVAL                      = 0x000000CF,
+	AZURE_SERVER_AGENTBRIDGE                = 0x000000D0,
+	AZURE_SERVER_NANOHOST                   = 0x000000D1,
+	WNC                                     = 0x000000D2,
+	AZURESTACKHCI_SERVER_CORE               = 0x00000196,
+	DATACENTER_SERVER_AZURE_EDITION         = 0x00000197,
+	DATACENTER_SERVER_CORE_AZURE_EDITION    = 0x00000198,
+	DATACENTER_WS_SERVER_CORE_AZURE_EDITION = 0x00000199,
+	UNLICENSED                              = 0xABCDABCD,
 }
 
 ENABLE_ECHO_INPUT                  : DWORD : 0x0004
@@ -5513,3 +5641,204 @@ CERT_EXTENSION :: struct {
 	fCritical: BOOL,
 	Value:     CRYPT_OBJID_BLOB,
 }
+
+X509_ASN_ENCODING   :: 0x00000001
+PKCS_7_ASN_ENCODING :: 0x00010000
+
+CERT_STORE_PROV_MEMORY := transmute(LPCSTR)uintptr(2)
+
+CERT_STORE_CREATE_NEW_FLAG :: 0x00002000
+
+CERT_STORE_ADD_NEW                                 :: 1
+CERT_STORE_ADD_USE_EXISTING                        :: 2
+CERT_STORE_ADD_REPLACE_EXISTING                    :: 3
+CERT_STORE_ADD_ALWAYS                              :: 4
+CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES :: 5
+CERT_STORE_ADD_NEWER                               :: 6
+CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES            :: 7
+
+szOID_PKIX_KP_SERVER_AUTH :: "1.3.6.1.5.5.7.3.1"
+szOID_PKIX_KP_CLIENT_AUTH :: "1.3.6.1.5.5.7.3.2"
+
+HCERTCHAINENGINE :: distinct HANDLE
+
+HCCE_CURRENT_USER  :: HCERTCHAINENGINE(uintptr(0))
+HCCE_LOCAL_MACHINE :: HCERTCHAINENGINE(uintptr(1))
+
+CERT_CHAIN_ENGINE_CONFIG :: struct {
+	cbSize:                    DWORD,
+	hRestrictedRoot:           HCERTSTORE,
+	hRestrictedTrust:          HCERTSTORE,
+	hRestrictedOther:          HCERTSTORE,
+	cAdditionalStore:          DWORD,
+	rghAdditionalStore:        [^]HCERTSTORE,
+	dwFlags:                   DWORD,
+	dwUrlRetrievalTimeout:     DWORD,
+	MaximumCachedCertificates: DWORD,
+	CycleDetectionModulus:     DWORD,
+	hExclusiveRoot:            HCERTSTORE,
+	hExclusiveTrustedPeople:   HCERTSTORE,
+	dwExclusiveFlags:          DWORD,
+}
+
+CERT_CHAIN_CACHE_END_CERT           :: 0x00000001
+CERT_CHAIN_EXCLUSIVE_ENABLE_CA_FLAG :: 0x00000001
+
+CTL_USAGE :: struct {
+	cUsageIdentifier:     DWORD,
+	rgpszUsageIdentifier: [^]LPSTR,
+}
+
+CERT_ENHKEY_USAGE :: CTL_USAGE
+
+USAGE_MATCH_TYPE_AND :: 0x00000000
+USAGE_MATCH_TYPE_OR  :: 0x00000001
+
+CERT_USAGE_MATCH :: struct {
+	dwType: DWORD,
+	Usage:  CERT_ENHKEY_USAGE,
+}
+
+CERT_CHAIN_PARA :: struct {
+	cbSize:         DWORD,
+	RequestedUsage: CERT_USAGE_MATCH,
+}
+
+CERT_CHAIN_REVOCATION_CHECK_OCSP_CERT          :: 0x04000000
+CERT_CHAIN_REVOCATION_CHECK_END_CERT           :: 0x10000000
+CERT_CHAIN_REVOCATION_CHECK_CHAIN              :: 0x20000000
+CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT :: 0x40000000
+CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY         :: 0x80000000
+CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE       :: 0x00000100
+
+CERT_TRUST_STATUS :: struct {
+	dwErrorStatus: DWORD,
+	dwInfoStatus:  DWORD,
+}
+
+CERT_TRUST_NO_ERROR                          :: 0x00000000
+CERT_TRUST_IS_NOT_TIME_VALID                 :: 0x00000001
+CERT_TRUST_IS_NOT_TIME_NESTED                :: 0x00000002
+CERT_TRUST_IS_REVOKED                        :: 0x00000004
+CERT_TRUST_IS_NOT_SIGNATURE_VALID            :: 0x00000008
+CERT_TRUST_IS_NOT_VALID_FOR_USAGE            :: 0x00000010
+CERT_TRUST_IS_UNTRUSTED_ROOT                 :: 0x00000020
+CERT_TRUST_REVOCATION_STATUS_UNKNOWN         :: 0x00000040
+CERT_TRUST_IS_CYCLIC                         :: 0x00000080
+CERT_TRUST_INVALID_EXTENSION                 :: 0x00000100
+CERT_TRUST_INVALID_POLICY_CONSTRAINTS        :: 0x00000200
+CERT_TRUST_INVALID_BASIC_CONSTRAINTS         :: 0x00000400
+CERT_TRUST_INVALID_NAME_CONSTRAINTS          :: 0x00000800
+CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT :: 0x00001000
+CERT_TRUST_HAS_NOT_DEFINED_NAME_CONSTRAINT   :: 0x00002000
+CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT :: 0x00004000
+CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT      :: 0x00008000
+CERT_TRUST_IS_PARTIAL_CHAIN                  :: 0x00010000
+CERT_TRUST_CTL_IS_NOT_TIME_VALID             :: 0x00020000
+CERT_TRUST_CTL_IS_NOT_SIGNATURE_VALID        :: 0x00040000
+CERT_TRUST_CTL_IS_NOT_VALID_FOR_USAGE        :: 0x00080000
+CERT_TRUST_HAS_WEAK_SIGNATURE                :: 0x00100000
+CERT_TRUST_IS_OFFLINE_REVOCATION             :: 0x01000000
+CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY          :: 0x02000000
+CERT_TRUST_IS_EXPLICIT_DISTRUST              :: 0x04000000
+CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT    :: 0x08000000
+
+CERT_TRUST_HAS_EXACT_MATCH_ISSUER        :: 0x00000001
+CERT_TRUST_HAS_KEY_MATCH_ISSUER          :: 0x00000002
+CERT_TRUST_HAS_NAME_MATCH_ISSUER         :: 0x00000004
+CERT_TRUST_IS_SELF_SIGNED                :: 0x00000008
+CERT_TRUST_HAS_PREFERRED_ISSUER          :: 0x00000100
+CERT_TRUST_HAS_ISSUANCE_CHAIN_POLICY     :: 0x00000200
+CERT_TRUST_HAS_VALID_NAME_CONSTRAINTS    :: 0x00000400
+CERT_TRUST_IS_PEER_TRUSTED               :: 0x00000800
+CERT_TRUST_HAS_CRL_VALIDITY_EXTENDED     :: 0x00001000
+CERT_TRUST_IS_FROM_EXCLUSIVE_TRUST_STORE :: 0x00002000
+CERT_TRUST_IS_CA_TRUSTED                 :: 0x00004000
+CERT_TRUST_IS_COMPLEX_CHAIN              :: 0x00010000
+
+CERT_CHAIN_ELEMENT :: struct {
+	cbSize:                DWORD,
+	pCertContext:          ^CERT_CONTEXT,
+	TrustStatus:           CERT_TRUST_STATUS,
+	pRevocationInfo:       rawptr,
+	pIssuanceUsage:        ^CERT_ENHKEY_USAGE,
+	pApplicationUsage:     ^CERT_ENHKEY_USAGE,
+	pwszExtendedErrorInfo: LPCWSTR,
+}
+
+CERT_SIMPLE_CHAIN :: struct {
+	cbSize:                      DWORD,
+	TrustStatus:                 CERT_TRUST_STATUS,
+	cElement:                    DWORD,
+	rgpElement:                  [^]^CERT_CHAIN_ELEMENT,
+	pTrustListInfo:              rawptr,
+	fHasRevocationFreshnessTime: BOOL,
+	dwRevocationFreshnessTime:   DWORD,
+}
+
+CERT_CHAIN_CONTEXT :: struct {
+	cbSize:                      DWORD,
+	TrustStatus:                 CERT_TRUST_STATUS,
+	cChain:                      DWORD,
+	rgpChain:                    [^]^CERT_SIMPLE_CHAIN,
+	cLowerQualityChainContext:   DWORD,
+	rgpLowerQualityChainContext: [^]^CERT_CHAIN_CONTEXT,
+	fHasRevocationFreshnessTime: BOOL,
+	dwRevocationFreshnessTime:   DWORD,
+	dwCreateFlags:               DWORD,
+	ChainId:                     GUID,
+}
+
+CERT_CHAIN_POLICY_BASE              := transmute(LPCSTR)uintptr(1)
+CERT_CHAIN_POLICY_AUTHENTICODE      := transmute(LPCSTR)uintptr(2)
+CERT_CHAIN_POLICY_AUTHENTICODE_TS   := transmute(LPCSTR)uintptr(3)
+CERT_CHAIN_POLICY_SSL               := transmute(LPCSTR)uintptr(4)
+CERT_CHAIN_POLICY_BASIC_CONSTRAINTS := transmute(LPCSTR)uintptr(5)
+CERT_CHAIN_POLICY_NT_AUTH           := transmute(LPCSTR)uintptr(6)
+CERT_CHAIN_POLICY_MICROSOFT_ROOT    := transmute(LPCSTR)uintptr(7)
+CERT_CHAIN_POLICY_EV                := transmute(LPCSTR)uintptr(8)
+CERT_CHAIN_POLICY_SSL_F12           := transmute(LPCSTR)uintptr(9)
+
+CERT_CHAIN_POLICY_PARA :: struct {
+	cbSize:            DWORD,
+	dwFlags:           DWORD,
+	pvExtraPolicyPara: rawptr,
+}
+
+CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG             :: 0x00000001
+CERT_CHAIN_POLICY_IGNORE_CTL_NOT_TIME_VALID_FLAG         :: 0x00000002
+CERT_CHAIN_POLICY_IGNORE_NOT_TIME_NESTED_FLAG            :: 0x00000004
+CERT_CHAIN_POLICY_IGNORE_INVALID_BASIC_CONSTRAINTS_FLAG  :: 0x00000008
+CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG                  :: 0x00000010
+CERT_CHAIN_POLICY_IGNORE_WRONG_USAGE_FLAG                :: 0x00000020
+CERT_CHAIN_POLICY_IGNORE_INVALID_NAME_FLAG               :: 0x00000040
+CERT_CHAIN_POLICY_IGNORE_INVALID_POLICY_FLAG             :: 0x00000080
+CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG            :: 0x00000100
+CERT_CHAIN_POLICY_IGNORE_CTL_SIGNER_REV_UNKNOWN_FLAG     :: 0x00000200
+CERT_CHAIN_POLICY_IGNORE_CA_REV_UNKNOWN_FLAG             :: 0x00000400
+CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG           :: 0x00000800
+CERT_CHAIN_POLICY_IGNORE_PEER_TRUST_FLAG                 :: 0x00001000
+CERT_CHAIN_POLICY_IGNORE_NOT_SUPPORTED_CRITICAL_EXT_FLAG :: 0x00002000
+CERT_CHAIN_POLICY_TRUST_TESTROOT_FLAG                    :: 0x00004000
+CERT_CHAIN_POLICY_ALLOW_TESTROOT_FLAG                    :: 0x00008000
+CERT_CHAIN_POLICY_IGNORE_WEAK_SIGNATURE_FLAG             :: 0x08000000
+
+CERT_CHAIN_POLICY_STATUS :: struct {
+	cbSize:              DWORD,
+	dwError:             DWORD,
+	lChainIndex:         LONG,
+	lElementIndex:       LONG,
+	pvExtraPolicyStatus: rawptr,
+}
+
+AUTHTYPE_CLIENT :: 1
+AUTHTYPE_SERVER :: 2
+
+SSL_EXTRA_CERT_CHAIN_POLICY_PARA :: struct {
+	cbSize:         DWORD,
+	dwAuthType:     DWORD,
+	fdwChecks:      DWORD,
+	pwszServerName: ^WCHAR,
+}
+
+HTTPSPolicyCallbackData :: SSL_EXTRA_CERT_CHAIN_POLICY_PARA

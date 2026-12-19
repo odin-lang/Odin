@@ -38,13 +38,27 @@ is_ghash_supported :: proc "contextless" () -> bool {
 		return info.cpu_features() >= info.CPU_Features{
 			.pclmulqdq,
 		}
-	} else when ODIN_ARCH == .arm64 || ODIN_ARCH == .arm32{
-		// Once we can actually use this, we can re-enable this.
-		//
-		// return info.cpu_features() >= info.CPU_Features{
-		// 	.pmull,
-		// }
+	} else when ODIN_ARCH == .arm64 {
+		return info.cpu_features() >= info.CPU_Features{
+			.pmull,
+		}
+	} else {
 		return false
+	}
+}
+
+// is_vaes_supported returns true if and only if (⟺) hardware accelerated
+// AES on 256-bit vectors (VAES) is supported.
+is_vaes_supported :: proc "contextless" () -> bool {
+	when ODIN_ARCH == .amd64 {
+		if !is_supported() {
+			return false
+		}
+		return info.cpu_features() >= info.CPU_Features{
+			.avx,
+			.avx2,
+			.vaes,
+		}
 	} else {
 		return false
 	}

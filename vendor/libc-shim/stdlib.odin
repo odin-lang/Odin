@@ -13,7 +13,19 @@ import "core:strings"
 @(require, linkage="strong", link_name="malloc")
 malloc :: proc "c" (size: uint) -> rawptr {
 	context = g_ctx
-	ptr, err := runtime.mem_alloc_non_zeroed(int(size))
+	ptr, err := runtime.mem_alloc_non_zeroed(max(int(size), 1))
+	assert(err == nil, "allocation failure")
+	return raw_data(ptr)
+}
+
+@(require, linkage="strong", link_name="calloc")
+calloc :: proc "c" (num, size: uint) -> rawptr {
+	context = g_ctx
+	total, overflow := intrinsics.overflow_mul(num, size)
+	if overflow {
+		return nil
+	}
+	ptr, err := runtime.mem_alloc(int(total))
 	assert(err == nil, "allocation failure")
 	return raw_data(ptr)
 }

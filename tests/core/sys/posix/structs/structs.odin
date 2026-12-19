@@ -13,6 +13,7 @@ main :: proc() {
 	fmt.println("pthread_t", size_of(posix.pthread_t), align_of(posix.pthread_t))
 	fmt.println("pthread_attr_t", size_of(posix.pthread_attr_t), align_of(posix.pthread_attr_t))
 	fmt.println("pthread_key_t", size_of(posix.pthread_key_t), align_of(posix.pthread_key_t))
+	fmt.println("pthread_mutex_t", size_of(posix.pthread_mutex_t), align_of(posix.pthread_mutex_t))
 
 	// NOTE: On Linux, differences between libc may mean the Odin side is larger than the other side,
 	// this is fine in practice.
@@ -79,7 +80,9 @@ main :: proc() {
 
 	fmt.println("utimbuf", size_of(posix.utimbuf), align_of(posix.utimbuf))
 
-	fmt.println("wordexp_t", size_of(posix.wordexp_t), align_of(posix.wordexp_t))
+	when ODIN_OS != .OpenBSD {
+		fmt.println("wordexp_t", size_of(posix.wordexp_t), align_of(posix.wordexp_t))
+	}
 	
 	fmt.println("time_t", size_of(posix.time_t), align_of(posix.time_t))
 	fmt.println("timespec", size_of(posix.timespec), align_of(posix.timespec))

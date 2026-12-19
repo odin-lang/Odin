@@ -1,5 +1,5 @@
 /*
-Encodes and decodes types from/into [[ RCF 8949; https://www.rfc-editor.org/rfc/rfc8949.html ]] compatible `CBOR` binary.
+Encodes and decodes types from/into [[ RFC 8949; https://www.rfc-editor.org/rfc/rfc8949.html ]] compatible `CBOR` binary.
 
 Also provided are conversion to and from JSON and the CBOR diagnostic format.
 
@@ -11,7 +11,7 @@ This allows you to use an allocator with freeing implemented as the `temp_alloca
 
 - *Encoding*:  If the `.Deterministic_Map_Sorting` flag is set on the encoder, this allocates on the given `temp_allocator`
                some space for the keys of maps in order to sort them and then write them.
-               Other than that there are no allocations (only for the final bytes if you use `cbor.encode_into_bytes`.
+               Other than that there are no allocations (only for the final bytes if you use `cbor.encode_into_bytes`).
 
 - *Decoding*:  Allocates everything on the given allocator and input given can be deleted after decoding.
                *No* temporary allocations are done.
@@ -41,6 +41,9 @@ If you were to trust these sizes, and allocate space for them an attacker would 
 The decoder has a `max_pre_alloc` field that specifies the maximum amount of bytes (roughly) to pre allocate, a KiB by default.
 
 This does mean reallocations are more common though, you can, if you know the input is trusted, add the `.Trusted_Input` flag to the decoder.
+
+Arrays, maps and tags may nest `MAX_DEPTH` (128) levels deep, set with
+`-define:CBOR_MAX_DEPTH=n`. Deeper input fails with `.Max_Depth_Exceeded`, so that it can't exhaust the stack.
 
 **Tags:**
 
@@ -118,6 +121,10 @@ Example:
 				}
 
 				bytes := cbor.err_conv(cbor._decode_bytes(d, add, maj)) or_return
+				defer delete(bytes)
+				if len(bytes) != reflect.size_of_typeid(v.id) {
+					return .Bad_Tag_Value
+				}
 				intrinsics.mem_copy_non_overlapping(v.data, raw_data(bytes), len(bytes))
 				return nil
 			},
@@ -155,15 +162,15 @@ Example:
 
 Output:
 	{
-		"my_raw": 200(h'00001000200030000000000000000000'),
+		"neg": -301,
+		"now": 1(1701117968),
+		"str": "Hello, World!",
+		"my_raw": 200(h'0000000001000000020000000300000000000000000000000000000000000000'),
 		"my_union": 1010([
 			"int",
 			3
 		]),
-		"neg": -301,
-		"now": 1(1701117968),
-		"renamed :)": 123123.12500000,
-		"str": "Hello, World!"
+		"renamed :)": 123123.125
 	}
 */
 package encoding_cbor

@@ -579,7 +579,16 @@ gb_internal void write_canonical_exact_value(TypeWriter *w, ExactValue const &v)
 		return;
 	}
 	gbString s = exact_value_to_string(v, 1<<16);
-	type_writer_append(w, s, gb_string_length(s));
+	isize len = gb_string_length(s);
+	isize start = 0;
+	for (isize i = 0; i < len; i++) {
+		if (s[i] == '@') {
+			type_writer_append(w, s+start, i-start);
+			type_writer_appendc(w, "\\x40");
+			start = i+1;
+		}
+	}
+	type_writer_append(w, s+start, len-start);
 	gb_string_free(s);
 }
 
@@ -990,6 +999,7 @@ gb_internal void write_type_to_canonical_string(TypeWriter *w, Type *type) {
 			case StructSoa_Fixed:   type_writer_append_fmt(w, "#soa[%lld]", cast(long long)type->Struct.soa_count); break;
 			case StructSoa_Slice:   type_writer_appendc(w,    "#soa[]");                                    break;
 			case StructSoa_Dynamic: type_writer_appendc(w,    "#soa[dynamic]");                             break;
+			case StructSoa_FixedCapacityDynamic: type_writer_append_fmt(w, "#soa[dynamic; %lld]", cast(long long)type->Struct.soa_count); break;
 			default: GB_PANIC("Unknown StructSoaKind"); break;
 			}
 			return write_type_to_canonical_string(w, type->Struct.soa_elem);
@@ -1022,6 +1032,9 @@ gb_internal void write_type_to_canonical_string(TypeWriter *w, Type *type) {
 			if (f->flags & EntityFlag_Using) {
 				type_writer_appendc(w, "using ");
 			}
+			if (f->flags & EntityFlag_SoaSplit) {
+				type_writer_appendc(w, "#soa_split ");
+			}
 			type_writer_append(w, f->token.string.text, f->token.string.len);
 			type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
 			write_type_to_canonical_string(w, f->type);
@@ -1052,6 +1065,15 @@ gb_internal void write_type_to_canonical_string(TypeWriter *w, Type *type) {
 			write_type_to_canonical_string(w, f->type);
 			type_writer_appendc(w, CANONICAL_BIT_FIELD_SEPARATOR);
 			type_writer_append_fmt(w, "%u", type->BitField.bit_sizes[i]);
+			String tag = {};
+			if (type->BitField.tags != nullptr) {
+				tag = type->BitField.tags[i];
+			}
+			if (tag.len != 0) {
+				String s = quote_to_ascii(heap_allocator(), tag);
+				type_writer_append(w, s.text, s.len);
+				gb_free(heap_allocator(), s.text);
+			}
 		}
 		type_writer_appendc(w, " }");
 		return;

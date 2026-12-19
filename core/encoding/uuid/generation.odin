@@ -1,8 +1,7 @@
 package uuid
 
-import "base:runtime"
 import "core:crypto/hash"
-import "core:math/rand"
+import "core:math"
 import "core:time"
 
 /*
@@ -11,45 +10,16 @@ Generate a version 1 UUID.
 Inputs:
 - clock_seq: The clock sequence, a number which must be initialized to a random number once in the lifetime of a system.
 - node: An optional 48-bit spatially unique identifier, specified to be the IEEE 802 address of the system.
-  If one is not provided or available, 48 bits of random state will take its place.
+  If one is not provided or available, 47 random bits take its place, with the
+  multicast bit set as RFC 9562 §6.10 requires.
 - timestamp: A timestamp from the `core:time` package, or `nil` to use the current time.
 
 Returns:
 - result: The generated UUID.
 */
 generate_v1 :: proc(clock_seq: u16, node: Maybe([6]u8) = nil, timestamp: Maybe(time.Time) = nil) -> (result: Identifier) {
-	assert(clock_seq <= 0x3FFF, BIG_CLOCK_ERROR)
-	unix_time_in_hns_intervals := time.to_unix_nanoseconds(timestamp.? or_else time.now()) / 100
-
-	uuid_timestamp := cast(u64le)(HNS_INTERVALS_BETWEEN_GREG_AND_UNIX + unix_time_in_hns_intervals)
-	uuid_timestamp_octets := transmute([8]u8)uuid_timestamp
-
-	result[0] = uuid_timestamp_octets[0]
-	result[1] = uuid_timestamp_octets[1]
-	result[2] = uuid_timestamp_octets[2]
-	result[3] = uuid_timestamp_octets[3]
-	result[4] = uuid_timestamp_octets[4]
-	result[5] = uuid_timestamp_octets[5]
-
-	result[6] = uuid_timestamp_octets[6] >> 4
-	result[7] = uuid_timestamp_octets[6] << 4 | uuid_timestamp_octets[7]
-
-	if realized_node, ok := node.?; ok {
-		mutable_node := realized_node
-		runtime.mem_copy_non_overlapping(&result[10], &mutable_node[0], 6)
-	} else {
-		assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
-		bytes_generated := rand.read(result[10:])
-		assert(bytes_generated == 6, "RNG failed to generate 6 bytes for UUID v1.")
-	}
-
-	result[VERSION_BYTE_INDEX] |= 0x10
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	result[8] |= cast(u8)(clock_seq & 0x3F00 >> 8)
-	result[9]  = cast(u8)clock_seq
-
-	return
+	t := gregorian_intervals(timestamp)
+	return generate_gregorian(t & 0xFFFF_FFFF << 96 | t >> 32 & 0xFFFF << 80 | t >> 48 << 64, 1, clock_seq, node)
 }
 
 /*
@@ -61,17 +31,8 @@ Returns:
 - result: The generated UUID.
 */
 generate_v4 :: proc() -> (result: Identifier) {
-	assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
-	bytes_generated := rand.read(result[:])
-	assert(bytes_generated == 16, "RNG failed to generate 16 bytes for UUID v4.")
-
-	result[VERSION_BYTE_INDEX] &= 0x0F
-	result[VERSION_BYTE_INDEX] |= 0x40
-
-	result[VARIANT_BYTE_INDEX] &= 0x3F
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	return
+	random_fill(result[:])
+	return stamp(result, 4)
 }
 
 /*
@@ -81,48 +42,16 @@ Inputs:
 - clock_seq: The clock sequence from version 1, now made optional.
   If unspecified, it will be replaced with random bits.
 - node: An optional 48-bit spatially unique identifier, specified to be the IEEE 802 address of the system.
-  If one is not provided or available, 48 bits of random state will take its place.
+  If one is not provided or available, 47 random bits take its place, with the
+  multicast bit set as RFC 9562 §6.10 requires.
 - timestamp: A timestamp from the `core:time` package, or `nil` to use the current time.
 
 Returns:
 - result: The generated UUID.
 */
 generate_v6 :: proc(clock_seq: Maybe(u16) = nil, node: Maybe([6]u8) = nil, timestamp: Maybe(time.Time) = nil) -> (result: Identifier) {
-	unix_time_in_hns_intervals := time.to_unix_nanoseconds(timestamp.? or_else time.now()) / 100
-
-	uuid_timestamp := cast(u128be)(HNS_INTERVALS_BETWEEN_GREG_AND_UNIX + unix_time_in_hns_intervals)
-
-	result = transmute(Identifier)(
-		uuid_timestamp & 0x0FFFFFFF_FFFFF000 << 68 |
-		uuid_timestamp & 0x00000000_00000FFF << 64
-	)
-
-	if realized_clock_seq, ok := clock_seq.?; ok {
-		assert(realized_clock_seq <= 0x3FFF, BIG_CLOCK_ERROR)
-		result[8] |= cast(u8)(realized_clock_seq & 0x3F00 >> 8)
-		result[9]  = cast(u8)realized_clock_seq
-	} else {
-		assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
-		temporary: [2]u8
-		bytes_generated := rand.read(temporary[:])
-		assert(bytes_generated == 2, "RNG failed to generate 2 bytes for UUID v1.")
-		result[8] |= temporary[0] & 0x3F
-		result[9]  = temporary[1]
-	}
-
-	if realized_node, ok := node.?; ok {
-		mutable_node := realized_node
-		runtime.mem_copy_non_overlapping(&result[10], &mutable_node[0], 6)
-	} else {
-		assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
-		bytes_generated := rand.read(result[10:])
-		assert(bytes_generated == 6, "RNG failed to generate 6 bytes for UUID v1.")
-	}
-
-	result[VERSION_BYTE_INDEX] |= 0x60
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	return
+	t := gregorian_intervals(timestamp)
+	return generate_gregorian(t >> 12 << 80 | t & 0x0FFF << 64, 6, clock_seq, node)
 }
 
 /*
@@ -135,27 +64,16 @@ It is designed with time-based sorting in mind, such as for database usage, as
 the highest bits are allocated from the timestamp of when it is created.
 
 Inputs:
-- timestamp: A timestamp from the `core:time` package, or `nil` to use the current time.
+- timestamp: A timestamp from the `core:time` package, no earlier than 1970-01-01, or `nil`
+  to use the current time.
 
 Returns:
 - result: The generated UUID.
 */
 generate_v7_basic :: proc(timestamp: Maybe(time.Time) = nil) -> (result: Identifier) {
-	assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
-	unix_time_in_milliseconds := time.to_unix_nanoseconds(timestamp.? or_else time.now()) / 1e6
-
-	result = transmute(Identifier)(cast(u128be)unix_time_in_milliseconds << VERSION_7_TIME_SHIFT)
-
-	bytes_generated := rand.read(result[6:])
-	assert(bytes_generated == 10, "RNG failed to generate 10 bytes for UUID v7.")
-
-	result[VERSION_BYTE_INDEX] &= 0x0F
-	result[VERSION_BYTE_INDEX] |= 0x70
-
-	result[VARIANT_BYTE_INDEX] &= 0x3F
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	return
+	result = transmute(Identifier)(unix_milliseconds(timestamp) << VERSION_7_TIME_SHIFT)
+	random_fill(result[6:])
+	return stamp(result, 7)
 }
 
 /*
@@ -173,43 +91,29 @@ only has 12 bits of state, thus `counter` cannot exceed the number 4,095.
 
 Example:
 
-	import "core:uuid"
+	import "core:encoding/uuid"
 
 	// Create a batch of UUIDs all at once.
 	batch: [dynamic]uuid.Identifier
 
 	for i: u16 = 0; i < 1000; i += 1 {
-		my_uuid := uuid.generate_v7_counter(i)
+		my_uuid := uuid.generate_v7(i)
 		append(&batch, my_uuid)
 	}
 
 Inputs:
 - counter: A 12-bit value which should be incremented each time a UUID is generated in a batch.
-- timestamp: A timestamp from the `core:time` package, or `nil` to use the current time.
+- timestamp: A timestamp from the `core:time` package, no earlier than 1970-01-01, or `nil`
+  to use the current time.
 
 Returns:
 - result: The generated UUID.
 */
 generate_v7_with_counter :: proc(counter: u16, timestamp: Maybe(time.Time) = nil) -> (result: Identifier) {
-	assert(.Cryptographic in runtime.random_generator_query_info(context.random_generator), NO_CSPRNG_ERROR)
 	assert(counter <= 0x0fff, VERSION_7_BIG_COUNTER_ERROR)
-	unix_time_in_milliseconds := time.to_unix_nanoseconds(timestamp.? or_else time.now()) / 1e6
-
-	result = transmute(Identifier)(
-		cast(u128be)unix_time_in_milliseconds << VERSION_7_TIME_SHIFT |
-		cast(u128be)counter << VERSION_7_COUNTER_SHIFT
-	)
-
-	bytes_generated := rand.read(result[8:])
-	assert(bytes_generated == 8, "RNG failed to generate 8 bytes for UUID v7.")
-
-	result[VERSION_BYTE_INDEX] &= 0x0F
-	result[VERSION_BYTE_INDEX] |= 0x70
-
-	result[VARIANT_BYTE_INDEX] &= 0x3F
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	return
+	result = transmute(Identifier)(unix_milliseconds(timestamp) << VERSION_7_TIME_SHIFT | u128be(counter) << VERSION_7_COUNTER_SHIFT)
+	random_fill(result[8:])
+	return stamp(result, 7)
 }
 
 generate_v7 :: proc {
@@ -258,29 +162,19 @@ generate_v8_hash_bytes :: proc(
 ) -> (
 	result: Identifier,
 ) {
-	// 128 bytes should be enough for the foreseeable future.
-	digest: [128]byte
+	digest: [hash.MAX_DIGEST_SIZE]byte
 
 	assert(hash.DIGEST_SIZES[algorithm] >= 16, "Per RFC 9562, the hashing algorithm used must generate a digest of 128 bits or larger.")
-	assert(hash.DIGEST_SIZES[algorithm] < len(digest), "Digest size is too small for this algorithm. The buffer must be increased.")
 
 	hash_context: hash.Context
 	hash.init(&hash_context, algorithm)
 
 	mutable_namespace := namespace
 	hash.update(&hash_context, mutable_namespace[:])
-	hash.update(&hash_context, name[:])
+	hash.update(&hash_context, name)
 	hash.final(&hash_context, digest[:])
 
-	runtime.mem_copy_non_overlapping(&result, &digest, 16)
-
-	result[VERSION_BYTE_INDEX] &= 0x0F
-	result[VERSION_BYTE_INDEX] |= 0x80
-
-	result[VARIANT_BYTE_INDEX] &= 0x3F
-	result[VARIANT_BYTE_INDEX] |= 0x80
-
-	return
+	return stamp_v8(digest[:])
 }
 
 /*
@@ -330,4 +224,39 @@ generate_v8_hash_string :: proc(
 generate_v8_hash :: proc {
 	generate_v8_hash_bytes,
 	generate_v8_hash_string,
+}
+
+@(private)
+generate_gregorian :: proc(time_fields: u128be, version: u8, clock_seq: Maybe(u16), node: Maybe([6]u8)) -> (result: Identifier) {
+	result = transmute(Identifier)time_fields
+
+	if realized_clock_seq, ok := clock_seq.?; ok {
+		assert(realized_clock_seq <= 0x3FFF, BIG_CLOCK_ERROR)
+		result[8] = u8(realized_clock_seq >> 8)
+		result[9] = u8(realized_clock_seq)
+	} else {
+		random_fill(result[8:10])
+	}
+
+	if realized_node, ok := node.?; ok {
+		copy(result[10:], realized_node[:])
+	} else {
+		random_fill(result[10:])
+		result[10] |= 0x01
+	}
+
+	return stamp(result, version)
+}
+
+@(private)
+gregorian_intervals :: proc(timestamp: Maybe(time.Time)) -> u128be {
+	nanoseconds := time.to_unix_nanoseconds(timestamp.? or_else time.now())
+	return u128be(GREGORIAN_TO_UNIX_OFFSET + math.floor_div(nanoseconds, 100))
+}
+
+@(private)
+unix_milliseconds :: proc(timestamp: Maybe(time.Time)) -> u128be {
+	nanoseconds := time.to_unix_nanoseconds(timestamp.? or_else time.now())
+	assert(nanoseconds >= 0, VERSION_7_EARLY_TIME_ERROR)
+	return u128be(nanoseconds / 1e6)
 }

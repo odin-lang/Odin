@@ -184,19 +184,19 @@ IP_Address_Parsing_Test_Vectors :: []IP_Address_Parsing_Test_Vector{
 	{ .IP6, "::",                                            "00000000000000000000000000000000", "::"},
 	{ .IP6, "::1",                                           "00000000000000000000000000000001", "::1"},
 	{ .IP6, "::192.168.1.1",                                 "000000000000000000000000c0a80101", "::c0a8:101"},
-	{ .IP6, "0000:0000:0000:0000:0000:ffff:255.255.255.255", "00000000000000000000ffffffffffff", "::ffff:ffff:ffff"},
+	{ .IP6, "0000:0000:0000:0000:0000:ffff:255.255.255.255", "00000000000000000000ffffffffffff", "::ffff:255.255.255.255"},
 
 	{ .IP6, "0:0:0:0:0:0:192.168.1.1", "000000000000000000000000c0a80101", "::c0a8:101"},
 	{ .IP6, "0:0::0:0:0:192.168.1.1",  "000000000000000000000000c0a80101", "::c0a8:101"},
-	{ .IP6, "::ffff:192.168.1.1",      "00000000000000000000ffffc0a80101", "::ffff:c0a8:101"},
+	{ .IP6, "::ffff:192.168.1.1",      "00000000000000000000ffffc0a80101", "::ffff:192.168.1.1"},
 	{ .IP6, "a:0b:00c:000d:E:F::",     "000a000b000c000d000e000f00000000", "a:b:c:d:e:f::"},
 	{ .IP6, "1:2:3:4:5:6::",           "00010002000300040005000600000000", "1:2:3:4:5:6::"},
 	{ .IP6, "1:2:3:4:5:6:7::",         "00010002000300040005000600070000", "1:2:3:4:5:6:7:0"},
 	{ .IP6, "::1:2:3:4:5:6",           "00000000000100020003000400050006", "::1:2:3:4:5:6"},
 	{ .IP6, "::1:2:3:4:5:6:7",         "00000001000200030004000500060007", "0:1:2:3:4:5:6:7"},
 	{ .IP6, "a:b::c:d:e:f",            "000a000b00000000000c000d000e000f", "a:b::c:d:e:f"},
-	{ .IP6, "0:0:0:0:0:ffff:c0a8:5e4", "00000000000000000000ffffc0a805e4", "::ffff:c0a8:5e4"},
-	{ .IP6, "0::ffff:c0a8:5e4",        "00000000000000000000ffffc0a805e4", "::ffff:c0a8:5e4"},
+	{ .IP6, "0:0:0:0:0:ffff:c0a8:5e4", "00000000000000000000ffffc0a805e4", "::ffff:192.168.5.228"},
+	{ .IP6, "0::ffff:c0a8:5e4",        "00000000000000000000ffffc0a805e4", "::ffff:192.168.5.228"},
 
 
 	// If multiple zero runs are present, shorten the longest one.
@@ -226,16 +226,17 @@ IP_Address_Parsing_Test_Vectors :: []IP_Address_Parsing_Test_Vector{
 @(test)
 two_servers_binding_same_endpoint :: proc(t: ^testing.T) {
 	skt1, err1 := net.listen_tcp({address=net.IP4_Address{127, 0, 0, 1}, port=0})
-	defer net.close(skt1)
+	defer if err1 == nil { net.close(skt1) }
 
 	ep, perr := net.bound_endpoint(skt1)
 
 	skt2, err2 := net.listen_tcp(ep)
-	defer net.close(skt2)
+	defer if err2 == nil { net.close(skt2) }
 
 	testing.expect(t, err1 == nil, "expected first server binding to endpoint to do so without error")
 	testing.expect_value(t, perr, nil)
 	testing.expect(t, err2 == net.Bind_Error.Address_In_Use, "expected second server to bind to an endpoint to return .Address_In_Use")
+	testing.expect_value(t, skt2, net.TCP_Socket(0))
 }
 
 @(test)
@@ -617,31 +618,103 @@ test_dns_resolve :: proc(t: ^testing.T) {
 	// The net API returns only one address per protocol version, and DNS
 	// records can store many, so we'll have to check all possibilities.
 	ep4, ep6, resolve_err := net.resolve("dns.quad9.net")
-	if !testing.expect_value(t, resolve_err, nil) {
+	if resolve_err != nil {
+		log.infof("Unable to resolve dns.quad9.net (%v), skipping", resolve_err)
 		return
 	}
 
-	ip4, ip4_ok := ep4.address.(net.IP4_Address)
-	if !testing.expect(t, ip4_ok, "Unable to resolve IP4") {
+	if ip4, ip4_ok := ep4.address.(net.IP4_Address); ip4_ok {
+		valid_ip4_a := net.IP4_Address{  9,   9,   9,   9}
+		valid_ip4_b := net.IP4_Address{149, 112, 112, 112}
+		if ip4 != valid_ip4_a && ip4 != valid_ip4_b {
+			log.errorf("DNS resolved to invalid IP4: %v, expected %v or %v", ip4, valid_ip4_a, valid_ip4_b)
+		}
+	} else {
+		log.infof("Unable to resolve IP4, skipping")
+	}
+
+	if ip6, ip6_ok := ep6.address.(net.IP6_Address); ip6_ok {
+		valid_ip6_a := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0,    9}
+		valid_ip6_b := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe}
+		if ip6 != valid_ip6_a && ip6 != valid_ip6_b {
+			log.errorf("DNS resolved to invalid IP6: %v, expected %v or %v", ip6, valid_ip6_a, valid_ip6_b)
+		}
+	} else {
+		log.infof("Unable to resolve IP6, skipping")
+	}
+}
+
+@(private)
+DNS_VALID_A :: [?]u8{
+	0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
+	0, 0, 1, 0, 1,
+	0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 2,
+}
+
+@(private)
+DNS_QUESTION_TRUNCATED :: [?]u8{
+	0, 0, 0x80, 0, 0, 1, 0, 1, 0, 0, 0, 0,
+	0,
+}
+
+@(private)
+DNS_ANSWER_TRUNCATED :: [?]u8{
+	0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
+	0, 0, 1, 0, 1,
+	0, 0, 1, 0, 1, 0, 0, 0, 60, 0xff, 0xff, 127, 0, 0, 2,
+}
+
+@test
+test_dns_parse_response_bounds :: proc(t: ^testing.T) {
+	{
+		packet := DNS_VALID_A
+		records, _, ok := net.parse_response(packet[:], .IP4)
+		defer net.destroy_dns_records(records)
+		if testing.expect(t, ok) && testing.expect_value(t, len(records), 1) {
+			testing.expect_value(t, records[0].(net.DNS_Record_IP4).address, net.IP4_Address{127, 0, 0, 2})
+		}
+	}
+	{
+		packet := DNS_QUESTION_TRUNCATED
+		records, _, ok := net.parse_response(packet[:], .IP4)
+		testing.expect(t, !ok)
+		testing.expect_value(t, len(records), 0)
+	}
+	{
+		packet := DNS_ANSWER_TRUNCATED
+		records, _, ok := net.parse_response(packet[:], .IP4)
+		testing.expect(t, !ok)
+		testing.expect_value(t, len(records), 0)
+	}
+	{
+		packet := DNS_VALID_A
+		for off in ([]int{-1, len(packet) + 1}) {
+			cur_off := off
+			_, ok := net.parse_record(packet[:], &cur_off, .IP4)
+			testing.expect(t, !ok)
+		}
+	}
+}
+
+@test
+test_parse_resolv_conf :: proc(t: ^testing.T) {
+	RESOLV_CONF :: "# comment\nnameserver 192.168.122.3 # resolvd: vio0\nnameserver\t10.0.0.1;old\nnameserver 2001:db8::1 \nnameserver\nlookup file bind\n"
+
+	name_servers := net.parse_resolv_conf(RESOLV_CONF)
+	defer delete(name_servers)
+
+	if !testing.expect_value(t, len(name_servers), 3) {
 		return
 	}
 
-	valid_ip4_a := net.IP4_Address{  9,   9,   9,   9}
-	valid_ip4_b := net.IP4_Address{149, 112, 112, 112}
-	if ip4 != valid_ip4_a && ip4 != valid_ip4_b {
-		log.errorf("DNS resolved to invalid IP4: %v, expected %v or %v", ip4, valid_ip4_a, valid_ip4_b)
-	}
+	ip6, ip6_ok := net.parse_ip6_address("2001:db8::1")
+	testing.expect(t, ip6_ok)
 
-	ip6, ip6_ok := ep6.address.(net.IP6_Address)
-	if !ip6_ok {
-		log.info("Unable to resolve IP6")
-		return
-	}
-
-	valid_ip6_a := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0,    9}
-	valid_ip6_b := net.IP6_Address{0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe}
-	if ip6 != valid_ip6_a && ip6 != valid_ip6_b {
-		log.errorf("DNS resolved to invalid IP6: %v, expected %v or %v", ip6, valid_ip6_a, valid_ip6_b)
+	testing.expect_value(t, name_servers[0].address.(net.IP4_Address), net.IP4_Address{192, 168, 122, 3})
+	testing.expect_value(t, name_servers[1].address.(net.IP4_Address), net.IP4_Address{10, 0, 0, 1})
+	testing.expect_value(t, name_servers[2].address.(net.IP6_Address), ip6)
+	for ns in name_servers {
+		testing.expect_value(t, ns.port, 53)
 	}
 }
 

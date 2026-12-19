@@ -165,7 +165,7 @@ IXAPO_VTable :: struct {
 	  //  ppRegistrationProperties - [out] receives pointer to copy of registration properties, use XAPOFree to free structure, left untouched on failure
 	  // RETURN VALUE:
 	  //  COM error code
-	GetRegistrationProperties: proc "system" (this: ^IXAPO, ppRegistrationProperties: ^^XAPO_REGISTRATION_PROPERTIES) -> HRESULT,
+	GetRegistrationProperties: proc "com" (this: ^IXAPO, ppRegistrationProperties: ^^XAPO_REGISTRATION_PROPERTIES) -> HRESULT,
 
 	  // DESCRIPTION:
 	  //  Queries if an input/output configuration is supported.
@@ -183,7 +183,7 @@ IXAPO_VTable :: struct {
 	  //    S_OK                      - input/output configuration supported, ppSupportedInputFormat left untouched
 	  //    FORMAT_UNSUPPORTED        - input/output configuration unsupported, ppSupportedInputFormat receives pointer to nearest input format supported if not nil
 	  //    E_INVALIDARG              - either audio format invalid, ppSupportedInputFormat left untouched
-	IsInputFormatSupported: proc "system" (this: ^IXAPO, pOutputFormat: ^WAVEFORMATEX, pRequestedInputFormat: ^WAVEFORMATEX, ppSupportedInputFormat: ^^WAVEFORMATEX) -> HRESULT,
+	IsInputFormatSupported: proc "com" (this: ^IXAPO, pOutputFormat: ^WAVEFORMATEX, pRequestedInputFormat: ^WAVEFORMATEX, ppSupportedInputFormat: ^^WAVEFORMATEX) -> HRESULT,
 
 	  // DESCRIPTION:
 	  //  Queries if an input/output configuration is supported.
@@ -201,7 +201,7 @@ IXAPO_VTable :: struct {
 	  //    S_OK                      - input/output configuration supported, ppSupportedOutputFormat left untouched
 	  //    FORMAT_UNSUPPORTED        - input/output configuration unsupported, ppSupportedOutputFormat receives pointer to nearest output format supported if not nil
 	  //    E_INVALIDARG              - either audio format invalid, ppSupportedOutputFormat left untouched
-	IsOutputFormatSupported: proc "system" (this: ^IXAPO, pInputFormat: ^WAVEFORMATEX, pRequestedOutputFormat: ^WAVEFORMATEX, ppSupportedOutputFormat: ^^WAVEFORMATEX) -> HRESULT,
+	IsOutputFormatSupported: proc "com" (this: ^IXAPO, pInputFormat: ^WAVEFORMATEX, pRequestedOutputFormat: ^WAVEFORMATEX, ppSupportedOutputFormat: ^^WAVEFORMATEX) -> HRESULT,
 
 	  // DESCRIPTION:
 	  //  Performs any effect-specific initialization if required.
@@ -215,7 +215,7 @@ IXAPO_VTable :: struct {
 	  //  DataByteSize - [in] size of pData in bytes, may be 0 if pData is nil
 	  // RETURN VALUE:
 	  //  COM error code
-	Initialize: proc "system" (this: ^IXAPO, pData: rawptr, DataByteSize: u32) -> HRESULT,
+	Initialize: proc "com" (this: ^IXAPO, pData: rawptr, DataByteSize: u32) -> HRESULT,
 
 	  // DESCRIPTION:
 	  //  Resets variables dependent on frame history.
@@ -228,7 +228,7 @@ IXAPO_VTable :: struct {
 	  //  void
 	  // RETURN VALUE:
 	  //  void
-	Reset: proc "system" (this: ^IXAPO),
+	Reset: proc "com" (this: ^IXAPO),
 
 	  // DESCRIPTION:
 	  //  Locks the XAPO to a specific input/output configuration,
@@ -247,7 +247,7 @@ IXAPO_VTable :: struct {
 	  //  pOutputLockedParameters    - [in] array of output locked buffer parameter structures, may be nil if OutputLockedParameterCount == 0, otherwise must have OutputLockedParameterCount elements
 	  // RETURN VALUE:
 	  //  COM error code
-	LockForProcess: proc "system" (this: ^IXAPO, InputLockedParameterCount: u32, pInputLockedParameters: [^]XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS, OutputLockedParameterCount: u32, pOutputLockedParameters: [^]XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS) -> HRESULT,
+	LockForProcess: proc "com" (this: ^IXAPO, InputLockedParameterCount: u32, pInputLockedParameters: [^]XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS, OutputLockedParameterCount: u32, pOutputLockedParameters: [^]XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS) -> HRESULT,
 
 	  // DESCRIPTION:
 	  //  Opposite of LockForProcess.  Variables allocated during LockForProcess should be deallocated by this method.
@@ -257,7 +257,7 @@ IXAPO_VTable :: struct {
 	  //  void
 	  // RETURN VALUE:
 	  //  void
-	UnlockForProcess: proc "system" (this: ^IXAPO),
+	UnlockForProcess: proc "com" (this: ^IXAPO),
 
 	  // DESCRIPTION:
 	  //  Runs the XAPO's DSP code on the given input/output buffers.
@@ -278,7 +278,7 @@ IXAPO_VTable :: struct {
 	  //  IsEnabled                   - [in]     true to process normally, false to process thru
 	  // RETURN VALUE:
 	  //  void
-	Process: proc "system" (this: ^IXAPO, InputProcessParameterCount: u32, pInputProcessParameters: [^]XAPO_PROCESS_BUFFER_PARAMETERS, OutputProcessParameterCount: u32, pOutputProcessParameters: [^]XAPO_PROCESS_BUFFER_PARAMETERS, IsEnabled: b32),
+	Process: proc "com" (this: ^IXAPO, InputProcessParameterCount: u32, pInputProcessParameters: [^]XAPO_PROCESS_BUFFER_PARAMETERS, OutputProcessParameterCount: u32, pOutputProcessParameters: [^]XAPO_PROCESS_BUFFER_PARAMETERS, IsEnabled: b32),
 
 	  // DESCRIPTION:
 	  //  Returns the number of input frames required to generate the requested number of output frames.
@@ -290,7 +290,7 @@ IXAPO_VTable :: struct {
 	  //  OutputFrameCount - [in] requested number of output frames, must be within respective [0, XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS.MaxFrameCount], always XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS.MaxFrameCount for CBR/user-defined XAPOs
 	  // RETURN VALUE:
 	  //  number of input frames required
-	CalcInputFrames: proc "system" (this: ^IXAPO, OutputFrameCount: u32) -> u32,
+	CalcInputFrames: proc "com" (this: ^IXAPO, OutputFrameCount: u32) -> u32,
 
 	  // DESCRIPTION:
 	  //  Returns the number of output frames generated for the requested number of input frames.
@@ -301,7 +301,7 @@ IXAPO_VTable :: struct {
 	  //  InputFrameCount - [in] requested number of input frames, must be within respective [0, XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS.MaxFrameCount], always XAPO_LOCKFORPROCESS_BUFFER_PARAMETERS.MaxFrameCount for CBR/user-defined XAPOs
 	  // RETURN VALUE:
 	  //  number of output frames generated
-	CalcOutputFrames: proc "system" (this: ^IXAPO, InputFrameCount: u32) -> u32,
+	CalcOutputFrames: proc "com" (this: ^IXAPO, InputFrameCount: u32) -> u32,
 }
 
 // IXAPOParameters:
@@ -325,7 +325,7 @@ IXAPOParameters_VTable :: struct {
 	  //  ParameterByteSize - [in] size of pParameters in bytes, must be > 0
 	  // RETURN VALUE:
 	  //  void
-	SetParameters: proc "system" (this: ^IXAPOParameters, pParameters: rawptr, ParameterByteSize: u32),
+	SetParameters: proc "com" (this: ^IXAPOParameters, pParameters: rawptr, ParameterByteSize: u32),
 
 	  // DESCRIPTION:
 	  //  Gets effect-specific parameters.
@@ -336,5 +336,5 @@ IXAPOParameters_VTable :: struct {
 	  //  ParameterByteSize - [in]  size of pParameters in bytes, must be > 0
 	  // RETURN VALUE:
 	  //  void
-	GetParameters: proc "system" (this: ^IXAPOParameters, pParameters: rawptr, ParameterByteSize: u32),
+	GetParameters: proc "com" (this: ^IXAPOParameters, pParameters: rawptr, ParameterByteSize: u32),
 }

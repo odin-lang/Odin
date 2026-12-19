@@ -28,15 +28,18 @@ _create :: proc(procedure: Thread_Proc, priority: Thread_Priority, name: Maybe(s
 			sync.wait(&t.start_ok)
 		}
 
-		// Enable thread's cancelability.
-		err := posix.pthread_setcancelstate(.ENABLE, nil)
-		assert_contextless(err == nil)
+		// NOTE: Bionic (Android) has no thread cancellation.
+		when ODIN_PLATFORM_SUBTARGET != .Android {
+			// Enable thread's cancelability.
+			err := posix.pthread_setcancelstate(.ENABLE, nil)
+			assert_contextless(err == nil)
 
-		// NOTE(laytan): .ASYNCHRONOUS should make `pthread_cancel` cancel immediately
-		// instead of waiting for a cancellation point.
-		// This does not seem to work on at least Darwin and NetBSD though.
-		err = posix.pthread_setcanceltype(.ASYNCHRONOUS, nil)
-		assert_contextless(err == nil)
+			// NOTE(laytan): .ASYNCHRONOUS should make `pthread_cancel` cancel immediately
+			// instead of waiting for a cancellation point.
+			// This does not seem to work on at least Darwin and NetBSD though.
+			err = posix.pthread_setcanceltype(.ASYNCHRONOUS, nil)
+			assert_contextless(err == nil)
+		}
 
 		{
 			init_context := t.init_context
@@ -120,19 +123,19 @@ _create :: proc(procedure: Thread_Proc, priority: Thread_Priority, name: Maybe(s
 	assert(res == nil)
 
 	thread.procedure = procedure
+	thread.name = name
 	if posix.pthread_create(&thread.unix_thread, &attrs, __unix_thread_entry_proc, thread) != nil {
 		free(thread, thread.creation_allocator)
 		return nil
 	}
 
-	thread.name = name
-
 	return thread
 }
 
 _start :: proc(t: ^Thread) {
-	sync.atomic_or(&t.flags, { .Started })
-	sync.post(&t.start_ok)
+	if .Started not_in sync.atomic_or(&t.flags, {.Started}) {
+		sync.post(&t.start_ok)
+	}
 }
 
 _is_done :: proc(t: ^Thread) -> bool {
@@ -151,20 +154,27 @@ _join :: proc(t: ^Thread) {
 
 	// Prevent non-started threads from blocking main thread with initial wait
 	// condition.
-	for (.Started not_in sync.atomic_load(&t.flags)) {
-		_start(t)
-	}
+	_start(t)
 
 	posix.pthread_join(t.unix_thread, nil)
 }
 
 _join_multiple :: proc(threads: ..^Thread) {
+	self := posix.pthread_self()
+	for t in threads {
+		if !posix.pthread_equal(self, t.unix_thread) && .Joined not_in sync.atomic_load(&t.flags) {
+			_start(t)
+		}
+	}
 	for t in threads {
 		_join(t)
 	}
 }
 
 _destroy :: proc(t: ^Thread) {
+	if t == nil {
+		return
+	}
 	_join(t)
 	t.unix_thread = {}
 	free(t, t.creation_allocator)
@@ -181,7 +191,11 @@ _terminate :: proc(t: ^Thread, exit_code: int) {
 	//
 	// This is in contrast to behavior I have seen on Linux where the thread is
 	// just terminated.
-	posix.pthread_cancel(t.unix_thread)
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		unimplemented("core:thread: `terminate` is not supported on Android (bionic has no `pthread_cancel`)")
+	} else {
+		posix.pthread_cancel(t.unix_thread)
+	}
 }
 
 _yield :: proc() {
@@ -219,9 +233,7 @@ _set_name :: proc(thread: ^Thread) {
 	}
 
 	// _MAX_PTHREAD_NAME_LENGTH includes terminating null
-	buflen := len(name) + 1 < _MAX_PTHREAD_NAME_LENGTH ? len(name) + 1 : _MAX_PTHREAD_NAME_LENGTH
-	buf := make([]u8, buflen)
-	defer delete(buf)
+	buf: [_MAX_PTHREAD_NAME_LENGTH]u8
 	copy(buf[:len(buf) - 1], name)
 
 	when ODIN_OS == .Darwin {
