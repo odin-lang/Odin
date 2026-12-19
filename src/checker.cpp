@@ -7169,17 +7169,36 @@ GB_STATIC_ASSERT(sizeof(isize) == sizeof(void *));
 
 gb_internal bool consume_proc_info(Checker *c, ProcInfo *pi, UntypedExprInfoMap *untyped);
 
-gb_internal bool glibc_is_foreign_library(Entity *library) {
-	if (library == nullptr) {
-		return true;
+enum GlibcBinding : u8 {
+	GlibcBinding_None,  // no foreign procedure or variable
+	GlibcBinding_Glibc, // bound to one of glibc's libraries, or to none and so resolved against libc
+	GlibcBinding_Other, // bound to a library that is not glibc
+};
+
+// What a foreign procedure or variable binds, and its link name
+gb_internal GlibcBinding glibc_binding_of(Entity *e, String *link_name) {
+	Entity *library = nullptr;
+	if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+		library    = e->Procedure.foreign_library;
+		*link_name = e->Procedure.link_name;
+	} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+		library    = e->Variable.foreign_library;
+		*link_name = e->Variable.link_name;
+	} else {
+		return GlibcBinding_None;
 	}
-	GB_ASSERT(library->kind == Entity_LibraryName);
+	if (link_name->len == 0) {
+		*link_name = e->token.string;
+	}
+	if (library == nullptr) {
+		return GlibcBinding_Glibc;
+	}
 	for (String const &path : library->LibraryName.paths) {
 		if (glibc_is_library(path)) {
-			return true;
+			return GlibcBinding_Glibc;
 		}
 	}
-	return false;
+	return GlibcBinding_Other;
 }
 
 // NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that has no version at or below the floor is an error, 
@@ -7188,33 +7207,16 @@ gb_internal bool glibc_is_foreign_library(Entity *library) {
 gb_internal void check_glibc_versions(Checker *c) {
 	u32 floor = build_context.minimum_glibc_version;
 	for (Entity *e : c->info.entities) {
-		if (e->min_dep_count.load(std::memory_order_relaxed) == 0) {
-			continue;
-		}
-		Entity *library = nullptr;
 		String name = {};
-		if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
-			library = e->Procedure.foreign_library;
-			name    = e->Procedure.link_name;
-		} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
-			library = e->Variable.foreign_library;
-			name    = e->Variable.link_name;
-		} else {
+		if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || glibc_binding_of(e, &name) != GlibcBinding_Glibc) {
 			continue;
 		}
-		if (name.len == 0) {
-			name = e->token.string;
-		}
-		if (!glibc_is_foreign_library(library)) {
-			continue;
-		}
-
-		GlibcSymbolVersions versions = glibc_symbol_versions(name);
+		Slice<GlibcAbiVersion const> versions = glibc_symbol_versions(name);
 		if (versions.count == 0 || glibc_symbol_pin(versions, floor) != nullptr) {
 			continue;
 		}
 		error(e->token, "'%.*s' needs glibc %.*s, newer than -minimum-glibc-version:%.*s",
-		      LIT(name), LIT(glibc_version_to_string(versions.versions[0].version)), LIT(build_context.minimum_glibc_version_string));
+		      LIT(name), LIT(glibc_version_to_string(versions[0].version)), LIT(build_context.minimum_glibc_version_string));
 	}
 }
 

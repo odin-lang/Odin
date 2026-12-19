@@ -1539,7 +1539,7 @@ try_cross_linking:;
 
 				if (glibc_version_is_given()) {
 					u32 floor = build_context.minimum_glibc_version;
-					if (build_context.build_mode == BuildMode_Executable && !build_context.no_crt) {
+					if (glibc_has_own_start()) {
 						// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
 						link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
 					}

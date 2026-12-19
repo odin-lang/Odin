@@ -2,12 +2,29 @@
 // whichever glibc the build host has:
 //
 //   * every glibc reference is pinned with `.symver` to the newest version at or below the floor (llvm_backend.cpp)
-//   * an executable starts through Odin's own `_start`, which calls `__libc_start_main` at its oldest version,
+//   * an executable starts through Odin's own `_start`, whose `__libc_start_main` is pinned like the rest,
 //     instead of the host's `Scrt1.o`, which needs `__libc_start_main@GLIBC_2.34` on a glibc 2.34+ host
 //   * a glibc binding with no version at or below the floor is a compile-time error (checker.cpp)
 //   * after the link, every glibc version the output needs is checked against the floor (linker.cpp)
 //
 // The versions come from glibc's own `*.abilist` files, through `src/gen/glibc_abi.cpp`.
+
+struct GlibcAbiVersion {
+	u32 version; // 2.2.5 is 20205
+	u16 name;    // where its name starts in glibc_abi_names
+	u8  libs;    // the `GlibcLib` libraries that exported it, in any release read
+};
+
+struct GlibcAbiArch {
+	u32                          base_version;
+	Slice<GlibcAbiVersion const> versions; // sorted by name, then version
+};
+
+// A version node with no symbols, such as `GLIBC_ABI_DT_RELR`, which a link can still need
+struct GlibcAbiMarker {
+	char const *name;
+	u32         version; // the first release that has it
+};
 
 #include "glibc_abi_tables.cpp"
 
@@ -19,6 +36,50 @@ gb_global u8 glibc_pinned_libs;
 
 gb_internal bool glibc_version_is_given(void) {
 	return build_context.minimum_glibc_version != 0;
+}
+
+// An executable starts through Odin's own `_start` (`glibc_start_asm`)
+gb_internal bool glibc_has_own_start(void) {
+	return glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt;
+}
+
+// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100
+gb_internal bool glibc_parse_version(String s, isize max_parts, u32 *version_) {
+	u32 parts[3] = {};
+	isize count = 1;
+	isize digits = 0;
+	for (isize i = 0; i < s.len; i++) {
+		if (s[i] == '.' && digits != 0 && count < max_parts) {
+			count += 1;
+			digits = 0;
+		} else if (gb_char_is_digit(s[i]) && parts[count-1] < 10) {
+			parts[count-1] = parts[count-1]*10 + (s[i] - '0');
+			digits += 1;
+		} else {
+			return false;
+		}
+	}
+	if (count < 2 || digits == 0) {
+		return false;
+	}
+	*version_ = parts[0]*10000 + parts[1]*100 + parts[2];
+	return true;
+}
+
+// "GLIBC_2.2.5" -> 20205, a node with no symbols, such as "GLIBC_ABI_DT_RELR", -> the first release that has it,
+// and anything else, such as "GLIBC_PRIVATE", -> 0
+gb_internal u32 glibc_node_version(String node) {
+	for (GlibcAbiMarker const &m : glibc_abi_markers) {
+		if (node == make_string_c(m.name)) {
+			return m.version;
+		}
+	}
+	String prefix = str_lit("GLIBC_");
+	u32 version = 0;
+	if (string_starts_with(node, prefix)) {
+		glibc_parse_version(substring(node, prefix.len, node.len), 3, &version);
+	}
+	return version;
 }
 
 // 20205 -> "2.2.5", 21700 -> "2.17"
@@ -35,46 +96,6 @@ gb_internal String glibc_version_to_string(u32 version) {
 	return make_string_c(buf);
 }
 
-// "GLIBC_2.2.5" -> 20205, and a node with no symbols, such as "GLIBC_ABI_DT_RELR", -> the first release that has it
-gb_internal bool glibc_version_from_node_name(String node, u32 *version_) {
-	String prefix = str_lit("GLIBC_");
-	if (!string_starts_with(node, prefix)) {
-		return false;
-	}
-	for (GlibcAbiMarker const &m : glibc_abi_markers) {
-		if (node == make_string_c(m.name)) {
-			*version_ = m.version;
-			return true;
-		}
-	}
-
-	String rest = substring(node, prefix.len, node.len);
-	u32 parts[3] = {};
-	isize part_count = 0;
-	u32 value = 0;
-	bool has_digit = false;
-	for (isize i = 0; i <= rest.len; i++) {
-		if (i == rest.len || rest[i] == '.') {
-			if (!has_digit || part_count == 3 || value >= 100) {
-				return false;
-			}
-			parts[part_count++] = value;
-			value = 0;
-			has_digit = false;
-		} else if (gb_char_is_digit(rest[i])) {
-			value = value*10 + (rest[i] - '0');
-			has_digit = true;
-		} else {
-			return false;
-		}
-	}
-	if (part_count < 2) {
-		return false;
-	}
-	*version_ = parts[0]*10000 + parts[1]*100 + parts[2];
-	return true;
-}
-
 // Parses and validates `-minimum-glibc-version`, which is `major.minor` only
 gb_internal bool glibc_init_minimum_version(BuildContext *bc) {
 	String s = bc->minimum_glibc_version_string;
@@ -82,21 +103,8 @@ gb_internal bool glibc_init_minimum_version(BuildContext *bc) {
 		return true;
 	}
 
-	u32 major = 0, minor = 0;
-	isize dot = string_index_byte(s, '.');
-	bool ok = dot > 0 && dot < s.len-1;
-	for (isize i = 0; ok && i < s.len; i++) {
-		if (i == dot) {
-			continue;
-		}
-		if (!gb_char_is_digit(s[i]) || (i < dot ? major : minor) >= 100) {
-			ok = false;
-			break;
-		}
-		u32 *n = i < dot ? &major : &minor;
-		*n = *n*10 + (s[i] - '0');
-	}
-	if (!ok || major != 2) {
+	u32 version = 0;
+	if (!glibc_parse_version(s, 2, &version) || version/10000 != 2) {
 		gb_printf_err("-minimum-glibc-version:%.*s must be a glibc version as <major>.<minor>, such as 2.17\n", LIT(s));
 		return false;
 	}
@@ -110,12 +118,11 @@ gb_internal bool glibc_init_minimum_version(BuildContext *bc) {
 		return false;
 	}
 	GlibcAbiArch table = glibc_abi_arch(bc->metrics.arch);
-	if (table.count == 0) {
+	if (table.versions.count == 0) {
 		gb_printf_err("-minimum-glibc-version is not supported on %.*s\n", LIT(target_arch_names[bc->metrics.arch]));
 		return false;
 	}
 
-	u32 version = major*10000 + minor*100;
 	u32 oldest = gb_max(table.base_version, cast(u32)GLIBC_OLDEST_MINIMUM_VERSION);
 	if (version < oldest) {
 		gb_printf_err("-minimum-glibc-version:%.*s is older than glibc %.*s, the oldest supported on %.*s\n",
@@ -143,52 +150,38 @@ gb_internal bool glibc_is_library(String lib) {
 	       lib == "anl";
 }
 
-struct GlibcSymbolVersions {
-	GlibcAbiVersion const *versions; // oldest first
-	isize                  count;
-};
+gb_internal String glibc_abi_name(GlibcAbiVersion const &v) {
+	return make_string_c(glibc_abi_names + v.name);
+}
 
-// Every version of a glibc symbol on the target architecture, none when it is no glibc symbol
-gb_internal GlibcSymbolVersions glibc_symbol_versions(String name) {
-	isize lo = 0, hi = gb_count_of(glibc_abi_names);
+// Every version of a glibc symbol on the target architecture, oldest first, and none when it is no glibc symbol
+gb_internal Slice<GlibcAbiVersion const> glibc_symbol_versions(String name) {
+	Slice<GlibcAbiVersion const> table = glibc_abi_arch(build_context.metrics.arch).versions;
+	isize lo = 0, hi = table.count;
 	while (lo < hi) {
 		isize mid = lo + (hi-lo)/2;
-		if (make_string_c(glibc_abi_names[mid]) < name) {
-			lo = mid+1;
-		} else {
-			hi = mid;
-		}
-	}
-	if (lo == gb_count_of(glibc_abi_names) || make_string_c(glibc_abi_names[lo]) != name) {
-		return {};
-	}
-	u16 index = cast(u16)lo;
-
-	GlibcAbiArch table = glibc_abi_arch(build_context.metrics.arch);
-	lo = 0, hi = table.count;
-	while (lo < hi) {
-		isize mid = lo + (hi-lo)/2;
-		if (table.versions[mid].name < index) {
+		if (glibc_abi_name(table[mid]) < name) {
 			lo = mid+1;
 		} else {
 			hi = mid;
 		}
 	}
 	isize end = lo;
-	while (end < table.count && table.versions[end].name == index) {
+	while (end < table.count && glibc_abi_name(table[end]) == name) {
 		end += 1;
 	}
-	return {table.versions + lo, end - lo};
+	return slice(table, lo, end);
 }
 
 // The newest version at or below the floor, which is the one to pin to: older versions of a symbol are
 // compatibility shims that keep old behaviour, such as `memcpy@GLIBC_2.2.5` being `memmove`
-gb_internal GlibcAbiVersion const *glibc_symbol_pin(GlibcSymbolVersions vs, u32 floor) {
+gb_internal GlibcAbiVersion const *glibc_symbol_pin(Slice<GlibcAbiVersion const> versions, u32 floor) {
 	GlibcAbiVersion const *pin = nullptr;
-	for (isize i = 0; i < vs.count; i++) {
-		if (vs.versions[i].version <= floor) {
-			pin = &vs.versions[i];
+	for (GlibcAbiVersion const &v : versions) {
+		if (v.version > floor) {
+			break;
 		}
+		pin = &v;
 	}
 	return pin;
 }
@@ -225,7 +218,7 @@ gb_global char const *const glibc_libcalls[] = {
 //
 //     __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end)
 //
-// `__libc_start_main` is called at its oldest version, which every glibc has. From glibc 2.34 on, `Scrt1.o` calls
+// `__libc_start_main` is pinned like every other glibc reference. From glibc 2.34 on, `Scrt1.o` calls
 // `__libc_start_main@GLIBC_2.34` with `init` set to nil, which older glibc cannot start.
 //
 //   * `init` is `_odin_glibc_init` (base:runtime), which runs `.init_array`. glibc before 2.34 ran the executable's
@@ -238,16 +231,14 @@ gb_global char const *const glibc_libcalls[] = {
 // The ABI of each architecture says what is in the registers and on the stack at the entry point.
 //
 // `-nostartfiles` drops `crtbegin.o` as well, so this also defines `__dso_handle`, which C and C++ code
-// passes to `__cxa_atexit`, and `_IO_stdin_used`, which tells glibc that the program uses the current `FILE`.
-gb_internal char const *glibc_start_asm(TargetArchKind arch) {
+// passes to `__cxa_atexit`, and `_IO_stdin_used`, which tells glibc that the program uses the current `FILE`
+// (0x20001, csu/init.c).
+gb_internal gbString glibc_start_asm(void) {
+	TargetArchKind arch = build_context.metrics.arch;
+	char const *code = nullptr;
 	switch (arch) {
 	case TargetArch_amd64:
-		return
-			".pushsection .text\n"
-			".globl _start\n"
-			".type _start, %function\n"
-			".p2align 4\n"
-			"_start:\n"
+		code =
 			"\txorl %ebp, %ebp\n"                                 // the outermost frame
 			"\tmovq %rdx, %r9\n"                                  // rtld_fini
 			"\tmovq %rsp, %r10\n"                                 // argc, argv..., envp...
@@ -260,26 +251,11 @@ gb_internal char const *glibc_start_asm(TargetArchKind arch) {
 			"\tmovq _odin_glibc_init@GOTPCREL(%rip), %rcx\n"      // init
 			"\tmovq main@GOTPCREL(%rip), %rdi\n"                  // main
 			"\tcall *__libc_start_main@GOTPCREL(%rip)\n"
-			"\thlt\n"
-			".size _start, .-_start\n"
-			".popsection\n"
-			".pushsection .data.rel.ro,\"aw\"\n"
-			".weak __dso_handle\n"
-			".hidden __dso_handle\n"
-			".type __dso_handle, %object\n"
-			".p2align 3\n"
-			"__dso_handle:\n"
-			"\t.quad __dso_handle\n"
-			".size __dso_handle, 8\n"
-			".popsection\n";
+			"\thlt\n";
+		break;
 
 	case TargetArch_i386:
-		return
-			".pushsection .text\n"
-			".globl _start\n"
-			".type _start, %function\n"
-			".p2align 4\n"
-			"_start:\n"
+		code =
 			"\txorl %ebp, %ebp\n"                                 // the outermost frame
 			"\tmovl %esp, %edi\n"                                 // argc, argv..., envp...
 			"\tmovl (%edi), %esi\n"                               // argc
@@ -297,26 +273,11 @@ gb_internal char const *glibc_start_asm(TargetArchKind arch) {
 			"\tpushl %esi\n"                                      // argc
 			"\tpushl main@GOT(%ebx)\n"                            // main
 			"\tcall *__libc_start_main@GOT(%ebx)\n"
-			"\thlt\n"
-			".size _start, .-_start\n"
-			".popsection\n"
-			".pushsection .data.rel.ro,\"aw\"\n"
-			".weak __dso_handle\n"
-			".hidden __dso_handle\n"
-			".type __dso_handle, %object\n"
-			".p2align 2\n"
-			"__dso_handle:\n"
-			"\t.long __dso_handle\n"
-			".size __dso_handle, 4\n"
-			".popsection\n";
+			"\thlt\n";
+		break;
 
 	case TargetArch_arm64:
-		return
-			".pushsection .text\n"
-			".globl _start\n"
-			".type _start, %function\n"
-			".p2align 2\n"
-			"_start:\n"
+		code =
 			"\tmov x29, #0\n"                                     // the outermost frame
 			"\tmov x30, #0\n"
 			"\tmov x5, x0\n"                                      // rtld_fini
@@ -329,28 +290,12 @@ gb_internal char const *glibc_start_asm(TargetArchKind arch) {
 			"\tldr x3, [x3, :got_lo12:_odin_glibc_init]\n"
 			"\tmov x4, #0\n"                                      // fini
 			"\tbl __libc_start_main\n"
-			"\tbrk #0\n"
-			".size _start, .-_start\n"
-			".popsection\n"
-			".pushsection .data.rel.ro,\"aw\"\n"
-			".weak __dso_handle\n"
-			".hidden __dso_handle\n"
-			".type __dso_handle, %object\n"
-			".p2align 3\n"
-			"__dso_handle:\n"
-			"\t.xword __dso_handle\n"
-			".size __dso_handle, 8\n"
-			".popsection\n";
+			"\tbrk #0\n";
+		break;
 
 	case TargetArch_arm32:
 		// NOTE(bill): in ARM state, the PC reads as the address of the instruction plus 8
-		return
-			".pushsection .text\n"
-			".arm\n"
-			".globl _start\n"
-			".type _start, %function\n"
-			".p2align 2\n"
-			"_start:\n"
+		code =
 			"\tmov fp, #0\n"                                      // the outermost frame
 			"\tmov lr, #0\n"
 			"\tmov r4, sp\n"                                      // stack_end: argc, argv..., envp...
@@ -369,27 +314,12 @@ gb_internal char const *glibc_start_asm(TargetArchKind arch) {
 			"\tbl __libc_start_main\n"
 			"\tb .\n"                                             // `__libc_start_main` never returns
 			"3:\t.word main - (1b + 8)\n"
-			"4:\t.word _odin_glibc_init - (2b + 8)\n"
-			".size _start, .-_start\n"
-			".popsection\n"
-			".pushsection .data.rel.ro,\"aw\"\n"
-			".weak __dso_handle\n"
-			".hidden __dso_handle\n"
-			".type __dso_handle, %object\n"
-			".p2align 2\n"
-			"__dso_handle:\n"
-			"\t.long __dso_handle\n"
-			".size __dso_handle, 4\n"
-			".popsection\n";
+			"4:\t.word _odin_glibc_init - (2b + 8)\n";
+		break;
 
 	case TargetArch_riscv64:
 		// NOTE(bill): `gp` is set first, as the linker may have relaxed accesses in the executable to be relative to it
-		return
-			".pushsection .text\n"
-			".globl _start\n"
-			".type _start, %function\n"
-			".p2align 2\n"
-			"_start:\n"
+		code =
 			".option push\n"
 			".option norelax\n"
 			"\tlla gp, __global_pointer$\n"
@@ -405,32 +335,48 @@ gb_internal char const *glibc_start_asm(TargetArchKind arch) {
 			"\tlla a3, _odin_glibc_init\n"                        // init
 			"\tli a4, 0\n"                                        // fini
 			"\tcall __libc_start_main\n"
-			"\tebreak\n"
-			".size _start, .-_start\n"
-			".popsection\n"
-			".pushsection .data.rel.ro,\"aw\"\n"
-			".weak __dso_handle\n"
-			".hidden __dso_handle\n"
-			".type __dso_handle, %object\n"
-			".p2align 3\n"
-			"__dso_handle:\n"
-			"\t.dword __dso_handle\n"
-			".size __dso_handle, 8\n"
-			".popsection\n";
+			"\tebreak\n";
+		break;
 	}
-	return nullptr;
-}
+	GB_ASSERT(code != nullptr);
 
-// `_IO_stdin_used` is glibc's own constant for the current `FILE`, 0x20001 (csu/init.c)
-gb_global char const glibc_io_stdin_used_asm[] =
-	".pushsection .rodata\n"
-	".globl _IO_stdin_used\n"
-	".type _IO_stdin_used, %object\n"
-	".p2align 2\n"
-	"_IO_stdin_used:\n"
-	"\t.long 0x20001\n"
-	".size _IO_stdin_used, 4\n"
-	".popsection\n";
+	gbString s = gb_string_make(heap_allocator(), ".pushsection .text\n");
+	if (arch == TargetArch_arm32) {
+		s = gb_string_appendc(s, ".arm\n"); // whichever instruction set the module asm starts in
+	}
+	s = gb_string_appendc(s,
+		".globl _start\n"
+		".type _start, %function\n"
+		".p2align 4\n"
+		"_start:\n");
+	s = gb_string_appendc(s, code);
+	s = gb_string_appendc(s,
+		".size _start, .-_start\n"
+		".popsection\n");
+
+	int ptr_size = cast(int)build_context.metrics.ptr_size;
+	s = gb_string_append_fmt(s,
+		".pushsection .data.rel.ro,\"aw\"\n"
+		".weak __dso_handle\n"
+		".hidden __dso_handle\n"
+		".type __dso_handle, %%object\n"
+		".balign %d\n"
+		"__dso_handle:\n"
+		"\t.%dbyte __dso_handle\n"
+		".size __dso_handle, %d\n"
+		".popsection\n",
+		ptr_size, ptr_size, ptr_size);
+
+	return gb_string_appendc(s,
+		".pushsection .rodata\n"
+		".globl _IO_stdin_used\n"
+		".type _IO_stdin_used, %object\n"
+		".balign 4\n"
+		"_IO_stdin_used:\n"
+		"\t.4byte 0x20001\n"
+		".size _IO_stdin_used, 4\n"
+		".popsection\n");
+}
 
 
 ////////////////////////////////////////////////////////////////
@@ -459,13 +405,29 @@ gb_internal u64 glibc_elf_read(GlibcElfReader *r, u64 offset, isize size) {
 	return value;
 }
 
-gb_internal String glibc_elf_string(GlibcElfReader *r, u64 table_offset, u64 table_size, u64 index) {
-	if (index >= table_size || table_offset + table_size > cast(u64)r->size) {
+struct GlibcElfSection {
+	u32 type;
+	u64 offset;
+	u64 size;
+	u32 link;
+};
+
+// The section another one links to
+gb_internal GlibcElfSection glibc_elf_section(GlibcElfReader *r, Array<GlibcElfSection> const &sections, u32 index) {
+	if (index >= sections.count) {
 		r->ok = false;
 		return {};
 	}
-	u8 const *start = r->data + table_offset + index;
-	isize max = cast(isize)(table_size - index);
+	return sections[index];
+}
+
+gb_internal String glibc_elf_string(GlibcElfReader *r, GlibcElfSection const &strtab, u64 index) {
+	if (index >= strtab.size || strtab.offset + strtab.size > cast(u64)r->size) {
+		r->ok = false;
+		return {};
+	}
+	u8 const *start = r->data + strtab.offset + index;
+	isize max = cast(isize)(strtab.size - index);
 	isize len = 0;
 	while (len < max && start[len] != 0) {
 		len += 1;
@@ -473,19 +435,11 @@ gb_internal String glibc_elf_string(GlibcElfReader *r, u64 table_offset, u64 tab
 	return make_string(start, len);
 }
 
-struct GlibcElfSection {
-	u32 type;
-	u64 offset;
-	u64 size;
-	u32 link;
-	u64 entsize;
-};
-
 struct GlibcVersionNeed {
 	String file;
 	String node;
-	u32    version;
-	u16    index; // what `.gnu.version` holds for the symbols that need it
+	u32    version; // 0 when unknown, such as `GLIBC_PRIVATE`
+	u16    index;   // what `.gnu.version` holds for the symbols that need it
 };
 
 // Returns false, after reporting it, when the output needs a glibc newer than the floor
@@ -515,15 +469,13 @@ gb_internal bool glibc_check_output_versions(String path) {
 		GlibcElfSection s = {};
 		s.type = cast(u32)glibc_elf_read(&r, sh+4, 4);
 		if (r.is_64) {
-			s.offset  = glibc_elf_read(&r, sh+24, 8);
-			s.size    = glibc_elf_read(&r, sh+32, 8);
-			s.link    = cast(u32)glibc_elf_read(&r, sh+40, 4);
-			s.entsize = glibc_elf_read(&r, sh+56, 8);
+			s.offset = glibc_elf_read(&r, sh+24, 8);
+			s.size   = glibc_elf_read(&r, sh+32, 8);
+			s.link   = cast(u32)glibc_elf_read(&r, sh+40, 4);
 		} else {
-			s.offset  = glibc_elf_read(&r, sh+16, 4);
-			s.size    = glibc_elf_read(&r, sh+20, 4);
-			s.link    = cast(u32)glibc_elf_read(&r, sh+24, 4);
-			s.entsize = glibc_elf_read(&r, sh+36, 4);
+			s.offset = glibc_elf_read(&r, sh+16, 4);
+			s.size   = glibc_elf_read(&r, sh+20, 4);
+			s.link   = cast(u32)glibc_elf_read(&r, sh+24, 4);
 		}
 		array_add(&sections, s);
 	}
@@ -543,49 +495,41 @@ gb_internal bool glibc_check_output_versions(String path) {
 	if (verneed == nullptr) {
 		return r.ok; // no versioned references at all
 	}
-	if (verneed->link >= sections.count) {
-		r.ok = false;
-	}
 
 	u32 floor = build_context.minimum_glibc_version;
 	auto too_new = array_make<GlibcVersionNeed>(heap_allocator());
 	defer (array_free(&too_new));
 
-	if (r.ok) {
-		GlibcElfSection strtab = sections[verneed->link];
-		u64 vn = verneed->offset;
-		for (u64 count = 0; r.ok && count < (1<<16); count++) {
-			u64 vn_cnt  = glibc_elf_read(&r, vn+2, 2);
-			u64 vn_file = glibc_elf_read(&r, vn+4, 4);
-			u64 vn_aux  = glibc_elf_read(&r, vn+8, 4);
-			u64 vn_next = glibc_elf_read(&r, vn+12, 4);
-			String file = glibc_elf_string(&r, strtab.offset, strtab.size, vn_file);
+	// Every offset only moves forward and every read is bounds checked, so a malformed chain ends in `!r.ok`
+	GlibcElfSection strtab = glibc_elf_section(&r, sections, verneed->link);
+	for (u64 vn = verneed->offset; r.ok; /**/) {
+		u64 vn_cnt  = glibc_elf_read(&r, vn+2, 2);
+		u64 vn_file = glibc_elf_read(&r, vn+4, 4);
+		u64 vn_aux  = glibc_elf_read(&r, vn+8, 4);
+		u64 vn_next = glibc_elf_read(&r, vn+12, 4);
+		String file = glibc_elf_string(&r, strtab, vn_file);
 
-			u64 vna = vn + vn_aux;
-			for (u64 j = 0; r.ok && j < vn_cnt; j++) {
-				u64 vna_other = glibc_elf_read(&r, vna+6, 2);
-				u64 vna_name  = glibc_elf_read(&r, vna+8, 4);
-				u64 vna_next  = glibc_elf_read(&r, vna+12, 4);
-				String node = glibc_elf_string(&r, strtab.offset, strtab.size, vna_name);
-
-				u32 version = 0;
-				if (node == "GLIBC_PRIVATE") {
-					array_add(&too_new, GlibcVersionNeed{file, node, 0, cast(u16)vna_other});
-				} else if (string_starts_with(node, str_lit("GLIBC_"))) {
-					if (!glibc_version_from_node_name(node, &version) || version > floor) {
-						array_add(&too_new, GlibcVersionNeed{file, node, version, cast(u16)vna_other});
-					}
+		u64 vna = vn + vn_aux;
+		for (u64 j = 0; r.ok && j < vn_cnt; j++) {
+			u64 vna_other = glibc_elf_read(&r, vna+6, 2);
+			u64 vna_name  = glibc_elf_read(&r, vna+8, 4);
+			u64 vna_next  = glibc_elf_read(&r, vna+12, 4);
+			String node = glibc_elf_string(&r, strtab, vna_name);
+			if (string_starts_with(node, str_lit("GLIBC_"))) {
+				u32 version = glibc_node_version(node);
+				if (version == 0 || version > floor) {
+					array_add(&too_new, GlibcVersionNeed{file, node, version, cast(u16)vna_other});
 				}
-				if (vna_next == 0) {
-					break;
-				}
-				vna += vna_next;
 			}
-			if (vn_next == 0) {
+			if (vna_next == 0) {
 				break;
 			}
-			vn += vn_next;
+			vna += vna_next;
 		}
+		if (vn_next == 0) {
+			break;
+		}
+		vn += vn_next;
 	}
 	if (!r.ok) {
 		gb_printf_err("Error: %.*s has malformed version sections, so its glibc versions cannot be checked\n", LIT(path));
@@ -593,6 +537,14 @@ gb_internal bool glibc_check_output_versions(String path) {
 	}
 	if (too_new.count == 0) {
 		return true;
+	}
+
+	GlibcElfSection dynstr = {};
+	u64 const sym_size = r.is_64 ? 24 : 16; // Elf64_Sym and Elf32_Sym
+	u64 sym_count = 0;
+	if (dynsym != nullptr && versym != nullptr) {
+		dynstr    = glibc_elf_section(&r, sections, dynsym->link);
+		sym_count = gb_min(dynsym->size / sym_size, versym->size / 2);
 	}
 
 	gb_printf_err("Error: %.*s needs a glibc newer than -minimum-glibc-version:%.*s\n",
@@ -607,20 +559,15 @@ gb_internal bool glibc_check_output_versions(String path) {
 		}
 
 		isize printed = 0;
-		if (dynsym != nullptr && versym != nullptr && dynsym->link < sections.count) {
-			GlibcElfSection dynstr = sections[dynsym->link];
-			u64 entsize = dynsym->entsize != 0 ? dynsym->entsize : (r.is_64 ? 24 : 16);
-			u64 sym_count = gb_min(dynsym->size / entsize, versym->size / 2);
-			for (u64 i = 1; r.ok && i < sym_count; i++) {
-				u64 index = glibc_elf_read(&r, versym->offset + i*2, 2) & 0x7fff;
-				if (index != need.index) {
-					continue;
-				}
-				u64 st_name = glibc_elf_read(&r, dynsym->offset + i*entsize, 4);
-				String name = glibc_elf_string(&r, dynstr.offset, dynstr.size, st_name);
-				gb_printf_err("%s %.*s", printed == 0 ? "" : ",", LIT(name));
-				printed += 1;
+		for (u64 i = 1; r.ok && i < sym_count; i++) {
+			u64 index = glibc_elf_read(&r, versym->offset + i*2, 2) & 0x7fff;
+			if (index != need.index) {
+				continue;
 			}
+			u64 st_name = glibc_elf_read(&r, dynsym->offset + i*sym_size, 4);
+			String name = glibc_elf_string(&r, dynstr, st_name);
+			gb_printf_err("%s %.*s", printed == 0 ? "" : ",", LIT(name));
+			printed += 1;
 		}
 		if (printed == 0) {
 			gb_printf_err(" no symbol, the link itself needs it");

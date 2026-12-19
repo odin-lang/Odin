@@ -34,7 +34,7 @@ gb_internal void print_all_errors(void) {}
 gb_internal bool any_errors(void)   { return false; }
 gb_internal bool any_warnings(void) { return false; }
 
-gb_global u32 const GLIBC_ABI_OLDEST_TAG_MINOR = 17;
+gb_global u32 const GLIBC_ABI_OLDEST_TAG = 21700;
 
 struct GlibcAbiArchInfo {
 	char const *name;    // Odin's name, as in `TargetArch_<name>`
@@ -70,7 +70,7 @@ struct GlibcAbiTag {
 };
 
 struct GlibcAbiEntry {
-	isize name;
+	isize name; // where its name starts in the names string
 	u32   version;
 	u8    libs;
 };
@@ -164,51 +164,33 @@ gb_internal isize line_fields(String line, String *fields, isize cap) {
 	return count;
 }
 
-// A decimal number below `limit`, digits only
-gb_internal bool parse_decimal(String s, u32 limit, u32 *value) {
-	if (s.len == 0) {
+// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100, as glibc.cpp reads them
+gb_internal bool parse_version(String s, isize max_parts, u32 *version_) {
+	u32 parts[3] = {};
+	isize count = 1;
+	isize digits = 0;
+	for (isize i = 0; i < s.len; i++) {
+		if (s[i] == '.' && digits != 0 && count < max_parts) {
+			count += 1;
+			digits = 0;
+		} else if (gb_char_is_digit(s[i]) && parts[count-1] < 10) {
+			parts[count-1] = parts[count-1]*10 + (s[i] - '0');
+			digits += 1;
+		} else {
+			return false;
+		}
+	}
+	if (count < 2 || digits == 0) {
 		return false;
 	}
-	u32 v = 0;
-	for (isize i = 0; i < s.len; i++) {
-		if (!gb_char_is_digit(cast(char)s[i])) {
-			return false;
-		}
-		v = v*10 + cast(u32)(s[i] - '0');
-		if (v >= limit) {
-			return false;
-		}
-	}
-	*value = v;
+	*version_ = parts[0]*10000 + parts[1]*100 + parts[2];
 	return true;
 }
 
 // `GLIBC_2.2.5` -> 20205; anything else, such as `GLIBC_PRIVATE`, -> false
-gb_internal bool parse_version(String s, u32 *version) {
+gb_internal bool parse_node_version(String node, u32 *version) {
 	String const prefix = str_lit("GLIBC_");
-	if (!string_starts_with(s, prefix)) {
-		return false;
-	}
-	String rest = substring(s, prefix.len, s.len);
-	u32 parts[3] = {};
-	isize count = 0;
-	for (;;) {
-		isize dot = string_index_byte(rest, '.');
-		String part = dot < 0 ? rest : substring(rest, 0, dot);
-		if (count == 3 || !parse_decimal(part, 100, &parts[count])) {
-			return false;
-		}
-		count += 1;
-		if (dot < 0) {
-			break;
-		}
-		rest = substring(rest, dot+1, rest.len);
-	}
-	if (count < 2) {
-		return false;
-	}
-	*version = parts[0]*10000 + parts[1]*100 + parts[2];
-	return true;
+	return string_starts_with(node, prefix) && parse_version(substring(node, prefix.len, node.len), 3, version);
 }
 
 // The release tags `glibc-2.N` from 2.17 on, oldest first.
@@ -219,15 +201,15 @@ gb_internal Array<GlibcAbiTag> release_tags(String repo) {
 	gbString out = git(repo, {args, gb_count_of(args)});
 	defer (gb_string_free(out));
 
-	String const prefix = str_lit("glibc-2.");
+	String const prefix = str_lit("glibc-");
 	String text = gbstring_to_string(out);
 	String line = {};
 	for (isize offset = 0; next_line(text, &offset, &line); /**/) {
-		u32 minor = 0;
+		u32 version = 0;
 		if (string_starts_with(line, prefix) &&
-		    parse_decimal(substring(line, prefix.len, line.len), 90, &minor) &&
-		    minor >= GLIBC_ABI_OLDEST_TAG_MINOR) {
-			array_add(&tags, GlibcAbiTag{copy_string(heap_allocator(), line), 20000 + minor*100});
+		    parse_version(substring(line, prefix.len, line.len), 2, &version) &&
+		    version >= GLIBC_ABI_OLDEST_TAG) {
+			array_add(&tags, GlibcAbiTag{copy_string(heap_allocator(), line), version});
 		}
 	}
 	natural_merge_sort(tags.data, tags.count, [](GlibcAbiTag const &x, GlibcAbiTag const &y) -> int {
@@ -253,13 +235,13 @@ gb_internal void read_abilist(GlibcAbiArchTable *t, String text, u8 lib_bit) {
 
 		String name = {}, kind = {};
 		if (!indented && count == 1) {
-			has_current = parse_version(f[0], &current);
+			has_current = parse_node_version(f[0], &current);
 			continue;
 		} else if (indented && count >= 2) {
 			name = f[0];
 			kind = f[1];
 		} else if (!indented && count >= 3) {
-			has_current = parse_version(f[0], &current);
+			has_current = parse_node_version(f[0], &current);
 			name = f[1];
 			kind = f[2];
 		} else {
@@ -291,10 +273,6 @@ gb_internal void read_abilist(GlibcAbiArchTable *t, String text, u8 lib_bit) {
 	}
 }
 
-gb_internal int string_cmp_proc(String const &x, String const &y) {
-	return string_compare(x, y);
-}
-
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fatal("usage: glibc_abi <path to a glibc git clone> [output path]");
@@ -306,7 +284,7 @@ int main(int argc, char **argv) {
 
 	Array<GlibcAbiTag> tags = release_tags(repo);
 	if (tags.count == 0) {
-		fatal("no release tags glibc-2.%u or newer in %.*s", GLIBC_ABI_OLDEST_TAG_MINOR, LIT(repo));
+		fatal("no release tags from glibc-2.17 on in %.*s", LIT(repo));
 	}
 	GlibcAbiTag const &oldest = tags[0];
 	GlibcAbiTag const &newest = tags[tags.count-1];
@@ -389,14 +367,17 @@ int main(int argc, char **argv) {
 			}
 		}
 	}
-	natural_merge_sort(names.data, names.count, string_cmp_proc);
-	if (names.count > (1<<16)) {
-		fatal("%td names do not fit a u16 index", names.count);
-	}
-	StringMap<isize> name_index = {};
-	string_map_init(&name_index, names.count);
-	for (isize i = 0; i < names.count; i++) {
-		string_map_set(&name_index, names[i], i);
+	natural_merge_sort(names.data, names.count, string_compare);
+	// One string for all of them, as MSVC gives every string literal a section of its own
+	StringMap<isize> name_offsets = {};
+	string_map_init(&name_offsets, names.count);
+	isize names_size = 0;
+	for (String const &name : names) {
+		if (names_size > U16_MAX) {
+			fatal("the names do not fit a u16 offset");
+		}
+		string_map_set(&name_offsets, name, names_size);
+		names_size += name.len + 1;
 	}
 
 	gbString b = gb_string_make_reserve(heap_allocator(), 1<<20);
@@ -417,23 +398,12 @@ int main(int argc, char **argv) {
 	}
 	b = gb_string_appendc(b, "};\n\n");
 
-	b = gb_string_appendc(b, "struct GlibcAbiVersion {\n");
-	b = gb_string_appendc(b, "\tu32 version; // 2.2.5 is 20205\n");
-	b = gb_string_appendc(b, "\tu16 name;    // index into glibc_abi_names\n");
-	b = gb_string_appendc(b, "\tu8  libs;    // the libraries that exported it, in any release tag read\n");
-	b = gb_string_appendc(b, "};\n\n");
-
-	b = gb_string_appendc(b, "struct GlibcAbiArch {\n");
-	b = gb_string_appendc(b, "\tu32                    base_version;\n");
-	b = gb_string_appendc(b, "\tGlibcAbiVersion const *versions; // sorted by name, then version\n");
-	b = gb_string_appendc(b, "\tisize                  count;\n");
-	b = gb_string_appendc(b, "};\n\n");
-
-	b = gb_string_append_fmt(b, "gb_global char const *const glibc_abi_names[%td] = {\n", names.count);
+	b = gb_string_append_fmt(b, "// %td names, each ending in a NUL\n", names.count);
+	b = gb_string_appendc(b, "gb_global char const glibc_abi_names[] =\n");
 	for (String const &name : names) {
-		b = gb_string_append_fmt(b, "\t\"%.*s\",\n", LIT(name));
+		b = gb_string_append_fmt(b, "\t\"%.*s\\0\"\n", LIT(name));
 	}
-	b = gb_string_appendc(b, "};\n\n");
+	b = gb_string_appendc(b, "\t;\n\n");
 
 	{
 		auto marker_names = array_make<String>(heap_allocator());
@@ -441,13 +411,8 @@ int main(int argc, char **argv) {
 		for (auto const &entry : markers) {
 			array_add(&marker_names, entry.key);
 		}
-		natural_merge_sort(marker_names.data, marker_names.count, string_cmp_proc);
+		natural_merge_sort(marker_names.data, marker_names.count, string_compare);
 
-		b = gb_string_appendc(b, "struct GlibcAbiMarker {\n");
-		b = gb_string_appendc(b, "\tchar const *name;\n");
-		b = gb_string_appendc(b, "\tu32         version; // the first release that has it\n");
-		b = gb_string_appendc(b, "};\n\n");
-		b = gb_string_appendc(b, "// Version nodes with no symbols, which a link can still need\n");
 		b = gb_string_append_fmt(b, "gb_global GlibcAbiMarker const glibc_abi_markers[%td] = {\n", marker_names.count);
 		for (String const &name : marker_names) {
 			b = gb_string_append_fmt(b, "\t{\"%.*s\", %u},\n", LIT(name), string_map_must_get(&markers, name));
@@ -459,7 +424,7 @@ int main(int argc, char **argv) {
 		auto entries = array_make<GlibcAbiEntry>(heap_allocator());
 		defer (array_free(&entries));
 		for (auto const &entry : tables[ai].symbols) {
-			isize name = string_map_must_get(&name_index, entry.key);
+			isize name = string_map_must_get(&name_offsets, entry.key);
 			for (GlibcAbiSymbolVersion const &v : entry.value) {
 				array_add(&entries, GlibcAbiEntry{name, v.version, v.libs});
 			}
@@ -482,7 +447,7 @@ int main(int argc, char **argv) {
 	b = gb_string_appendc(b, "\tswitch (arch) {\n");
 	for (isize ai = 0; ai < GLIBC_ABI_ARCH_COUNT; ai++) {
 		char const *name = glibc_abi_arches[ai].name;
-		b = gb_string_append_fmt(b, "\tcase TargetArch_%s: return {%u, glibc_abi_%s, gb_count_of(glibc_abi_%s)};\n", name, tables[ai].base, name, name);
+		b = gb_string_append_fmt(b, "\tcase TargetArch_%s: return {%u, {glibc_abi_%s, gb_count_of(glibc_abi_%s)}};\n", name, tables[ai].base, name, name);
 	}
 	b = gb_string_appendc(b, "\t}\n");
 	b = gb_string_appendc(b, "\treturn {};\n");
