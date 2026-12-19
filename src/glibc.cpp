@@ -6,13 +6,15 @@
 //     instead of the host's `Scrt1.o`, which needs `__libc_start_main@GLIBC_2.34` on a glibc 2.34+ host
 //   * a glibc binding with no version at or below the floor is a compile-time error (checker.cpp)
 //   * after the link, every glibc version the output needs is checked against the floor (linker.cpp)
+//   * libcrypt counts as glibc: it was part of glibc until 2.39, and libxcrypt's `libcrypt.so.1` keeps its versions.
+//     It links by that name, never as libxcrypt's `libcrypt.so.2`, which has none of them (linker.cpp)
 //
 // The versions come from glibc's own `*.abilist` files, through `src/gen/glibc_abi.cpp`.
 
 struct GlibcAbiVersion {
 	u32 version; // 2.2.5 is 20205
 	u16 name;    // where its name starts in glibc_abi_names
-	u8  libs;    // the `GlibcLib` libraries that exported it, in any release read
+	u16 libs;    // the `GlibcLib` libraries that exported it, in any release read
 };
 
 struct GlibcAbiArch {
@@ -32,7 +34,7 @@ struct GlibcAbiMarker {
 #define GLIBC_OLDEST_MINIMUM_VERSION 21700
 
 // The `GlibcLib` bits of every version pinned, which say what the link needs below glibc 2.34 (linker.cpp)
-gb_global u8 glibc_pinned_libs;
+gb_global u16 glibc_pinned_libs;
 
 gb_internal bool glibc_version_is_given(void) {
 	return build_context.minimum_glibc_version != 0;
@@ -147,7 +149,8 @@ gb_internal bool glibc_is_library(String lib) {
 	       lib == "dl"      ||
 	       lib == "rt"      ||
 	       lib == "util"    ||
-	       lib == "anl";
+	       lib == "anl"     ||
+	       lib == "crypt";
 }
 
 gb_internal String glibc_abi_name(GlibcAbiVersion const &v) {
@@ -440,7 +443,7 @@ gb_internal String glibc_elf_string(GlibcElfReader *r, GlibcElfSection const &st
 struct GlibcVersionNeed {
 	String file;
 	String node;
-	u32    version; // 0 when unknown, such as `GLIBC_PRIVATE`
+	u32    version; // 0 when unknown, such as `GLIBC_PRIVATE` or libxcrypt's `XCRYPT_2.0`
 	u16    index;   // what `.gnu.version` holds for the symbols that need it
 };
 
@@ -522,6 +525,8 @@ gb_internal bool glibc_check_output_versions(String path) {
 				if (version == 0 || version > floor) {
 					array_add(&too_new, GlibcVersionNeed{file, node, version, cast(u16)vna_other});
 				}
+			} else if (string_starts_with(file, str_lit("libcrypt.so"))) {
+				array_add(&too_new, GlibcVersionNeed{file, node, 0, cast(u16)vna_other});
 			}
 			if (vna_next == 0) {
 				break;
@@ -554,6 +559,8 @@ gb_internal bool glibc_check_output_versions(String path) {
 	for (GlibcVersionNeed const &need : too_new) {
 		if (need.node == "GLIBC_PRIVATE") {
 			gb_printf_err("\t%.*s (%.*s), glibc's internals, which change with every release:", LIT(need.node), LIT(need.file));
+		} else if (!string_starts_with(need.node, str_lit("GLIBC_"))) {
+			gb_printf_err("\t%.*s (%.*s), libxcrypt's own, which glibc's libcrypt never had:", LIT(need.node), LIT(need.file));
 		} else if (need.version == 0) {
 			gb_printf_err("\t%.*s (%.*s), unknown to this compiler:", LIT(need.node), LIT(need.file));
 		} else {

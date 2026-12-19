@@ -1305,7 +1305,11 @@ try_cross_linking:;
 							bool has_dir = string_contains_char(lib, '/') || string_contains_char(lib, '\\');
 							// NOTE(jeroen): Archives are passed by path. Shared libraries are passed as `-L<dir>
 							// -l:<name>`, so `DT_NEEDED` is a bare file name whichever host links them.
-							if (is_static && has_dir) {
+							if (lib == "crypt" && glibc_version_is_given()) {
+								// NOTE(bill): glibc's libcrypt, whose versions the references are pinned to (glibc.cpp). libxcrypt keeps it
+								// as `libcrypt.so.1`, but `-lcrypt` can find its own `libcrypt.so.2`
+								lib_str = gb_string_appendc(lib_str, " -l:libcrypt.so.1 ");
+							} else if (is_static && has_dir) {
 								lib_str = gb_string_appendc(lib_str, " ");
 								lib_str = append_quoted(lib_str, lib);
 								lib_str = gb_string_appendc(lib_str, " ");

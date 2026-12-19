@@ -50,13 +50,15 @@ gb_global GlibcAbiArchInfo const glibc_abi_arches[] = {
 };
 enum {GLIBC_ABI_ARCH_COUNT = gb_count_of(glibc_abi_arches)};
 
-// The libraries that make up glibc for linking purposes, in the order of the `GlibcLib_*` bits
-gb_global char const *const glibc_abi_libs[]      = {"libc", "libm", "ld", "libpthread", "libdl", "librt", "libutil", "libanl"};
-gb_global char const *const glibc_abi_lib_enums[] = {"c",    "m",    "ld", "pthread",    "dl",    "rt",    "util",    "anl"};
+// The libraries that make up glibc for linking purposes, in the order of the `GlibcLib_*` bits.
+// libcrypt left glibc in 2.39, and libxcrypt's `libcrypt.so.1` keeps its versions.
+gb_global char const *const glibc_abi_libs[]      = {"libc", "libm", "ld", "libpthread", "libdl", "librt", "libutil", "libanl", "libcrypt"};
+gb_global char const *const glibc_abi_lib_enums[] = {"c",    "m",    "ld", "pthread",    "dl",    "rt",    "util",    "anl",    "crypt"};
+GB_STATIC_ASSERT(gb_count_of(glibc_abi_libs) <= 16); // a bit each in a u16
 
 struct GlibcAbiSymbolVersion {
 	u32 version;
-	u8  libs; // bit per library that exported it, in any tag read
+	u16 libs; // bit per library that exported it, in any tag read
 };
 
 struct GlibcAbiArchTable {
@@ -72,7 +74,7 @@ struct GlibcAbiTag {
 struct GlibcAbiEntry {
 	isize name; // where its name starts in the names string
 	u32   version;
-	u8    libs;
+	u16   libs;
 };
 
 gb_internal void fatal(char const *fmt, ...) {
@@ -221,7 +223,7 @@ gb_internal Array<GlibcAbiTag> release_tags(String repo) {
 // Reads one list. Newer lists have a line per symbol, `GLIBC_2.2.5 malloc F`. Lists before
 // glibc 2.24 have a version line, `GLIBC_2.2.5`, then its symbols indented, ` malloc F`.
 // Symbols of type `A` only name a version, and `GLIBC_PRIVATE` is no interface.
-gb_internal void read_abilist(GlibcAbiArchTable *t, String text, u8 lib_bit) {
+gb_internal void read_abilist(GlibcAbiArchTable *t, String text, u16 lib_bit) {
 	bool has_current = false;
 	u32  current     = 0;
 	String line = {};
@@ -347,7 +349,7 @@ int main(int argc, char **argv) {
 				gb_snprintf(object, gb_size_of(object), "%.*s:%s", LIT(tag.name), path);
 				String show_args[] = {str_lit("show"), make_string_c(object)};
 				gbString list = git(repo, {show_args, gb_count_of(show_args)});
-				read_abilist(&tables[ai], gbstring_to_string(list), cast(u8)(1u << li));
+				read_abilist(&tables[ai], gbstring_to_string(list), cast(u16)(1u << li));
 				gb_string_free(list);
 			}
 		}
@@ -392,7 +394,7 @@ int main(int argc, char **argv) {
 
 	b = gb_string_append_fmt(b, "#define GLIBC_ABI_NEWEST_VERSION %u // %.*s\n\n", newest.version, LIT(newest.name));
 
-	b = gb_string_appendc(b, "enum GlibcLib : u8 {\n");
+	b = gb_string_appendc(b, "enum GlibcLib : u16 {\n");
 	for (isize i = 0; i < gb_count_of(glibc_abi_lib_enums); i++) {
 		b = gb_string_append_fmt(b, "\tGlibcLib_%-8s = 1<<%td, // %s\n", glibc_abi_lib_enums[i], i, glibc_abi_libs[i]);
 	}
