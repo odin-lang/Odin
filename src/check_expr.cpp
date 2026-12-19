@@ -11361,7 +11361,7 @@ gb_internal ExprKind check_basic_directive_expr(CheckerContext *c, Operand *o, A
 			file = path_prefix_map_apply(file);
 			break;
 		case SourceCodeLocationInfo_Obfuscated:
-			file = obfuscate_string(file, "F");
+			file = obfuscate_string(path_prefix_map_apply(file), "F");
 			break;
 		case SourceCodeLocationInfo_Filename:
 			file = last_path_element(file);
@@ -11380,7 +11380,7 @@ gb_internal ExprKind check_basic_directive_expr(CheckerContext *c, Operand *o, A
 			path = path_prefix_map_apply(path);
 			break;
 		case SourceCodeLocationInfo_Obfuscated:
-			path = obfuscate_string(path, "D");
+			path = obfuscate_string(path_prefix_map_apply(path), "D");
 			break;
 		case SourceCodeLocationInfo_Filename:
 			path = last_path_element(path);

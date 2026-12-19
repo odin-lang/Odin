@@ -3186,7 +3186,12 @@ gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 	if (cmp) {
 		return cmp;
 	}
-	
+
+	cmp = string_compare(x->pkg ? x->pkg->mapped_path : String{}, y->pkg ? y->pkg->mapped_path : String{});
+	if (cmp) {
+		return cmp;
+	}
+
 	cmp = string_compare(x->pkg ? x->pkg->fullpath : String{}, y->pkg ? y->pkg->fullpath : String{});
 	if (cmp) {
 		return cmp;

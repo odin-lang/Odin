@@ -247,6 +247,7 @@ struct AstPackage {
 	isize                 id;
 	String                name;
 	String                fullpath;
+	String                mapped_path;
 	Array<AstFile *>      files;
 	Array<AstForeignFile> foreign_files;
 	bool                  is_single_file;
