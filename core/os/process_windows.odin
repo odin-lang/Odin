@@ -518,7 +518,7 @@ _process_start :: proc(desc: Process_Desc) -> (process: Process, err: Error) {
 	process_info: win32.PROCESS_INFORMATION
 	ok := win32.CreateProcessW(
 		nil,
-		command_line_w,
+		cast(win32.LPWSTR)command_line_w,
 		nil,
 		nil,
 		true,
