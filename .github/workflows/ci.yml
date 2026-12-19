@@ -320,8 +320,8 @@ jobs:
             ./odin build tests/core/normal_minimum_glibc.odin -file -build-mode:test -all-packages -minimum-glibc-version:$floor -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -out:minimum_glibc/core_$floor
           done
       # The tests find their assets through ODIN_ROOT, an absolute path, and expect a regular user.
-      # The core:net and core:nbio tests need IPv6 loopback and io_uring, which Docker's defaults take away,
-      # and the time zone tests need a time zone database, which minimal images leave out.
+      # The core:net and core:nbio tests need IPv6 loopback and io_uring, which Docker's defaults take away.
+      # The time zone and certificate store tests need the system's time zones and CA certificates, which minimal images leave out.
       - name: Run them on CentOS 7, Ubuntu 18.04, and Debian 11
         run: |
           for pair in centos:7=2.17 ubuntu:18.04=2.27 debian:bullseye=2.31; do
@@ -330,6 +330,7 @@ jobs:
             echo "::group::$image, glibc $floor"
             docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
               -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
+              -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
               "$image" sh -c "./minimum_glibc/demo_$floor && ./minimum_glibc/core_$floor"
             echo "::endgroup::"
           done

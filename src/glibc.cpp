@@ -188,10 +188,12 @@ gb_internal GlibcAbiVersion const *glibc_symbol_pin(Slice<GlibcAbiVersion const>
 
 // Calls LLVM makes by itself when it lowers instructions and intrinsics. They are no declarations in the IR,
 // so every module pins them
+//
+// NOTE(bill): not `__tls_get_addr`: it has one version on every architecture, and GNU ld only relaxes
+// a thread-local access whose call names it plainly, not as `__tls_get_addr@GLIBC_2.3`
 gb_global char const *const glibc_libcalls[] = {
 	"memcpy", "memmove", "memset", "memcmp", "bcmp",
 	"__stack_chk_fail",
-	"__tls_get_addr", "___tls_get_addr",
 
 	"fmod",      "fmodf",
 	"sqrt",      "sqrtf",
