@@ -712,6 +712,8 @@ struct BuildContext {
 	String minimum_os_version_string;
 	bool   minimum_os_version_string_given;
 
+	String minimum_glibc_version_string;
+	u32    minimum_glibc_version; // 2.17 is 21700, and 0 when not given
 
 	int    ODIN_ANDROID_API_LEVEL;
 
@@ -2423,6 +2425,8 @@ gb_internal String infer_object_extension_from_build_context() {
 	return output_extension;
 }
 
+gb_internal bool glibc_init_minimum_version(BuildContext *bc); // glibc.cpp
+
 // NOTE(Jeroen): Set/create the output and other paths and report an error as appropriate.
 // We've previously called `parse_build_flags`, so `out_filepath` should be set.
 gb_internal bool init_build_paths(String init_filename) {
@@ -2460,6 +2464,10 @@ gb_internal bool init_build_paths(String init_filename) {
 		produces_output_file = true;
 	} else if (bc->command_kind & Command__does_build) {
 		produces_output_file = true;
+	}
+
+	if (!glibc_init_minimum_version(bc)) {
+		return false;
 	}
 
 	if (!produces_output_file) {

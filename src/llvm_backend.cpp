@@ -3489,6 +3489,122 @@ gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
 	}
 }
 
+// NOTE(bill): -minimum-glibc-version pins each glibc reference of a module to the newest version at or below the floor,
+// with `.symver name, name@GLIBC_<version>` in the module's asm. Unpinned, the linker binds a reference to the newest
+// version of the build host's glibc. This runs after the passes, which may have added declarations of their own.
+//
+//   * A module pins the glibc names it declares, and the calls LLVM makes by itself when it lowers instructions
+//     (`glibc_libcalls`), which are no declarations. Pinning more is no use: under LTO every name with a `.symver`
+//     is kept by the link, which can pull a member out of an archive
+//   * A name the program defines is never pinned, as `.symver` on a defined name defines `name@VERSION`,
+//     and neither is a name bound to a library that is not glibc
+//   * Always `@` and never `@@`, which is an error on an undefined name
+gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
+	u32 floor = build_context.minimum_glibc_version;
+
+	StringSet not_glibc = {};
+	string_set_init(&not_glibc, 64);
+	defer (string_set_destroy(&not_glibc));
+
+	for (Entity *e : gen->info->entities) {
+		Entity *library = nullptr;
+		String name = {};
+		if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+			library = e->Procedure.foreign_library;
+			name    = e->Procedure.link_name;
+		} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+			library = e->Variable.foreign_library;
+			name    = e->Variable.link_name.len != 0 ? e->Variable.link_name : e->token.string;
+		} else {
+			continue;
+		}
+		if (!glibc_is_foreign_library(library) && glibc_symbol_versions(name).count != 0) {
+			string_set_add(&not_glibc, name);
+		}
+	}
+
+	auto value_name = [](LLVMValueRef v) -> String {
+		size_t len = 0;
+		char const *text = LLVMGetValueName2(v, &len);
+		return make_string(cast(u8 const *)text, cast(isize)len);
+	};
+	auto add_if_defined = [&](LLVMValueRef v) {
+		if (!LLVMIsDeclaration(v)) {
+			String name = value_name(v);
+			if (glibc_symbol_versions(name).count != 0) {
+				string_set_add(&not_glibc, name);
+			}
+		}
+	};
+	for (auto const &entry : gen->modules) {
+		LLVMModuleRef mod = entry.value->mod;
+		for (LLVMValueRef v = LLVMGetFirstFunction(mod); v != nullptr; v = LLVMGetNextFunction(v)) {
+			add_if_defined(v);
+		}
+		for (LLVMValueRef v = LLVMGetFirstGlobal(mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
+			add_if_defined(v);
+		}
+		for (LLVMValueRef v = LLVMGetFirstGlobalAlias(mod); v != nullptr; v = LLVMGetNextGlobalAlias(v)) {
+			string_set_add(&not_glibc, value_name(v));
+		}
+	}
+
+	for (auto const &entry : gen->modules) {
+		lbModule *m = entry.value;
+		if (lb_is_module_empty(m)) {
+			continue;
+		}
+
+		StringSet pinned = {};
+		string_set_init(&pinned, 64);
+		defer (string_set_destroy(&pinned));
+
+		gbString s = gb_string_make(heap_allocator(), "");
+		defer (gb_string_free(s));
+
+		auto pin = [&](String name) {
+			if (string_set_exists(&not_glibc, name) || string_set_update(&pinned, name)) {
+				return;
+			}
+			GlibcAbiVersion const *version = glibc_symbol_pin(glibc_symbol_versions(name), floor);
+			if (version != nullptr) {
+				String v = glibc_version_to_string(version->version);
+				s = gb_string_append_fmt(s, ".symver %.*s, %.*s@GLIBC_%.*s\n", LIT(name), LIT(name), LIT(v));
+				glibc_pinned_libs |= version->libs;
+			}
+		};
+
+		if (m == &gen->default_module && build_context.build_mode == BuildMode_Executable && !build_context.no_crt) {
+			// NOTE(bill): Odin's own `_start` calls `__libc_start_main` at its oldest version, which every glibc has
+			String name = str_lit("__libc_start_main");
+			GlibcSymbolVersions versions = glibc_symbol_versions(name);
+			GB_ASSERT(versions.count != 0);
+			if (!string_set_update(&pinned, name)) {
+				String v = glibc_version_to_string(versions.versions[0].version);
+				s = gb_string_append_fmt(s, ".symver %.*s, %.*s@GLIBC_%.*s\n", LIT(name), LIT(name), LIT(v));
+			}
+		}
+
+		for (LLVMValueRef v = LLVMGetFirstFunction(m->mod); v != nullptr; v = LLVMGetNextFunction(v)) {
+			if (LLVMIsDeclaration(v) && LLVMGetIntrinsicID(v) == 0) {
+				pin(value_name(v));
+			}
+		}
+		for (LLVMValueRef v = LLVMGetFirstGlobal(m->mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
+			if (LLVMIsDeclaration(v)) {
+				pin(value_name(v));
+			}
+		}
+		for (char const *name : glibc_libcalls) {
+			pin(make_string_c(name));
+		}
+
+		if (gb_string_length(s) != 0) {
+			LLVMAppendModuleInlineAsm(m->mod, s, gb_string_length(s));
+		}
+	}
+}
+
 gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) {
 	LLVMCodeGenFileType code_gen_file_type = LLVMObjectFile;
 	if (build_context.build_mode == BuildMode_Assembly) {
@@ -4439,6 +4555,14 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
+	if (glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt) {
+		// NOTE(bill): with -minimum-glibc-version, an executable starts through Odin's own `_start` (see glibc.cpp)
+		char const *start = glibc_start_asm(build_context.metrics.arch);
+		GB_ASSERT(start != nullptr);
+		LLVMAppendModuleInlineAsm(default_module->mod, start, gb_strlen(start));
+		LLVMAppendModuleInlineAsm(default_module->mod, glibc_io_stdin_used_asm, gb_count_of(glibc_io_stdin_used_asm)-1);
+	}
+
 	if (build_context.ODIN_DEBUG) {
 		// NOTE(bill): gdb runs the pretty printers of `base/runtime/odin_debugger.py` from the `.debug_gdb_scripts` section of an ELF binary,
 		// once the user trusts its directory; lldb reads no such section.
@@ -4698,6 +4822,11 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	TIME_SECTION("LLVM Correct Entity Linkage");
 	lb_correct_entity_linkage(gen);
+
+	if (glibc_version_is_given()) {
+		TIME_SECTION("LLVM glibc Symbol Versions");
+		lb_add_glibc_symbol_versions(gen);
+	}
 
 	if (build_context.build_diagnostics) {
 		lb_do_build_diagnostics(gen);

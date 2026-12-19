@@ -63,6 +63,7 @@ gb_global Timings global_timings = {0};
 #include "checker.hpp"
 
 #include "asm_tables.cpp"
+#include "glibc.cpp"
 
 #include "parser.cpp"
 #include "checker.cpp"
@@ -522,6 +523,7 @@ enum BuildFlagKind {
 	BuildFlag_TargetFeatures,
 	BuildFlag_StrictTargetFeatures,
 	BuildFlag_MinimumOSVersion,
+	BuildFlag_MinimumGlibcVersion,
 	BuildFlag_NoThreadLocal,
 
 	BuildFlag_RelocMode,
@@ -730,6 +732,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_TargetFeatures,          str_lit("target-features"),           BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_StrictTargetFeatures,    str_lit("strict-target-features"),    BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_MinimumOSVersion,        str_lit("minimum-os-version"),        BuildFlagParam_String,  Command__does_check | Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_MinimumGlibcVersion,     str_lit("minimum-glibc-version"),     BuildFlagParam_String,  Command__does_check);
 
 	add_flag(&build_flags, BuildFlag_RelocMode,               str_lit("reloc-mode"),                BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_StackProtector,          str_lit("stack-protector"),           BuildFlagParam_String,  Command__does_build);
@@ -1641,6 +1644,11 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							GB_ASSERT(value.kind == ExactValue_String);
 							build_context.minimum_os_version_string = value.value_string;
 							build_context.minimum_os_version_string_given = true;
+							break;
+						}
+						case BuildFlag_MinimumGlibcVersion: {
+							GB_ASSERT(value.kind == ExactValue_String);
+							build_context.minimum_glibc_version_string = value.value_string;
 							break;
 						}
 						case BuildFlag_RelocMode: {
@@ -3438,6 +3446,13 @@ gb_internal int print_show_help(String const arg0, String command, String option
 			print_usage_line(2, "Sets the minimum OS version targeted by the application, and so ODIN_MINIMUM_OS_VERSION.");
 			print_usage_line(2, "Default: 11.0.0 for macOS, 17.4.0 for iOS, and 34 for Android (29 is the lowest).");
 			print_usage_line(2, "Only used when target is Darwin or subtarget is Android, if given, linking mismatched versions will emit a warning.");
+		}
+
+		if (print_flag("-minimum-glibc-version:<major>.<minor>")) {
+			print_usage_line(2, "Sets the oldest glibc a Linux build runs on, and so ODIN_MINIMUM_GLIBC_VERSION (2.17 is 21700).");
+			print_usage_line(2, "Default: the build host's glibc. The lowest is 2.17 (2.27 on riscv64).");
+			print_usage_line(2, "glibc references are pinned to versions at or below it, and an executable starts through Odin's own _start.");
+			print_usage_line(2, "A binding that needs a newer glibc is an error, and so is an output that needs one after linking.");
 		}
 	}
 

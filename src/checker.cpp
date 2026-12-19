@@ -1516,6 +1516,9 @@ gb_internal void init_universal(void) {
 		add_global_constant("ODIN_MINIMUM_OS_VERSION", t_untyped_integer, exact_value_i64(minimum_os_version));
 	}
 
+	// NOTE(bill): -minimum-glibc-version, encoded like ODIN_MINIMUM_OS_VERSION, so 2.17 is 21700, and 0 when not given
+	add_global_constant("ODIN_MINIMUM_GLIBC_VERSION", t_untyped_integer, exact_value_i64(build_context.minimum_glibc_version));
+
 	add_global_bool_constant("ODIN_DEBUG",                      bc->ODIN_DEBUG);
 	add_global_bool_constant("ODIN_DISABLE_ASSERT",             bc->ODIN_DISABLE_ASSERT);
 	add_global_bool_constant("ODIN_DEFAULT_TO_NIL_ALLOCATOR",   bc->ODIN_DEFAULT_TO_NIL_ALLOCATOR);
@@ -7166,6 +7169,55 @@ GB_STATIC_ASSERT(sizeof(isize) == sizeof(void *));
 
 gb_internal bool consume_proc_info(Checker *c, ProcInfo *pi, UntypedExprInfoMap *untyped);
 
+gb_internal bool glibc_is_foreign_library(Entity *library) {
+	if (library == nullptr) {
+		return true;
+	}
+	GB_ASSERT(library->kind == Entity_LibraryName);
+	for (String const &path : library->LibraryName.paths) {
+		if (glibc_is_library(path)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that has no version at or below the floor is an error, 
+// as the program would not start on that glibc. Only what is in the minimum dependency set counts,
+// so the unused bindings of a package, such as most of `core:sys/posix`, stay silent.
+gb_internal void check_glibc_versions(Checker *c) {
+	u32 floor = build_context.minimum_glibc_version;
+	for (Entity *e : c->info.entities) {
+		if (e->min_dep_count.load(std::memory_order_relaxed) == 0) {
+			continue;
+		}
+		Entity *library = nullptr;
+		String name = {};
+		if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+			library = e->Procedure.foreign_library;
+			name    = e->Procedure.link_name;
+		} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+			library = e->Variable.foreign_library;
+			name    = e->Variable.link_name;
+		} else {
+			continue;
+		}
+		if (name.len == 0) {
+			name = e->token.string;
+		}
+		if (!glibc_is_foreign_library(library)) {
+			continue;
+		}
+
+		GlibcSymbolVersions versions = glibc_symbol_versions(name);
+		if (versions.count == 0 || glibc_symbol_pin(versions, floor) != nullptr) {
+			continue;
+		}
+		error(e->token, "'%.*s' needs glibc %.*s, newer than -minimum-glibc-version:%.*s",
+		      LIT(name), LIT(glibc_version_to_string(versions.versions[0].version)), LIT(build_context.minimum_glibc_version_string));
+	}
+}
+
 gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 	GB_ASSERT(c->procs_to_check.count == 0);
 	global_after_checking_procedure_bodies = true;
@@ -8349,6 +8401,11 @@ gb_internal void check_parsed_files(Checker *c) {
 
 	TIME_SECTION("check bodies have all been checked");
 	check_min_dep_bodies_were_checked(c);
+
+	if (glibc_version_is_given()) {
+		TIME_SECTION("check glibc versions");
+		check_glibc_versions(c);
+	}
 
 	// NOTE(laytan): has to be ran after generate_minimum_dependency_set,
 	// because that collects the test procedures.

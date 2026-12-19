@@ -466,8 +466,24 @@ gb_internal bool link_tools_check(BuildContext *bc) {
 	}
 
 	bool ok = true;
+	bool links_with_clang = false;
 	for (isize i = 0; i < count; i++) {
 		ok &= link_tool_require(bc, needed[i]);
+		links_with_clang |= needed[i] == LinkTool_clang;
+	}
+
+	if (ok && links_with_clang && bc->minimum_glibc_version != 0) {
+		// NOTE(bill): Odin gives clang no `-target` on Linux and it links against whichever libc its toolchain has
+		// musl also has no symbol versions to pin
+		String clang = quote_arg(temporary_allocator(), link_tool_path(bc, LinkTool_clang));
+		gbString triple = gb_string_make(heap_allocator(), "");
+		defer (gb_string_free(triple));
+		char const *cmd = alloc_cstring(temporary_allocator(), concatenate_strings(temporary_allocator(), clang, str_lit(" -dumpmachine")));
+		if (system_exec_command_line_app_output(cmd, &triple) && string_contains_string(make_string_c(triple), str_lit("musl"))) {
+			String t = string_trim_whitespace(make_string_c(triple));
+			gb_printf_err("-minimum-glibc-version needs a glibc toolchain, but clang links for %.*s, which uses musl\n", LIT(t));
+			return false;
+		}
 	}
 	return ok;
 }
@@ -1520,6 +1536,34 @@ try_cross_linking:;
 			} else if (build_context.metrics.os == TargetOs_linux) {
 				// required for RELRO
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,now -Wl,-z,relro ");
+
+				if (glibc_version_is_given()) {
+					u32 floor = build_context.minimum_glibc_version;
+					if (build_context.build_mode == BuildMode_Executable && !build_context.no_crt) {
+						// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
+						link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
+					}
+					if (floor < 23400) {
+						// NOTE(bill): before glibc 2.34, `pthread_*`, `dl*` and others were in libraries of their own, 
+						// where the old versions the references are pinned to are looked up. 
+						// They are empty on a glibc 2.34+ host.
+						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--push-state,--no-as-needed -l:libpthread.so.0 -l:libdl.so.2 ");
+						if (glibc_pinned_libs & GlibcLib_rt) {
+							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:librt.so.1 ");
+						}
+						if (glibc_pinned_libs & GlibcLib_util) {
+							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:libutil.so.1 ");
+						}
+						if (glibc_pinned_libs & GlibcLib_anl) {
+							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:libanl.so.1 ");
+						}
+						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--pop-state ");
+					}
+					if (floor < 23600) {
+						// NOTE(bill): packed relative relocations need `GLIBC_ABI_DT_RELR`, which is glibc 2.36's
+						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,nopack-relative-relocs ");
+					}
+				}
 			}
 
 			if (is_android) {
@@ -1637,6 +1681,14 @@ try_cross_linking:;
 
 			if (result) {
 				return result;
+			}
+
+			if (glibc_version_is_given() && !build_context.print_linker_flags) {
+				// NOTE(bill): the pins only cover what Odin references
+				// this also sees C code in archives and the toolchain's own libraries
+				if (!glibc_check_output_versions(output_filename)) {
+					return 1;
+				}
 			}
 
 			if (is_osx && build_context.ODIN_DEBUG) {
