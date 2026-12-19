@@ -2217,6 +2217,14 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	return !bad_flags;
 }
 
+gb_internal void json_escape_string(gbString *s, String str) {
+	*s = gb_string_appendc(*s, "\"");
+	for (isize i = 0; i < str.len; i++) {
+		*s = json_escape_char(*s, str[i]);
+	}
+	*s = gb_string_appendc(*s, "\"");
+}
+
 gb_internal void timings_export_all(Timings *t, Checker *c, bool timings_are_finalized = false) {
 	GB_ASSERT((!(build_context.export_timings_format == TimingsExportUnspecified) && build_context.export_timings_file.len > 0));
 
@@ -2270,25 +2278,28 @@ gb_internal void timings_export_all(Timings *t, Checker *c, bool timings_are_fin
 		gb_fprintf(&f, "\t\t{\"name\": \"total_files\",     \"count\": %td},\n", files);
 		gb_fprintf(&f, "\t\t{\"name\": \"total_lines\",     \"count\": %td},\n", lines);
 		gb_fprintf(&f, "\t\t{\"name\": \"total_tokens\",    \"count\": %td},\n", tokens);
-		gb_fprintf(&f, "\t\t{\"name\": \"total_file_size\", \"count\": %td},\n", total_file_size);
+		gb_fprintf(&f, "\t\t{\"name\": \"total_file_size\", \"count\": %td}\n", total_file_size);
 
 		gb_fprintf(&f, "\t],\n");
 
 		gb_fprintf(&f, "\t\"timings\": [\n");
 
 		t->total_time_seconds = time_stamp_as_s(t->total, t->freq);
-		f64 total_time = time_stamp(t->total, t->freq, unit);
+		gbString label = gb_string_make(heap_allocator(), "");
+		defer (gb_string_free(label));
+		auto write_timing = [&](TimeStamp const &ts) {
+			gb_string_clear(label);
+			json_escape_string(&label, ts.label);
+			gb_fprintf(&f, "\t\t{\"name\": %s, \"millis\": %.3f}", label, time_stamp(ts, t->freq, unit));
+		};
 
-		gb_fprintf(&f, "\t\t{\"name\": \"%.*s\", \"millis\": %.3f},\n",
-		    LIT(t->total.label), total_time);
-
+		write_timing(t->total);
 		for (TimeStamp const &ts : t->sections) {
-			f64 section_time = time_stamp(ts, t->freq, unit);
-			gb_fprintf(&f, "\t\t{\"name\": \"%.*s\", \"millis\": %.3f},\n",
-			    LIT(ts.label), section_time);
+			gb_fprintf(&f, ",\n");
+			write_timing(ts);
 		}
 
-		gb_fprintf(&f, "\t],\n");
+		gb_fprintf(&f, "\n\t]\n");
 
 		gb_fprintf(&f, "}\n");
 	} else if (build_context.export_timings_format == TimingsExportCSV) {
@@ -2742,14 +2753,6 @@ gb_internal bool make_escape_path(gbString *s, String path) {
 		*s = gb_string_append_length(*s, &c, 1);
 	}
 	return true;
-}
-
-gb_internal void json_escape_string(gbString *s, String str) {
-	*s = gb_string_appendc(*s, "\"");
-	for (isize i = 0; i < str.len; i++) {
-		*s = json_escape_char(*s, str[i]);
-	}
-	*s = gb_string_appendc(*s, "\"");
 }
 
 gb_internal void export_dependencies(Checker *c) {
