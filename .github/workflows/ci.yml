@@ -290,6 +290,50 @@ jobs:
           "$build_tools/zipalign" -c -P 16 4 examples/android/example.apk
           "$JAVA_HOME/bin/java" -jar bundletool-all-1.18.3.jar validate --bundle=examples/android/example.aab
 
+  build_minimum_glibc:
+    name: ${{ matrix.os == 'ubuntu-latest' && 'Ubuntu' || 'Ubuntu ARM' }} Minimum glibc Version Test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download LLVM
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
+      - name: Build Odin
+        run: ./build_odin.sh release
+      - name: Test fixture download
+        run: ./tests/core/download_assets.sh
+      # The core tests leave out sys/posix, whose stat and fstat need glibc 2.33, and http/server, whose tests link the runner's libcurl.
+      - name: Build examples/demo and the core tests for each glibc floor
+        run: |
+          grep -v -e '"sys/posix"' -e '"http/server"' tests/core/normal.odin > tests/core/normal_minimum_glibc.odin
+          mkdir -p minimum_glibc
+          for floor in 2.17 2.27 2.31; do
+            ./odin build examples/demo -minimum-glibc-version:$floor -out:minimum_glibc/demo_$floor
+            ./odin build tests/core/normal_minimum_glibc.odin -file -build-mode:test -all-packages -minimum-glibc-version:$floor -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -out:minimum_glibc/core_$floor
+          done
+      # The tests find their assets through ODIN_ROOT, an absolute path, and expect a regular user.
+      # The core:net and core:nbio tests need IPv6 loopback and io_uring, which Docker's defaults take away,
+      # and the time zone tests need a time zone database, which minimal images leave out.
+      - name: Run them on CentOS 7, Ubuntu 18.04, and Debian 11
+        run: |
+          for pair in centos:7=2.17 ubuntu:18.04=2.27 debian:bullseye=2.31; do
+            image=${pair%=*}
+            floor=${pair#*=}
+            echo "::group::$image, glibc $floor"
+            docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
+              -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
+              "$image" sh -c "./minimum_glibc/demo_$floor && ./minimum_glibc/core_$floor"
+            echo "::endgroup::"
+          done
+
   build_windows:
     name: Windows ${{ matrix.arch }} Build, Check, and Test
     runs-on: windows-2022
