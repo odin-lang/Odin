@@ -44,6 +44,13 @@ $ODIN test ../test_speed_lifetime_markers.odin -file -all-packages $COMMON -o:sp
 # "odin check" tests:
 #
 
+if [[ $($ODIN check ../test_main_return/invalid_result.odin -file $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Procedure type of 'main' was expected") -eq 1 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_1909 $COMMON_CHECK 2>&1 >/dev/null | grep -c "of a built-in procedure cannot be determined") -eq 3 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
@@ -897,6 +904,15 @@ fi
 #
 # "odin run" tests:
 #
+
+# Capture the expected nonzero exit status without triggering set -e.
+MAIN_RETURN_STATUS=0
+$ODIN run ../test_main_return/returns_i32.odin -file $COMMON || MAIN_RETURN_STATUS=$?
+if [[ $MAIN_RETURN_STATUS -ne 42 ]]; then
+	echo "Expected main to exit with 42, got $MAIN_RETURN_STATUS"
+	exit 1
+fi
+$ODIN run ../test_main_return/returns_void.odin -file $COMMON
 
 # 7442 is Windows only. TODO: Being in run.sh doesn't necessarily mean we're not on Windows.
 #$ODIN run ../test_issue_7442 $COMMON
