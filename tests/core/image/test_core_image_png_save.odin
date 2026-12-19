@@ -382,7 +382,7 @@ png_save_chunk_builders_and_ordering :: proc(t: ^testing.T) {
 		g = {0.3000, 0.6000},
 		b = {0.1500, 0.0600},
 	})
-	iccp_payload := []u8{0, 0, 0, 128, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '}
+	iccp_payload := []u8{0, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '}
 	c_iccp, e8  := png.make_iccp("Test Profile", iccp_payload)
 	c_cicp, e9  := png.make_cicp({1, 13, 0, 1})
 	c_mdcv, e10 := png.make_mdcv({
@@ -425,7 +425,7 @@ png_save_chunk_builders_and_ordering :: proc(t: ^testing.T) {
 	}
 	c_splt1, e19 := png.make_splt({name = "pal8",  depth = 8,  entries = splt8_entries[:]})
 	c_splt2, e20 := png.make_splt({name = "pal16", depth = 16, entries = splt16_entries[:]})
-	custom_type  := image.PNG_Chunk_Type('t' << 24 | 'E' << 16 | 's' << 8 | 'T')
+	custom_type  := image.PNG_Chunk_Type('t' << 24 | 'E' << 16 | 'S' << 8 | 't')
 	c_cust, e21  := png.make_chunk(custom_type, []u8{1, 2, 3, 4})
 
 	scrambled := [?]png.Chunk{
@@ -857,6 +857,288 @@ png_save_junk_and_oom :: proc(t: ^testing.T) {
 			break
 		}
 		testing.expect_value(t, err, image.Error(runtime.Allocator_Error.Out_Of_Memory))
+	}
+}
+
+@(test)
+png_save_rejects_malformed_ancillary_chunks :: proc(t: ^testing.T) {
+	Raw_Chunk :: struct {
+		type: image.PNG_Chunk_Type,
+		data: []u8,
+	}
+	raw_chunk :: proc(c: Raw_Chunk) -> image.PNG_Chunk {
+		return {header = {length = u32be(len(c.data)), type = c.type}, data = c.data}
+	}
+	reader_accepts :: proc(c: image.PNG_Chunk) -> (ok: bool) {
+		#partial switch c.header.type {
+		case .gAMA: _, ok = png.gamma(c)
+		case .cHRM: _, ok = png.chrm(c)
+		case .mDCV: _, ok = png.mdcv(c)
+		case .cLLI: _, ok = png.clli(c)
+		case .sRGB: _, ok = png.srgb(c)
+		case .pHYs: _, ok = png.phys(c)
+		case .cICP: _, ok = png.cicp(c)
+		case .eXIf: _, ok = png.exif(c)
+		case .tIME: _, ok = png.time(c)
+		case .PLTE: _, ok = png.plte(c)
+		case .hIST: _, ok = png.hist(c)
+		case .sBIT: _, ok = png.sbit(c)
+		case .tEXt, .zTXt, .iTXt:
+			res: png.Text
+			res, ok = png.text(c)
+			png.text_destroy(res)
+		case .iCCP:
+			res: png.iCCP
+			res, ok = png.iccp(c)
+			png.iccp_destroy(res)
+		case .sPLT:
+			res: png.sPLT
+			res, ok = png.splt(c)
+			png.splt_destroy(res)
+		case:
+			ok = true
+		}
+		return
+	}
+
+	loads :: proc(data: []u8) -> bool {
+		loaded, err := png.load_from_bytes(data, {.return_metadata})
+		png.destroy(loaded)
+		return err == nil
+	}
+
+	incompat := image.Error(compress.General_Error.Incompatible_Options)
+	header   := png.make_ihdr(2, 2, 3, 8)
+	img      := png_save_test_image(2, 2, 3, 8)
+	defer delete(img.pixels)
+	buf: [dynamic]u8
+	defer delete(buf)
+
+	bad := [?]Raw_Chunk{
+		{.gAMA, {0, 0, 0xB1}},
+		{.cHRM, {1, 2, 3}},
+		{.mDCV, {1, 2, 3}},
+		{.cLLI, {1, 2, 3}},
+		{.sRGB, {4}},
+		{.sRGB, {0, 0}},
+		{.pHYs, {0, 0, 0, 1, 0, 0, 0, 1, 2}},
+		{.pHYs, {0, 0, 0, 1}},
+		{.cICP, {1, 13, 1, 1}},
+		{.eXIf, {'I', 'I', 0, 42}},
+		{.tIME, {0x07, 0xEA, 12, 32, 0, 0, 0}},
+		{.tIME, {0x07, 0xEA, 12}},
+		{.tEXt, {'a', 0x1E, 0, 'b'}},
+		{.tEXt, {' ', 'a', 0, 'b'}},
+		{.tEXt, {'a', 0, 'b', 0, 'c'}},
+		{.tEXt, {'a', 'b'}},
+		{.zTXt, {'a', 0, 1, 0x78}},
+		{.iCCP, {0, 0, 0x78}},
+		{.iCCP, {'a', 0, 0}},
+		{.iTXt, {'a', 0, 2, 0, 0, 0}},
+		{.iTXt, {'a', 0, 0, 0, 0}},
+		{.iTXt, {'a', 0, 0, 0, 0, 0, 'b', 0}},
+		{.sPLT, {'a', 0, 4, 1, 2, 3, 4, 0, 1}},
+		{.sPLT, {'a', 0, 8, 1, 2, 3, 4, 0}},
+		{.sPLT, {0x16, 0, 8, 1, 2, 3, 4, 0, 1}},
+		{.PLTE, {}},
+		{.PLTE, {1, 2, 3, 4}},
+		{.hIST, {}},
+		{.hIST, {0, 1, 2}},
+		{.sBIT, {0, 8, 8}},
+		{.sBIT, {17, 8, 8}},
+		{.sBIT, {8, 8, 8, 8, 8}},
+	}
+	for c in bad {
+		chunk, err := png.make_chunk(c.type, c.data)
+		png.chunk_destroy(chunk)
+		testing.expectf(t, err == incompat, "make_chunk(%v, %v) = %v", c.type, c.data, err)
+		testing.expectf(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk(c)}}) == incompat, "save accepted %v %v", c.type, c.data)
+		testing.expectf(t, png.assemble(&buf, header, nil, {raw_chunk(c)}) == incompat, "assemble accepted %v %v", c.type, c.data)
+		testing.expectf(t, !reader_accepts(raw_chunk(c)), "reader accepted %v %v", c.type, c.data)
+	}
+
+	corrupt := [?]Raw_Chunk{
+		{.zTXt, {'a', 0, 0, 0x78, 0x9C, 1}},
+		{.iTXt, {'a', 0, 1, 0, 0, 0, 0x78, 0x9C, 1}},
+		{.iCCP, {'a', 0, 0, 0x78, 0x9C, 1}},
+	}
+	for c in corrupt {
+		testing.expectf(t, !reader_accepts(raw_chunk(c)), "reader accepted %v %v", c.type, c.data)
+	}
+
+	good := [?]Raw_Chunk{
+		{.gAMA, {0, 0, 0xB1, 0x8F}},
+		{.pHYs, {0, 0, 0, 1, 0, 0, 0, 1, 1}},
+		{.eXIf, {'M', 'M', 0, 42}},
+		{.tIME, {0x07, 0xEA, 12, 31, 23, 59, 60}},
+		{.tEXt, {'a', ' ', 'b', 0, 'c', 0x0A}},
+		{.zTXt, {'a', 0, 0, 0x78, 0x9C, 0x03, 0, 0, 0, 0, 1}},
+		{.iTXt, {'a', 0, 1, 0, 'e', 'n', 0, 0, 0x78, 0x9C, 0x03, 0, 0, 0, 0, 1}},
+		{.iTXt, {'a', 0, 0, 0, 0, 0, 'b'}},
+		{.sPLT, {'a', 0, 8, 1, 2, 3, 4, 0, 1}},
+		{.sPLT, {'b', 0, 16, 0, 1, 0, 2, 0, 3, 0, 4, 0, 1}},
+		{transmute(image.PNG_Chunk_Type)[4]u8{'a', 'b', 'C', 'd'}, {1}},
+	}
+	good_chunks: [len(good)]image.PNG_Chunk
+	for c, i in good {
+		chunk, err := png.make_chunk(c.type, c.data)
+		png.chunk_destroy(chunk)
+		testing.expectf(t, err == nil, "make_chunk(%v, %v) = %v", c.type, c.data, err)
+		testing.expectf(t, reader_accepts(raw_chunk(c)), "reader rejected %v %v", c.type, c.data)
+		good_chunks[i] = raw_chunk(c)
+	}
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = good_chunks[:]}), nil)
+	testing.expect(t, loads(buf[:]))
+	testing.expect_value(t, png.assemble(&buf, header, nil, good_chunks[:]), nil)
+
+	reserved := transmute(image.PNG_Chunk_Type)[4]u8{'a', 'b', 'c', 'd'}
+	_, reserved_err := png.make_chunk(reserved, {1})
+	testing.expect_value(t, reserved_err, incompat)
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk({reserved, {1}})}}), incompat)
+	critical := [?]Raw_Chunk{
+		{.IHDR, {0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0}},
+		{.IDAT, {0x78, 0x9C, 0x03, 0, 0, 0, 0, 1}},
+		{.IEND, {}},
+		{transmute(image.PNG_Chunk_Type)[4]u8{'A', 'B', 'C', 'D'}, {1}},
+	}
+	for c in critical {
+		_, critical_err := png.make_chunk(c.type, c.data)
+		testing.expectf(t, critical_err == incompat, "make_chunk(%v) = %v", c.type, critical_err)
+		testing.expectf(t, png.assemble(&buf, header, nil, {raw_chunk(c)}) == incompat, "assemble accepted %v", c.type)
+	}
+	testing.expect_value(t, png.assemble(&buf, header, nil, {raw_chunk({reserved, {1}})}), incompat)
+
+	Bad_Header :: struct {
+		header: image.PNG_IHDR,
+		err:    image.Error,
+	}
+	bad_headers := [?]Bad_Header{
+		{png.make_ihdr(2, 2, 1, 16, paletted = true), image.PNG_Error.Invalid_Color_Bit_Depth_Combo},
+		{png.make_ihdr(0, 2, 3, 8), image.General_Image_Error.Invalid_Image_Dimensions},
+		{png.make_ihdr(2, 2, 3, 4), image.PNG_Error.Invalid_Color_Bit_Depth_Combo},
+		{{width = 2, height = 2, bit_depth = 8, color_type = transmute(image.PNG_Color_Type)u8(1)}, image.PNG_Error.Unknown_Color_Type},
+		{{width = 2, height = 2, bit_depth = 8, color_type = {.Color}, filter_method = 1}, image.PNG_Error.Unknown_Filter_Method},
+	}
+	for h in bad_headers {
+		err := png.assemble(&buf, h.header, nil)
+		testing.expectf(t, err == h.err, "assemble(%v) = %v, expected %v", h.header, err, h.err)
+	}
+	testing.expect(t, !reader_accepts(raw_chunk({.iTXt, {'a', 0, 1, 1, 0, 0, 0x78, 0x9C, 0x03, 0, 0, 0, 0, 1}})))
+
+	leap, leap_ok := png.core_time(raw_chunk({.tIME, {0x07, 0xEA, 12, 31, 23, 59, 60}}))
+	testing.expect(t, leap_ok)
+	_, _, leap_second := time.clock_from_time(leap)
+	testing.expect_value(t, leap_second, 59)
+
+	ignored_method := raw_chunk({.iTXt, {'a', 0, 0, 5, 0, 0, 'b'}})
+	_, ignored_err := png.make_chunk(.iTXt, ignored_method.data)
+	testing.expect_value(t, ignored_err, incompat)
+	testing.expect(t, reader_accepts(ignored_method))
+
+	same_name := [?]image.PNG_Chunk{raw_chunk(good[8]), raw_chunk(good[8])}
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = same_name[:]}), incompat)
+	testing.expect_value(t, png.assemble(&buf, header, nil, same_name[:]), incompat)
+
+	rgb_profile  := []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '}
+	gray_profile := []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'G', 'R', 'A', 'Y', 'X', 'Y', 'Z', ' '}
+	rgb_iccp,  rgb_err  := png.make_iccp("rgb",  rgb_profile)
+	gray_iccp, gray_err := png.make_iccp("gray", gray_profile)
+	defer png.chunk_destroy(rgb_iccp)
+	defer png.chunk_destroy(gray_iccp)
+	testing.expect(t, rgb_err == nil && gray_err == nil)
+
+	gray_img := png_save_test_image(2, 2, 1, 8)
+	defer delete(gray_img.pixels)
+	testing.expect_value(t, png.save(&buf, &img,      save_options = {chunks = {rgb_iccp}}),  nil)
+	testing.expect(t, loads(buf[:]))
+	testing.expect_value(t, png.save(&buf, &img,      save_options = {chunks = {gray_iccp}}), incompat)
+	testing.expect_value(t, png.save(&buf, &gray_img, save_options = {chunks = {gray_iccp}}), nil)
+	testing.expect(t, loads(buf[:]))
+	testing.expect_value(t, png.save(&buf, &gray_img, save_options = {chunks = {rgb_iccp}}),  incompat)
+
+	cmyk_profile := []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'p', 'r', 't', 'r', 'C', 'M', 'Y', 'K', 'L', 'a', 'b', ' '}
+	_, cmyk_err := png.make_iccp("cmyk", cmyk_profile)
+	_, short_err := png.make_iccp("short", rgb_profile[:19])
+	testing.expect_value(t, cmyk_err, incompat)
+	testing.expect_value(t, short_err, incompat)
+	cmyk_packed: [dynamic]u8
+	defer delete(cmyk_packed)
+	testing.expect_value(t, deflate.compress_zlib(&cmyk_packed, cmyk_profile), nil)
+	cmyk_data: [dynamic]u8
+	defer delete(cmyk_data)
+	append(&cmyk_data, "cmyk")
+	append(&cmyk_data, 0, 0)
+	append(&cmyk_data, ..cmyk_packed[:])
+	cmyk_iccp := raw_chunk({.iCCP, cmyk_data[:]})
+	testing.expect(t, !reader_accepts(cmyk_iccp))
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {cmyk_iccp}}), incompat)
+	testing.expect_value(t, png.assemble(&buf, png.make_ihdr(2, 2, 1, 8, paletted = true), nil, {rgb_iccp, raw_chunk({.PLTE, {1, 2, 3}})}), nil)
+	testing.expect_value(t, png.assemble(&buf, png.make_ihdr(2, 2, 1, 8, paletted = true), nil, {gray_iccp, raw_chunk({.PLTE, {1, 2, 3}})}), incompat)
+	testing.expect_value(t, png.assemble(&buf, header, nil, {raw_chunk({.iCCP, {'a', 0, 0, 0x78, 0x9C, 1}})}), incompat)
+
+	too_long  := image.Error(image.PNG_Error.Invalid_Chunk_Length)
+	oversized := make([]u8, png.MAX_CHUNK_SIZE + 1)
+	defer delete(oversized)
+	for &b in oversized {
+		b = 'a'
+	}
+	copy(oversized[16:], "RGB ")
+	_, long_err := png.make_chunk(.tEXt, oversized)
+	testing.expect_value(t, long_err, too_long)
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk({.tEXt, oversized})}}), too_long)
+	testing.expect_value(t, png.assemble(&buf, header, nil, {raw_chunk({.tEXt, oversized})}), too_long)
+	_, long_iccp_err := png.make_iccp("long", oversized)
+	_, long_ztxt_err := png.make_ztxt("long", string(oversized))
+	_, long_itxt_err := png.make_itxt({keyword = "long", text = string(oversized)}, compressed = true)
+	testing.expect_value(t, long_iccp_err, too_long)
+	testing.expect_value(t, long_ztxt_err, too_long)
+	testing.expect_value(t, long_itxt_err, too_long)
+
+	fit_iccp, fit_err := png.make_iccp("fit", oversized[:png.MAX_CHUNK_SIZE])
+	defer png.chunk_destroy(fit_iccp)
+	testing.expect_value(t, fit_err, nil)
+	testing.expect(t, reader_accepts(fit_iccp))
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {fit_iccp}}), nil)
+	testing.expect(t, loads(buf[:]))
+
+	packed: [dynamic]u8
+	defer delete(packed)
+	testing.expect_value(t, deflate.compress_zlib(&packed, oversized), nil)
+	bomb: [dynamic]u8
+	defer delete(bomb)
+	append(&bomb, "bomb")
+	append(&bomb, 0, 0)
+	append(&bomb, ..packed[:])
+	testing.expect(t, !reader_accepts(raw_chunk({.iCCP, bomb[:]})))
+	testing.expect(t, !reader_accepts(raw_chunk({.zTXt, bomb[:]})))
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk({.iCCP, bomb[:]})}}), incompat)
+
+	itxt_bomb: [dynamic]u8
+	defer delete(itxt_bomb)
+	append(&itxt_bomb, "bomb")
+	append(&itxt_bomb, 0, 1, 0, 0, 0)
+	append(&itxt_bomb, ..packed[:])
+	testing.expect(t, !reader_accepts(raw_chunk({.iTXt, itxt_bomb[:]})))
+
+	splt := make([]u8, 3 + 65536 * 6)
+	defer delete(splt)
+	splt[0], splt[2] = 'p', 8
+	splt_max := splt[:3 + 65535 * 6]
+	max_chunk, max_err := png.make_chunk(.sPLT, splt_max)
+	defer png.chunk_destroy(max_chunk)
+	_, over_err := png.make_chunk(.sPLT, splt)
+	testing.expect_value(t, max_err, nil)
+	testing.expect_value(t, over_err, incompat)
+	testing.expect(t, reader_accepts(raw_chunk({.sPLT, splt_max})))
+	testing.expect(t, !reader_accepts(raw_chunk({.sPLT, splt})))
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk({.sPLT, splt_max})}}), nil)
+	testing.expect(t, loads(buf[:]))
+	testing.expect_value(t, png.save(&buf, &img, save_options = {chunks = {raw_chunk({.sPLT, splt})}}), incompat)
+
+	when png.MAX_IDAT_SIZE < 256 * 1024 * 1024 {
+		idat := make([]u8, png.MAX_IDAT_SIZE + 1)
+		defer delete(idat)
+		testing.expect_value(t, png.assemble(&buf, header, idat), image.Error(image.General_Image_Error.Image_Dimensions_Too_Large))
 	}
 }
 

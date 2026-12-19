@@ -24,6 +24,7 @@ package png
 */
 
 import "base:runtime"
+import "core:bytes"
 import "core:compress"
 import "core:compress/deflate"
 import "core:image"
@@ -37,11 +38,15 @@ _MAX_IDAT         :: (65535 /* Width */ * 65535 /* Height */ * 2 /* 16-bit */) +
 
 MAX_IDAT_SIZE     :: min(#config(PNG_MAX_IDAT_SIZE, _MAX_IDAT_DEFAULT), _MAX_IDAT)
 
-// Chunks other than `IDAT` with a variable size like `zTXT` and `eXIf`
-// limit their size to 16 MiB each by default. Max of 256 MiB each.
+// Chunks other than `IDAT` with a variable size like `zTXT` and `eXIf` limit their size to 16 MiB
+// each by default, on load and on save. Max of 256 MiB each. The `text` and `iccp` readers, and
+// `save` and `assemble` when checking an `iCCP` profile, cap inflated payloads the same way.
 MAX_CHUNK_SIZE    :: min(#config(PNG_MAX_CHUNK_SIZE, 16_777_216), 268_435_456)
 
 DEFAULT_LEVEL     :: deflate.Deflate_Level.Level_5
+
+@(private)
+ICC_COLOR_SPACE_OFFSET :: 16
 
 // Physical pixel density conversion factor for `phys_to_dpi`
 INCHES_PER_METER  :: 1000.0 / 25.4
@@ -344,8 +349,9 @@ Save_Chunk_Bucket :: enum u8 {
 
 @(private)
 Save_Chunk_Set :: struct {
-	seen: Seen_Chunks,
-	data: [Seen_Chunk][]u8,
+	seen:      Seen_Chunks,
+	data:      [Seen_Chunk][]u8,
+	icc_space: [4]u8,
 }
 
 @(private)
@@ -405,13 +411,185 @@ unwrap_compress_error :: proc(e: compress.Error) -> Error {
 }
 
 @(private)
-is_valid_chunk_type :: proc(type: image.PNG_Chunk_Type) -> bool {
-	bytes := transmute([4]u8)type
-	for b in bytes {
+is_writable_chunk_type :: proc(type: image.PNG_Chunk_Type) -> bool {
+	letters := transmute([4]u8)type
+	for b in letters {
 		upper := b & ~u8(0x20)
 		if upper < 'A' || upper > 'Z' {
 			return false
 		}
 	}
+	ancillary := letters[0] & 0x20 != 0
+	return letters[2] & 0x20 == 0 && (ancillary || type == .PLTE)
+}
+
+@(private)
+is_valid_chunk_data :: proc(chunk: Chunk, decoding := false) -> bool {
+	data := chunk.data
+	#partial switch chunk.header.type {
+	case .cHRM: return len(data) == size_of(cHRM_Raw)
+	case .gAMA: return len(data) == size_of(gAMA)
+	case .mDCV: return len(data) == size_of(mDCV_Raw)
+	case .cLLI: return len(data) == size_of(cLLI_Raw)
+	case .pHYs: return len(data) == size_of(pHYs) && data[8] <= u8(max(pHYs_Unit))
+	case .sRGB: return len(data) == size_of(sRGB) && data[0] <= u8(max(sRGB_Rendering_Intent))
+	case .cICP: return len(data) == size_of(cICP) && data[2] == 0 && data[3] <= 1
+	case .eXIf: return len(data) >= 4 && (string(data[:4]) == "MM\x00\x2A" || string(data[:4]) == "II\x2A\x00")
+	case .tIME:
+		if len(data) != size_of(tIME) {
+			return false
+		}
+		t := (^tIME)(raw_data(data))^
+		return t.month >= 1 && t.month <= 12 && t.day >= 1 && t.day <= 31 && t.hour <= 23 && t.minute <= 59 && t.second <= 60
+	case .iCCP, .zTXt:
+		_, rest, ok := split_keyword(data)
+		return ok && len(rest) > 1 && rest[0] == 0
+	case .tEXt:
+		_, rest, ok := split_keyword(data)
+		return ok && bytes.index_byte(rest, 0) == -1
+	case .iTXt:
+		_, rest, ok := split_keyword(data)
+		if !ok || len(rest) < 2 || rest[0] > 1 {
+			return false
+		}
+		if rest[1] != 0 && !(decoding && rest[0] == 0) {
+			return false
+		}
+		fields       := rest[2:]
+		language_end := bytes.index_byte(fields, 0)
+		if language_end < 0 {
+			return false
+		}
+		fields = fields[language_end + 1:]
+		translated_end := bytes.index_byte(fields, 0)
+		if translated_end < 0 {
+			return false
+		}
+		return rest[0] == 1 || bytes.index_byte(fields[translated_end + 1:], 0) == -1
+	case .sPLT:
+		_, rest, ok := split_keyword(data)
+		if !ok || len(rest) < 1 {
+			return false
+		}
+		entry_size: int
+		switch rest[0] {
+		case 8:  entry_size = size_of(sPLT_Entry_8)
+		case 16: entry_size = size_of(sPLT_Entry_16)
+		case:    return false
+		}
+		entry_bytes := len(rest) - 1
+		return entry_bytes % entry_size == 0 && entry_bytes / entry_size <= int(max(u16))
+	case .bKGD: return len(data) == 1 || len(data) == 2 || len(data) == 6
+	case .tRNS: return len(data) >= 1 && len(data) <= 256
+	case .PLTE: return len(data) >= 3 && len(data) <= 768 && len(data) % 3 == 0
+	case .hIST: return len(data) >= 2 && len(data) <= 512 && len(data) % 2 == 0
+	case .sBIT:
+		if len(data) < 1 || len(data) > 4 {
+			return false
+		}
+		for bits in data {
+			if bits < 1 || bits > 16 {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+@(private)
+has_duplicate_palette_names :: proc(chunks: []Chunk) -> bool {
+	for chunk, i in chunks {
+		if chunk.header.type != .sPLT {
+			continue
+		}
+		name, _, _ := split_keyword(chunk.data)
+		for other in chunks[i + 1:] {
+			other_name, _, _ := split_keyword(other.data)
+			if other.header.type == .sPLT && other_name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private)
+validate_ihdr :: proc(header: image.PNG_IHDR) -> Error {
+	if header.width == 0 || header.height == 0 {
+		return .Invalid_Image_Dimensions
+	}
+	if u128(header.width) * u128(header.height) > image.MAX_DIMENSIONS {
+		return .Image_Dimensions_Too_Large
+	}
+	if header.compression_method != 0 {
+		return compress.General_Error.Unknown_Compression_Method
+	}
+	if header.filter_method != 0 {
+		return .Unknown_Filter_Method
+	}
+	if header.interlace_method != .None && header.interlace_method != .Adam7 {
+		return .Unknown_Interlace_Method
+	}
+
+	allowed: bit_set[0..=16]
+	switch transmute(u8)header.color_type {
+	case 0:       allowed = {1, 2, 4, 8, 16}
+	case 2, 4, 6: allowed = {8, 16}
+	case 3:       allowed = {1, 2, 4, 8}
+	case:         return .Unknown_Color_Type
+	}
+	if int(header.bit_depth) > 16 || int(header.bit_depth) not_in allowed {
+		return .Invalid_Color_Bit_Depth_Combo
+	}
+	return nil
+}
+
+@(private)
+max_chunk_payload :: proc(type: image.PNG_Chunk_Type) -> u64 {
+	limit := u64(MAX_IDAT_SIZE) if type == .IDAT else u64(MAX_CHUNK_SIZE)
+	return min(limit, u64(max(i32)))
+}
+
+@(private)
+inflate_chunk_payload :: proc(output: ^[dynamic]u8, input: []u8) -> Error {
+	err := deflate.decompress_zlib(output, input, options = {max_output_size = MAX_CHUNK_SIZE})
+	if err == nil {
+		return nil
+	}
+	if alloc_err, is_alloc := err.(runtime.Allocator_Error); is_alloc {
+		return alloc_err
+	}
+	return compress.General_Error.Incompatible_Options
+}
+
+@(private)
+read_icc_space :: proc(chunk: Chunk, icc_space: ^[4]u8) -> Error {
+	_, rest, _ := split_keyword(chunk.data)
+	profile: [dynamic]u8
+	defer delete(profile)
+	inflate_chunk_payload(&profile, rest[1:]) or_return
+	if !is_valid_icc_profile(profile[:]) {
+		return compress.General_Error.Incompatible_Options
+	}
+	copy(icc_space[:], profile[ICC_COLOR_SPACE_OFFSET:])
+	return nil
+}
+
+@(private)
+is_valid_icc_profile :: proc(profile: []u8) -> bool {
+	if len(profile) < ICC_COLOR_SPACE_OFFSET + 4 {
+		return false
+	}
+	space := string(profile[ICC_COLOR_SPACE_OFFSET:][:4])
+	return space == "RGB " || space == "GRAY"
+}
+
+@(private)
+split_keyword :: proc(data: []u8) -> (keyword: string, rest: []u8, ok: bool) {
+	end := bytes.index_byte(data, 0)
+	if end < 0 {
+		return
+	}
+	keyword = string(data[:end])
+	return keyword, data[end + 1:], is_valid_png_keyword(keyword)
 }

@@ -28,8 +28,9 @@ Inputs:
   (default: context.allocator)
 
 Returns:
-- err: `.Invalid_*` or `.Unsupported_Option` for conflicting options or chunks, a deflate
-  error, an allocation error, or `nil`
+- err: `.Invalid_*`, `.Unsupported_Option`, or `.Incompatible_Options` for invalid or
+  conflicting options and malformed or conflicting chunks, `.Image_Dimensions_Too_Large`, a
+  deflate error, an allocation error, or `nil`
 */
 save_to_buffer :: proc(
 	output:       ^[dynamic]byte,
@@ -101,7 +102,7 @@ save_to_buffer :: proc(
 	if comp_err != nil {
 		return unwrap_compress_error(comp_err)
 	}
-	if written > int(max(i32)) {
+	if u64(written) > max_chunk_payload(.IDAT) {
 		return .Image_Dimensions_Too_Large
 	}
 	finish_chunk(buf, int(idat_offset), written, .IDAT)
@@ -503,11 +504,13 @@ Inputs:
 - pre_idat: Chunks to emit between `IHDR` and `IDAT`; ordered automatically (default: nil)
 - post_idat: Chunks to emit between `IDAT` and `IEND`, in slice order; only chunks allowed
   after `IDAT` (default: nil)
-- allocator: For `output` if it has no allocator yet (default: context.allocator)
+- allocator: For `output` if it has no allocator yet, and for scratch while checking an `iCCP`
+  profile (default: context.allocator)
 
 Returns:
-- err: `.Invalid_*`, `.Incompatible_Options` for chunks that conflict with `header` or each
-  other, `.Image_Dimensions_Too_Large`, an allocation error, or `nil`
+- err: `.Invalid_*`, `.Incompatible_Options` for malformed chunks or chunks that conflict with
+  `header` or each other, the `load` error for an invalid `header`, `.Image_Dimensions_Too_Large`,
+  an allocation error, or `nil`
 */
 assemble :: proc(
 	output:    ^[dynamic]byte,
@@ -522,7 +525,8 @@ assemble :: proc(
 	if output == nil {
 		return .Invalid_Output
 	}
-	if len(idat) > int(max(i32)) {
+	validate_ihdr(header) or_return
+	if u64(len(idat)) > max_chunk_payload(.IDAT) {
 		return .Image_Dimensions_Too_Large
 	}
 
@@ -538,6 +542,9 @@ assemble :: proc(
 			return compress.General_Error.Incompatible_Options
 		}
 		total_size += u64(chunk_encoded_size(len(chunk.data)))
+	}
+	if has_duplicate_palette_names(pre_idat) {
+		return compress.General_Error.Incompatible_Options
 	}
 
 	paletted := .Paletted in header.color_type
@@ -625,6 +632,9 @@ validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Sa
 			plan.pre_idat_size += encoded
 		}
 	}
+	if has_duplicate_palette_names(save_options.chunks) {
+		return {}, compress.General_Error.Incompatible_Options
+	}
 
 	paletted  := .PLTE in set.seen && img.channels == 1
 	out_depth := int(save_options.bit_depth) if save_options.bit_depth != 0 else img.depth
@@ -649,18 +659,22 @@ validate_save_plan :: proc(img: ^Image, save_options: Save_Options) -> (plan: Sa
 
 @(private)
 add_save_chunk :: proc(set: ^Save_Chunk_Set, chunk: Chunk) -> Error {
-	if len(chunk.data) > int(max(i32)) {
+	type := chunk.header.type
+	if !is_writable_chunk_type(type) {
+		return compress.General_Error.Incompatible_Options
+	}
+	if u64(len(chunk.data)) > max_chunk_payload(type) {
 		return .Invalid_Chunk_Length
 	}
-	type := chunk.header.type
-	if !is_valid_chunk_type(type) {
+	if !is_valid_chunk_data(chunk) {
 		return compress.General_Error.Incompatible_Options
+	}
+	if type == .iCCP {
+		read_icc_space(chunk, &set.icc_space) or_return
 	}
 	slot, tracked := chunk_slot(type)
 	if type == .PLTE {
 		slot, tracked = .PLTE, true
-	} else if (transmute([4]u8)type)[0] & 0x20 == 0 {
-		return compress.General_Error.Incompatible_Options
 	}
 	if !tracked {
 		return nil
@@ -675,12 +689,9 @@ add_save_chunk :: proc(set: ^Save_Chunk_Set, chunk: Chunk) -> Error {
 
 @(private)
 validate_save_chunks :: proc(set: Save_Chunk_Set, channels, depth: int, paletted: bool) -> Error {
-	plte         := set.data[.PLTE]
-	plte_entries := len(plte) / 3
-	if .PLTE in set.seen {
-		if len(plte) == 0 || len(plte) > 768 || len(plte) % 3 != 0 || !paletted && channels < 3 {
-			return compress.General_Error.Incompatible_Options
-		}
+	plte_entries := len(set.data[.PLTE]) / 3
+	if .PLTE in set.seen && !paletted && channels < 3 {
+		return compress.General_Error.Incompatible_Options
 	}
 	if paletted && (.PLTE not_in set.seen || plte_entries > (1 << uint(depth))) {
 		return compress.General_Error.Incompatible_Options
@@ -719,13 +730,18 @@ validate_save_chunks :: proc(set: Save_Chunk_Set, channels, depth: int, paletted
 			return compress.General_Error.Incompatible_Options
 		}
 		for b in sbit {
-			if b < 1 || b > max_bits {
+			if b > max_bits {
 				return compress.General_Error.Incompatible_Options
 			}
 		}
 	}
 
 	if .hIST in set.seen && (.PLTE not_in set.seen || len(set.data[.hIST]) != plte_entries * 2) {
+		return compress.General_Error.Incompatible_Options
+	}
+
+	icc_space := set.icc_space
+	if .iCCP in set.seen && string(icc_space[:]) != ("RGB " if paletted || channels >= 3 else "GRAY") {
 		return compress.General_Error.Incompatible_Options
 	}
 	return nil

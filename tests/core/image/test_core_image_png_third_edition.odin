@@ -124,7 +124,7 @@ png_color_info_precedence :: proc(t: ^testing.T) {
 
 	zprofile: [dynamic]u8
 	defer delete(zprofile)
-	profile_bytes := []u8{'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E'}
+	profile_bytes := []u8{0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 'm', 'n', 't', 'r', 'R', 'G', 'B', ' ', 'X', 'Y', 'Z', ' '}
 	testing.expect_value(t, deflate.compress_zlib(&zprofile, profile_bytes), nil)
 
 	iccp_data: [dynamic]u8
