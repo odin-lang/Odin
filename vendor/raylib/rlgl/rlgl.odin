@@ -201,8 +201,8 @@ MAX_MATRIX_STACK_SIZE          :: 32                   // Maximum size of Matrix
 MAX_SHADER_LOCATIONS           :: 32                   // Maximum number of shader locations supported
 
 // Projection matrix culling
-CULL_DISTANCE_NEAR          :: 0.01                 // Default near cull distance
-CULL_DISTANCE_FAR           :: 1000.0               // Default far cull distance
+CULL_DISTANCE_NEAR          :: 0.05                 // Default near cull distance
+CULL_DISTANCE_FAR           :: 4000.0               // Default far cull distance
 
 // Texture parameters (equivalent to OpenGL defines)
 TEXTURE_WRAP_S                       :: 0x2802      // GL_TEXTURE_WRAP_S
@@ -298,6 +298,7 @@ VertexBuffer :: struct {
 
 	vertices:  [^]f32,                   // Vertex position (XYZ - 3 components per vertex) (shader-location = 0)
 	texcoords: [^]f32,                   // Vertex texture coordinates (UV - 2 components per vertex) (shader-location = 1)
+	normals:   [^]f32,                   // Vertex normal (XYZ - 3 components per vertex) (shader-location = 2)
 	colors:    [^]u8,                    // Vertex colors (RGBA - 4 components per vertex) (shader-location = 3)
 	indices:   [^]VertexBufferIndexType, // Vertex indices (in case vertex data comes indexed) (6 indices per quad)
 	vaoId:     c.uint,                   // OpenGL Vertex Array Object id
@@ -445,17 +446,19 @@ foreign lib {
 	EnableTextureCubemap  :: proc(id: c.uint) ---                             // Enable texture cubemap
 	DisableTextureCubemap :: proc() ---                                       // Disable texture cubemap
 	TextureParameters     :: proc(id: c.uint, param: c.int, value: c.int) --- // Set texture parameters (filter, wrap)
-	CubemapParameters     :: proc(id: i32, param: c.int, value: c.int) ---    // Set cubemap parameters (filter, wrap)
+	CubemapParameters     :: proc(id: c.uint, param: c.int, value: c.int) --- // Set cubemap parameters (filter, wrap)
 
 	// Shader state
 	EnableShader  :: proc(id: c.uint) ---                                       // Enable shader program
 	DisableShader :: proc() ---                                                 // Disable shader program
 
 	// Framebuffer state
-	EnableFramebuffer  :: proc(id: c.uint) ---                                  // Enable render texture (fbo)
-	DisableFramebuffer :: proc() ---                                            // Disable render texture (fbo), return to default framebuffer
-	ActiveDrawBuffers  :: proc(count: c.int) ---                                // Activate multiple draw color buffers
-	BlitFramebuffer	 :: proc(srcX, srcY, srcWidth, srcHeight, dstX, dstY, dstWidth, dstHeight, bufferMask: c.int) --- // Blit active framebuffer to main framebuffer
+	EnableFramebuffer    :: proc(id: c.uint) ---                                                                          // Enable render texture (fbo)
+	DisableFramebuffer   :: proc() ---                                                                                    // Disable render texture (fbo), return to default framebuffer
+	GetActiveFramebuffer :: proc() -> c.uint ---                                                                          // Get the currently active render texture (fbo), 0 for default framebuffer
+	ActiveDrawBuffers    :: proc(count: c.int) ---                                                                        // Activate multiple draw color buffers
+	BlitFramebuffer	     :: proc(srcX, srcY, srcWidth, srcHeight, dstX, dstY, dstWidth, dstHeight, bufferMask: c.int) --- // Blit active framebuffer to main framebuffer
+	BindFramebuffer      :: proc(target, framebuffer: c.uint) ---                                                         // Bind framebuffer (FBO)
 
 	// General render state
 	EnableColorBlend       :: proc() ---                           // Enable color blending
@@ -466,12 +469,16 @@ foreign lib {
 	DisableDepthMask       :: proc() ---                           // Disable depth write
 	EnableBackfaceCulling  :: proc() ---                           // Enable backface culling
 	DisableBackfaceCulling :: proc() ---                           // Disable backface culling
+	ColorMask              :: proc(r, g, b, a: bool) ---           // Color mask control
 	SetCullFace            :: proc(mode: CullMode) ---             // Set face culling mode
 	EnableScissorTest      :: proc() ---                           // Enable scissor test
 	DisableScissorTest     :: proc() ---                           // Disable scissor test
 	Scissor                :: proc(x, y, width, height: c.int) --- // Scissor test
+	EnablePointMode        :: proc() --- 						   // Enable point mode
+	DisablePointMode       :: proc() ---                           // Disable point mode
+	SetPointSize           :: proc(size: f32) ---                  // Set the point drawing size
+	GetPointSize           :: proc () -> f32 ---                   // Get the point drawing size
 	EnableWireMode         :: proc() ---                           // Enable wire mode
-	EnablePointMode        :: proc() --- 							 // Enable point mode
 	DisableWireMode        :: proc() ---                           // Disable wire and point modes
 	SetLineWidth           :: proc(width: f32) ---                 // Set the line drawing width
 	GetLineWidth           :: proc() -> f32 ---                    // Get the line drawing width
@@ -518,7 +525,7 @@ foreign lib {
 	DrawRenderBatch       :: proc(batch: ^RenderBatch) ---                              // Draw render batch data (Update->Draw->Reset)
 	SetRenderBatchActive  :: proc(batch: ^RenderBatch) ---                              // Set the active render batch for rlgl (NULL for default internal)
 	DrawRenderBatchActive :: proc() ---                                                 // Update and draw internal render batch
-	CheckRenderBatchLimit :: proc(vCount: c.int) -> c.int ---                           // Check internal buffer overflow for a given number of vertex
+	CheckRenderBatchLimit :: proc(vCount: c.int) -> bool ---                            // Check internal buffer overflow for a given number of vertex
 
 	SetTexture :: proc(id: c.uint) --- // Set current texture for render batch and check buffers limits
 
@@ -543,7 +550,7 @@ foreign lib {
 	// Textures management
 	LoadTexture         :: proc(data: rawptr, width, height: c.int, format: c.int, mipmapCount: c.int) -> c.uint ---        // Load texture in GPU
 	LoadTextureDepth    :: proc(width, height: c.int, useRenderBuffer: bool) -> c.uint ---                                  // Load depth texture/renderbuffer (to be attached to fbo)
-	LoadTextureCubemap  :: proc(data: rawptr, size: c.int, format: c.int) -> c.uint ---                                     // Load texture cubemap
+	LoadTextureCubemap  :: proc(data: rawptr, size: c.int, format: c.int, mipmapCount: c.int) -> c.uint ---                 // Load texture cubemap
 	UpdateTexture       :: proc(id: c.uint, offsetX, offsetY: c.int, width, height: c.int, format: c.int, data: rawptr) --- // Update GPU texture with new data
 	GetGlTextureFormats :: proc(format: c.int, glInternalFormat, glFormat, glType: ^c.uint) ---                             // Get OpenGL internal formats
 	GetPixelFormatName  :: proc(format: c.uint) -> cstring ---                                                              // Get name string for pixel format
@@ -559,18 +566,20 @@ foreign lib {
 	UnloadFramebuffer   :: proc(id: c.uint) ---                                                               // Delete framebuffer from GPU
 
 	// Shaders management
-	LoadShaderCode      :: proc(vsCode, fsCode: cstring) -> c.uint ---                                // Load shader from code strings
-	CompileShader       :: proc(shaderCode: cstring, type: c.int) -> c.uint ---                       // Compile custom shader and return shader id (type: VERTEX_SHADER, FRAGMENT_SHADER, COMPUTE_SHADER)
-	LoadShaderProgram   :: proc(vShaderId, fShaderId: c.uint) -> c.uint ---                           // Load custom shader program
-	UnloadShader        :: proc(id: c.uint) ---                                                       // Unload shader, loaded with rlLoadShader()
-	UnloadShaderProgram :: proc(id: c.uint) ---                                                       // Unload shader program
-	GetLocationUniform  :: proc(shaderId: c.uint, uniformName: cstring) -> c.int ---                  // Get shader location uniform
-	GetLocationAttrib   :: proc(shaderId: c.uint, attribName: cstring) -> c.int ---                   // Get shader location attribute
-	SetUniform          :: proc(locIndex: c.int, value: rawptr, uniformType: c.int, count: c.int) --- // Set shader value uniform
-	SetUniformMatrix    :: proc(locIndex: c.int, mat: Matrix) ---                                     // Set shader value matrix
-	SetUniformSampler   :: proc(locIndex: c.int, textureId: c.uint) ---                               // Set shader value sampler
-	SetShader           :: proc(id: c.uint, locs: [^]c.int) ---                                       // Set shader currently active (id and locations)
-
+	LoadShader               :: proc(code: cstring, type: c.int) -> c.uint ---                            // Load (compile) shader and return shader id (type: RL_VERTEX_SHADER, RL_FRAGMENT_SHADER, RL_COMPUTE_SHADER)
+	LoadShaderProgram        :: proc(vsCode, fsCode: cstring) -> c.uint ---                               // Load shader from code strings
+	LoadShaderProgramEx      :: proc(vsId, fsId: c.uint) -> c.uint ---                                    // Load shader program, using already loaded shader ids
+	LoadShaderProgramCompute :: proc(csId: c.uint) -> c.uint ---                                          // Load compute shader program
+	UnloadShader             :: proc(id: c.uint) ---                                                       // Unload shader, loaded with rlLoadShader()
+	UnloadShaderProgram      :: proc(id: c.uint) ---                                                       // Unload shader program
+	GetLocationUniform       :: proc(id: c.uint, uniformName: cstring) -> c.int ---                        // Get shader location uniform, requires shader program id
+	GetLocationAttrib        :: proc(id: c.uint, attribName: cstring) -> c.int ---                         // Get shader location attribute, requires shader program id
+	SetUniform               :: proc(locIndex: c.int, value: rawptr, uniformType: c.int, count: c.int) --- // Set shader value uniform
+	SetUniformMatrix         :: proc(locIndex: c.int, mat: Matrix) ---                                     // Set shader value matrix
+	SetUniformMatrices       :: proc(locIndex: c.int, mat: [^]Matrix, count: c.int) ---                    // Set shader value matrices
+	SetUniformSampler        :: proc(locIndex: c.int, textureId: c.uint) ---                               // Set shader value sampler
+	SetShader                :: proc(id: c.uint, locs: [^]c.int) ---                                       // Set shader currently active (id and locations)
+	
 	// Compute shader management
 	LoadComputeShaderProgram :: proc(shaderId: c.uint) -> c.uint ---     // Load compute shader program
 	ComputeShaderDispatch    :: proc(groupX, groupY, groupZ: c.uint) --- // Dispatch compute shader (equivalent to *draw* for graphics pipeline)
