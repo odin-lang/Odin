@@ -13,44 +13,46 @@ when ODIN_OS == .Darwin {
 
 foreign lib {
 
-	/*
-	Equivalent to either stat or lstat (based on the SYMLINK_NOFOLLOW bit in flags)
-	but resolves relative paths based on the given fd.
+	when !USE_XSTAT {
+		/*
+		Equivalent to either stat or lstat (based on the SYMLINK_NOFOLLOW bit in flags)
+		but resolves relative paths based on the given fd.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
-	*/
-	@(link_name="fstatat" + INODE_SUFFIX)
-	fstatat :: proc(fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
+		*/
+		@(link_name="fstatat" + INODE_SUFFIX)
+		fstatat :: proc(fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result ---
 
-	/*
-	Obtain information about a "file" at the given path.
+		/*
+		Obtain information about a "file" at the given path.
 
-	Follows symbolic links.
+		Follows symbolic links.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
-	*/
-	@(link_name=LSTAT)
-	stat :: proc(path: cstring, buf: ^stat_t) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
+		*/
+		@(link_name=LSTAT)
+		stat :: proc(path: cstring, buf: ^stat_t) -> result ---
 
-	/*
-	Obtain information about an open file.
+		/*
+		Obtain information about an open file.
 
-	Follows symbol links.
+		Follows symbol links.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstat.html ]]
-	*/
-	@(link_name=LFSTAT)
-	fstat :: proc(fildes: FD, buf: ^stat_t) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstat.html ]]
+		*/
+		@(link_name=LFSTAT)
+		fstat :: proc(fildes: FD, buf: ^stat_t) -> result ---
 
-	/*
-	Obtain information about a "file" at the given path.
+		/*
+		Obtain information about a "file" at the given path.
 
-	Does not follow symlinks (will stat the symlink itself).
+		Does not follow symlinks (will stat the symlink itself).
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
-	*/
-	@(link_name=LLSTAT)
-	lstat :: proc(path: cstring, buf: ^stat_t) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
+		*/
+		@(link_name=LLSTAT)
+		lstat :: proc(path: cstring, buf: ^stat_t) -> result ---
+	}
 
 	/*
 	Change the mode of a file.
@@ -102,20 +104,22 @@ foreign lib {
 	*/
 	mkfifoat :: proc(fd: FD, path: cstring, mode: mode_t) -> result ---
 
-	/*
-	Make directory, special file, or regular file.
+	when !USE_XSTAT {
+		/*
+		Make directory, special file, or regular file.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mknodat.html ]]
-	*/
-	@(link_name=LMKNOD)
-	mknod :: proc(path: cstring, mode: mode_t, dev: dev_t) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mknodat.html ]]
+		*/
+		@(link_name=LMKNOD)
+		mknod :: proc(path: cstring, mode: mode_t, dev: dev_t) -> result ---
 
-	/*
-	Equivalent to mknod but relative paths are relative to fd.
+		/*
+		Equivalent to mknod but relative paths are relative to fd.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mknodat.html ]]
-	*/
-	mknodat :: proc(fd: FD, path: cstring, mode: mode_t, dev: dev_t) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mknodat.html ]]
+		*/
+		mknodat :: proc(fd: FD, path: cstring, mode: mode_t, dev: dev_t) -> result ---
+	}
 
 	/*
 	Sets the file access and modification time of the given file descriptor.
@@ -258,6 +262,61 @@ _S_IFLNK  :: 0o120000
 _S_IFSOCK :: 0o140000
 
 _S_IFMT   :: 0o170000
+
+// Before glibc 2.33, libc had no stat, fstat, lstat, fstatat, mknod, or mknodat. <sys/stat.h> made them calls to
+// __xstat and the others, which take a version number: of struct stat, or of mknod's interface.
+@(private="file")
+USE_XSTAT :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00
+
+when USE_XSTAT {
+	// _STAT_VER and _MKNOD_VER from glibc 2.32's bits/stat.h
+	when ODIN_ARCH == .amd64 {
+		@(private="file") _STAT_VER  :: 1
+		@(private="file") _MKNOD_VER :: 0
+	} else when ODIN_ARCH == .i386 || ODIN_ARCH == .arm32 {
+		@(private="file") _STAT_VER  :: 3
+		@(private="file") _MKNOD_VER :: 1
+	} else {
+		@(private="file") _STAT_VER  :: 0
+		@(private="file") _MKNOD_VER :: 0
+	}
+
+	fstatat :: proc "c" (fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result {
+		return __fxstatat(_STAT_VER, fd, path, buf, flag)
+	}
+
+	stat :: proc "c" (path: cstring, buf: ^stat_t) -> result {
+		return __xstat(_STAT_VER, path, buf)
+	}
+
+	fstat :: proc "c" (fildes: FD, buf: ^stat_t) -> result {
+		return __fxstat(_STAT_VER, fildes, buf)
+	}
+
+	lstat :: proc "c" (path: cstring, buf: ^stat_t) -> result {
+		return __lxstat(_STAT_VER, path, buf)
+	}
+
+	mknod :: proc "c" (path: cstring, mode: mode_t, dev: dev_t) -> result {
+		dev := dev
+		return __xmknod(_MKNOD_VER, path, mode, &dev)
+	}
+
+	mknodat :: proc "c" (fd: FD, path: cstring, mode: mode_t, dev: dev_t) -> result {
+		dev := dev
+		return __xmknodat(_MKNOD_VER, fd, path, mode, &dev)
+	}
+
+	@(private="file")
+	foreign lib {
+		__fxstatat :: proc(ver: c.int, fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result ---
+		__xstat    :: proc(ver: c.int, path: cstring, buf: ^stat_t) -> result ---
+		__fxstat   :: proc(ver: c.int, fildes: FD, buf: ^stat_t) -> result ---
+		__lxstat   :: proc(ver: c.int, path: cstring, buf: ^stat_t) -> result ---
+		__xmknod   :: proc(ver: c.int, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
+		__xmknodat :: proc(ver: c.int, fd: FD, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
+	}
+}
 
 when ODIN_OS == .NetBSD {
 	@(private) LSTAT  :: "__stat50"

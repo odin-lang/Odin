@@ -310,10 +310,10 @@ jobs:
         run: ./build_odin.sh release
       - name: Test fixture download
         run: ./tests/core/download_assets.sh
-      # The core tests leave out sys/posix, whose stat and fstat need glibc 2.33, and http/server, whose tests link the runner's libcurl.
+      # The core tests leave out http/server, whose tests link the runner's libcurl.
       - name: Build examples/demo and the core tests for each glibc floor
         run: |
-          grep -v -e '"sys/posix"' -e '"http/server"' tests/core/normal.odin > tests/core/normal_minimum_glibc.odin
+          grep -v '"http/server"' tests/core/normal.odin > tests/core/normal_minimum_glibc.odin
           mkdir -p minimum_glibc
           for floor in 2.17 2.27 2.31; do
             ./odin build examples/demo -minimum-glibc-version:$floor -out:minimum_glibc/demo_$floor
@@ -356,10 +356,10 @@ jobs:
         run: ./build_odin.sh release
       - name: Test fixture download
         run: ./tests/core/download_assets.sh
-      # The core tests leave out sys/posix and http/server, as in the job above.
+      # The core tests leave out http/server, as in the job above.
       - name: Build examples/demo and the core tests with -chain-loader, with and without a glibc floor
         run: |
-          grep -v -e '"sys/posix"' -e '"http/server"' tests/core/normal.odin > tests/core/normal_chain_loader.odin
+          grep -v '"http/server"' tests/core/normal.odin > tests/core/normal_chain_loader.odin
           mkdir -p chain_loader
           for floor in none 2.17; do
             flags=-chain-loader

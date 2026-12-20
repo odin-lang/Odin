@@ -28,7 +28,7 @@ execute_struct_checks :: proc(t: ^testing.T) {
 				posix.execlp(c_compiler,
 					c_compiler, #directory + "/structs/structs.c", "-o", #directory + "/structs/c_structs", nil)
 			}
-			posix.exit(69)
+			posix.exit(127 if posix.errno() == .ENOENT else 69)
 		case:
 			if !wait_for(t, pid) { return }
 			log.debug("C code has been compiled!")
@@ -49,7 +49,7 @@ execute_struct_checks :: proc(t: ^testing.T) {
 				posix.execlp(ODIN_ROOT + "/odin",
 					ODIN_ROOT + "/odin", "build", #directory + "/structs/structs.odin", "-out:" + #directory + "/structs/odin_structs", "-file", nil)
 			}
-			posix.exit(69)
+			posix.exit(127 if posix.errno() == .ENOENT else 69)
 		case:
 			if !wait_for(t, pid) { return }
 			log.debug("Odin code has been compiled!")
@@ -83,6 +83,11 @@ execute_struct_checks :: proc(t: ^testing.T) {
 
 			switch {
 			case posix.WIFEXITED(status):
+				// 127, as from a shell: the compiler isn't installed, and there's nothing to check against
+				if posix.WEXITSTATUS(status) == 127 {
+					log.warn("skipping, the compiler isn't installed")
+					break waiting
+				}
 				ok = testing.expect_value(t, posix.WEXITSTATUS(status), 0)
 				break waiting
 			case posix.WIFSIGNALED(status):
