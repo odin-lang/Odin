@@ -335,6 +335,55 @@ jobs:
             echo "::endgroup::"
           done
 
+  build_chain_loader:
+    name: Ubuntu Chain Loader Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download LLVM
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
+      - name: Build Odin
+        run: ./build_odin.sh release
+      - name: Test fixture download
+        run: ./tests/core/download_assets.sh
+      # The core tests leave out sys/posix and http/server, as in the job above.
+      - name: Build examples/demo and the core tests with -chain-loader, with and without a glibc floor
+        run: |
+          grep -v -e '"sys/posix"' -e '"http/server"' tests/core/normal.odin > tests/core/normal_chain_loader.odin
+          mkdir -p chain_loader
+          for floor in none 2.17; do
+            flags=-chain-loader
+            if [ $floor != none ]; then
+              flags="$flags -minimum-glibc-version:$floor"
+            fi
+            ./odin build examples/demo $flags -out:chain_loader/demo_$floor
+            ./odin build tests/core/normal_chain_loader.odin -file -build-mode:test -all-packages $flags -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -out:chain_loader/core_$floor
+          done
+      # Without a floor, the executables need the runner's glibc versions, which CentOS 7 doesn't have.
+      # Alpine's musl has no symbol versions, and runs both. The containers are set up as in the job above.
+      - name: Run them on the runner, CentOS 7, and Alpine
+        run: |
+          for pair in runner=none runner=2.17 centos:7=2.17 alpine:3.25=none alpine:3.25=2.17; do
+            image=${pair%=*}
+            floor=${pair#*=}
+            run="./chain_loader/demo_$floor && ./chain_loader/core_$floor"
+            echo "::group::$image, glibc floor $floor"
+            if [ $image = runner ]; then
+              sh -c "$run"
+            else
+              docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
+                -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
+                -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+                "$image" sh -c "$run"
+            fi
+            echo "::endgroup::"
+          done
+
   build_windows:
     name: Windows ${{ matrix.arch }} Build, Check, and Test
     runs-on: windows-2022
