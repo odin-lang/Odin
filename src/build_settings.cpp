@@ -2471,6 +2471,33 @@ gb_internal bool init_build_paths(String init_filename) {
 		return false;
 	}
 
+	if (build_context.chain_loader) {
+		// NOTE(bill): the executable maps the system's dynamic loader itself, see base/runtime/entry_chain_loader_linux.odin
+		if (build_context.metrics.os != TargetOs_linux || selected_subtarget == Subtarget_Android) {
+			gb_printf_err("-chain-loader is only for Linux, and not for Android\n");
+			return false;
+		}
+		if (build_context.metrics.arch != TargetArch_amd64 && build_context.metrics.arch != TargetArch_arm64) {
+			gb_printf_err("-chain-loader only supports amd64 and arm64 for now\n");
+			return false;
+		}
+		if (build_context.build_mode != BuildMode_Executable) {
+			gb_printf_err("-chain-loader is only for executables: a library is loaded by its host's dynamic loader\n");
+			return false;
+		}
+		if (build_context.no_crt) {
+			gb_printf_err("-chain-loader and -no-crt cannot be used together: -chain-loader uses the system's libc\n");
+			return false;
+		}
+		// NOTE(bill): `_start` relocates the executable itself, which must be position independent
+		if (build_context.reloc_mode == RelocMode_Default) {
+			build_context.reloc_mode = RelocMode_PIC;
+		} else if (build_context.reloc_mode != RelocMode_PIC) {
+			gb_printf_err("-chain-loader needs -reloc-mode:pic\n");
+			return false;
+		}
+	}
+
 	if (!produces_output_file) {
 		// Command doesn't produce output files. We're done.
 		return true;
@@ -2776,33 +2803,6 @@ gb_internal bool init_build_paths(String init_filename) {
 		case TargetOs_freebsd:
 		case TargetOs_netbsd:
 			gb_printf_err("-no-crt is not supported on %s, because it has no stable system call interface outside libc\n", build_context.metrics.os == TargetOs_freebsd ? "FreeBSD" : "NetBSD");
-			return false;
-		}
-	}
-
-	if (build_context.chain_loader) {
-		// NOTE(bill): the executable maps the system's dynamic loader itself, see base/runtime/entry_chain_loader_linux.odin
-		if (build_context.metrics.os != TargetOs_linux || selected_subtarget == Subtarget_Android) {
-			gb_printf_err("-chain-loader is only for Linux, and not for Android\n");
-			return false;
-		}
-		if (build_context.metrics.arch != TargetArch_amd64 && build_context.metrics.arch != TargetArch_arm64) {
-			gb_printf_err("-chain-loader only supports amd64 and arm64 for now\n");
-			return false;
-		}
-		if (build_context.build_mode != BuildMode_Executable) {
-			gb_printf_err("-chain-loader is only for executables: a library is loaded by its host's dynamic loader\n");
-			return false;
-		}
-		if (build_context.no_crt) {
-			gb_printf_err("-chain-loader and -no-crt cannot be used together: -chain-loader uses the system's libc\n");
-			return false;
-		}
-		// NOTE(bill): `_start` relocates the executable itself, which must be position independent
-		if (build_context.reloc_mode == RelocMode_Default) {
-			build_context.reloc_mode = RelocMode_PIC;
-		} else if (build_context.reloc_mode != RelocMode_PIC) {
-			gb_printf_err("-chain-loader needs -reloc-mode:pic\n");
 			return false;
 		}
 	}
