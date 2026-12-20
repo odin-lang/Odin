@@ -548,7 +548,18 @@ jobs:
           echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
 
       - name: Install riscv64 toolchain and qemu
-        run: sudo apt-get install -y qemu-user qemu-user-binfmt gcc-14-riscv64-linux-gnu libc6-riscv64-cross
+        run: |
+          sudo apt-get install -y qemu-user qemu-user-binfmt gcc-14-riscv64-linux-gnu libc6-riscv64-cross
+          # The core:sys/posix tests link `crypt` statically. glibc dropped libcrypt in 2.39, and libxcrypt has no cross
+          # package: riscv64's own libcrypt.a comes from the ports archive, into the cross toolchain's library directory.
+          . /etc/os-release
+          echo "deb [arch=riscv64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://ports.ubuntu.com/ubuntu-ports $VERSION_CODENAME main" | sudo tee /etc/apt/sources.list.d/ports-riscv64.list
+          sudo dpkg --add-architecture riscv64
+          sudo apt-get update -o Dir::Etc::SourceList=sources.list.d/ports-riscv64.list -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0
+          cd "$RUNNER_TEMP"
+          apt-get download libcrypt-dev:riscv64
+          dpkg-deb -x libcrypt-dev_*_riscv64.deb libcrypt-riscv64
+          sudo cp libcrypt-riscv64/usr/lib/riscv64-linux-gnu/libcrypt.a /usr/riscv64-linux-gnu/lib/
 
       # Need to save all downloaded apt packages in "$RUNNER_TEMP/apt-cache/" so that actions/checkout@v7 will pick them up
       - name: Save apt package archives
