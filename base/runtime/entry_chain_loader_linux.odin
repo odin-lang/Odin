@@ -368,6 +368,9 @@ when ODIN_CHAIN_LOADER {
 				name    := cstring(rawptr(exe.strtab + uintptr(sym.name)))
 				version := chain_loader_version(rel.info >> 32)
 				addr    := chain_loader_lookup(name, version) if sym.shndx == 0 else chain_loader.base + sym.value
+				if addr == 0 {
+					addr = uintptr(chain_loader_fallback(name))
+				}
 				if addr == 0 && sym.info >> 4 != STB_WEAK {
 					if kind != R_JUMP_SLOT && sym.info & 0xf != STT_FUNC {
 						chain_loader_die("this system's libraries have no ", name, version)
@@ -662,9 +665,13 @@ when ODIN_CHAIN_LOADER {
 		base := chain_loader.base
 		exe  := &chain_loader.exe
 
-		nexe  := chain_loader_symbol_count(exe.hash, exe.gnu_hash)
-		nsyms := nexe + len(chain_loader_stub_symbols)
-		strs_size := int(exe.strsz) + len("libc.so.6") + 1 + len("libdl.so.2") + 1
+		nexe := chain_loader_symbol_count(exe.hash, exe.gnu_hash)
+
+		// musl's `lgamma` writes `__signgam`, which glibc has only since 2.23: a copy of an older `signgam` gets that name too
+		signgam := chain_loader_find(nexe, "signgam") if chain_loader_find(nexe, "__signgam") == 0 else 0
+
+		nsyms := nexe + len(chain_loader_stub_symbols) + int(signgam != 0)
+		strs_size := int(exe.strsz) + len("libc.so.6") + 1 + len("libdl.so.2") + 1 + len("__signgam") + 1
 		for name in chain_loader_stub_symbols {
 			strs_size += len(name) + 1
 		}
@@ -726,6 +733,12 @@ when ODIN_CHAIN_LOADER {
 			relas[i].offset   = rel(&chain_loader_got[i])
 			relas[i].info     = u64(nexe+i)<<32 | R_GLOB_DAT
 		}
+		if signgam != 0 {
+			alias := nsyms-1
+			chain_loader_copy(([^]u8)(rawptr(&syms[alias])), ([^]u8)(rawptr(&syms[signgam])), size_of(Chain_Loader_Sym))
+			syms[alias].name = u32(chain_loader_append(strs, &strsz_used, "__signgam"))
+			vers[alias]      = vers[signgam]
+		}
 		nrelas := len(chain_loader_stub_symbols)
 		for off := uintptr(0); off < exe.relasz; off += size_of(Chain_Loader_Rela) {
 			if r := (^Chain_Loader_Rela)(rawptr(exe.rela + off)); u32(r.info) == R_COPY {
@@ -740,7 +753,7 @@ when ODIN_CHAIN_LOADER {
 		hashes[1] = u32(nsyms)
 		buckets := hashes[2:]
 		chains  := hashes[2+nexe:]
-		for i in 1..<nexe {
+		for i in 1..<nsyms {
 			if syms[i].shndx != 0 {
 				h := chain_loader_elf_hash(strs[int(syms[i].name):]) % u32(nexe)
 				chains[i]  = buckets[h]
@@ -915,6 +928,36 @@ when ODIN_CHAIN_LOADER {
 		return n
 	}
 
+	// Whether `name` is `s` and then `suffix`. Volatile, or LLVM may make it a call to `strcmp`
+	chain_loader_is :: proc "contextless" (name, s: cstring, suffix := "") -> bool #no_bounds_check {
+		p := ([^]u8)(rawptr(name))
+		q := ([^]u8)(rawptr(s))
+		i := 0
+		for ; q[i] != 0; i += 1 {
+			if intrinsics.volatile_load(&p[i]) != q[i] {
+				return false
+			}
+		}
+		for c, j in transmute([]u8)suffix {
+			if intrinsics.volatile_load(&p[i+j]) != c {
+				return false
+			}
+		}
+		return intrinsics.volatile_load(&p[i+len(suffix)]) == 0
+	}
+
+	// The index of the executable's definition of `name`, or 0
+	chain_loader_find :: proc "contextless" (nexe: int, name: cstring) -> int #no_bounds_check {
+		exe  := &chain_loader.exe
+		syms := ([^]Chain_Loader_Sym)(rawptr(exe.symtab))
+		for i in 1..<nexe {
+			if syms[i].shndx != 0 && chain_loader_is(cstring(rawptr(exe.strtab + uintptr(syms[i].name))), name) {
+				return i
+			}
+		}
+		return 0
+	}
+
 	// Appends a string and its terminator, and returns where it starts
 	chain_loader_append :: proc "contextless" (dst: [^]u8, size: ^int, s: string) -> int #no_bounds_check {
 		at := size^
@@ -983,5 +1026,180 @@ when ODIN_CHAIN_LOADER {
 
 	chain_loader_round :: #force_inline proc "contextless" (x: uintptr) -> uintptr {
 		return chain_loader_trunc(x + chain_loader.page_size-1)
+	}
+
+	// The address of a function that C archives built against glibc call and musl lacks, or nil. On a 64-bit system,
+	// a large-file name is the same function as the name without the 64. The checked functions of `_FORTIFY_SOURCE`
+	// are written here
+	chain_loader_fallback :: proc "contextless" (name: cstring) -> rawptr {
+		for stem in chain_loader_lfs64 {
+			if chain_loader_is(name, stem, "64") {
+				return rawptr(chain_loader_lookup(stem, nil))
+			}
+		}
+
+		switch {
+		case chain_loader_is(name, "__fgets_chk"):     return rawptr(__fgets_chk)
+		case chain_loader_is(name, "__fprintf_chk"):   return rawptr(__fprintf_chk)
+		case chain_loader_is(name, "__fread_chk"):     return rawptr(__fread_chk)
+		case chain_loader_is(name, "__longjmp_chk"):   return rawptr(__longjmp_chk)
+		case chain_loader_is(name, "__memcpy_chk"):    return rawptr(__memcpy_chk)
+		case chain_loader_is(name, "__memmove_chk"):   return rawptr(__memmove_chk)
+		case chain_loader_is(name, "__memset_chk"):    return rawptr(__memset_chk)
+		case chain_loader_is(name, "__printf_chk"):    return rawptr(__printf_chk)
+		case chain_loader_is(name, "__snprintf_chk"):  return rawptr(__snprintf_chk)
+		case chain_loader_is(name, "__sprintf_chk"):   return rawptr(__sprintf_chk)
+		case chain_loader_is(name, "__strcat_chk"):    return rawptr(__strcat_chk)
+		case chain_loader_is(name, "__strcpy_chk"):    return rawptr(__strcpy_chk)
+		case chain_loader_is(name, "__strncpy_chk"):   return rawptr(__strncpy_chk)
+		case chain_loader_is(name, "__vfprintf_chk"):  return rawptr(__vfprintf_chk)
+		case chain_loader_is(name, "__vprintf_chk"):   return rawptr(__vprintf_chk)
+		case chain_loader_is(name, "__vsnprintf_chk"): return rawptr(__vsnprintf_chk)
+		case chain_loader_is(name, "__vsprintf_chk"):  return rawptr(__vsprintf_chk)
+		}
+		return nil
+	}
+
+	@(rodata)
+	chain_loader_lfs64 := [?]cstring{
+		"__fxstat", "__fxstatat", "__lxstat", "__xstat", "aio_cancel", "aio_error", "aio_fsync", "aio_read",
+		"aio_return", "aio_suspend", "aio_write", "alphasort", "creat", "fallocate", "fcntl", "fgetpos", "fopen",
+		"freopen", "fseeko", "fsetpos", "fstat", "fstatat", "fstatfs", "fstatvfs", "ftello", "ftruncate", "ftw",
+		"getdents", "getrlimit", "glob", "globfree", "lio_listio", "lseek", "lstat", "mkostemp", "mkostemps",
+		"mkstemp", "mkstemps", "mmap", "nftw", "open", "openat", "posix_fadvise", "posix_fallocate", "pread",
+		"preadv", "prlimit", "pwrite", "pwritev", "readdir", "scandir", "sendfile", "setrlimit", "stat", "statfs",
+		"statvfs", "tmpfile", "truncate", "versionsort",
+	}
+
+	foreign import libc "system:c"
+
+	// As core:c/libc declares them. Called only once `_odin_chain_loader_link` has resolved them
+	foreign libc {
+		fgets     :: proc "c" (s: [^]u8, n: i32, stream: rawptr) -> [^]u8 ---
+		fread     :: proc "c" (ptr: rawptr, size, n: uint, stream: rawptr) -> uint ---
+		longjmp   :: proc "c" (env: rawptr, value: i32) -> ! ---
+		strncpy   :: proc "c" (dst: [^]u8, src: cstring, n: uint) -> [^]u8 ---
+		vfprintf  :: proc "c" (stream: rawptr, format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
+		vprintf   :: proc "c" (format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
+		vsnprintf :: proc "c" (s: [^]u8, n: uint, format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
+	}
+
+	// C passes a `va_list` by value: on amd64 an array, passed by its address, and on arm64 a struct of more than 16
+	// bytes, passed by the address of a copy. The functions here take its address on both
+	Chain_Loader_Va_List :: ^intrinsics.c_va_list when ODIN_ARCH == .amd64 else intrinsics.c_va_list
+
+	chain_loader_va :: #force_inline proc "contextless" (ap: ^intrinsics.c_va_list) -> Chain_Loader_Va_List {
+		when ODIN_ARCH == .amd64 {
+			return ap
+		} else {
+			return ap^
+		}
+	}
+
+	// Each checked function is given the size of what it writes to, `max(uint)` when the compiler does not know it.
+	// Their `flag` asks for checks of the format string, which are left out
+	chain_loader_check :: proc "contextless" (ok: bool, name: cstring) {
+		if !ok {
+			chain_loader_die("buffer overflow detected by ", name)
+		}
+	}
+
+	__memcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_check(n <= dst_len, "__memcpy_chk")
+		intrinsics.mem_copy_non_overlapping(dst, src, int(n))
+		return dst
+	}
+
+	__memmove_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_check(n <= dst_len, "__memmove_chk")
+		intrinsics.mem_copy(dst, src, int(n))
+		return dst
+	}
+
+	__memset_chk :: proc "c" (dst: rawptr, c: i32, n, dst_len: uint) -> rawptr {
+		chain_loader_check(n <= dst_len, "__memset_chk")
+		return memset(dst, c, int(n))
+	}
+
+	__strcpy_chk :: proc "c" (dst: [^]u8, src: cstring, dst_len: uint) -> [^]u8 {
+		n := uint(len(src)) + 1
+		chain_loader_check(n <= dst_len, "__strcpy_chk")
+		intrinsics.mem_copy_non_overlapping(dst, rawptr(src), int(n))
+		return dst
+	}
+
+	__strcat_chk :: proc "c" (dst: [^]u8, src: cstring, dst_len: uint) -> [^]u8 {
+		at := uint(len(cstring(dst)))
+		n  := uint(len(src)) + 1
+		chain_loader_check(at + n <= dst_len, "__strcat_chk")
+		intrinsics.mem_copy_non_overlapping(&dst[at], rawptr(src), int(n))
+		return dst
+	}
+
+	__strncpy_chk :: proc "c" (dst: [^]u8, src: cstring, n, dst_len: uint) -> [^]u8 {
+		chain_loader_check(n <= dst_len, "__strncpy_chk")
+		return strncpy(dst, src, n)
+	}
+
+	__fgets_chk :: proc "c" (s: [^]u8, size: uint, n: i32, stream: rawptr) -> [^]u8 {
+		chain_loader_check(n <= 0 || uint(n) <= size, "__fgets_chk")
+		return fgets(s, n, stream)
+	}
+
+	__fread_chk :: proc "c" (ptr: rawptr, ptr_len, size, n: uint, stream: rawptr) -> uint {
+		bytes, overflow := intrinsics.overflow_mul(size, n)
+		chain_loader_check(!overflow && bytes <= ptr_len, "__fread_chk")
+		return fread(ptr, size, n, stream)
+	}
+
+	__longjmp_chk :: proc "c" (env: rawptr, value: i32) -> ! {
+		longjmp(env, value)
+	}
+
+	__printf_chk :: proc "c" (flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vprintf_chk(flag, format, &ap)
+	}
+
+	__vprintf_chk :: proc "c" (flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		return vprintf(format, chain_loader_va(ap))
+	}
+
+	__fprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vfprintf_chk(stream, flag, format, &ap)
+	}
+
+	__vfprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		return vfprintf(stream, format, chain_loader_va(ap))
+	}
+
+	__sprintf_chk :: proc "c" (s: [^]u8, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vsprintf_chk(s, flag, s_len, format, &ap)
+	}
+
+	__vsprintf_chk :: proc "c" (s: [^]u8, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		n := vsnprintf(s, s_len, format, chain_loader_va(ap))
+		chain_loader_check(n < 0 || uint(n) < s_len, "__vsprintf_chk")
+		return n
+	}
+
+	__snprintf_chk :: proc "c" (s: [^]u8, max_len: uint, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vsnprintf_chk(s, max_len, flag, s_len, format, &ap)
+	}
+
+	__vsnprintf_chk :: proc "c" (s: [^]u8, max_len: uint, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		chain_loader_check(max_len <= s_len, "__vsnprintf_chk")
+		return vsnprintf(s, max_len, format, chain_loader_va(ap))
 	}
 }
