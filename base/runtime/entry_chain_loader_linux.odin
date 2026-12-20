@@ -11,22 +11,18 @@ import "base:intrinsics"
 // the same executable run on both glibc and musl. With -minimum-glibc-version, the versions are the floor's, which
 // every newer glibc has too.
 //
-// One way to do this is to map a stub program and its PT_INTERP, then enter the loader with the stub as the main
-// program. The stub's `main` hands `dlopen` and `dlsym` back to the static program through `longjmp`. Our
-// implementation differs in three ways:
+//   * The loader is the one /bin/sh's PT_INTERP names, on glibc and musl systems alike, else glibc's or musl's at
+//     its usual path. It is mapped from disk as the kernel would map it.
 //
-//   * We build the stub entirely in memory. Its program headers describe the executable's own segments, TLS,
-//     unwind tables, and RELRO segment. The loader sees the executable as the main program with the stub's
-//     dynamic section: libc, libdl, and unversioned references to `__libc_start_main`, `dlopen`, `dlsym`, and
+//   * The loader is given a stub program, built in memory. Its program headers describe the executable's own
+//     segments, TLS, unwind tables, and RELRO segment. The loader sees the executable as the main program with the
+//     stub's dynamic section: libc, libdl, and unversioned references to `__libc_start_main`, `dlopen`, `dlsym`, and
 //     `dlvsym`, which is weak: musl has none. It also has the executable's dynamic symbols: libraries see its
 //     definitions as the main program's, and the loader applies its copy relocations, which move data such as
 //     `stdout` into the executable.
 //
-//   * We use /bin/sh's PT_INTERP to find the loader on both glibc and musl systems (then glibc's and musl's usual
-//     paths) and map it from disk as the kernel would.
-//
-//   * We set AT_ENTRY to `_odin_chain_loader_entry` which initializes libc through the stub's `__libc_start_main`.
-//     The program continues on the stack we gave the loader without needing `setjmp` or `longjmp`.
+//   * AT_ENTRY is `_odin_chain_loader_entry`, which starts libc through the stub's `__libc_start_main`. The program
+//     goes on with the stack it gave the loader.
 //
 // amd64 and arm64. Before the loader runs, this file can make system calls only. Until `_odin_chain_loader_link`
 // has resolved the executable's references, even `memcpy`, `memset`, and `strlen` are out of reach: copies go through
@@ -286,6 +282,8 @@ when ODIN_CHAIN_LOADER {
 		traps:      [^]u8,
 		traps_used: int,
 		interp:     [256]u8,                 // the loader /bin/sh names
+		unloaded:   [512]u8,                 // why libraries the executable was linked against did not load, a line each
+		unloaded_n: int,
 	}
 
 	chain_loader: Chain_Loader
@@ -343,14 +341,16 @@ when ODIN_CHAIN_LOADER {
 		exe    := &chain_loader.exe
 
 		// The libraries the executable was linked against, but not by the loader's name, which differs between
-		// glibc and musl. One that fails to load is left out: musl has libcrypt's `crypt`, but no libcrypt.so.1
+		// glibc and musl. One that fails to load is left out: musl has libcrypt's `crypt`, but no libcrypt.so.1.
+		// Why is kept for the message of a reference it leaves unbound
+		dlerror := transmute(proc "c" () -> cstring)chain_loader_lookup("dlerror", nil)
 		for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
 			if chain_loader.dynv[i].tag == DT_NEEDED {
 				name := ([^]u8)(rawptr(exe.strtab + chain_loader.dynv[i].val))
 				if !(name[0] == 'l' &&
 				     name[1] == 'd' &&
-				     name[2] == '-') {
-					dlopen(cstring(name), RTLD_NOW|RTLD_GLOBAL)
+				     name[2] == '-') && dlopen(cstring(name), RTLD_NOW|RTLD_GLOBAL) == nil && dlerror != nil {
+					chain_loader_unloaded(dlerror())
 				}
 			}
 		}
@@ -380,7 +380,7 @@ when ODIN_CHAIN_LOADER {
 				}
 				if addr == 0 && sym.info >> 4 != STB_WEAK {
 					if kind != R_JUMP_SLOT && sym.info & 0xf != STT_FUNC {
-						chain_loader_die("this system's libraries have no ", name, version)
+						chain_loader_missing(name, version)
 					}
 					addr = chain_loader_trap(name, version)
 				}
@@ -991,7 +991,22 @@ when ODIN_CHAIN_LOADER {
 	}
 
 	chain_loader_missing :: proc "c" (name, version: cstring) -> ! {
+		chain_loader_write(string(chain_loader.unloaded[:chain_loader.unloaded_n]))
 		chain_loader_die("this system's libraries have no ", name, version)
+	}
+
+	// Keeps `why`, from `dlerror`, as a line of `chain_loader.unloaded`, or nothing when it does not fit
+	chain_loader_unloaded :: proc "contextless" (why: cstring) #no_bounds_check {
+		PREFIX :: "odin: "
+		n   := chain_loader_cstring_len(why)
+		buf := chain_loader.unloaded[chain_loader.unloaded_n:]
+		if len(PREFIX) + n + 1 > len(buf) {
+			return
+		}
+		chain_loader_copy(&buf[0], raw_data(string(PREFIX)), len(PREFIX))
+		chain_loader_copy(&buf[len(PREFIX)], ([^]u8)(rawptr(why)), n)
+		buf[len(PREFIX) + n] = '\n'
+		chain_loader.unloaded_n += len(PREFIX) + n + 1
 	}
 
 	// `msg`, then `name`, or `name@version`
@@ -1031,6 +1046,10 @@ when ODIN_CHAIN_LOADER {
 	chain_loader_fallback :: proc "contextless" (name: cstring) -> rawptr {
 		if _, stem := chain_loader_match(CHAIN_LOADER_LFS64, name, "64"); stem != nil {
 			return rawptr(chain_loader_lookup(stem, nil))
+		}
+		// The `pthread_atfork` of glibc's `libc_nonshared.a` passes its handlers and the caller's `__dso_handle` to `__register_atfork`. musl's `pthread_atfork` takes the handlers, and a C function ignores a fourth argument it does not take
+		if chain_loader_is(name, "__register_atfork") {
+			return rawptr(chain_loader_lookup("pthread_atfork", nil))
 		}
 		// glibc 2.38's C23 forms of the strto and scanf functions read a `0b` prefix, and bind to the forms without it. The scanf ones bind to the `__isoc99_` ones: glibc's plain ones read `%as` as GNU's allocation. musl has no `_l` forms. There, one taking a locale binds to the form without: musl's ignore the locale, and a C function ignores a fourth argument it does not take
 		if n := chain_loader_cstring_len(name); n < 32 && chain_loader_starts(name, "__isoc23_") {
