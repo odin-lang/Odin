@@ -520,6 +520,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getopt.html ]]
 	*/
+	@(link_name=LGETOPT)
 	getopt :: proc(argc: c.int, argv: [^]cstring, optstring: cstring) -> c.int ---
 
 	optarg: cstring
@@ -1077,6 +1078,14 @@ when ODIN_OS == .NetBSD {
 	@(private) LCHOWN  :: "chown"
 	@(private) LFCHOWN :: "fchown"
 	@(private) LLCHOWN :: "lchown"
+}
+
+// glibc's `getopt` is the GNU one, which reorders `argv` to put the options before the operands. glibc and musl both
+// export the POSIX one as `__posix_getopt`. Bionic's `getopt` is already the POSIX one.
+when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+	@(private) LGETOPT :: "__posix_getopt"
+} else {
+	@(private) LGETOPT :: "getopt"
 }
 
 when ODIN_OS == .Darwin {
