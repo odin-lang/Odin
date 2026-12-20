@@ -59,9 +59,9 @@ _rand_bytes :: proc "contextless" (dst: []byte) {
 			// request.
 			continue
 		case -ERR_ENOSYS:
-			// The kernel is apparently prehistoric (< 3.17 circa 2014)
-			// and does not support getrandom.
-			panic_contextless("base/runtime: getrandom not available in kernel")
+			// Linux before 3.17 has no getrandom.
+			_urandom_bytes(dst)
+			return
 		case:
 			if ret < 0 {
 				// All other failures are things that should NEVER happen
@@ -73,6 +73,54 @@ _rand_bytes :: proc "contextless" (dst: []byte) {
 		l -= ret
 		dst = dst[ret:]
 	}
+}
+
+// Before getrandom, the kernel's random pool was read through /dev/urandom
+@(private="file")
+_urandom_bytes :: proc "contextless" (dst: []byte) {
+	when ODIN_ARCH == .amd64 {
+		SYS_read   :: uintptr(0)
+		SYS_close  :: uintptr(3)
+		SYS_openat :: uintptr(257)
+	} else when ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 {
+		SYS_read   :: uintptr(63)
+		SYS_close  :: uintptr(57)
+		SYS_openat :: uintptr(56)
+	} else when ODIN_ARCH == .i386 {
+		SYS_read   :: uintptr(3)
+		SYS_close  :: uintptr(6)
+		SYS_openat :: uintptr(295)
+	} else when ODIN_ARCH == .arm32 {
+		SYS_read   :: uintptr(3)
+		SYS_close  :: uintptr(6)
+		SYS_openat :: uintptr(322)
+	} else {
+		#panic("base/runtime: no SYS_openat definition for target")
+	}
+
+	AT_FDCWD  :: ~uintptr(99) // -100
+	O_CLOEXEC :: 0x80000      // with O_RDONLY, which is 0
+	ERR_EINTR :: 4
+
+	path := cstring("/dev/urandom")
+	fd := int(intrinsics.syscall(SYS_openat, AT_FDCWD, uintptr(rawptr(path)), O_CLOEXEC))
+	if fd < 0 {
+		panic_contextless("base/runtime: no getrandom in the kernel, and /dev/urandom cannot be opened")
+	}
+
+	dst := dst
+	for len(dst) > 0 {
+		ret := int(intrinsics.syscall(SYS_read, uintptr(fd), uintptr(raw_data(dst)), uintptr(len(dst))))
+		if ret == -ERR_EINTR {
+			continue
+		}
+		if ret <= 0 {
+			panic_contextless("base/runtime: reading /dev/urandom failed")
+		}
+		dst = dst[ret:]
+	}
+
+	intrinsics.syscall(SYS_close, uintptr(fd))
 }
 
 when ODIN_PLATFORM_SUBTARGET == .Android {

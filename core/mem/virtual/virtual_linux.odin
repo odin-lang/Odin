@@ -26,7 +26,10 @@ _commit :: proc "contextless" (data: rawptr, size: uint) -> Allocator_Error {
 
 _decommit :: proc "contextless" (data: rawptr, size: uint) {
 	_ = linux.mprotect(data, size, {})
-	_ = linux.madvise(data, size, .FREE)
+	// Linux before 4.5 has no `MADV_FREE`
+	if linux.madvise(data, size, .FREE) == .EINVAL {
+		_ = linux.madvise(data, size, .DONTNEED)
+	}
 }
 
 _release :: proc "contextless" (data: rawptr, size: uint) {

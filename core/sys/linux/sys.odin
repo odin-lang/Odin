@@ -820,16 +820,10 @@ vfork :: proc "contextless" () -> Pid {
 /*
 	Replace the current process with another program.
 	Available since Linux 1.0.
-	On ARM64 available since Linux 3.19.
 */
 execve :: proc "contextless" (name: cstring, argv: [^]cstring, envp: [^]cstring) -> (Errno) {
-	when !NO_LEGACY_SYSCALLS {
-		ret := syscall(SYS_execve, cast(rawptr) name, cast(rawptr) argv, cast(rawptr) envp)
-		return Errno(-ret)
-	} else {
-		ret := syscall(SYS_execveat, AT_FDCWD, cast(rawptr) name, cast(rawptr) argv, cast(rawptr) envp, i32(0))
-		return Errno(-ret)
-	}
+	ret := syscall(SYS_execve, cast(rawptr) name, cast(rawptr) argv, cast(rawptr) envp)
+	return Errno(-ret)
 }
 
 /*
@@ -3311,47 +3305,53 @@ execveat :: proc "contextless" (dirfd: Fd, name: cstring, argv: [^]cstring, envp
 	- relatvie pathname: `dir` parameter specifies the base directory's fd
 	- file descriptor:   `AT_EMPTY_PATH` is passed in flags, pathname is empty, `dir` specifies the file descriptor
 
-	Available since Linux 4.11
+	Available since Linux 4.11. Without it, `fstatat` fills in all but the birth time.
 */
 statx :: proc "contextless" (dir: Fd, pathname: cstring, flags: FD_Flags, mask: Statx_Mask, statx: ^Statx) -> (Errno) {
-	// Android's filter allows `statx` from API level 30. Below it, `fstatat` fills in all but the birth time.
-	when ODIN_PLATFORM_SUBTARGET == .Android && ODIN_MINIMUM_OS_VERSION < 30_00_00 {
-		s: Stat
-		if errno := fstatat(dir, pathname, &s, flags & {.SYMLINK_NOFOLLOW, .NO_AUTOMOUNT, .EMPTY_PATH}); errno != .NONE {
+	// Android's filter allows `statx` from API level 30. Below it, the filter kills the app instead of returning `ENOSYS`.
+	when !(ODIN_PLATFORM_SUBTARGET == .Android && ODIN_MINIMUM_OS_VERSION < 30_00_00) {
+		ret := syscall(SYS_statx, dir, transmute(uintptr) pathname, transmute(i32) flags, transmute(u32) mask, statx)
+		if errno := Errno(-ret); errno != .ENOSYS {
 			return errno
 		}
-		timestamp :: proc "contextless" (t: Time_Spec) -> Statx_Timestamp {
-			return {sec = i64(t.time_sec), nsec = u32(t.time_nsec)}
-		}
-		major :: proc "contextless" (dev: Dev) -> u32 {
-			return u32((u64(dev) >> 8) & 0xfff | (u64(dev) >> 32) & ~u64(0xfff))
-		}
-		minor :: proc "contextless" (dev: Dev) -> u32 {
-			return u32(u64(dev) & 0xff | (u64(dev) >> 12) & ~u64(0xff))
-		}
-		statx^ = {
-			mask       = {.TYPE, .MODE, .NLINK, .UID, .GID, .ATIME, .MTIME, .CTIME, .INO, .SIZE, .BLOCKS},
-			blksize    = u32(s.blksize),
-			nlink      = u32(s.nlink),
-			uid        = s.uid,
-			gid        = s.gid,
-			mode       = s.mode,
-			ino        = s.ino,
-			size       = u64(s.size),
-			blocks     = u64(s.blocks),
-			atime      = timestamp(s.atime),
-			ctime      = timestamp(s.ctime),
-			mtime      = timestamp(s.mtime),
-			rdev_major = major(s.rdev),
-			rdev_minor = minor(s.rdev),
-			dev_major  = major(s.dev),
-			dev_minor  = minor(s.dev),
-		}
-		return .NONE
-	} else {
-		ret := syscall(SYS_statx, dir, transmute(uintptr) pathname, transmute(i32) flags, transmute(u32) mask, statx)
-		return Errno(-ret)
 	}
+	return statx_from_fstatat(dir, pathname, flags, statx)
+}
+
+@(private="file", require_results)
+statx_from_fstatat :: proc "contextless" (dir: Fd, pathname: cstring, flags: FD_Flags, statx: ^Statx) -> (Errno) {
+	s: Stat
+	if errno := fstatat(dir, pathname, &s, flags & {.SYMLINK_NOFOLLOW, .NO_AUTOMOUNT, .EMPTY_PATH}); errno != .NONE {
+		return errno
+	}
+	timestamp :: proc "contextless" (t: Time_Spec) -> Statx_Timestamp {
+		return {sec = i64(t.time_sec), nsec = u32(t.time_nsec)}
+	}
+	major :: proc "contextless" (dev: Dev) -> u32 {
+		return u32((u64(dev) >> 8) & 0xfff | (u64(dev) >> 32) & ~u64(0xfff))
+	}
+	minor :: proc "contextless" (dev: Dev) -> u32 {
+		return u32(u64(dev) & 0xff | (u64(dev) >> 12) & ~u64(0xff))
+	}
+	statx^ = {
+		mask       = {.TYPE, .MODE, .NLINK, .UID, .GID, .ATIME, .MTIME, .CTIME, .INO, .SIZE, .BLOCKS},
+		blksize    = u32(s.blksize),
+		nlink      = u32(s.nlink),
+		uid        = s.uid,
+		gid        = s.gid,
+		mode       = s.mode,
+		ino        = s.ino,
+		size       = u64(s.size),
+		blocks     = u64(s.blocks),
+		atime      = timestamp(s.atime),
+		ctime      = timestamp(s.ctime),
+		mtime      = timestamp(s.mtime),
+		rdev_major = major(s.rdev),
+		rdev_minor = minor(s.rdev),
+		dev_major  = major(s.dev),
+		dev_minor  = minor(s.dev),
+	}
+	return .NONE
 }
 
 // TODO(flysand): io_pgetevents
