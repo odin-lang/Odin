@@ -1965,7 +1965,7 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 			lbModule *m = p->module;
 
 			lbValue the_set = lb_build_expr(p, expr);
-			if (is_type_pointer(type_deref(the_set.type))) {
+			if (is_type_pointer(the_set.type)) {
 				the_set = lb_emit_load(p, the_set);
 			}
 
