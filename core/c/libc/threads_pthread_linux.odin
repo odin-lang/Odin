@@ -16,7 +16,8 @@ when C11_THREADS_OVER_PTHREADS {
 
 	@(private="file") PTHREAD_MUTEX_RECURSIVE :: 1
 
-	@(private="file") pthread_mutexattr_t :: struct { _: u32 }
+	// NOTE(bill): glibc's is 8 bytes on arm64, and `pthread_mutexattr_init` clears all of it
+	@(private="file") pthread_mutexattr_t :: struct { _: [2]u32 }
 
 	// The pthreads functions with the C11 signatures
 	@(default_calling_convention="c")
