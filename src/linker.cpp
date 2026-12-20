@@ -1103,6 +1103,9 @@ try_cross_linking:;
 			gbString lib_str = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(lib_str));
 
+			Array<String> shared_libraries = array_make<String>(heap_allocator());
+			defer (array_free(&shared_libraries));
+
 			StringSet asm_files = {};
 			string_set_init(&asm_files, 64);
 			defer (string_set_destroy(&asm_files));
@@ -1330,6 +1333,7 @@ try_cross_linking:;
 								lib_str = gb_string_appendc(lib_str, " -l:");
 								lib_str = append_quoted(lib_str, name);
 								lib_str = gb_string_appendc(lib_str, " ");
+								array_add(&shared_libraries, lib);
 							} else if (is_static || is_shared) {
 								lib_str = gb_string_appendc(lib_str, " -l:");
 								lib_str = append_quoted(lib_str, lib);
@@ -1696,9 +1700,19 @@ try_cross_linking:;
 			}
 
 			if (glibc_version_is_given() && !build_context.print_linker_flags) {
+				// NOTE(bill): the floor cannot change a shared library that ships with the program, but its vendor's glibc can be too new for it
+				if (!global_ignore_warnings()) {
+					bool libraries_ok = true;
+					for (String lib : shared_libraries) {
+						libraries_ok = glibc_check_versions(lib, true) && libraries_ok;
+					}
+					if (!libraries_ok && global_warnings_as_errors()) {
+						return 1;
+					}
+				}
 				// NOTE(bill): the pins only cover what Odin references
 				// this also sees C code in archives and the toolchain's own libraries
-				if (!glibc_check_output_versions(output_filename)) {
+				if (!glibc_check_versions(output_filename, false)) {
 					return 1;
 				}
 			}

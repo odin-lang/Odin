@@ -3462,6 +3462,7 @@ gb_internal int print_show_help(String const arg0, String command, String option
 			print_usage_line(2, "Default: the build host's glibc. The lowest is 2.17 (2.27 on riscv64).");
 			print_usage_line(2, "glibc references are pinned to versions at or below it, and an executable starts through Odin's own _start.");
 			print_usage_line(2, "A binding that needs a newer glibc is an error, and so is an output that needs one after linking.");
+			print_usage_line(2, "A shared library linked by path that needs one is a warning: it ships as its vendor built it.");
 		}
 	}
 

@@ -1032,6 +1032,7 @@ gb_internal String glibc_write_stub_libraries(void) {
 // Reads the version needs of the output (`.gnu.version_r`), and the symbols that need each
 // (`.dynsym` and `.gnu.version`), as the ELF gABI and the LSB's symbol versioning define them.
 // This catches what the pins cannot see: C code in static archives, and the host toolchain's own libraries.
+// The shared libraries the output is linked against by path are read the same way: they ship with the program as their vendor built them, which the floor cannot change.
 
 struct GlibcElfReader {
 	u8 const *data;
@@ -1088,17 +1089,22 @@ struct GlibcVersionNeed {
 	u16    index;   // what `.gnu.version` holds for the symbols that need it
 };
 
-// Returns false, after reporting it, when the output needs a glibc newer than the floor
-gb_internal bool glibc_check_output_versions(String path) {
+// Returns false, after reporting it, when `path` needs a glibc newer than the floor: an error for the output, and a
+// warning for a shared library it is linked against, unless warnings are errors
+gb_internal bool glibc_check_versions(String path, bool is_library) {
+	char const *severity = is_library && !global_warnings_as_errors() ? "Warning" : "Error";
 	gbFileContents fc = gb_file_read_contents(heap_allocator(), false, alloc_cstring(temporary_allocator(), path));
 	if (fc.data == nullptr) {
-		gb_printf_err("Error: could not read %.*s to check its glibc versions\n", LIT(path));
+		gb_printf_err("%s: could not read %.*s to check its glibc versions\n", severity, LIT(path));
 		return false;
 	}
 	defer (gb_file_free_contents(&fc));
 
 	GlibcElfReader r = {cast(u8 const *)fc.data, fc.size, true};
 	if (r.size < 0x34 || memcmp(r.data, "\x7f" "ELF", 4) != 0 || r.data[5] != 1 /*ELFDATA2LSB*/) {
+		if (is_library) {
+			return true; // such as a linker script, which names other libraries
+		}
 		gb_printf_err("Error: %.*s is no little-endian ELF file, so its glibc versions cannot be checked\n", LIT(path));
 		return false;
 	}
@@ -1173,7 +1179,7 @@ gb_internal bool glibc_check_output_versions(String path) {
 		}
 	}
 	if (!r.ok) {
-		gb_printf_err("Error: %.*s has malformed version sections, so its glibc versions cannot be checked\n", LIT(path));
+		gb_printf_err("%s: %.*s has malformed version sections, so its glibc versions cannot be checked\n", severity, LIT(path));
 		return false;
 	}
 	if (too_new.count == 0) {
@@ -1188,8 +1194,13 @@ gb_internal bool glibc_check_output_versions(String path) {
 		sym_count = gb_min(dynsym->size / sym_size, versym->size / 2);
 	}
 
-	gb_printf_err("Error: %.*s needs a glibc newer than -minimum-glibc-version:%.*s\n",
-	              LIT(path), LIT(build_context.minimum_glibc_version_string));
+	if (is_library) {
+		gb_printf_err("%s: the shared library %.*s needs a glibc newer than -minimum-glibc-version:%.*s and will not load on an older one\n",
+		              severity, LIT(path), LIT(build_context.minimum_glibc_version_string));
+	} else {
+		gb_printf_err("Error: %.*s needs a glibc newer than -minimum-glibc-version:%.*s\n",
+		              LIT(path), LIT(build_context.minimum_glibc_version_string));
+	}
 	for (GlibcVersionNeed const &need : too_new) {
 		if (need.node == "GLIBC_PRIVATE") {
 			gb_printf_err("\t%.*s (%.*s), glibc's internals, which change with every release:", LIT(need.node), LIT(need.file));
