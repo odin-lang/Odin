@@ -487,8 +487,9 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		SO_TYPE       :: 3
 		SO_LINGER     :: 13
 
-		// Bionic keeps the old values: the new ones need Linux 5.1, and Android still runs older kernels.
-		when ODIN_PLATFORM_SUBTARGET == .Android {
+		// The new values need Linux 5.1. Bionic keeps the old ones, as Android still runs older kernels, and so do glibc
+		// and musl on 64-bit targets, where the old ones take the same 64-bit `timeval`.
+		when ODIN_PLATFORM_SUBTARGET == .Android || size_of(rawptr) == 8 {
 			SO_RCVTIMEO :: 20
 			SO_SNDTIMEO :: 21
 		} else {
