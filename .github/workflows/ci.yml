@@ -319,24 +319,27 @@ jobs:
             ./odin build examples/demo -minimum-glibc-version:$floor -out:minimum_glibc/demo_$floor
             ./odin build tests/core/normal_minimum_glibc.odin -file -build-mode:test -all-packages -minimum-glibc-version:$floor -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -out:minimum_glibc/core_$floor
           done
+          if [ "$(uname -m)" = x86_64 ]; then
+            ./odin build .github/linux_3_10.odin -file -minimum-glibc-version:2.17 -out:minimum_glibc/linux_3_10
+          fi
       # The tests find their assets through ODIN_ROOT, an absolute path, and expect a regular user.
       # The core:net and core:nbio tests need IPv6 loopback and io_uring, which Docker's defaults take away.
       # The time zone and certificate store tests need the system's time zones and CA certificates, which minimal images leave out.
-      # On amd64, CentOS 7 gets only the system calls of its own kernel, Linux 3.10: newer ones answer ENOSYS, and MADV_FREE EINVAL.
+      # On amd64, CentOS 7 runs them under .github/linux_3_10.odin, with only the system calls of its own kernel, Linux 3.10.
       - name: Run them on CentOS 7, Ubuntu 18.04, and Debian 11
         run: |
           for pair in centos:7=2.17 ubuntu:18.04=2.27 debian:bullseye=2.31; do
             image=${pair%=*}
             floor=${pair#*=}
-            seccomp=unconfined
+            launch=
             if [ $image = centos:7 ] && [ "$(uname -m)" = x86_64 ]; then
-              seccomp=.github/seccomp_linux_3.10.json
+              launch=./minimum_glibc/linux_3_10
             fi
             echo "::group::$image, glibc $floor"
-            docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=$seccomp \
+            docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
               -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
               -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
-              "$image" sh -c "./minimum_glibc/demo_$floor && ./minimum_glibc/core_$floor"
+              "$image" sh -c "$launch ./minimum_glibc/demo_$floor && $launch ./minimum_glibc/core_$floor"
             echo "::endgroup::"
           done
 
@@ -369,6 +372,7 @@ jobs:
             ./odin build examples/demo $flags -out:chain_loader/demo_$floor
             ./odin build tests/core/normal_chain_loader.odin -file -build-mode:test -all-packages $flags -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_SLIM=true -out:chain_loader/core_$floor
           done
+          ./odin build .github/linux_3_10.odin -file -minimum-glibc-version:2.17 -out:chain_loader/linux_3_10
       # Without a floor, the executables need the runner's glibc versions, which CentOS 7 doesn't have.
       # Alpine's musl has no symbol versions, and runs both. The containers are set up as in the job above.
       - name: Run them on the runner, CentOS 7, and Alpine
@@ -376,16 +380,16 @@ jobs:
           for pair in runner=none runner=2.17 centos:7=2.17 alpine:3.25=none alpine:3.25=2.17; do
             image=${pair%=*}
             floor=${pair#*=}
-            run="./chain_loader/demo_$floor && ./chain_loader/core_$floor"
-            seccomp=unconfined
+            launch=
             if [ $image = centos:7 ]; then
-              seccomp=.github/seccomp_linux_3.10.json
+              launch=./chain_loader/linux_3_10
             fi
+            run="$launch ./chain_loader/demo_$floor && $launch ./chain_loader/core_$floor"
             echo "::group::$image, glibc floor $floor"
             if [ $image = runner ]; then
               sh -c "$run"
             else
-              docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=$seccomp \
+              docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
                 -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
                 -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
                 "$image" sh -c "$run"
