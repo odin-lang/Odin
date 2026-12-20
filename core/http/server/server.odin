@@ -388,6 +388,7 @@ Response :: struct {
 		Error,
 	},
 	_content_type:   u8, // 0 = unset, otherwise u8(Mime_Type) + 1
+	_close_announced: bool, // `Connection: close` was written in the heading, so the connection must be closed.
 }
 
 #assert(len(Mime_Type) < 255)
@@ -1433,8 +1434,9 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 		append_str(&res._buf, "\r\n") or_return
 	}
 
-	if _response_must_close(c) && !headers_has(res.headers, .Connection) {
+	if _response_must_close(c) && !headers_has_token(&res.headers, .Connection, "close") {
 		append_str(&res._buf, "Connection: close\r\n") or_return
+		res._close_announced = true
 	}
 
 	for i := 0; header, value in headers_iter(&res.headers, &i) {
@@ -1625,7 +1627,7 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 
 @(private="file")
 _response_has_close :: proc(res: ^Response) -> bool {
-	return headers_has_token(&res.headers, .Connection, "close")
+	return res._close_announced || headers_has_token(&res.headers, .Connection, "close")
 }
 
 // Determines if the connection needs to be closed after sending the response.

@@ -9,14 +9,38 @@ package image
 		Ginger Bill:     Cosmetic changes.
 */
 
+import "core:compress"
 import "core:mem"
 import "core:slice"
 import "base:runtime"
 
+normalize_options :: proc(options: Options) -> (normalized: Options, err: Error) {
+	if .alpha_add_if_missing in options && .alpha_drop_if_present in options {
+		return {}, compress.General_Error.Incompatible_Options
+	}
+	normalized = options
+	if .info in normalized {
+		normalized += {.return_metadata, .do_not_decompress_image}
+		normalized -= {.info}
+	}
+	if .return_header in normalized && .return_metadata in normalized {
+		normalized -= {.return_header}
+	}
+	if .do_not_expand_channels in normalized {
+		normalized += {.do_not_expand_grayscale, .do_not_expand_indexed}
+	}
+	return normalized, nil
+}
+
 // Function to help with image buffer calculations
 compute_buffer_size :: proc(width, height, channels, depth: int, extra_row_bytes := int(0)) -> (size: int) {
-	size = ((((channels * width * depth) + 7) >> 3) + extra_row_bytes) * height
-	return
+	row_bits  := i64(channels) * i64(width) * i64(depth)
+	row_bytes := (row_bits + 7) >> 3 + i64(extra_row_bytes)
+	return int(row_bytes * i64(height))
+}
+
+dimensions_too_large :: proc(width, height: int) -> bool {
+	return u64(width) > MAX_DIMENSIONS || u64(height) > MAX_DIMENSIONS || u64(width) * u64(height) > MAX_DIMENSIONS
 }
 
 // Take a slice of pixels (`[]RGBA_Pixel`, etc), and return an `Image`
@@ -77,7 +101,7 @@ to_rgba16 :: proc(img: ^Image) -> (pixels: []RGBA_Pixel_16, ok: bool) {
 
 @(private)
 reinterpret_pixels :: proc(img: ^Image, $T: typeid/[$N]$E) -> (pixels: []T, ok: bool) {
-	if img == nil || img.channels != N || img.depth != 8 * size_of(E) || img.width < 0 || img.height < 0 {
+	if img == nil || img.channels != N || img.depth != 8 * size_of(E) || dimensions_too_large(img.width, img.height) {
 		return nil, false
 	}
 	if len(img.pixels) != compute_buffer_size(img.width, img.height, N, 8 * size_of(E)) {
@@ -88,31 +112,29 @@ reinterpret_pixels :: proc(img: ^Image, $T: typeid/[$N]$E) -> (pixels: []T, ok: 
 
 // When you have an RGB(A) image, but want a particular channel.
 return_single_channel :: proc(img: ^Image, channel: Channel) -> (res: ^Image, ok: bool) {
-	// Were we actually given a valid image?
-	if img == nil {
+	if !is_valid_image(img) {
 		return nil, false
 	}
-
-	ok = false
-	t: [dynamic]u8
 
 	idx := int(channel)
 
 	if img.channels == 2 && idx == 4 {
-		// Alpha requested, which in a two channel image is index 2: G.
 		idx = 2
 	}
 
-	if idx > img.channels {
-		return {}, false
+	if idx < 1 || idx > img.channels {
+		return nil, false
+	}
+
+	buffer_size := compute_buffer_size(img.width, img.height, 1, img.depth)
+	t: [dynamic]u8
+	if non_zero_resize(&t, buffer_size) != nil {
+		delete(t)
+		return nil, false
 	}
 
 	switch img.depth {
 	case 8:
-		buffer_size := compute_buffer_size(img.width, img.height, 1, 8)
-		t = [dynamic]u8{}
-		resize(&t, buffer_size)
-
 		i := img.pixels[:]
 		o := t[:]
 
@@ -122,10 +144,6 @@ return_single_channel :: proc(img: ^Image, channel: Channel) -> (res: ^Image, ok
 			o = o[1:]
 		}
 	case 16:
-		buffer_size := compute_buffer_size(img.width, img.height, 1, 16)
-		t = [dynamic]u8{}
-		resize(&t, buffer_size)
-
 		i := mem.slice_data_cast([]u16, img.pixels[:])
 		o := mem.slice_data_cast([]u16, t[:])
 
@@ -134,19 +152,25 @@ return_single_channel :: proc(img: ^Image, channel: Channel) -> (res: ^Image, ok
 			i = i[img.channels:]
 			o = o[1:]
 		}
-	case 1, 2, 4:
-		// We shouldn't see this case, as the loader already turns these into 8-bit.
-		return {}, false
+	case:
+		delete(t)
+		return nil, false
 	}
 
-	res = new(Image)
-	res.width         = img.width
-	res.height        = img.height
-	res.channels      = 1
-	res.depth         = img.depth
-	res.pixels        = t
-	res.background    = img.background
-	res.metadata      = img.metadata
+	alloc_err: runtime.Allocator_Error
+	res, alloc_err = new(Image)
+	if alloc_err != nil {
+		delete(t)
+		return nil, false
+	}
+	res.width      = img.width
+	res.height     = img.height
+	res.channels   = 1
+	res.depth      = img.depth
+	res.pixels     = t
+	res.background = img.background
+	res.metadata   = nil
+	res.which      = .Unknown
 
 	return res, true
 }
@@ -169,11 +193,11 @@ is_valid_grayscale_image :: proc(img: ^Image) -> (ok: bool) {
 		return false
 	}
 
-	// This returns 0 if any of the inputs is zero.
+	if img.width <= 0 || img.height <= 0 || dimensions_too_large(img.width, img.height) {
+		return false
+	}
 	bytes_expected := compute_buffer_size(img.width, img.height, img.channels, img.depth)
-
-	// If the dimensions are invalid or the buffer size doesn't match the image characteristics, bail.
-	if bytes_expected == 0 || bytes_expected != len(img.pixels) || img.width * img.height > MAX_DIMENSIONS {
+	if bytes_expected == 0 || bytes_expected != len(img.pixels) {
 		return false
 	}
 
@@ -198,18 +222,18 @@ is_valid_color_image :: proc(img: ^Image) -> (ok: bool) {
 		return false
 	}
 
-	// This returns 0 if any of the inputs is zero.
+	if img.width <= 0 || img.height <= 0 || dimensions_too_large(img.width, img.height) {
+		return false
+	}
 	bytes_expected := compute_buffer_size(img.width, img.height, img.channels, img.depth)
-
-	// If the dimensions are invalid or the buffer size doesn't match the image characteristics, bail.
-	if bytes_expected == 0 || bytes_expected != len(img.pixels) || img.width * img.height > MAX_DIMENSIONS {
+	if bytes_expected == 0 || bytes_expected != len(img.pixels) {
 		return false
 	}
 
 	return true
 }
 
-// Does the image have 1..4 channels, a valid bit depth (8 or 16),
+// Does the image have 1..=4 channels, a valid bit depth (8 or 16),
 // Is the pointer valid, are the dimensions valid?
 is_valid_image :: proc(img: ^Image) -> (ok: bool) {
 	// Were we actually given a valid image?
@@ -223,7 +247,7 @@ is_valid_image :: proc(img: ^Image) -> (ok: bool) {
 /*
 	Add alpha channel if missing, in-place.
 
-	Expects 1..4 channels (Gray, Gray + Alpha, RGB, RGBA).
+	Expects 1..=4 channels (Gray, Gray + Alpha, RGB, RGBA).
 	Any other number of channels will be considered an error, returning `false` without modifying the image.
 	If the input image already has an alpha channel, it'll return `true` early (without considering optional keyed alpha).
 
@@ -239,7 +263,7 @@ alpha_add_if_missing :: proc(img: ^Image, alpha_key := Alpha_Key{}) -> (ok: bool
 	}
 	context.allocator = _pixels_allocator(img)
 
-	// We should now have a valid Image with 1..4 channels. Do we already have alpha?
+	// We should now have a valid Image with 1..=4 channels. Do we already have alpha?
 	if img.channels == 2 || img.channels == 4 {
 		// We're done.
 		return true
@@ -251,7 +275,7 @@ alpha_add_if_missing :: proc(img: ^Image, alpha_key := Alpha_Key{}) -> (ok: bool
 	buf := [dynamic]u8{}
 
 	// Can we allocate the return buffer?
-	if resize(&buf, bytes_wanted) != nil {
+	if non_zero_resize(&buf, bytes_wanted) != nil {
 		delete(buf)
 		return false
 	}
@@ -389,7 +413,7 @@ alpha_apply_keyed_alpha :: alpha_add_if_missing
 /*
 	Drop alpha channel if present, in-place.
 
-	Expects 1..4 channels (Gray, Gray + Alpha, RGB, RGBA).
+	Expects 1..=4 channels (Gray, Gray + Alpha, RGB, RGBA).
 	Any other number of channels will be considered an error, returning `false` without modifying the image.
 
 	Of the `options`, the following are considered:
@@ -412,252 +436,154 @@ alpha_drop_if_present :: proc(img: ^Image, options := Options{}, alpha_key := Al
 	}
 	context.allocator = _pixels_allocator(img)
 
-	// Do we have a background to blend?
 	will_it_blend := false
-	switch v in img.background {
-	case RGB_Pixel_16: will_it_blend = true if .blend_background in options else false
+	bg16: RGB_Pixel_16
+	if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
+		bg16          = temp_bg
+		will_it_blend = .blend_background in options
 	}
 
-	// Do we have keyed alpha?
 	keyed := false
-	switch v in alpha_key {
-	case GA_Pixel:      keyed = true if img.channels == 1 && img.depth ==  8 else false
-	case RGBA_Pixel:    keyed = true if img.channels == 3 && img.depth ==  8 else false
-	case GA_Pixel_16:   keyed = true if img.channels == 1 && img.depth == 16 else false
-	case RGBA_Pixel_16: keyed = true if img.channels == 3 && img.depth == 16 else false
+	switch _ in alpha_key {
+	case GA_Pixel:      keyed = img.channels == 1 && img.depth ==  8
+	case RGBA_Pixel:    keyed = img.channels == 3 && img.depth ==  8
+	case GA_Pixel_16:   keyed = img.channels == 1 && img.depth == 16
+	case RGBA_Pixel_16: keyed = img.channels == 3 && img.depth == 16
 	}
 
-	// We should now have a valid Image with 1..4 channels. Do we have alpha?
 	if img.channels == 1 || img.channels == 3 {
 		if !(will_it_blend && keyed) {
-			// We're done
 			return true
 		}
 	}
 
-	// # of destination channels
-	channels := 1 if img.channels < 3 else 3
-
+	channels     := 1 if img.channels < 3 else 3
 	bytes_wanted := compute_buffer_size(img.width, img.height, channels, img.depth)
-	buf := [dynamic]u8{}
-
-	// Can we allocate the return buffer?
-	if resize(&buf, bytes_wanted) != nil {
-		delete(buf)
-		return false
-	}
 
 	switch img.depth {
 	case 8:
+		bg8 := RGB_Pixel{u8(bg16.r >> 8), u8(bg16.g >> 8), u8(bg16.b >> 8)}
 		switch img.channels {
-		case 1: // Gray to Gray, but we should have keyed alpha + background.
-			inp := mem.slice_data_cast([]G_Pixel, img.pixels[:])
-			out := mem.slice_data_cast([]G_Pixel, buf[:])
-
-			key := alpha_key.(GA_Pixel).r
-			bg  := G_Pixel{}
-			if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-				// Background is RGB 16-bit, take just the red channel's topmost byte.
-				bg.r = u8(temp_bg.r >> 8)
+		case 1:
+			pixels := mem.slice_data_cast([]G_Pixel, img.pixels[:])
+			key    := alpha_key.(GA_Pixel).r
+			for &p in pixels {
+				if p.r == key {
+					p.r = bg8.r
+				}
 			}
 
-			for p in inp {
-				out[0] = bg if p.r == key else p
-				out    = out[1:]
-			}
-
-		case 2: // Gray + Alpha to Gray, no keyed alpha but we can have a background.
+		case 2:
 			inp := mem.slice_data_cast([]GA_Pixel, img.pixels[:])
-			out := mem.slice_data_cast([]G_Pixel,  buf[:])
-
+			out := mem.slice_data_cast([]G_Pixel,  img.pixels[:bytes_wanted])
 			if will_it_blend {
-				// Blend with background "color", then drop alpha.
-				bg  := f32(0.0)
-				if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-					// Background is RGB 16-bit, take just the red channel's topmost byte.
-					bg = f32(temp_bg.r >> 8)
+				for p, i in inp {
+					out[i].r = blend_single_channel(p.r, p.g, bg8.r)
 				}
-
-				for p in inp {
-					a := f32(p.g) / 255.0
-					c := ((1.0 - a) * bg + a * f32(p.r))
-					out[0].r = u8(c)
-					out      = out[1:]
-				}
-
 			} else if .alpha_premultiply in options {
-				// Premultiply component with alpha, then drop alpha.
-				for p in inp {
-					a := f32(p.g) / 255.0
-					c := f32(p.r) * a
-					out[0].r = u8(c)
-					out      = out[1:]
+				for p, i in inp {
+					out[i].r = blend_single_channel(p.r, p.g, u8(0))
 				}
 			} else {
-				// Just drop alpha on the floor.
-				for p in inp {
-					out[0].r = p.r
-					out      = out[1:]
+				for p, i in inp {
+					out[i].r = p.r
 				}
 			}
 
-		case 3: // RGB to RGB, but we should have keyed alpha + background.
-			inp := mem.slice_data_cast([]RGB_Pixel, img.pixels[:])
-			out := mem.slice_data_cast([]RGB_Pixel, buf[:])
-
-			key := alpha_key.(RGBA_Pixel)
-			bg  := RGB_Pixel{}
-			if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-				// Background is RGB 16-bit, squash down to 8 bits.
-				bg = {u8(temp_bg.r >> 8), u8(temp_bg.g >> 8), u8(temp_bg.b >> 8)}
+		case 3:
+			pixels := mem.slice_data_cast([]RGB_Pixel, img.pixels[:])
+			key    := alpha_key.(RGBA_Pixel).rgb
+			for &p in pixels {
+				if p == key {
+					p = bg8
+				}
 			}
 
-			for p in inp {
-				out[0] = bg if p == key.rgb else p
-				out    = out[1:]
-			}
-
-		case 4: // RGBA to RGB, no keyed alpha but we can have a background or need to premultiply.
+		case 4:
 			inp := mem.slice_data_cast([]RGBA_Pixel, img.pixels[:])
-			out := mem.slice_data_cast([]RGB_Pixel,  buf[:])
-
+			out := mem.slice_data_cast([]RGB_Pixel,  img.pixels[:bytes_wanted])
 			if will_it_blend {
-				// Blend with background "color", then drop alpha.
-				bg := [3]f32{}
-				if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-					// Background is RGB 16-bit, take just the red channel's topmost byte.
-					bg = {f32(temp_bg.r >> 8), f32(temp_bg.g >> 8), f32(temp_bg.b >> 8)}
+				for p, i in inp {
+					out[i] = {
+						blend_single_channel(p.r, p.a, bg8.r),
+						blend_single_channel(p.g, p.a, bg8.g),
+						blend_single_channel(p.b, p.a, bg8.b),
+					}
 				}
-
-				for p in inp {
-					a   := f32(p.a) / 255.0
-					rgb := [3]f32{f32(p.r), f32(p.g), f32(p.b)}
-					c   := ((1.0 - a) * bg + a * rgb)
-
-					out[0] = {u8(c.r), u8(c.g), u8(c.b)}
-					out    = out[1:]
-				}
-
 			} else if .alpha_premultiply in options {
-				// Premultiply component with alpha, then drop alpha.
-				for p in inp {
-					a   := f32(p.a) / 255.0
-					rgb := [3]f32{f32(p.r), f32(p.g), f32(p.b)}
-					c   := rgb * a
-
-					out[0] = {u8(c.r), u8(c.g), u8(c.b)}
-					out    = out[1:]
+				for p, i in inp {
+					out[i] = {
+						blend_single_channel(p.r, p.a, u8(0)),
+						blend_single_channel(p.g, p.a, u8(0)),
+						blend_single_channel(p.b, p.a, u8(0)),
+					}
 				}
 			} else {
-				// Just drop alpha on the floor.
-				for p in inp {
-					out[0] = p.rgb
-					out    = out[1:]
+				for p, i in inp {
+					out[i] = p.rgb
 				}
 			}
 		}
 
 	case 16:
 		switch img.channels {
-		case 1: // Gray to Gray, but we should have keyed alpha + background.
-			inp := mem.slice_data_cast([]G_Pixel_16, img.pixels[:])
-			out := mem.slice_data_cast([]G_Pixel_16, buf[:])
-
-			key := alpha_key.(GA_Pixel_16).r
-			bg  := G_Pixel_16{}
-			if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-				// Background is RGB 16-bit, take just the red channel.
-				bg.r = temp_bg.r
+		case 1:
+			pixels := mem.slice_data_cast([]G_Pixel_16, img.pixels[:])
+			key    := alpha_key.(GA_Pixel_16).r
+			for &p in pixels {
+				if p.r == key {
+					p.r = bg16.r
+				}
 			}
 
-			for p in inp {
-				out[0] = bg if p.r == key else p
-				out    = out[1:]
-			}
-
-		case 2: // Gray + Alpha to Gray, no keyed alpha but we can have a background.
+		case 2:
 			inp := mem.slice_data_cast([]GA_Pixel_16, img.pixels[:])
-			out := mem.slice_data_cast([]G_Pixel_16,  buf[:])
-
+			out := mem.slice_data_cast([]G_Pixel_16,  img.pixels[:bytes_wanted])
 			if will_it_blend {
-				// Blend with background "color", then drop alpha.
-				bg  := f32(0.0)
-				if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-					// Background is RGB 16-bit, take just the red channel.
-					bg = f32(temp_bg.r)
+				for p, i in inp {
+					out[i].r = blend_single_channel(p.r, p.g, bg16.r)
 				}
-
-				for p in inp {
-					a := f32(p.g) / 65535.0
-					c := ((1.0 - a) * bg + a * f32(p.r))
-					out[0].r = u16(c)
-					out      = out[1:]
-				}
-
 			} else if .alpha_premultiply in options {
-				// Premultiply component with alpha, then drop alpha.
-				for p in inp {
-					a := f32(p.g) / 65535.0
-					c := f32(p.r) * a
-					out[0].r = u16(c)
-					out      = out[1:]
+				for p, i in inp {
+					out[i].r = blend_single_channel(p.r, p.g, u16(0))
 				}
 			} else {
-				// Just drop alpha on the floor.
-				for p in inp {
-					out[0].r = p.r
-					out      = out[1:]
+				for p, i in inp {
+					out[i].r = p.r
 				}
 			}
 
-		case 3: // RGB to RGB, but we should have keyed alpha + background.
-			inp := mem.slice_data_cast([]RGB_Pixel_16, img.pixels[:])
-			out := mem.slice_data_cast([]RGB_Pixel_16, buf[:])
-
-			key := alpha_key.(RGBA_Pixel_16)
-			bg  := img.background.(RGB_Pixel_16)
-
-			for p in inp {
-				out[0] = bg if p == key.rgb else p
-				out    = out[1:]
+		case 3:
+			pixels := mem.slice_data_cast([]RGB_Pixel_16, img.pixels[:])
+			key    := alpha_key.(RGBA_Pixel_16).rgb
+			for &p in pixels {
+				if p == key {
+					p = bg16
+				}
 			}
 
-		case 4: // RGBA to RGB, no keyed alpha but we can have a background or need to premultiply.
+		case 4:
 			inp := mem.slice_data_cast([]RGBA_Pixel_16, img.pixels[:])
-			out := mem.slice_data_cast([]RGB_Pixel_16,  buf[:])
-
+			out := mem.slice_data_cast([]RGB_Pixel_16,  img.pixels[:bytes_wanted])
 			if will_it_blend {
-				// Blend with background "color", then drop alpha.
-				bg := [3]f32{}
-				if temp_bg, temp_bg_ok := img.background.(RGB_Pixel_16); temp_bg_ok {
-					// Background is RGB 16-bit, convert to [3]f32 to blend.
-					bg = {f32(temp_bg.r), f32(temp_bg.g), f32(temp_bg.b)}
+				for p, i in inp {
+					out[i] = {
+						blend_single_channel(p.r, p.a, bg16.r),
+						blend_single_channel(p.g, p.a, bg16.g),
+						blend_single_channel(p.b, p.a, bg16.b),
+					}
 				}
-
-				for p in inp {
-					a   := f32(p.a) / 65535.0
-					rgb := [3]f32{f32(p.r), f32(p.g), f32(p.b)}
-					c   := ((1.0 - a) * bg + a * rgb)
-
-					out[0] = {u16(c.r), u16(c.g), u16(c.b)}
-					out    = out[1:]
-				}
-
 			} else if .alpha_premultiply in options {
-				// Premultiply component with alpha, then drop alpha.
-				for p in inp {
-					a   := f32(p.a) / 65535.0
-					rgb := [3]f32{f32(p.r), f32(p.g), f32(p.b)}
-					c   := rgb * a
-
-					out[0] = {u16(c.r), u16(c.g), u16(c.b)}
-					out    = out[1:]
+				for p, i in inp {
+					out[i] = {
+						blend_single_channel(p.r, p.a, u16(0)),
+						blend_single_channel(p.g, p.a, u16(0)),
+						blend_single_channel(p.b, p.a, u16(0)),
+					}
 				}
 			} else {
-				// Just drop alpha on the floor.
-				for p in inp {
-					out[0] = p.rgb
-					out    = out[1:]
+				for p, i in inp {
+					out[i] = p.rgb
 				}
 			}
 		}
@@ -666,23 +592,102 @@ alpha_drop_if_present :: proc(img: ^Image, options := Options{}, alpha_key := Al
 		unreachable()
 	}
 
-	// If we got here, that means we've now got a buffer with the alpha channel dropped.
-	// Destroy the old pixel buffer and replace it with the new one, and update the channel count.
-	delete(img.pixels)
-	img.pixels   = buf
+	resize(&img.pixels, bytes_wanted)
 	img.channels = channels
+	return true
+}
+
+blend_background :: proc(img: ^Image, alpha_key := Alpha_Key{}) -> (ok: bool) {
+	if !is_valid_image(img) {
+		return false
+	}
+
+	bg16, has_bg := img.background.(RGB_Pixel_16)
+	if !has_bg {
+		return true
+	}
+
+	switch img.depth {
+	case 8:
+		bg8 := RGB_Pixel{u8(bg16.r >> 8), u8(bg16.g >> 8), u8(bg16.b >> 8)}
+		switch img.channels {
+		case 1:
+			if key, key_ok := alpha_key.(GA_Pixel); key_ok {
+				pixels := mem.slice_data_cast([]G_Pixel, img.pixels[:])
+				for &p in pixels {
+					if p.r == key.r {
+						p.r = bg8.r
+					}
+				}
+			}
+		case 2:
+			pixels := mem.slice_data_cast([]GA_Pixel, img.pixels[:])
+			for &p in pixels {
+				p.r = blend_single_channel(p.r, p.g, bg8.r)
+				p.g = 255
+			}
+		case 3:
+			if key, key_ok := alpha_key.(RGBA_Pixel); key_ok {
+				pixels := mem.slice_data_cast([]RGB_Pixel, img.pixels[:])
+				for &p in pixels {
+					if p == key.rgb {
+						p = bg8
+					}
+				}
+			}
+		case 4:
+			pixels := mem.slice_data_cast([]RGBA_Pixel, img.pixels[:])
+			for &p in pixels {
+				p.r = blend_single_channel(p.r, p.a, bg8.r)
+				p.g = blend_single_channel(p.g, p.a, bg8.g)
+				p.b = blend_single_channel(p.b, p.a, bg8.b)
+				p.a = 255
+			}
+		}
+
+	case 16:
+		switch img.channels {
+		case 1:
+			if key, key_ok := alpha_key.(GA_Pixel_16); key_ok {
+				pixels := mem.slice_data_cast([]G_Pixel_16, img.pixels[:])
+				for &p in pixels {
+					if p.r == key.r {
+						p.r = bg16.r
+					}
+				}
+			}
+		case 2:
+			pixels := mem.slice_data_cast([]GA_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				p.r = blend_single_channel(p.r, p.g, bg16.r)
+				p.g = 65535
+			}
+		case 3:
+			if key, key_ok := alpha_key.(RGBA_Pixel_16); key_ok {
+				pixels := mem.slice_data_cast([]RGB_Pixel_16, img.pixels[:])
+				for &p in pixels {
+					if p == key.rgb {
+						p = bg16
+					}
+				}
+			}
+		case 4:
+			pixels := mem.slice_data_cast([]RGBA_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				p.r = blend_single_channel(p.r, p.a, bg16.r)
+				p.g = blend_single_channel(p.g, p.a, bg16.g)
+				p.b = blend_single_channel(p.b, p.a, bg16.b)
+				p.a = 65535
+			}
+		}
+	}
 	return true
 }
 
 // Apply palette to 8-bit single-channel image and return an 8-bit RGB image, in-place.
 // If the image given is not a valid 8-bit single channel image, the procedure will return `false` early.
 apply_palette_rgb :: proc(img: ^Image, palette: [256]RGB_Pixel) -> (ok: bool) {
-	if img == nil || img.channels != 1 || img.depth != 8 {
-		return false
-	}
-
-	bytes_expected := compute_buffer_size(img.width, img.height, 1, 8)
-	if bytes_expected == 0 || bytes_expected != len(img.pixels) || img.width * img.height > MAX_DIMENSIONS {
+	if img == nil || img.channels != 1 || img.depth != 8 || !is_valid_grayscale_image(img) {
 		return false
 	}
 	context.allocator = _pixels_allocator(img)
@@ -690,7 +695,7 @@ apply_palette_rgb :: proc(img: ^Image, palette: [256]RGB_Pixel) -> (ok: bool) {
 	// Can we allocate the return buffer?
 	buf := [dynamic]u8{}
 	bytes_wanted := compute_buffer_size(img.width, img.height, 3, 8)
-	if resize(&buf, bytes_wanted) != nil {
+	if non_zero_resize(&buf, bytes_wanted) != nil {
 		delete(buf)
 		return false
 	}
@@ -713,12 +718,7 @@ apply_palette_rgb :: proc(img: ^Image, palette: [256]RGB_Pixel) -> (ok: bool) {
 // Apply palette to 8-bit single-channel image and return an 8-bit RGBA image, in-place.
 // If the image given is not a valid 8-bit single channel image, the procedure will return `false` early.
 apply_palette_rgba :: proc(img: ^Image, palette: [256]RGBA_Pixel) -> (ok: bool) {
-	if img == nil || img.channels != 1 || img.depth != 8 {
-		return false
-	}
-
-	bytes_expected := compute_buffer_size(img.width, img.height, 1, 8)
-	if bytes_expected == 0 || bytes_expected != len(img.pixels) || img.width * img.height > MAX_DIMENSIONS {
+	if img == nil || img.channels != 1 || img.depth != 8 || !is_valid_grayscale_image(img) {
 		return false
 	}
 	context.allocator = _pixels_allocator(img)
@@ -726,7 +726,7 @@ apply_palette_rgba :: proc(img: ^Image, palette: [256]RGBA_Pixel) -> (ok: bool) 
 	// Can we allocate the return buffer?
 	buf := [dynamic]u8{}
 	bytes_wanted := compute_buffer_size(img.width, img.height, 4, 8)
-	if resize(&buf, bytes_wanted) != nil {
+	if non_zero_resize(&buf, bytes_wanted) != nil {
 		delete(buf)
 		return false
 	}
@@ -749,9 +749,11 @@ apply_palette :: proc{apply_palette_rgb, apply_palette_rgba}
 
 blend_single_channel :: #force_inline proc(fg, alpha, bg: $T) -> (res: T) where T == u8 || T == u16 {
 	when T == u8 {
-		return T((u32(fg) * (1 + u32(alpha)) + u32(bg) * (256 - u32(alpha))) >> 8)
+		t := u32(fg) * u32(alpha) + u32(bg) * u32(255 - alpha) + 128
+		return u8((t + (t >> 8)) >> 8)
 	} else {
-		return T((u64(fg) * (1 + u64(alpha)) + u64(bg) * (65536 - u64(alpha))) >> 16)
+		t := u64(fg) * u64(alpha) + u64(bg) * u64(65535 - alpha) + 32768
+		return u16((t + (t >> 16)) >> 16)
 	}
 }
 
@@ -774,36 +776,40 @@ blend :: proc{blend_single_channel, blend_pixel}
 // Grayscale with alpha images are supported as well.
 // Note that some image formats like QOI explicitly do NOT support premultiplied alpha, so you will end up with a non-standard file.
 premultiply_alpha :: proc(img: ^Image) -> (ok: bool) {
+	if !is_valid_image(img) {
+		return false
+	}
 	switch {
 	case img.channels == 2 && img.depth == 8:
 		pixels := mem.slice_data_cast([]GA_Pixel, img.pixels[:])
 		for &pixel in pixels {
-			pixel.r = u8(u32(pixel.r) * u32(pixel.g) / 0xFF)
+			pixel.r = blend_single_channel(pixel.r, pixel.g, u8(0))
 		}
 		return true
 	case img.channels == 2 && img.depth == 16:
 		pixels := mem.slice_data_cast([]GA_Pixel_16, img.pixels[:])
 		for &pixel in pixels {
-			pixel.r = u16(u32(pixel.r) * u32(pixel.g) / 0xFFFF)
+			pixel.r = blend_single_channel(pixel.r, pixel.g, u16(0))
 		}
 		return true
 	case img.channels == 4 && img.depth == 8:
 		pixels := mem.slice_data_cast([]RGBA_Pixel, img.pixels[:])
 		for &pixel in pixels {
-			pixel.r = u8(u32(pixel.r) * u32(pixel.a) / 0xFF)
-			pixel.g = u8(u32(pixel.g) * u32(pixel.a) / 0xFF)
-			pixel.b = u8(u32(pixel.b) * u32(pixel.a) / 0xFF)
+			pixel.r = blend_single_channel(pixel.r, pixel.a, u8(0))
+			pixel.g = blend_single_channel(pixel.g, pixel.a, u8(0))
+			pixel.b = blend_single_channel(pixel.b, pixel.a, u8(0))
 		}
 		return true
 	case img.channels == 4 && img.depth == 16:
 		pixels := mem.slice_data_cast([]RGBA_Pixel_16, img.pixels[:])
 		for &pixel in pixels {
-			pixel.r = u16(u32(pixel.r) * u32(pixel.a) / 0xFFFF)
-			pixel.g = u16(u32(pixel.g) * u32(pixel.a) / 0xFFFF)
-			pixel.b = u16(u32(pixel.b) * u32(pixel.a) / 0xFFFF)
+			pixel.r = blend_single_channel(pixel.r, pixel.a, u16(0))
+			pixel.g = blend_single_channel(pixel.g, pixel.a, u16(0))
+			pixel.b = blend_single_channel(pixel.b, pixel.a, u16(0))
 		}
 		return true
-	case: return false
+	case:
+		return false
 	}
 }
 
@@ -819,7 +825,7 @@ expand_grayscale :: proc(img: ^Image) -> (ok: bool) {
 	// Can we allocate the return buffer?
 	buf := [dynamic]u8{}
 	bytes_wanted := compute_buffer_size(img.width, img.height, img.channels + 2, img.depth)
-	if resize(&buf, bytes_wanted) != nil {
+	if non_zero_resize(&buf, bytes_wanted) != nil {
 		delete(buf)
 		return false
 	}

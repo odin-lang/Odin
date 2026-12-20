@@ -136,11 +136,20 @@ check_soa :: proc() {
 	delete(s)
 }
 
+Distinct_Ints :: distinct []int
+
+check_distinct_slice_literal :: proc() {
+	x := 1
+	d := Distinct_Ints{x, 2, 3}
+	expect(len(d) == 3 && d[0] == 1 && d[2] == 3, "distinct slice literal")
+}
+
 main :: proc() {
 	check_memory()
 	check_process()
 	check_files()
 	check_soa()
+	check_distinct_slice_literal()
 
 	if failures > 0 {
 		os.exit(1)

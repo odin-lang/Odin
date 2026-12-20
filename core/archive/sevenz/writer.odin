@@ -1047,9 +1047,9 @@ _encoder_init :: proc(e: ^Encoder, sw: ^Writer, setup: Coder_Setup, size, hint: 
 	case .BZip2:
 		bzip2.writer_init(&e.bzip2, w, bzip2.Level(setup.level), options, sw.allocator) or_return
 	case .Deflate:
-		deflate.writer_init(&e.deflate, w, .Raw, deflate.Deflate_Level(setup.level), options, sw.allocator) or_return
+		deflate.writer_init(&e.deflate, w, .Raw, deflate.Deflate_Level(setup.level), options, allocator = sw.allocator) or_return
 	case .Deflate64:
-		deflate.writer_init(&e.deflate, w, .Raw64, deflate.Deflate_Level(setup.level), options, sw.allocator) or_return
+		deflate.writer_init(&e.deflate, w, .Raw64, deflate.Deflate_Level(setup.level), options, allocator = sw.allocator) or_return
 	}
 	return 0, nil
 }

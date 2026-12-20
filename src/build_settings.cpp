@@ -2476,7 +2476,6 @@ gb_internal bool init_build_paths(String init_filename) {
 		return true;
 	}
 
-	#if defined(GB_SYSTEM_WINDOWS)
 	if (bc->metrics.os == TargetOs_windows) {
 		if (bc->resource_filepath.len > 0) {
 			bc->build_paths[BuildPath_RES] = path_from_string(ha, bc->resource_filepath);
@@ -2503,6 +2502,7 @@ gb_internal bool init_build_paths(String init_filename) {
 			}
 		}
 
+	#if defined(GB_SYSTEM_WINDOWS)
 		if ((bc->command_kind & Command__does_build) && (!bc->ignore_microsoft_magic)) {
 			// NOTE(ic): It would be nice to extend this so that we could specify the Visual Studio version that we want instead of defaulting to the latest.
 			Find_Result find_result = find_visual_studio_and_windows_sdk();
@@ -2520,8 +2520,8 @@ gb_internal bool init_build_paths(String init_filename) {
 			set_path(BuildPath_VS_EXE, find_result.vs_exe_path);
 			set_path(BuildPath_VS_LIB, find_result.vs_library_path);
 		}
-	}
 	#endif
+	}
 
 	// All the build targets and OSes.
 	String output_extension;

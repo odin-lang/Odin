@@ -1715,7 +1715,7 @@ NCCALCSIZE_PARAMS :: struct {
 }
 
 // Generic WM_NOTIFY notification codes
-NM_OUTOFMEMORY          :: ~uintptr(0) // -1
+NM_OUTOFMEMORY          :: ~DWORD(0) // -1
 NM_CLICK                :: NM_OUTOFMEMORY-1  // uses NMCLICK struct
 NM_DBLCLK               :: NM_OUTOFMEMORY-2
 NM_RETURN               :: NM_OUTOFMEMORY-3

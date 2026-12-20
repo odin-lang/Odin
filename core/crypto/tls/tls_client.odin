@@ -433,7 +433,7 @@ _client_handshake :: proc(
 			buffer_send_alert(&record_buf, socket, .Decrypt_Error)
 			return Protocol_Error.Decode_Error
 		}
-		hash_algo := SIGNATURE_SCHEME_HASH[sig_algo]
+		hash_algo := signature_scheme_hash(sig_algo)
 		if sig_algo == nil || (hash_algo == .Invalid && sig_algo != .Ed25519) {
 			buffer_send_alert(&record_buf, socket, .Decrypt_Error)
 			return Protocol_Error.Decrypt_Error
@@ -450,7 +450,7 @@ _client_handshake :: proc(
 		append(&sig_msg, ..SERVER_CERTIFICATE_VERIFY_PREFIX[:])
 		append(&sig_msg, ..transcript_hash)
 
-		pk_type := SIGNATURE_SCHEME_TO_X509_PUBLIC_KEY[sig_algo]
+		pk_type := signature_scheme_to_x509_public_key(sig_algo)
 		if pk_type != leaf_cert.public_key_algorithm {
 			buffer_send_alert(&record_buf, socket, .Decrypt_Error)
 			return Protocol_Error.Decrypt_Error
@@ -1054,7 +1054,7 @@ extension_loop:
 		extension_data := buffer_read_opaque_bytes(buf, 2) or_return
 		extension_len := len(extension_data)
 
-		if CERTIFICATE_FORBIDDEN_EXTENSIONS[extension_type] {
+		if is_certificate_forbidden_extension(extension_type) {
 			buffer_send_alert(record_buf, socket, .Unsupported_Extension)
 			return nil, Protocol_Error.Unsupported_Extension
 		}

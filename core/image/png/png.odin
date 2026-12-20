@@ -1,5 +1,3 @@
-// Reader and writer for `PNG` images.
-// The PNG specification is at [[ https://www.w3.org/TR/PNG/ ]].
 package png
 
 /*
@@ -11,7 +9,6 @@ package png
 		Ginger Bill:     Cosmetic changes.
 */
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:compress"
 import "core:compress/deflate"
@@ -20,473 +17,80 @@ import "core:hash"
 import "core:image"
 import "core:io"
 import "core:mem"
-
-// Limit chunk sizes.
-// By default: IDAT = 8k x 8k x 16-bits + 8k filter bytes.
-// The total number of pixels defaults to 64 Megapixel and can be tuned in image/common.odin.
-
-_MAX_IDAT_DEFAULT :: ( 8192 /* Width */ *  8192 /* Height */ * 2 /* 16-bit */) +  8192 /* Filter bytes */
-_MAX_IDAT         :: (65535 /* Width */ * 65535 /* Height */ * 2 /* 16-bit */) + 65535 /* Filter bytes */
-
-MAX_IDAT_SIZE     :: min(#config(PNG_MAX_IDAT_SIZE, _MAX_IDAT_DEFAULT), _MAX_IDAT)
+import "core:strings"
 
 /*
-	Chunks other than `IDAT` with a variable size like `zTXT` and `eXIf`
-	limit their size to 16 MiB each by default. Max of 256 MiB each.
+Decodes a PNG image from an in-memory byte slice
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- data: Complete PNG byte stream
+- options: Load and post-processing options (default: {})
+- allocator: For the returned `Image`, its pixels, and metadata (default: context.allocator)
+
+Returns:
+- img: The loaded image, freed with `destroy`, or `nil` on error
+- err: As `load_from_context`
 */
-MAX_CHUNK_SIZE    :: min(#config(PNG_MAX_CHUNK_SIZE, 16_777_216), 268_435_456)
-
-Error     :: image.Error
-Image     :: image.Image
-Options   :: image.Options
-
-Signature :: enum u64be {
-	// 0x89504e470d0a1a0a
-	PNG = 0x89 << 56 | 'P' << 48 | 'N' << 40 | 'G' << 32 | '\r' << 24 | '\n' << 16 | 0x1a << 8 | '\n',
-}
-
-Row_Filter :: enum u8 {
-	None    = 0,
-	Sub     = 1,
-	Up      = 2,
-	Average = 3,
-	Paeth   = 4,
-}
-
-PLTE_Entry :: image.RGB_Pixel
-
-PLTE :: struct #packed {
-	entries: [256]PLTE_Entry,
-	used:    u16,
-}
-
-hIST :: struct #packed {
-	entries: [256]u16,
-	used:    u16,
-}
-
-sPLT :: struct #packed {
-	name:    string,
-	depth:   u8,
-	entries: union {
-		[][4]u8,
-		[][4]u16,
-	},
-	used:    u16,
-}
-
-// Other chunks
-tIME :: struct #packed {
-	year:   u16be,
-	month:  u8,
-	day:    u8,
-	hour:   u8,
-	minute: u8,
-	second: u8,
-}
-#assert(size_of(tIME) == 7)
-
-CIE_1931_Raw :: struct #packed {
-	x: u32be,
-	y: u32be,
-}
-
-CIE_1931 :: struct #packed {
-	x: f32,
-	y: f32,
-}
-
-cHRM_Raw :: struct #packed {
-	w: CIE_1931_Raw,
-	r: CIE_1931_Raw,
-	g: CIE_1931_Raw,
-	b: CIE_1931_Raw,
-}
-#assert(size_of(cHRM_Raw) == 32)
-
-cHRM :: struct #packed {
-	w: CIE_1931,
-	r: CIE_1931,
-	g: CIE_1931,
-	b: CIE_1931,
-}
-#assert(size_of(cHRM) == 32)
-
-gAMA :: struct {
-	gamma_100k: u32be, // Gamma * 100k
-}
-#assert(size_of(gAMA) == 4)
-
-pHYs :: struct #packed {
-	ppu_x: u32be,
-	ppu_y: u32be,
-	unit:  pHYs_Unit,
-}
-#assert(size_of(pHYs) == 9)
-
-pHYs_Unit :: enum u8 {
-	Unknown = 0,
-	Meter   = 1,
-}
-
-Text :: struct {
-	keyword:           string,
-	keyword_localized: string,
-	language:          string,
-	text:              string,
-}
-
-iCCP :: struct {
-	name:    string,
-	profile: []u8,
-}
-
-sRGB_Rendering_Intent :: enum u8 {
-	Perceptual            = 0,
-	Relative_colorimetric = 1,
-	Saturation            = 2,
-	Absolute_colorimetric = 3,
-}
-
-sRGB :: struct #packed {
-	intent: sRGB_Rendering_Intent,
-}
-
-ADAM7_X_ORIG    := []int{ 0,4,0,2,0,1,0 }
-ADAM7_Y_ORIG    := []int{ 0,0,4,0,2,0,1 }
-ADAM7_X_SPACING := []int{ 8,8,4,4,2,2,1 }
-ADAM7_Y_SPACING := []int{ 8,8,8,4,4,2,2 }
-
-// Implementation starts here
-
-read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, err: Error) {
-	ch, e := compress.read_data(ctx, image.PNG_Chunk_Header)
-	if e != .None {
-		return {}, compress.General_Error.Stream_Too_Short
-	}
-	c: image.PNG_Chunk
-	c.header = ch
-
-	// Sanity check chunk size
-	#partial switch ch.type {
-	case .IDAT:
-		if ch.length > MAX_IDAT_SIZE {
-			return {}, image.PNG_Error.IDAT_Size_Too_Large
-		}
-	case:
-		if ch.length > MAX_CHUNK_SIZE {
-			return {}, image.PNG_Error.Invalid_Chunk_Length
-		}
-	}
-
-	allocated := false
-	if compress.is_memory_context(ctx) {
-		length := int(ch.length)
-		data := &ctx.window
-		if len(data) < length {
-			return {}, io.Error.Short_Buffer
-		}
-		c.data = data[:length]
-		data^ = data[length:]
-	} else {
-		c.data = make([]byte, int(ch.length), allocator=allocator, loc=loc) or_return
-		allocated = true
-	}
-	defer if err != nil && allocated {
-		delete(c.data, allocator)
-	}
-
-	if allocated {
-		compress.read_slice(ctx, c.data) or_return
-	}
-
-	// Compute CRC over chunk type + data
-	type := (^[4]byte)(&ch.type)^
-	computed_crc := hash.crc32(type[:])
-	computed_crc =  hash.crc32(c.data, computed_crc)
-	c.crc        = compress.read_data(ctx, u32be) or_return
-
-	if c.crc != u32be(computed_crc) {
-		return {}, compress.General_Error.Checksum_Failed
-	}
-	return c, nil
-}
-
-read_ancillary_chunk :: proc(ctx: ^compress.Context, type: image.PNG_Chunk_Type, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, skip: bool, err: Error) {
-	chunk, err = read_chunk(ctx, allocator, loc)
-	if err == compress.General_Error.Checksum_Failed && (transmute([4]u8)type)[0] & 0x20 != 0 {
-		return {}, true, nil
-	}
-	return
-}
-
-copy_chunk :: proc(src: image.PNG_Chunk, allocator := context.allocator) -> (dest: image.PNG_Chunk, err: Error) {
-	if int(src.header.length) != len(src.data) {
-		return {}, .Invalid_Chunk_Length
-	}
-
-	dest.header = src.header
-	dest.crc    = src.crc
-	dest.data   = make([]u8, dest.header.length, allocator) or_return
-
-	copy(dest.data[:], src.data[:])
-	return
-}
-
-append_chunk :: proc(list: ^[dynamic]image.PNG_Chunk, src: image.PNG_Chunk, allocator := context.allocator) -> (err: Error) {
-	if int(src.header.length) != len(src.data) {
-		return .Invalid_Chunk_Length
-	}
-
-	c := copy_chunk(src, allocator) or_return
-	if _, append_err := append(list, c); append_err != nil {
-		// Resize during append failed.
-		delete(c.data, allocator)
-		return append_err
-	}
-
-	return
-}
-
-read_header :: proc(ctx: ^compress.Context, allocator := context.temp_allocator) -> (image.PNG_IHDR, Error) {
-	c, e := read_chunk(ctx, allocator)
-	if e != nil {
-		return {}, e
-	}
-	defer if !compress.is_memory_context(ctx) {
-		delete(c.data, allocator)
-	}
-	if len(c.data) != image.PNG_IHDR_SIZE {
-		return {}, .IHDR_Corrupt
-	}
-
-	header := (^image.PNG_IHDR)(raw_data(c.data))^
-	// Validate IHDR
-	if header.width == 0 || header.height == 0 {
-		return {}, .Invalid_Image_Dimensions
-	}
-
-	if u128(header.width) * u128(header.height) > image.MAX_DIMENSIONS {
-		return {}, .Image_Dimensions_Too_Large
-	}
-
-	if header.compression_method != 0 {
-		return {}, compress.General_Error.Unknown_Compression_Method
-	}
-
-	if header.filter_method != 0 {
-		return {}, .Unknown_Filter_Method
-	}
-
-	if header.interlace_method != .None && header.interlace_method != .Adam7 {
-		return {}, .Unknown_Interlace_Method
-
-	}
-
-	switch transmute(u8)header.color_type {
-	case 0:
-		/*
-			Grayscale.
-			Allowed bit depths: 1, 2, 4, 8 and 16.
-		*/
-		allowed := false
-		for i in ([]u8{1, 2, 4, 8, 16}) {
-			if header.bit_depth == i {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-	case 2, 4, 6:
-		/*
-			RGB, Grayscale+Alpha, RGBA.
-			Allowed bit depths: 8 and 16
-		*/
-		if header.bit_depth != 8 && header.bit_depth != 16 {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-	case 3:
-		/*
-			Paletted. PLTE chunk must appear.
-			Allowed bit depths: 1, 2, 4 and 8.
-		*/
-		allowed := false
-		for i in ([]u8{1, 2, 4, 8}) {
-			if header.bit_depth == i {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return {}, .Invalid_Color_Bit_Depth_Combo
-		}
-
-	case:
-		return {}, .Unknown_Color_Type
-	}
-
-	return header, nil
-}
-
-@(private)
-Seen_Chunk :: enum u8 {
-	IHDR,
-	PLTE,
-	IDAT,
-	IEND,
-	tRNS,
-	bKGD,
-	hIST,
-	cHRM,
-	cICP,
-	gAMA,
-	iCCP,
-	mDCV,
-	cLLI,
-	sBIT,
-	sRGB,
-	eXIf,
-	pHYs,
-	sPLT,
-	tIME,
-	acTL,
-}
-
-@(private)
-Seen_Chunks :: bit_set[Seen_Chunk; u32]
-
-@(private)
-Chunk_Rule :: struct {
-	before:         Seen_Chunks,
-	after:          Seen_Chunks,
-	after_paletted: Seen_Chunks,
-	repeatable:     bool,
-}
-
-@(private, rodata)
-CHUNK_RULES := #partial [Seen_Chunk]Chunk_Rule{
-	.tRNS = {before = {.IDAT},        after_paletted = {.PLTE}},
-	.bKGD = {before = {.IDAT},        after_paletted = {.PLTE}},
-	.hIST = {before = {.IDAT},        after          = {.PLTE}},
-	.cHRM = {before = {.PLTE, .IDAT}},
-	.cICP = {before = {.PLTE, .IDAT}},
-	.gAMA = {before = {.PLTE, .IDAT}},
-	.iCCP = {before = {.PLTE, .IDAT}},
-	.mDCV = {before = {.PLTE, .IDAT}},
-	.cLLI = {before = {.PLTE, .IDAT}},
-	.sBIT = {before = {.PLTE, .IDAT}},
-	.sRGB = {before = {.PLTE, .IDAT}},
-	.eXIf = {before = {.IDAT}},
-	.pHYs = {before = {.IDAT}},
-	.acTL = {before = {.IDAT}},
-	.sPLT = {before = {.IDAT}, repeatable = true},
-	.tIME = {},
-}
-
-@(private)
-chunk_slot :: proc(type: image.PNG_Chunk_Type) -> (slot: Seen_Chunk, tracked: bool) {
-	#partial switch type {
-	case .tRNS: return .tRNS, true
-	case .bKGD: return .bKGD, true
-	case .hIST: return .hIST, true
-	case .cHRM: return .cHRM, true
-	case .cICP: return .cICP, true
-	case .gAMA: return .gAMA, true
-	case .iCCP: return .iCCP, true
-	case .mDCV: return .mDCV, true
-	case .cLLI: return .cLLI, true
-	case .sBIT: return .sBIT, true
-	case .sRGB: return .sRGB, true
-	case .eXIf: return .eXIf, true
-	case .pHYs: return .pHYs, true
-	case .sPLT: return .sPLT, true
-	case .tIME: return .tIME, true
-	case .acTL: return .acTL, true
-	}
-	return
-}
-
-@(private)
-check_chunk_placement :: proc(slot: Seen_Chunk, seen: Seen_Chunks, paletted: bool) -> (err: image.PNG_Error) {
-	rule  := CHUNK_RULES[slot]
-	after := rule.after
-	if paletted {
-		after += rule.after_paletted
-	}
-
-	if slot in seen && !rule.repeatable {
-		return .Duplicate_Chunk
-	}
-	if seen & rule.before != {} || after - seen != {} {
-		return .Chunk_Out_Of_Order
-	}
-	return .None
-}
-
-chunk_type_to_name :: proc(type: ^image.PNG_Chunk_Type) -> string {
-	return string(([^]u8)(type)[:4])
-}
-
 load_from_bytes :: proc(data: []byte, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
-	/*
-		TODO: Add a flag to tell the PNG loader that the stream is backed by a slice.
-		This way the stream reader could avoid the copy into the temp memory returned by it,
-		and instead return a slice into the original memory that's already owned by the caller.
-	*/
 	data := data
 	ctx  := compress.init_context_from_slice(&data)
 	return load_from_context(&ctx, options, allocator)
 }
 
+/*
+Decodes a PNG image from a `compress.Context`
+
+Honors all load `options`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- ctx: Input stream positioned at the 8-byte PNG signature
+- options: Load and post-processing options (default: {})
+- allocator: For the returned `Image`, its pixels, and metadata (default: context.allocator)
+
+Returns:
+- img: The loaded image, freed with `destroy`, or `nil` on error
+- err: `.Invalid_Signature`, a `PNG_Error`, a `compress` or `io` error, an allocation error, or `nil`
+*/
 load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocator := context.allocator) -> (img: ^Image, err: Error) {
 	context.allocator = allocator
 	options := options
+	options  = image.normalize_options(options) or_return
 
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = context.temp_allocator == allocator)
-
-	if .info in options {
-		options += {.return_metadata, .do_not_decompress_image}
-		options -= {.info}
-	}
-
-	if .return_header in options && .return_metadata in options {
-		options -= {.return_header}
-	}
-
-	if .alpha_drop_if_present in options && .alpha_add_if_missing in options {
-		return {}, compress.General_Error.Incompatible_Options
-	}
-
-	if .do_not_expand_channels in options {
-		options += {.do_not_expand_grayscale, .do_not_expand_indexed}
-	}
-
-	loaded_img := new(Image) or_return
-	loaded_img.pixels.allocator = allocator
-	loaded_img.which = .PNG
-	defer if err != nil {
-		destroy(loaded_img)
-	}
-
-	info := new(image.PNG_Info) or_return
-	loaded_img.metadata = info
 
 	signature, io_error := compress.read_data(ctx, Signature)
 	if io_error != .None || signature != .PNG {
 		return nil, .Invalid_Signature
 	}
 
+	loaded_img := new(Image) or_return
+	loaded_img.pixels.allocator = allocator
+	loaded_img.which            = .PNG
+	defer if err != nil {
+		destroy(loaded_img)
+	}
+
+	info: ^image.PNG_Info
+	if .return_header in options || .return_metadata in options {
+		info = new(image.PNG_Info) or_return
+		loaded_img.metadata = info
+	}
+
 	idat: []u8
 	idat_b: [dynamic]u8
 	defer delete(idat_b)
-	expected_size: int // Expected size of pixel buffer
-	idat_length := u64(0)
+	expected_size: int
+	idat_length      := u64(0)
+	idat_chunk_count := 0
 
 	c:	image.PNG_Chunk
 	ch:     image.PNG_Chunk_Header
 	skip_chunk: bool
+	skip_corrupt := .skip_corrupt_ancillary in options
 	e:      io.Error
 
 	header:	image.PNG_IHDR
@@ -497,20 +101,18 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 
 	_plte := PLTE{}
 	trns := image.PNG_Chunk{}
+	trns_gray_key: [2]u8
+	splt_names := make([dynamic]string, context.temp_allocator)
+	anim: Animation
+	hist: []u8
 
 	final_image_channels := 0
 
-	read_error: io.Error
-	// 12 bytes is the size of a chunk with a zero-length payload.
-	for read_error == .None && (.IEND not_in seen) {
-		// Peek at next chunk's length and type.
-		// TODO: Some streams may not provide seek/read_at
-
+	for (.IEND not_in seen) {
 		ch, e = compress.peek_data(ctx, image.PNG_Chunk_Header)
 		if e != .None {
 			return nil, compress.General_Error.Stream_Too_Short
 		}
-		// name := chunk_type_to_name(&ch.type); // Only used for debug prints during development.
 
 		slot, tracked := chunk_slot(ch.type)
 		if tracked {
@@ -518,7 +120,7 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				if .ignore_duplicate_chunks not_in options {
 					return nil, placement
 				}
-				_, _ = read_ancillary_chunk(ctx, ch.type) or_return
+				_, _ = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 				first = false
 				continue
 			}
@@ -562,34 +164,22 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			loaded_img.width  = int(header.width)
 			loaded_img.height = int(header.height)
 
-			h := image.PNG_IHDR{
-				width              = header.width,
-				height             = header.height,
-				bit_depth          = header.bit_depth,
-				color_type         = header.color_type,
-				compression_method = header.compression_method,
-				filter_method      = header.filter_method,
-				interlace_method   = header.interlace_method,
+			if info != nil {
+				info.header = header
 			}
-			info.header = h
 
-			if .return_header in options && .return_metadata not_in options && .do_not_decompress_image not_in options {
+			if .return_header in options && .return_metadata not_in options && .do_not_decompress_image in options {
 				return loaded_img, nil
 			}
 
-			/*
-				Calculate the expected output size, to help `inflate` make better decisions about the output buffer.
-				We'll also use it to check the returned buffer size is what we expected it to be.
-
-				Let's calcalate the expected size of the IDAT based on its dimensions, and whether or not it's interlaced.
-			*/
+			// Calculate the expected output size, to help `inflate` make better decisions about the output buffer.
+			// We'll also use it to check the returned buffer size is what we expected it to be.
+			// Let's calcalate the expected size of the IDAT based on its dimensions, and whether or not it's interlaced.
 			if header.interlace_method != .Adam7 {
 				expected_size = compute_buffer_size(int(header.width), int(header.height), int(loaded_img.channels), int(header.bit_depth), 1)
 			} else {
-				/*
-					Because Adam7 divides the image up into sub-images, and each scanline must start
-					with a filter byte, Adam7 interlaced images can have a larger raw size.
-				*/
+				// Because Adam7 divides the image up into sub-images, and each scanline must start
+				// with a filter byte, Adam7 interlaced images can have a larger raw size.
 				for p := 0; p < 7; p += 1 {
 					x := (int(header.width)  - ADAM7_X_ORIG[p] + ADAM7_X_SPACING[p] - 1) / ADAM7_X_SPACING[p]
 					y := (int(header.height) - ADAM7_Y_ORIG[p] + ADAM7_Y_SPACING[p] - 1) / ADAM7_Y_SPACING[p]
@@ -607,15 +197,17 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				return nil, .Chunk_Out_Of_Order
 			}
 			seen += {.PLTE}
-			// PLTE must appear before IDAT and can't appear for color types 0, 4.
-			ct := transmute(u8)info.header.color_type
+			ct := transmute(u8)header.color_type
 			if .IDAT in seen || ct == 0 || ct == 4 {
 				return nil, .PLTE_Encountered_Unexpectedly
 			}
 
 			c = read_chunk(ctx) or_return
 
-			if c.header.length % 3 != 0 || c.header.length > 768 {
+			if c.header.length == 0 || c.header.length % 3 != 0 || c.header.length > 768 {
+				return nil, .PLTE_Invalid_Length
+			}
+			if ct == 3 && c.header.length / 3 > 1 << header.bit_depth {
 				return nil, .PLTE_Invalid_Length
 			}
 			plte_ok: bool
@@ -633,6 +225,9 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if .IHDR not_in seen {
 				return nil, .IHDR_Not_First_Chunk
 			}
+			if has_conflicting_chunks(seen) {
+				return nil, .Invalid_Chunk_Data
+			}
 
 			if .return_metadata not_in options && .do_not_decompress_image in options {
 				loaded_img.channels = final_image_channels
@@ -648,6 +243,10 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 				return nil, .IDAT_Must_Be_Contiguous
 			}
 
+			if info != nil {
+				info.pre_idat_chunk_count = len(info.chunks)
+			}
+
 			next := ch.type
 			for next == .IDAT {
 				c = read_chunk(ctx) or_return
@@ -661,7 +260,8 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 					append(&idat_b, ..c.data) or_return
 					idat = idat_b[:]
 				}
-				idat_length += u64(c.header.length)
+				idat_length      += u64(c.header.length)
+				idat_chunk_count += 1
 
 				if idat_length > MAX_IDAT_SIZE {
 					return nil, image.PNG_Error.IDAT_Size_Too_Large
@@ -677,105 +277,96 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if int(idat_length) != len(idat) {
 				return nil, .IDAT_Corrupt
 			}
+			if info != nil {
+				info.idat_size        = idat_length
+				info.idat_chunk_count = idat_chunk_count
+			}
 			seen += {.IDAT}
 
 		case .IEND:
 			c = read_chunk(ctx) or_return
+			if len(c.data) != 0 {
+				return nil, .Invalid_Chunk_Length
+			}
+			if _, trailing := compress.peek_data(ctx, u8); trailing == nil {
+				return nil, .Data_After_IEND
+			}
 			seen += {.IEND}
 
 		case .bKGD:
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
+			}
+			if e := check_against_header(.bKGD, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+				return nil, e
 			}
 			seen += {.bKGD}
 			if .return_metadata in options {
 				append_chunk(&info.chunks, c) or_return
 			}
 
-			ct := transmute(u8)info.header.color_type
+			ct := transmute(u8)header.color_type
 			switch ct {
-			case 3: // Indexed color
-				if c.header.length != 1 {
-					return nil, .BKGD_Invalid_Length
-				}
+			case 3:
 				col := _plte.entries[c.data[0]]
 				loaded_img.background = [3]u16{
 					u16(col[0]) << 8 | u16(col[0]),
 					u16(col[1]) << 8 | u16(col[1]),
 					u16(col[2]) << 8 | u16(col[2]),
 				}
-			case 0, 4: // Grayscale, with and without Alpha
-				if c.header.length != 2 {
-					return nil, .BKGD_Invalid_Length
-				}
+			case 0, 4:
 				col := endian.unchecked_get_u16be(c.data)
+				if header.bit_depth < 16 {
+					dsc := depth_scale_table
+					v8  := u8(col & (u16(1) << header.bit_depth - 1)) * dsc[header.bit_depth]
+					col  = u16(v8) << 8 | u16(v8)
+				}
 				loaded_img.background = [3]u16{col, col, col}
-			case 2, 6: // Color, with and without Alpha
-				if c.header.length != 6 {
-					return nil, .BKGD_Invalid_Length
+			case 2, 6:
+				r := endian.unchecked_get_u16be(c.data[0:])
+				g := endian.unchecked_get_u16be(c.data[2:])
+				b := endian.unchecked_get_u16be(c.data[4:])
+				if header.bit_depth == 8 {
+					r = (r & 0xff) << 8 | (r & 0xff)
+					g = (g & 0xff) << 8 | (g & 0xff)
+					b = (b & 0xff) << 8 | (b & 0xff)
 				}
-				loaded_img.background = [3]u16{
-					endian.unchecked_get_u16be(c.data[0:]),
-					endian.unchecked_get_u16be(c.data[2:]),
-					endian.unchecked_get_u16be(c.data[4:]),
-				}
+				loaded_img.background = [3]u16{r, g, b}
 			}
 
 		case .tRNS:
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
 			}
-			seen += {.tRNS}
-
-			if .Alpha in info.header.color_type {
-				return nil, .TRNS_Encountered_Unexpectedly
+			if e := check_against_header(.tRNS, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+				return nil, e
 			}
+			seen += {.tRNS}
 
 			if .return_metadata in options {
 				append_chunk(&info.chunks, c) or_return
 			}
 
-			/*
-				This makes the image one with transparency, so set it to +1 here,
-				even if we need we leave img.channels alone for the defilterer's
-				sake. If we early because the user just cares about metadata,
-				we'll set it to 'final_image_channels'.
-			*/
-
 			final_image_channels += 1
 
-			if .Paletted in header.color_type {
-				if len(c.data) > 256 {
-					return nil, .TNRS_Invalid_Length
-				}
-			} else if .Color in header.color_type {
-				if len(c.data) != 6 {
-					return nil, .TNRS_Invalid_Length
-				}
-			} else if len(c.data) != 2 {
-				return nil, .TNRS_Invalid_Length
-			}
-
-			if info.header.bit_depth < 8 && .Paletted not_in info.header.color_type {
-				// Rescale tRNS data so key matches intensity
+			if header.bit_depth < 8 && .Paletted not_in header.color_type {
 				dsc   := depth_scale_table
-				scale := dsc[info.header.bit_depth]
+				scale := dsc[header.bit_depth]
 				if scale != 1 {
-					key := endian.unchecked_get_u16be(c.data) * u16(scale)
-					c.data = []u8{0, u8(key & 255)}
+					key := endian.unchecked_get_u16be(c.data) & (u16(1) << header.bit_depth - 1)
+					trns_gray_key = {0, u8(key) * scale}
+					c.data        = trns_gray_key[:]
 				}
 			}
 
 			trns = c
 
-		case .iDOT, .CgBI:
-			/*
-				iPhone PNG bastardization that doesn't adhere to spec with broken IDAT chunk.
-				We're not going to add support for it. If you have the misfortune of coming
-				across one of these files, use a utility to defry it.
-			*/
+		case .CgBI:
+			// iPhone PNG bastardization that doesn't adhere to spec with broken IDAT chunk.
+			// We're not going to add support for it. If you have the misfortune of coming
+			// across one of these files, use a utility to defry it.
 			return nil, .Image_Does_Not_Adhere_to_Spec
 
 		case:
@@ -783,9 +374,36 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 			if (transmute([4]u8)ch.type)[0] & 0x20 == 0 {
 				return nil, .Unknown_Critical_Chunk
 			}
-			c, skip_chunk = read_ancillary_chunk(ctx, ch.type) or_return
+			if !is_valid_chunk_type(ch.type) {
+				return nil, .Invalid_Chunk_Data
+			}
+			c, skip_chunk = read_ancillary_chunk(ctx, ch.type, skip_corrupt) or_return
 			if skip_chunk {
 				break
+			}
+			if !is_valid_chunk_data(c) {
+				return nil, .Invalid_Chunk_Data
+			}
+			if tracked {
+				if e := check_against_header(slot, c.data, loaded_img.channels, int(header.bit_depth), .Paletted in header.color_type, int(_plte.used)); e != .None {
+					return nil, e
+				}
+			}
+			if e := check_animation_chunk(&anim, c, header.width, header.height, .IDAT in seen); e != .None {
+				return nil, e
+			}
+			check_compressed_payload(c, .Color in header.color_type || .Paletted in header.color_type) or_return
+			if ch.type == .hIST {
+				hist = c.data
+			}
+			if ch.type == .sPLT {
+				name, _, _ := split_keyword(c.data)
+				for other in splt_names {
+					if other == name {
+						return nil, .Duplicate_Chunk
+					}
+				}
+				append(&splt_names, strings.clone(name, context.temp_allocator) or_return) or_return
 			}
 			if tracked {
 				seen += {slot}
@@ -796,6 +414,10 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		}
 
 		first = false
+	}
+
+	if e := check_animation_end(anim); e != .None {
+		return nil, e
 	}
 
 	if .do_not_decompress_image in options {
@@ -811,536 +433,214 @@ load_from_context :: proc(ctx: ^compress.Context, options := Options{}, allocato
 		return nil, .PLTE_Missing
 	}
 
-	buf: [dynamic]u8
-	defer delete(buf)
-	reservation := min(u64(expected_size), idat_length * compress.DEFLATE_EXPANSION_MAX, u64(MAX_IDAT_SIZE))
-	non_zero_reserve(&buf, int(reservation)) or_return
-	zlib_error := deflate.decompress_zlib(&buf, idat, expected_size)
-
-	if zlib_error == compress.General_Error.Size_Mismatch {
-		return nil, .IDAT_Corrupt
-	}
-	if zlib_error != nil {
-		return nil, zlib_error
-	}
-
-	buf_len := len(buf)
-	if expected_size != buf_len {
-		return nil, .IDAT_Corrupt
-	}
-
-	/*
-		Defilter just cares about the raw number of image channels present.
-		So, we'll save the old value of img.channels we return to the user
-		as metadata, and set it instead to the raw number of channels.
-	*/
-	defilter(loaded_img, buf[:], &header, options) or_return
-
-	if .Paletted in header.color_type && .do_not_expand_indexed in options {
-		return loaded_img, nil
-	}
-	if .Color not_in header.color_type && .do_not_expand_grayscale in options {
-		return loaded_img, nil
-	}
-
-	/*
-		Now we're going to optionally apply various post-processing stages,
-		to for example expand grayscale, apply a palette, premultiply alpha, etc.
-	*/
-	raw_image_channels := loaded_img.channels
-	out_image_channels := 3
-
-	seen_bkgd := .bKGD in seen
-	seen_trns := .tRNS in seen
-
-	/*
-		To give ourselves less options to test, we'll knock out
-		`.blend_background` and `seen_bkgd` if we haven't seen both.
-	*/
-	if !(seen_bkgd && .blend_background in options) {
-		options -= {.blend_background}
-		seen_bkgd = false
-	}
-
-	if seen_trns || .Alpha in info.header.color_type || .alpha_add_if_missing in options {
-		out_image_channels = 4
-	}
-
-	if .alpha_drop_if_present in options {
-		out_image_channels = 3
-	}
-
-	if seen_bkgd && .blend_background in options && .alpha_add_if_missing not_in options {
-		out_image_channels = 3
-	}
-
-	add_alpha   := (seen_trns && .alpha_drop_if_present not_in options) || (.alpha_add_if_missing in options)
-	premultiply := .alpha_premultiply in options || seen_bkgd
-
-	loaded_img.channels = out_image_channels
-
-	if .Paletted in header.color_type {
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
-		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
-
-		temp := loaded_img.pixels
-		defer delete(temp)
-		loaded_img.pixels = t
-
-		// If we don't have transparency or drop it without applying it, we can do this:
-		if (!seen_trns || (seen_trns && .alpha_drop_if_present in options && .alpha_premultiply not_in options)) && .alpha_add_if_missing not_in options {
-			output, _ := image.to_rgb(loaded_img)
-			for pal_idx, idx in temp {
-				output[idx] = _plte.entries[pal_idx]
-			}
-		} else if add_alpha || .alpha_drop_if_present in options {
-			bg := PLTE_Entry{0, 0, 0}
-			if premultiply && seen_bkgd {
-				c16 := loaded_img.background.([3]u16)
-				bg = {u8(c16.r), u8(c16.g), u8(c16.b)}
-			}
-
-			no_alpha := out_image_channels == 3
-			blend_background := seen_bkgd && .blend_background in options
-
-			if no_alpha {
-				output, _ := image.to_rgb(loaded_img)
-				for orig, idx in temp {
-					c := _plte.entries[orig]
-					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
-
-					if blend_background {
-						output[idx] = image.blend(c, a, bg)
-					} else if premultiply {
-						output[idx] = image.blend(c, a, PLTE_Entry{})
-					}
-				}
-			} else {
-				output, _ := image.to_rgba(loaded_img)
-				for orig, idx in temp {
-					c := _plte.entries[orig]
-					a := int(orig) < len(trns.data) ? trns.data[orig] : 255
-
-					if blend_background {
-						c = image.blend(c, a, bg)
-						a = 255
-					} else if premultiply {
-						c = image.blend(c, a, PLTE_Entry{})
-					}
-
-					output[idx] = {c.r, c.g, c.b, u8(a)}
-				}
-			}
-		} else {
-			unreachable()
-		}
-
-	} else if loaded_img.depth == 16 {
-		// Check if we need to do something.
-		if raw_image_channels == out_image_channels {
-			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
-			if raw_image_channels == 4 && .alpha_premultiply not_in options && !seen_bkgd {
-				// Then we're done.
-				return loaded_img, nil
-			}
-		}
-
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 16)
-		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
-
-		temp := loaded_img.pixels
-		defer delete(temp)
-
-		p16 := mem.slice_data_cast([]u16, temp[:])
-		o16 := mem.slice_data_cast([]u16, t[:])
-
-		switch raw_image_channels {
-		case 1:
-			// Gray without Alpha. Might have tRNS alpha.
-			key := u16(0)
-			if seen_trns {
-				key = endian.unchecked_get_u16be(trns.data)
-			}
-
-			for len(p16) > 0 {
-				r := p16[0]
-
-				alpha := u16(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = c[0]
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-				}
-
-				if premultiply {
-					o16[0] = r * alpha
-					o16[1] = r * alpha
-					o16[2] = r * alpha
-				} else {
-					o16[0] = r
-					o16[1] = r
-					o16[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = alpha * 65535
-				}
-
-				p16 = p16[1:]
-				o16 = o16[out_image_channels:]
-			}
-		case 2:
-			// Gray with alpha, we shouldn't have a tRNS chunk.
-			bg := f32(0.0)
-			if seen_bkgd {
-				bg = f32(loaded_img.background.([3]u16)[0])
-			}
-
-			for len(p16) > 0 {
-				r := p16[0]
-				if seen_bkgd {
-					alpha := f32(p16[1]) / f32(65535)
-					c := u16(f32(r) * alpha + (1.0 - alpha) * bg)
-					o16[0] = c
-					o16[1] = c
-					o16[2] = c
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					p16[1] = 65535
-				} else if premultiply {
-					alpha := p16[1]
-					c := u16(f32(r) * f32(alpha) / f32(65535))
-					o16[0] = c
-					o16[1] = c
-					o16[2] = c
-				} else {
-					o16[0] = r
-					o16[1] = r
-					o16[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = p16[1]
-				}
-
-				p16 = p16[2:]
-				o16 = o16[out_image_channels:]
-			}
-		case 3:
-			/*
-				Color without Alpha.
-				We may still have a tRNS chunk or `.alpha_add_if_missing`.
-			*/
-
-			key: [3]u16
-			if seen_trns {
-				key = {
-					endian.unchecked_get_u16be(trns.data[0:]),
-					endian.unchecked_get_u16be(trns.data[2:]),
-					endian.unchecked_get_u16be(trns.data[4:]),
-				}
-			}
-
-			for len(p16) > 0 {
-				r     := p16[0]
-				g     := p16[1]
-				b     := p16[2]
-
-				alpha := u16(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key[0] && g == key[1] && b == key[2] {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = c[0]
-							g = c[1]
-							b = c[2]
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-				}
-
-				if premultiply {
-					o16[0] = r * alpha
-					o16[1] = g * alpha
-					o16[2] = b * alpha
-				} else {
-					o16[0] = r
-					o16[1] = g
-					o16[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = alpha * 65535
-				}
-
-				p16 = p16[3:]
-				o16 = o16[out_image_channels:]
-			}
-		case 4:
-			// Color with Alpha, can't have tRNS.
-			for len(p16) > 0 {
-				r     := p16[0]
-				g     := p16[1]
-				b     := p16[2]
-				a     := p16[3]
-
-				if seen_bkgd {
-					alpha := f32(a) / 65535.0
-					c  := loaded_img.background.([3]u16)
-					rb := f32(c[0]) * (1.0 - alpha)
-					gb := f32(c[1]) * (1.0 - alpha)
-					bb := f32(c[2]) * (1.0 - alpha)
-
-					o16[0] = u16(f32(r) * alpha + rb)
-					o16[1] = u16(f32(g) * alpha + gb)
-					o16[2] = u16(f32(b) * alpha + bb)
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					a = 65535
-				} else if premultiply {
-					alpha := f32(a) / 65535.0
-					o16[0] = u16(f32(r) * alpha)
-					o16[1] = u16(f32(g) * alpha)
-					o16[2] = u16(f32(b) * alpha)
-				} else {
-					o16[0] = r
-					o16[1] = g
-					o16[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o16[3] = a
-				}
-
-				p16 = p16[4:]
-				o16 = o16[out_image_channels:]
-			}
-		case:
-			panic("We should never seen # channels other than 1-4 inclusive.")
-		}
-
-		loaded_img.pixels = t
-		loaded_img.channels = out_image_channels
-
-	} else if loaded_img.depth == 8 {
-		// Check if we need to do something.
-		if raw_image_channels == out_image_channels {
-			// If we have 3 in and 3 out, or 4 in and 4 out without premultiplication...
-			if !premultiply {
-				// Then we're done.
-				return loaded_img, nil
-			}
-		}
-
-		// We need to create a new image buffer
-		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_image_channels, 8)
-		t := [dynamic]u8{}
-		resize(&t, dest_raw_size) or_return
-
-		temp := loaded_img.pixels
-		defer delete(temp)
-
-		p := temp[:]
-		o := t[:]
-
-		switch raw_image_channels {
-		case 1:
-			// Gray without Alpha. Might have tRNS alpha.
-			key := u8(0)
-			if seen_trns {
-				key = u8(endian.unchecked_get_u16be(trns.data))
-			}
-
-			for len(p) > 0 {
-				r     := p[0]
-				alpha := u8(1)
-
-				if seen_trns {
-					if r == key {
-						if seen_bkgd {
-							bc := loaded_img.background.([3]u16)
-							r = u8(bc[0])
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-					if premultiply {
-						r *= alpha
-					}
-				}
-				o[0] = r
-				o[1] = r
-				o[2] = r
-
-				if out_image_channels == 4 {
-					o[3] = alpha * 255
-				}
-
-				p = p[1:]
-				o = o[out_image_channels:]
-			}
-		case 2:
-			// Gray with alpha, we shouldn't have a tRNS chunk.
-			bg := f32(0.0)
-			if seen_bkgd {
-				bg = f32(loaded_img.background.([3]u16)[0])
-			}
-
-			for len(p) > 0 {
-				r := p[0]
-				if seen_bkgd {
-					alpha := f32(p[1]) / f32(255)
-					c := u8(f32(r) * alpha + (1.0 - alpha) * bg)
-					o[0] = c
-					o[1] = c
-					o[2] = c
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					p[1] = 255
-				} else if .alpha_premultiply in options {
-					alpha := p[1]
-					c := u8(f32(r) * f32(alpha) / f32(255))
-					o[0] = c
-					o[1] = c
-					o[2] = c
-				} else {
-					o[0] = r
-					o[1] = r
-					o[2] = r
-				}
-
-				if out_image_channels == 4 {
-					o[3] = p[1]
-				}
-
-				p = p[2:]
-				o = o[out_image_channels:]
-			}
-		case 3:
-			// Color without Alpha. We may still have a tRNS chunk
-			key: []u8
-			if seen_trns {
-				/*
-					For 8-bit images, the tRNS chunk still contains a triple in u16be.
-					We use only the low byte in this case.
-				*/
-				key = []u8{trns.data[1], trns.data[3], trns.data[5]}
-			}
-
-			for len(p) > 0 {
-				r     := p[0]
-				g     := p[1]
-				b     := p[2]
-
-				alpha := u8(1) // Default to full opaque
-
-				if seen_trns {
-					if r == key[0] && g == key[1] && b == key[2] {
-						if seen_bkgd {
-							c := loaded_img.background.([3]u16)
-							r = u8(c[0])
-							g = u8(c[1])
-							b = u8(c[2])
-						} else {
-							alpha = 0 // Keyed transparency
-						}
-					}
-
-					if premultiply {
-						r *= alpha
-						g *= alpha
-						b *= alpha
-					}
-				}
-
-				o[0] = r
-				o[1] = g
-				o[2] = b
-
-				if out_image_channels == 4 {
-					o[3] = alpha * 255
-				}
-
-				p = p[3:]
-				o = o[out_image_channels:]
-			}
-		case 4:
-			// Color with Alpha, can't have tRNS.
-			for len(p) > 0 {
-				r     := p[0]
-				g     := p[1]
-				b     := p[2]
-				a     := p[3]
-				if seen_bkgd {
-					alpha := f32(a) / 255.0
-					c  := loaded_img.background.([3]u16)
-					rb := f32(c[0]) * (1.0 - alpha)
-					gb := f32(c[1]) * (1.0 - alpha)
-					bb := f32(c[2]) * (1.0 - alpha)
-
-					o[0] = u8(f32(r) * alpha + rb)
-					o[1] = u8(f32(g) * alpha + gb)
-					o[2] = u8(f32(b) * alpha + bb)
-					/*
-						After BG blending, the pixel is now fully opaque.
-						Update the value we'll write to the output alpha.
-					*/
-					a = 255
-				} else if premultiply {
-					alpha := f32(a) / 255.0
-					o[0] = u8(f32(r) * alpha)
-					o[1] = u8(f32(g) * alpha)
-					o[2] = u8(f32(b) * alpha)
-				} else {
-					o[0] = r
-					o[1] = g
-					o[2] = b
-				}
-
-				if out_image_channels == 4 {
-					o[3] = a
-				}
-
-				p = p[4:]
-				o = o[out_image_channels:]
-			}
-		case:
-			panic("We should never seen # channels other than 1-4 inclusive.")
-		}
-
-		loaded_img.pixels = t
-		loaded_img.channels = out_image_channels
-
-	} else {
-		/*
-			This may change if we ever don't expand 1, 2 and 4 bit images. But, those raw
-			returns will likely bypass this processing pipeline.
-		*/
-		panic("We should never see bit depths other than 8, 16 and 'Paletted' here.")
-	}
+	decode_idat(loaded_img, idat, expected_size, &header, options) or_return
+	post_process(loaded_img, &header, &_plte, trns.data, hist, seen, options) or_return
 
 	return loaded_img, nil
 }
 
-filter_paeth :: #force_inline proc(left, up, up_left: u8) -> u8 {
+/*
+Reads and validates a 13-byte `IHDR` chunk from `ctx`
+
+Inputs:
+- ctx: Input stream positioned at the `IHDR` chunk header
+- allocator: Scratch allocator when `ctx` is not a memory context (default: context.temp_allocator)
+
+Returns:
+- header: The validated `image.PNG_IHDR`
+- err: A header validation error, any `read_chunk` error, or `nil`
+*/
+read_header :: proc(ctx: ^compress.Context, allocator := context.temp_allocator) -> (image.PNG_IHDR, Error) {
+	c, e := read_chunk(ctx, allocator)
+	if e != nil {
+		return {}, e
+	}
+	defer if !compress.is_memory_context(ctx) {
+		delete(c.data, allocator)
+	}
+	if len(c.data) != image.PNG_IHDR_SIZE {
+		return {}, .IHDR_Corrupt
+	}
+
+	header := (^image.PNG_IHDR)(raw_data(c.data))^
+	if err := validate_ihdr(header); err != nil {
+		return {}, err
+	}
+	return header, nil
+}
+
+/*
+Reads one PNG chunk from `ctx` and verifies its CRC-32
+
+When `ctx` is backed by an in-memory slice, `chunk.data` borrows directly from `ctx.window` without
+allocating; otherwise `chunk.data` is allocated with `allocator`.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- ctx: Input stream positioned at the chunk header
+- allocator: For `chunk.data` when `ctx` is not a memory context (default: context.temp_allocator)
+- loc: Caller location for allocations (default: #caller_location)
+
+Returns:
+- chunk: The parsed chunk with verified CRC
+- err: A stream, chunk-size, checksum, or allocation error, or `nil`
+*/
+read_chunk :: proc(ctx: ^compress.Context, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, err: Error) {
+	ch, e := compress.read_data(ctx, image.PNG_Chunk_Header)
+	if e != .None {
+		return {}, compress.General_Error.Stream_Too_Short
+	}
+	c: image.PNG_Chunk
+	c.header = ch
+
+	// Sanity check chunk size
+	if u64(ch.length) > max_chunk_payload(ch.type) {
+		if ch.type == .IDAT {
+			return {}, image.PNG_Error.IDAT_Size_Too_Large
+		}
+		return {}, image.PNG_Error.Invalid_Chunk_Length
+	}
+
+	allocated := false
+	if compress.is_memory_context(ctx) {
+		length := int(ch.length)
+		data := &ctx.window
+		if len(data) < length {
+			return {}, io.Error.Short_Buffer
+		}
+		c.data = data[:length]
+		data^ = data[length:]
+	} else {
+		c.data = non_zero_make([]byte, int(ch.length), allocator=allocator, loc=loc) or_return
+		allocated = true
+	}
+	defer if err != nil && allocated {
+		delete(c.data, allocator)
+	}
+
+	if allocated {
+		compress.read_slice(ctx, c.data) or_return
+	}
+
+	// Compute CRC over chunk type + data
+	type := (^[4]byte)(&ch.type)^
+	computed_crc := hash.crc32(type[:])
+	computed_crc =  hash.crc32(c.data, computed_crc)
+	c.crc        = compress.read_data(ctx, u32be) or_return
+
+	if c.crc != u32be(computed_crc) {
+		return {}, compress.General_Error.Checksum_Failed
+	}
+	return c, nil
+}
+
+/*
+Reads a chunk via `read_chunk`, turning a CRC mismatch on an ancillary chunk into `skip = true`
+when `skip_corrupt` is set
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- ctx: Input stream positioned at the chunk header
+- type: Peeked chunk type used to distinguish ancillary from critical chunks
+- skip_corrupt: Skip an ancillary chunk with a bad CRC instead of returning `.Checksum_Failed`
+  (default: true)
+- allocator: For `chunk.data` when `ctx` is not a memory context (default: context.temp_allocator)
+- loc: Caller location for allocations (default: #caller_location)
+
+Returns:
+- chunk: The parsed chunk, or zeroed when skipped or on error
+- skip: `true` if `skip_corrupt` is set and an ancillary chunk failed its CRC check
+- err: Any non-skipped error from `read_chunk`, or `nil`
+*/
+read_ancillary_chunk :: proc(ctx: ^compress.Context, type: image.PNG_Chunk_Type, skip_corrupt := true, allocator := context.temp_allocator, loc := #caller_location) -> (chunk: image.PNG_Chunk, skip: bool, err: Error) {
+	chunk, err = read_chunk(ctx, allocator, loc)
+	if skip_corrupt && err == compress.General_Error.Checksum_Failed && (transmute([4]u8)type)[0] & 0x20 != 0 {
+		return {}, true, nil
+	}
+	return
+}
+
+/*
+Returns a deep copy of `src` with its payload allocated using `allocator`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- src: Source chunk whose `header.length` must match `len(src.data)`
+- allocator: For `dest.data` (default: context.allocator)
+
+Returns:
+- dest: The copied chunk, freed with `chunk_destroy`
+- err: `.Invalid_Chunk_Length`, an allocation error, or `nil`
+*/
+copy_chunk :: proc(src: image.PNG_Chunk, allocator := context.allocator) -> (dest: image.PNG_Chunk, err: Error) {
+	if int(src.header.length) != len(src.data) {
+		return {}, .Invalid_Chunk_Length
+	}
+
+	dest.header = src.header
+	dest.crc    = src.crc
+	dest.data   = non_zero_make([]u8, dest.header.length, allocator) or_return
+
+	copy(dest.data[:], src.data[:])
+	return
+}
+
+/*
+Deep-copies `src` with `allocator` and appends it to `list`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- list: Destination chunk array
+- src: Source chunk whose `header.length` must match `len(src.data)`
+- allocator: For the copied chunk payload (default: context.allocator)
+
+Returns:
+- err: `.Invalid_Chunk_Length`, an allocation error, or `nil`
+*/
+append_chunk :: proc(list: ^[dynamic]image.PNG_Chunk, src: image.PNG_Chunk, allocator := context.allocator) -> (err: Error) {
+	if int(src.header.length) != len(src.data) {
+		return .Invalid_Chunk_Length
+	}
+
+	c := copy_chunk(src, allocator) or_return
+	if _, append_err := append(list, c); append_err != nil {
+		// Resize during append failed.
+		delete(c.data, allocator)
+		return append_err
+	}
+
+	return
+}
+
+/*
+Returns a 4-byte ASCII string view over the chunk type stored in `type^`
+
+Inputs:
+- type: Pointer to the chunk type (must outlive the returned string)
+
+Returns:
+- Four-character chunk name aliasing `type^`
+*/
+chunk_type_to_name :: proc(type: ^image.PNG_Chunk_Type) -> string {
+	return string(([^]u8)(type)[:4])
+}
+
+/*
+Evaluates the PNG Paeth predictor over three neighbor bytes
+
+Inputs:
+- left: Byte to the left (`a`)
+- up: Byte above (`b`)
+- up_left: Byte above and to the left (`c`)
+
+Returns:
+- Predicted byte value (`left`, `up`, or `up_left`)
+*/
+filter_paeth :: #force_inline proc "contextless" (left, up, up_left: u8) -> u8 {
 	aa, bb, cc := i16(left), i16(up), i16(up_left)
 	p  := aa + bb - cc
 	pa := abs(p - aa)
@@ -1355,347 +655,21 @@ filter_paeth :: #force_inline proc(left, up, up_left: u8) -> u8 {
 	return up_left
 }
 
-Filter_Params :: struct #packed {
-	src:      []u8,
-	dest:     []u8,
-	width:    int,
-	height:   int,
-	depth:    int,
-	channels: int,
-	rescale:  bool,
-}
+/*
+Defilters inflated `IDAT` scanlines into `img.pixels`, deinterlacing Adam7 and byte-swapping 16-bit samples
 
-depth_scale_table :: []u8{0, 0xff, 0x55, 0, 0x11, 0,0,0, 0x01}
+Sub-8-bit images are unpacked to 1 byte per pixel (`img.depth = 8`), rescaling grayscale samples to
+`0..=255` while keeping palette indices unscaled.
 
-defilter_8 :: proc(params: ^Filter_Params) -> (ok: bool) {
-	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
-		return false
-	}
+Inputs:
+- img: Target image whose `pixels` array is resized and populated
+- filter_bytes: Inflated scanline bytes matching `header`
+- header: Validated `IHDR` header describing dimensions, depth, color type, and interlacing
+- options: Load options
 
-	src, dest               := params.src, params.dest
-	width, height, channels := params.width, params.height, params.channels
-	row_stride_128          := i128(channels) * i128(width)
-	if i128(len(src)) < (row_stride_128 + 1) * i128(height) || i128(len(dest)) < row_stride_128 * i128(height) {
-		return false
-	}
-	row_stride := int(row_stride_128)
-
-	// TODO: See about doing a Duff's #unroll where practicable
-
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-
-	// Apron so we don't need to special case first rows.
-	up_buf, up_err := make([]u8, row_stride, context.temp_allocator)
-	if up_err != nil {
-		return false
-	}
-	defer delete(up_buf, context.temp_allocator)
-	up := up_buf
-	ok = true
-
-	for _ in 0..<height {
-		nk := row_stride - channels
-
-		filter := Row_Filter(src[0]); src = src[1:]
-		switch filter {
-		case .None:
-			copy(dest, src[:row_stride])
-		case .Sub:
-			for i := 0; i < channels; i += 1 {
-				dest[i] = src[i]
-			}
-			for k := 0; k < nk; k += 1 {
-				dest[channels+k] = (src[channels+k] + dest[k]) & 255
-			}
-		case .Up:
-			for k := 0; k < row_stride; k += 1 {
-				dest[k] = (src[k] + up[k]) & 255
-			}
-		case .Average:
-			for i := 0; i < channels; i += 1 {
-				avg := up[i] >> 1
-				dest[i] = (src[i] + avg) & 255
-			}
-			for k := 0; k < nk; k += 1 {
-				avg := u8((u16(up[channels+k]) + u16(dest[k])) >> 1)
-				dest[channels+k] = (src[channels+k] + avg) & 255
-			}
-		case .Paeth:
-			for i := 0; i < channels; i += 1 {
-				paeth := filter_paeth(0, up[i], 0)
-				dest[i] = (src[i] + paeth) & 255
-			}
-			for k := 0; k < nk; k += 1 {
-				paeth := filter_paeth(dest[k], up[channels+k], up[k])
-				dest[channels+k] = (src[channels+k] + paeth) & 255
-			}
-		case:
-			return false
-		}
-
-		src     = src[row_stride:]
-		up      = dest
-		dest    = dest[row_stride:]
-	}
-	return
-}
-
-defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool {
-	if params == nil || params.width <= 0 || params.height <= 0 || params.channels != 1 {
-		return false
-	}
-
-	src, dest               := params.src, params.dest
-	width, height, channels := params.width, params.height, params.channels
-	depth, rescale          := params.depth, params.rescale
-	if depth != 1 && depth != 2 && depth != 4 {
-		return false
-	}
-
-	row_stride_in_128  := (i128(channels) * i128(width) * i128(depth) + 7) >> 3
-	row_stride_out_128 := i128(channels) * i128(width)
-	if i128(len(src)) < (row_stride_in_128 + 1) * i128(height) || i128(len(dest)) < row_stride_out_128 * i128(height) {
-		return false
-	}
-
-	row_stride_in  := int(row_stride_in_128)
-	row_stride_out := int(row_stride_out_128)
-
-	// Store defiltered bytes rightmost so we can widen in-place.
-	row_offset := row_stride_out - row_stride_in
-	// Save original dest because we'll need it for the bit widening.
-	orig_dest := dest
-
-	// TODO: See about doing a Duff's #unroll where practicable
-
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-
-	// Apron so we don't need to special case first rows.
-	up_buf, up_err := make([]u8, row_stride_in, context.temp_allocator)
-	if up_err != nil {
-		return false
-	}
-	defer delete(up_buf, context.temp_allocator)
-	up := up_buf
-
-	for _ in 0..<height {
-		nk := row_stride_in - channels
-
-		dest = dest[row_offset:]
-
-		filter := Row_Filter(src[0]); src = src[1:]
-		switch filter {
-		case .None:
-			copy(dest, src[:row_stride_in])
-		case .Sub:
-			for i in 0..<channels {
-				dest[i] = src[i]
-			}
-			for k in 0..<nk {
-				dest[channels+k] = (src[channels+k] + dest[k]) & 255
-			}
-		case .Up:
-			for k in 0..<row_stride_in {
-				dest[k] = (src[k] + up[k]) & 255
-			}
-		case .Average:
-			for i in 0..<channels {
-				avg := up[i] >> 1
-				dest[i] = (src[i] + avg) & 255
-			}
-			for k in 0..<nk {
-				avg := u8((u16(up[channels+k]) + u16(dest[k])) >> 1)
-				dest[channels+k] = (src[channels+k] + avg) & 255
-			}
-		case .Paeth:
-			for i in 0..<channels {
-				paeth := filter_paeth(0, up[i], 0)
-				dest[i] = (src[i] + paeth) & 255
-			}
-			for k in 0..<nk {
-				paeth := filter_paeth(dest[k], up[channels+k], up[k])
-				dest[channels+k] = (src[channels+k] + paeth) & 255
-			}
-		case:
-			return false
-		}
-
-		src  = src[row_stride_in:]
-		up   = dest
-		dest = dest[row_stride_in:]
-	}
-
-	// Let's expand the bits
-	dest = orig_dest
-
-	// Don't rescale the bits if we're a paletted image.
-	dsc := depth_scale_table
-	scale := rescale ? dsc[depth] : 1
-
-	/*
-		For sBIT support we should probably set scale to 1 and mask the significant bits.
-		Seperately, do we want to support packed pixels? i.e defiltering only, no expansion?
-		If so, all we have to do is call defilter_8 for that case and not set img.depth to 8.
-	*/
-
-	for j := 0; j < height; j += 1 {
-		src = dest[row_offset:]
-
-		switch depth {
-		case 4:
-			k := row_stride_out
-			for ; k >= 2; k -= 2 {
-				c := src[0]
-				dest[0] = scale * (c >> 4)
-				dest[1] = scale * (c & 15)
-				dest = dest[2:]; src = src[1:]
-			}
-			if k > 0 {
-				c := src[0]
-				dest[0] = scale * (c >> 4)
-				dest = dest[1:]
-			}
-		case 2:
-			k := row_stride_out
-			for ; k >= 4; k -= 4 {
-				c := src[0]
-				dest[0] = scale * ((c >> 6)    )
-				dest[1] = scale * ((c >> 4) & 3)
-				dest[2] = scale * ((c >> 2) & 3)
-				dest[3] = scale * ((c     ) & 3)
-				dest = dest[4:]; src = src[1:]
-			}
-			if k > 0 {
-				c := src[0]
-				dest[0] = scale * ((c >> 6)    )
-				if k > 1 {
-					dest[1] = scale * ((c >> 4) & 3)
-				}
-				if k > 2 {
-					dest[2] = scale * ((c >> 2) & 3)
-				}
-				dest = dest[k:]
-			}
-		case 1:
-			k := row_stride_out
-			for ; k >= 8; k -= 8 {
-				c := src[0]
-				dest[0] = scale * ((c >> 7)    )
-				dest[1] = scale * ((c >> 6) & 1)
-				dest[2] = scale * ((c >> 5) & 1)
-				dest[3] = scale * ((c >> 4) & 1)
-				dest[4] = scale * ((c >> 3) & 1)
-				dest[5] = scale * ((c >> 2) & 1)
-				dest[6] = scale * ((c >> 1) & 1)
-				dest[7] = scale * ((c     ) & 1)
-				dest = dest[8:]; src = src[1:]
-			}
-			if k > 0 {
-				c := src[0]
-				dest[0] = scale * ((c >> 7)    )
-				if k > 1 {
-					dest[1] = scale * ((c >> 6) & 1)
-				}
-				if k > 2 {
-					dest[2] = scale * ((c >> 5) & 1)
-				}
-				if k > 3 {
-					dest[3] = scale * ((c >> 4) & 1)
-				}
-				if k > 4 {
-					dest[4] = scale * ((c >> 3) & 1)
-				}
-				if k > 5 {
-					dest[5] = scale * ((c >> 2) & 1)
-				}
-				if k > 6 {
-					dest[6] = scale * ((c >> 1) & 1)
-				}
-				dest = dest[k:]
-
-			}
-
-		}
-	}
-
-	return true
-}
-
-defilter_16 :: proc(params: ^Filter_Params) -> bool {
-	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
-		return false
-	}
-
-	src, dest               := params.src, params.dest
-	width, height, channels := params.width, params.height, params.channels
-
-	stride_128     := i128(channels) * 2
-	row_stride_128 := i128(width) * stride_128
-	if i128(len(src)) < (row_stride_128 + 1) * i128(height) || i128(len(dest)) < row_stride_128 * i128(height) {
-		return false
-	}
-	stride     := int(stride_128)
-	row_stride := int(row_stride_128)
-
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-
-	// TODO: See about doing a Duff's #unroll where practicable
-	// Apron so we don't need to special case first rows.
-	up_buf, up_err := make([]u8, row_stride, context.temp_allocator)
-	if up_err != nil {
-		return false
-	}
-	defer delete(up_buf, context.temp_allocator)
-	up := up_buf
-
-	for y := 0; y < height; y += 1 {
-		nk := row_stride - stride
-
-		filter := Row_Filter(src[0]); src = src[1:]
-		switch filter {
-		case .None:
-			copy(dest, src[:row_stride])
-		case .Sub:
-			for i := 0; i < stride; i += 1 {
-				dest[i] = src[i]
-			}
-			for k := 0; k < nk; k += 1 {
-				dest[stride+k] = (src[stride+k] + dest[k]) & 255
-			}
-		case .Up:
-			for k := 0; k < row_stride; k += 1 {
-				dest[k] = (src[k] + up[k]) & 255
-			}
-		case .Average:
-			for i := 0; i < stride; i += 1 {
-				avg := up[i] >> 1
-				dest[i] = (src[i] + avg) & 255
-			}
-			for k := 0; k < nk; k += 1 {
-				avg := u8((u16(up[stride+k]) + u16(dest[k])) >> 1)
-				dest[stride+k] = (src[stride+k] + avg) & 255
-			}
-		case .Paeth:
-			for i := 0; i < stride; i += 1 {
-				paeth := filter_paeth(0, up[i], 0)
-				dest[i] = (src[i] + paeth) & 255
-			}
-			for k := 0; k < nk; k += 1 {
-				paeth := filter_paeth(dest[k], up[stride+k], up[k])
-				dest[stride+k] = (src[stride+k] + paeth) & 255
-			}
-		case:
-			return false
-		}
-
-		src     = src[row_stride:]
-		up      = dest
-		dest    = dest[row_stride:]
-	}
-
-	return true
-}
-
+Returns:
+- err: `.Unknown_Filter_Method`, an allocation error, or `nil`
+*/
 defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, options: Options) -> (err: Error) {
 	input    := filter_bytes
 	width    := int(header.width)
@@ -1707,7 +681,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 	bytes_per_channel := depth == 16 ? 2 : 1
 
 	num_bytes := compute_buffer_size(width, height, channels, depth == 16 ? 16 : 8)
-	resize(&img.pixels, num_bytes) or_return
+	non_zero_resize(&img.pixels, num_bytes) or_return
 
 	filter_ok: bool
 
@@ -1748,7 +722,7 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 				temp: [dynamic]u8
 				defer delete(temp)
 				temp_len := compute_buffer_size(x, y, channels, depth == 16 ? 16 : 8)
-				resize(&temp, temp_len) or_return
+				non_zero_resize(&temp, temp_len) or_return
 
 				params := Filter_Params{
 					src      = input,
@@ -1806,6 +780,540 @@ defilter :: proc(img: ^Image, filter_bytes: []u8, header: ^image.PNG_IHDR, optio
 	}
 
 	return nil
+}
+
+/*
+Defilters 8-bit PNG scanlines from `params.src` into `params.dest`
+
+Inputs:
+- params: Dimensions, channel count, filtered `src`, and destination `dest`
+
+Returns:
+- ok: `false` if `params` is nil, dimensions or buffers are invalid, or an unknown filter byte is
+  encountered
+*/
+defilter_8 :: proc(params: ^Filter_Params) -> (ok: bool) {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
+		return false
+	}
+
+	row_stride_128 := i128(params.channels) * i128(params.width)
+	if i128(len(params.src)) < (row_stride_128 + 1) * i128(params.height) || i128(len(params.dest)) < row_stride_128 * i128(params.height) {
+		return false
+	}
+	row_stride := int(row_stride_128)
+	return defilter_rows(params.dest, params.src, row_stride, params.height, params.channels, 0, row_stride)
+}
+
+/*
+Defilters 1-, 2-, or 4-bit single-channel PNG scanlines into 1-byte-per-pixel output in `params.dest`
+
+Rescales unpacked samples to `0..=255` when `params.rescale` is true; leaves indices unscaled when
+false.
+
+Inputs:
+- params: Dimensions, depth (1, 2, or 4), channel count (1), rescale flag, `src`, and `dest`
+
+Returns:
+- `false` if `params` is nil, dimensions/depth/buffers are invalid, or an unknown filter byte is
+  encountered
+*/
+defilter_less_than_8 :: proc(params: ^Filter_Params) -> bool {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels != 1 {
+		return false
+	}
+
+	depth := params.depth
+	if depth != 1 && depth != 2 && depth != 4 {
+		return false
+	}
+
+	row_stride_in_128  := (i128(params.width) * i128(depth) + 7) >> 3
+	row_stride_out_128 := i128(params.width)
+	if i128(len(params.src)) < (row_stride_in_128 + 1) * i128(params.height) || i128(len(params.dest)) < row_stride_out_128 * i128(params.height) {
+		return false
+	}
+
+	row_stride_in  := int(row_stride_in_128)
+	row_stride_out := int(row_stride_out_128)
+	row_offset     := row_stride_out - row_stride_in
+
+	if !defilter_rows(params.dest, params.src, row_stride_in, params.height, 1, row_offset, row_stride_out) {
+		return false
+	}
+
+	dest  := params.dest
+	dsc   := depth_scale_table
+	scale := dsc[depth] if params.rescale else 1
+
+	for _ in 0..<params.height {
+		src := dest[row_offset:]
+
+		switch depth {
+		case 4:
+			k := row_stride_out
+			for ; k >= 2; k -= 2 {
+				c := src[0]
+				dest[0] = scale * (c >> 4)
+				dest[1] = scale * (c & 15)
+				dest = dest[2:]
+				src  = src[1:]
+			}
+			if k > 0 {
+				c := src[0]
+				dest[0] = scale * (c >> 4)
+				dest = dest[1:]
+			}
+		case 2:
+			k := row_stride_out
+			for ; k >= 4; k -= 4 {
+				c := src[0]
+				dest[0] = scale * ((c >> 6)    )
+				dest[1] = scale * ((c >> 4) & 3)
+				dest[2] = scale * ((c >> 2) & 3)
+				dest[3] = scale * ((c     ) & 3)
+				dest = dest[4:]
+				src  = src[1:]
+			}
+			if k > 0 {
+				c := src[0]
+				dest[0] = scale * ((c >> 6)    )
+				if k > 1 {
+					dest[1] = scale * ((c >> 4) & 3)
+				}
+				if k > 2 {
+					dest[2] = scale * ((c >> 2) & 3)
+				}
+				dest = dest[k:]
+			}
+		case 1:
+			k := row_stride_out
+			for ; k >= 8; k -= 8 {
+				c := src[0]
+				dest[0] = scale * ((c >> 7)    )
+				dest[1] = scale * ((c >> 6) & 1)
+				dest[2] = scale * ((c >> 5) & 1)
+				dest[3] = scale * ((c >> 4) & 1)
+				dest[4] = scale * ((c >> 3) & 1)
+				dest[5] = scale * ((c >> 2) & 1)
+				dest[6] = scale * ((c >> 1) & 1)
+				dest[7] = scale * ((c     ) & 1)
+				dest = dest[8:]
+				src  = src[1:]
+			}
+			if k > 0 {
+				c := src[0]
+				dest[0] = scale * ((c >> 7)    )
+				if k > 1 {
+					dest[1] = scale * ((c >> 6) & 1)
+				}
+				if k > 2 {
+					dest[2] = scale * ((c >> 5) & 1)
+				}
+				if k > 3 {
+					dest[3] = scale * ((c >> 4) & 1)
+				}
+				if k > 4 {
+					dest[4] = scale * ((c >> 3) & 1)
+				}
+				if k > 5 {
+					dest[5] = scale * ((c >> 2) & 1)
+				}
+				if k > 6 {
+					dest[6] = scale * ((c >> 1) & 1)
+				}
+				dest = dest[k:]
+			}
+		}
+	}
+
+	return true
+}
+
+/*
+Defilters 16-bit PNG scanlines from `params.src` into `params.dest` without endian swapping
+
+Inputs:
+- params: Dimensions, channel count, filtered `src`, and destination `dest`
+
+Returns:
+- `false` if `params` is nil, dimensions or buffers are invalid, or an unknown filter byte is
+  encountered
+*/
+defilter_16 :: proc(params: ^Filter_Params) -> bool {
+	if params == nil || params.width <= 0 || params.height <= 0 || params.channels <= 0 {
+		return false
+	}
+
+	stride_128     := i128(params.channels) * 2
+	row_stride_128 := i128(params.width) * stride_128
+	if i128(len(params.src)) < (row_stride_128 + 1) * i128(params.height) || i128(len(params.dest)) < row_stride_128 * i128(params.height) {
+		return false
+	}
+	stride     := int(stride_128)
+	row_stride := int(row_stride_128)
+	return defilter_rows(params.dest, params.src, row_stride, params.height, stride, 0, row_stride)
+}
+
+@(private)
+decode_idat :: proc(img: ^Image, idat: []u8, expected_size: int, header: ^image.PNG_IHDR, options: Options) -> (err: Error) {
+	buf: [dynamic]u8
+	defer delete(buf)
+	reservation := min(u64(expected_size), u64(len(idat)) * compress.DEFLATE_EXPANSION_MAX, u64(MAX_IDAT_SIZE))
+	non_zero_reserve(&buf, int(reservation)) or_return
+	zlib_error := deflate.decompress_zlib(&buf, idat, expected_size)
+
+	if zlib_error == compress.General_Error.Size_Mismatch {
+		return .IDAT_Corrupt
+	}
+	if zlib_error != nil {
+		return zlib_error
+	}
+
+	if expected_size != len(buf) {
+		return .IDAT_Corrupt
+	}
+
+	return defilter(img, buf[:], header, options)
+}
+
+@(private)
+post_process :: proc(img: ^Image, header: ^image.PNG_IHDR, pal: ^PLTE, trns_data, hist_data: []u8, seen: Seen_Chunks, options: Options) -> (err: Error) {
+	options   := options
+	seen_bkgd := .bKGD in seen && .blend_background in options
+	seen_trns := .tRNS in seen
+	if !seen_bkgd {
+		options -= {.blend_background}
+	}
+
+	if .Paletted in header.color_type {
+		for index in img.pixels {
+			if u16(index) >= pal.used {
+				return .Invalid_Palette_Index
+			}
+			if len(hist_data) != 0 && hist_data[2 * int(index)] | hist_data[2 * int(index) + 1] == 0 {
+				return .Invalid_Chunk_Data
+			}
+		}
+		if .do_not_expand_indexed in options {
+			if .alpha_add_if_missing in options {
+				if !image.alpha_add_if_missing(img) {
+					return runtime.Allocator_Error.Out_Of_Memory
+				}
+			}
+			return nil
+		}
+
+		out_channels := 4 if (seen_trns || .alpha_add_if_missing in options) else 3
+		if .alpha_drop_if_present in options {
+			out_channels = 3
+		}
+		if seen_bkgd && .alpha_add_if_missing not_in options {
+			out_channels = 3
+		}
+
+		dest_raw_size := compute_buffer_size(int(header.width), int(header.height), out_channels, 8)
+		t := [dynamic]u8{}
+		non_zero_resize(&t, dest_raw_size) or_return
+
+		temp := img.pixels
+		defer delete(temp)
+		img.pixels   = t
+		img.channels = out_channels
+
+		skip_trns := !seen_trns || (.alpha_drop_if_present in options && .alpha_premultiply not_in options && !seen_bkgd)
+		if skip_trns && out_channels == 3 {
+			output, _ := image.to_rgb(img)
+			for pal_idx, idx in temp {
+				output[idx] = pal.entries[pal_idx]
+			}
+		} else {
+			bg := PLTE_Entry{0, 0, 0}
+			if seen_bkgd {
+				c16 := img.background.([3]u16)
+				bg = {u8(c16.r >> 8), u8(c16.g >> 8), u8(c16.b >> 8)}
+			}
+			premultiply := .alpha_premultiply in options
+			if out_channels == 3 {
+				output, _ := image.to_rgb(img)
+				for orig, idx in temp {
+					c := pal.entries[orig]
+					a := trns_data[orig] if seen_trns && int(orig) < len(trns_data) else 255
+					if seen_bkgd {
+						output[idx] = image.blend(c, a, bg)
+					} else if premultiply {
+						output[idx] = image.blend(c, a, PLTE_Entry{})
+					} else {
+						output[idx] = c
+					}
+				}
+			} else {
+				output, _ := image.to_rgba(img)
+				for orig, idx in temp {
+					c := pal.entries[orig]
+					a := trns_data[orig] if seen_trns && int(orig) < len(trns_data) else 255
+					if seen_bkgd {
+						c = image.blend(c, a, bg)
+						a = 255
+					} else if premultiply {
+						c = image.blend(c, a, PLTE_Entry{})
+					}
+					output[idx] = {c.r, c.g, c.b, a}
+				}
+			}
+		}
+		return nil
+	}
+
+	if seen_trns {
+		alpha_key := make_trns_key(img, trns_data)
+		if seen_bkgd {
+			if !image.blend_background(img, alpha_key) {
+				return .Post_Processing_Error
+			}
+			if .alpha_add_if_missing in options {
+				if !image.alpha_add_if_missing(img) {
+					return runtime.Allocator_Error.Out_Of_Memory
+				}
+			}
+		} else if .alpha_drop_if_present in options {
+			if .alpha_premultiply in options {
+				zero_trns_key(img, trns_data)
+			}
+		} else {
+			apply_trns_alpha(img, trns_data, .alpha_premultiply in options) or_return
+		}
+	} else if img.channels == 2 || img.channels == 4 {
+		if seen_bkgd {
+			if .alpha_add_if_missing in options {
+				if !image.blend_background(img) {
+					return .Post_Processing_Error
+				}
+			} else {
+				if !image.alpha_drop_if_present(img, options) {
+					return .Post_Processing_Error
+				}
+			}
+		} else if .alpha_drop_if_present in options {
+			if !image.alpha_drop_if_present(img, options) {
+				return .Post_Processing_Error
+			}
+		} else if .alpha_premultiply in options {
+			if !image.premultiply_alpha(img) {
+				return .Post_Processing_Error
+			}
+		}
+	} else if .alpha_add_if_missing in options {
+		if !image.alpha_add_if_missing(img) {
+			return runtime.Allocator_Error.Out_Of_Memory
+		}
+	}
+
+	if .Color not_in header.color_type && .do_not_expand_grayscale not_in options {
+		if !image.expand_grayscale(img) {
+			return runtime.Allocator_Error.Out_Of_Memory
+		}
+	}
+
+	return nil
+}
+
+@(private="file")
+make_trns_key :: proc(img: ^Image, trns_data: []u8) -> image.Alpha_Key {
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			return image.GA_Pixel{trns_data[1], 0}
+		}
+		return image.RGBA_Pixel{trns_data[1], trns_data[3], trns_data[5], 0}
+	case 16:
+		if img.channels == 1 {
+			return image.GA_Pixel_16{endian.unchecked_get_u16be(trns_data), 0}
+		}
+		return image.RGBA_Pixel_16{
+			endian.unchecked_get_u16be(trns_data[0:]),
+			endian.unchecked_get_u16be(trns_data[2:]),
+			endian.unchecked_get_u16be(trns_data[4:]),
+			0,
+		}
+	}
+	return nil
+}
+
+@(private="file")
+zero_trns_key :: proc(img: ^Image, trns_data: []u8) {
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			key    := trns_data[1]
+			pixels := mem.slice_data_cast([]image.G_Pixel, img.pixels[:])
+			for &p in pixels {
+				if p.r == key {
+					p.r = 0
+				}
+			}
+		} else {
+			key    := image.RGB_Pixel{trns_data[1], trns_data[3], trns_data[5]}
+			pixels := mem.slice_data_cast([]image.RGB_Pixel, img.pixels[:])
+			for &p in pixels {
+				if p == key {
+					p = {}
+				}
+			}
+		}
+	case 16:
+		if img.channels == 1 {
+			key    := endian.unchecked_get_u16be(trns_data)
+			pixels := mem.slice_data_cast([]image.G_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				if p.r == key {
+					p.r = 0
+				}
+			}
+		} else {
+			key := image.RGB_Pixel_16{
+				endian.unchecked_get_u16be(trns_data[0:]),
+				endian.unchecked_get_u16be(trns_data[2:]),
+				endian.unchecked_get_u16be(trns_data[4:]),
+			}
+			pixels := mem.slice_data_cast([]image.RGB_Pixel_16, img.pixels[:])
+			for &p in pixels {
+				if p == key {
+					p = {}
+				}
+			}
+		}
+	}
+}
+
+@(private="file")
+apply_trns_alpha :: proc(img: ^Image, trns_data: []u8, premultiply: bool) -> (err: Error) {
+	new_channels := img.channels + 1
+	dest_size    := compute_buffer_size(img.width, img.height, new_channels, img.depth)
+	buf          := [dynamic]u8{}
+	buf.allocator = img.pixels.allocator
+	non_zero_resize(&buf, dest_size) or_return
+
+	switch img.depth {
+	case 8:
+		if img.channels == 1 {
+			key := trns_data[1]
+			inp := mem.slice_data_cast([]image.G_Pixel,  img.pixels[:])
+			out := mem.slice_data_cast([]image.GA_Pixel, buf[:])
+			for p, i in inp {
+				if p.r == key {
+					out[i] = {0, 0} if premultiply else {p.r, 0}
+				} else {
+					out[i] = {p.r, 255}
+				}
+			}
+		} else {
+			key := image.RGB_Pixel{trns_data[1], trns_data[3], trns_data[5]}
+			inp := mem.slice_data_cast([]image.RGB_Pixel,  img.pixels[:])
+			out := mem.slice_data_cast([]image.RGBA_Pixel, buf[:])
+			for p, i in inp {
+				if p == key {
+					out[i] = {0, 0, 0, 0} if premultiply else {p.r, p.g, p.b, 0}
+				} else {
+					out[i] = {p.r, p.g, p.b, 255}
+				}
+			}
+		}
+	case 16:
+		if img.channels == 1 {
+			key := endian.unchecked_get_u16be(trns_data)
+			inp := mem.slice_data_cast([]image.G_Pixel_16,  img.pixels[:])
+			out := mem.slice_data_cast([]image.GA_Pixel_16, buf[:])
+			for p, i in inp {
+				if p.r == key {
+					out[i] = {0, 0} if premultiply else {p.r, 0}
+				} else {
+					out[i] = {p.r, 65535}
+				}
+			}
+		} else {
+			key := image.RGB_Pixel_16{
+				endian.unchecked_get_u16be(trns_data[0:]),
+				endian.unchecked_get_u16be(trns_data[2:]),
+				endian.unchecked_get_u16be(trns_data[4:]),
+			}
+			inp := mem.slice_data_cast([]image.RGB_Pixel_16,  img.pixels[:])
+			out := mem.slice_data_cast([]image.RGBA_Pixel_16, buf[:])
+			for p, i in inp {
+				if p == key {
+					out[i] = {0, 0, 0, 0} if premultiply else {p.r, p.g, p.b, 0}
+				} else {
+					out[i] = {p.r, p.g, p.b, 65535}
+				}
+			}
+		}
+	}
+
+	delete(img.pixels)
+	img.pixels   = buf
+	img.channels = new_channels
+	return nil
+}
+
+@(private)
+defilter_rows :: proc(dest, src: []u8, row_stride, height, bytes_per_pixel, dest_offset, dest_pitch: int) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	up_buf, up_err := make([]u8, row_stride, context.temp_allocator)
+	if up_err != nil {
+		return false
+	}
+	defer delete(up_buf, context.temp_allocator)
+
+	src  := src
+	dest := dest
+	up   := up_buf
+	nk   := row_stride - bytes_per_pixel
+
+	for _ in 0..<height {
+		row    := dest[dest_offset:][:row_stride]
+		filter := Row_Filter(src[0])
+		src     = src[1:]
+
+		switch filter {
+		case .None:
+			copy(row, src[:row_stride])
+		case .Sub:
+			for i in 0..<bytes_per_pixel {
+				row[i] = src[i]
+			}
+			for k in 0..<nk {
+				row[bytes_per_pixel + k] = src[bytes_per_pixel + k] + row[k]
+			}
+		case .Up:
+			for k in 0..<row_stride {
+				row[k] = src[k] + up[k]
+			}
+		case .Average:
+			for i in 0..<bytes_per_pixel {
+				row[i] = src[i] + (up[i] >> 1)
+			}
+			for k in 0..<nk {
+				avg := u8((u16(up[bytes_per_pixel + k]) + u16(row[k])) >> 1)
+				row[bytes_per_pixel + k] = src[bytes_per_pixel + k] + avg
+			}
+		case .Paeth:
+			for i in 0..<bytes_per_pixel {
+				row[i] = src[i] + up[i]
+			}
+			for k in 0..<nk {
+				paeth := filter_paeth(row[k], up[bytes_per_pixel + k], up[k])
+				row[bytes_per_pixel + k] = src[bytes_per_pixel + k] + paeth
+			}
+		case:
+			return false
+		}
+
+		src  = src[row_stride:]
+		up   = row
+		dest = dest[dest_pitch:]
+	}
+	return true
 }
 
 @(init, private)

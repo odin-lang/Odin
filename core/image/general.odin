@@ -72,7 +72,7 @@ destroy :: proc(img: ^Image, allocator := context.allocator) {
 	if img == nil {
 		return
 	}
-	context.allocator = img.pixels.allocator if img.pixels.allocator.procedure != nil else allocator
+	context.allocator = _pixels_allocator(img) if img.pixels.allocator.procedure != nil else allocator
 	destroyer := _internal_destroyers[img.which]
 	if destroyer != nil {
 		destroyer(img)
@@ -194,7 +194,7 @@ which_bytes :: proc(data: []byte) -> Which_File_Type {
 		return .JPEG_XL
 	case s[0] == 'P':
 		switch s[2] {
-		case '\t', '\n', '\r':
+		case ' ', '\t', '\n', '\r':
 			switch s[1] {
 			case '1', '4': // PBM
 				return .NetPBM

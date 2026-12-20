@@ -130,7 +130,7 @@ samples_u16 :: proc(img: ^image.Image) -> []u16 {
 }
 
 expect_matches_netpbm :: proc(t: ^testing.T, name: string, img: ^image.Image, reference: string, max_difference: int, max_mean := JPG_REFERENCE_MAX_MEAN, loc := #caller_location) {
-	ref, ref_err := pbm.load_from_file(jpg_path(reference, ""))
+	ref, ref_err := pbm.load_from_file(jpg_path(reference, ""), {.do_not_expand_channels})
 	defer pbm.destroy(ref)
 	testing.expectf(t, ref_err == nil, "%v: reference load returned %v", name, ref_err, loc=loc)
 	if ref_err != nil {

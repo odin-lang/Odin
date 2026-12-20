@@ -75,14 +75,6 @@ Exif :: struct {
 
 
 /*
-	IMPORTANT: `.do_not_expand_*` options currently skip handling of the `alpha_*` options,
-		therefore Gray+Alpha will be returned as such even if you add `.alpha_drop_if_present`,
-		and `.alpha_add_if_missing` and keyed transparency will likewise be ignored.
-
-		The same goes for indexed images. This will be remedied in a near future update.
-*/
-
-/*
 Image_Option:
 	`.info`
 		This option behaves as `.return_metadata` and `.do_not_decompress_image` and can be used
@@ -140,6 +132,11 @@ Image_Option:
 		color. As this negates the use for an alpha channel, we'll drop it _unless_
 		you also specify `.alpha_add_if_missing`.
 
+	`.skip_corrupt_ancillary`
+		Drop ancillary chunks whose CRC doesn't match instead of failing the load
+		with `.Checksum_Failed`. Useful to recover the image from an otherwise
+		intact file. Critical chunks with a bad CRC always fail the load.
+
 	Options that don't apply to an image format will be ignored by their loader.
 */
 
@@ -149,15 +146,16 @@ Option :: enum {
 	do_not_decompress_image,
 	return_header,
 	return_metadata,
-	alpha_add_if_missing,          // Ignored for QOI. Always returns RGBA8.
-	alpha_drop_if_present,         // Unimplemented for QOI. Returns error.
-	alpha_premultiply,             // Unimplemented for QOI. Returns error.
+	alpha_add_if_missing,
+	alpha_drop_if_present,
+	alpha_premultiply,
 	blend_background,              // Ignored for non-PNG formats
-	do_not_expand_grayscale,       // Used in `jpeg`, `tga`, and `png`
-	do_not_expand_indexed,         // Used in `png`
-	do_not_expand_channels,        // Used in `jpeg` and `png`
+	do_not_expand_grayscale,       // Used in `jpeg`, `netpbm`, `png`, and `tga`
+	do_not_expand_indexed,         // Used in `bmp`, `png`, and `tga`
+	do_not_expand_channels,        // Applies both above, plus 12-bit `jpeg`
 	ignore_duplicate_chunks,       // Used in `png`, applies `libpng`'s more forgiving approach.
 	                               // By default we follow the spec strictly.
+	skip_corrupt_ancillary,        // Applies to PNG only, at present
 
 	// SAVE OPTIONS
 	qoi_all_channels_linear,       // QOI, informative only. If not set, defaults to sRGB with linear alpha.
@@ -398,11 +396,17 @@ PNG_Error :: enum {
 	Unknown_Critical_Chunk,
 	Duplicate_Chunk,
 	Chunk_Out_Of_Order,
+	Invalid_Chunk_Data,
+	Invalid_Palette_Index,
+	Data_After_IEND,
 }
 
 PNG_Info :: struct {
-	header: PNG_IHDR,
-	chunks: [dynamic]PNG_Chunk,
+	header:               PNG_IHDR,
+	chunks:               [dynamic]PNG_Chunk,
+	pre_idat_chunk_count: int,
+	idat_size:            u64,
+	idat_chunk_count:     int,
 }
 
 PNG_Chunk_Header :: struct #packed {
@@ -447,17 +451,19 @@ PNG_Chunk_Type :: enum u32be {
 	fcTL = 'f' << 24 | 'c' << 16 | 'T' << 8 | 'L',
 	fdAT = 'f' << 24 | 'd' << 16 | 'A' << 8 | 'T',
 
-	/*
-		eXIf tags are not part of the core spec, but have been ratified
-		in v1.5.0 of the PNG Ext register.
+	dSIG = 'd' << 24 | 'S' << 16 | 'I' << 8 | 'G',
 
-		We will provide unprocessed chunks to the caller if `.return_metadata` is set.
-		Applications are free to implement an Exif decoder.
+	/*
+		`eXIf` is part of the core PNG Third Edition specification.
+		We provide unprocessed chunks to the caller when `.return_metadata` is set;
+		use `png.exif` to validate the Exif header and byte order.
 	*/
 	eXIf = 'e' << 24 | 'X' << 16 | 'I' << 8 | 'f',
 
 	// PNG files must end with IEND
 	IEND = 'I' << 24 | 'E' << 16 | 'N' << 8 | 'D',
+
+	iDOT = 'i' << 24 | 'D' << 16 | 'O' << 8 | 'T',
 
 	/*
 		XCode sometimes produces "PNG" files that don't adhere to the PNG spec.
@@ -468,7 +474,6 @@ PNG_Chunk_Type :: enum u32be {
 		to be PNGs by supporting them.
 
 	*/
-	iDOT = 'i' << 24 | 'D' << 16 | 'O' << 8 | 'T',
 	CgBI = 'C' << 24 | 'g' << 16 | 'B' << 8 | 'I',
 }
 
@@ -599,7 +604,7 @@ TGA_Extension :: struct #packed {
 	},
 	key_color:               [4]u8,    // ARGB key color used at time of production
 	aspect_ratio:            [2]u16le, // Numerator / Denominator
-	gamma:                   [2]u16le, // Numerator / Denominator, range should be 0.0..10.0
+	gamma:                   [2]u16le, // Numerator / Denominator, range should be 0.0..=10.0
 	color_correction_offset: u32le,    // 0 if no color correction information
 	postage_stamp_offset:    u32le,    // 0 if no thumbnail
 	scanline_offset:         u32le,    // 0 if no scanline table
@@ -807,11 +812,17 @@ JPEG_Lossless_Predictor :: enum u8 {
 	Best,
 }
 
+JPEG_Segment :: struct {
+	marker:  JPEG_Marker,
+	payload: []u8,
+}
+
 JPEG_Save_Options :: struct {
 	entropy_coding:        JPEG_Entropy_Coding,
 	lossless_predictor:    JPEG_Lossless_Predictor,
 	restart_interval_rows: u16,
 	color_space:           Maybe(JPEG_Color_Space),
+	extra_segments:        []JPEG_Segment,
 }
 
 Channel :: enum u8 {

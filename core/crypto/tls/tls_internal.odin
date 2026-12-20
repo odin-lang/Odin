@@ -261,94 +261,112 @@ CIPHER_SUITE_HASH := [Cipher_Suite]hash.Algorithm {
 	.TLS_CHACHA20_POLY1305_SHA256 = .SHA256,
 }
 
-@(rodata)
-SIGNATURE_SCHEME_HASH := #sparse [Signature_Scheme]hash.Algorithm {
-	.Rsa_Pkcs1_Sha256 = .SHA256,
-	.Rsa_Pkcs1_Sha384 = .SHA384,
-	.Rsa_Pkcs1_Sha512 = .SHA512,
+signature_scheme_hash :: proc(scheme: Signature_Scheme) -> hash.Algorithm {
+	#partial switch scheme {
+	case .Rsa_Pkcs1_Sha256:
+		return .SHA256
+	case .Rsa_Pkcs1_Sha384:
+		return .SHA384
+	case .Rsa_Pkcs1_Sha512:
+		return .SHA512
 
-	.Ecdsa_Secp256r1_Sha256 = .SHA256,
-	.Ecdsa_Secp384r1_Sha384 = .SHA384,
-	// .Ecdsa_Secp521r1_Sha512 = .SHA512,
+	case .Ecdsa_Secp256r1_Sha256:
+		return .SHA256
+	case .Ecdsa_Secp384r1_Sha384:
+		return .SHA384
+	// case .Ecdsa_Secp521r1_Sha512:
+	// 	return .SHA512
 
-	.Rsa_Pss_Rsae_Sha256 = .SHA256,
-	.Rsa_Pss_Rsae_Sha384 = .SHA384,
-	.Rsa_Pss_Rsae_Sha512 = .SHA512,
+	case .Rsa_Pss_Rsae_Sha256:
+		return .SHA256
+	case .Rsa_Pss_Rsae_Sha384:
+		return .SHA384
+	case .Rsa_Pss_Rsae_Sha512:
+		return .SHA512
 
-	.Ed25519 = .Invalid,
-	// .Ed448   = .Invalid,
+	case .Ed25519:
+		return .Invalid
+	// case .Ed448:
+	// 	return .Invalid
 
-	.Rsa_Pss_Pss_Sha256 = .SHA256,
-	.Rsa_Pss_Pss_Sha384 = .SHA384,
-	.Rsa_Pss_Pss_Sha512 = .SHA512,
+	case .Rsa_Pss_Pss_Sha256:
+		return .SHA256
+	case .Rsa_Pss_Pss_Sha384:
+		return .SHA384
+	case .Rsa_Pss_Pss_Sha512:
+		return .SHA512
 
-	.Rsa_Pkcs1_Sha1 = .Invalid,
-	.Ecdsa_Sha1     = .Invalid,
+	case .Rsa_Pkcs1_Sha1:
+		return .Invalid
+	case .Ecdsa_Sha1:
+		return .Invalid
+	}
+	return .Invalid
 }
 
-@(rodata)
-SIGNATURE_SCHEME_TO_X509_PUBLIC_KEY := #sparse [Signature_Scheme]x509.Public_Key_Algorithm {
-	.Rsa_Pkcs1_Sha256 = .RSA,
-	.Rsa_Pkcs1_Sha384 = .RSA,
-	.Rsa_Pkcs1_Sha512 = .RSA,
+signature_scheme_to_x509_public_key :: proc(scheme: Signature_Scheme) -> x509.Public_Key_Algorithm {
+	#partial switch scheme {
+	case .Rsa_Pkcs1_Sha256:
+		return .RSA
+	case .Rsa_Pkcs1_Sha384:
+		return .RSA
+	case .Rsa_Pkcs1_Sha512:
+		return .RSA
 
-	.Ecdsa_Secp256r1_Sha256 = .ECDSA_P256,
-	.Ecdsa_Secp384r1_Sha384 = .ECDSA_P384,
-	// .Ecdsa_Secp521r1_Sha512 = .ECDSA_P521,
+	case .Ecdsa_Secp256r1_Sha256:
+		return .ECDSA_P256
+	case .Ecdsa_Secp384r1_Sha384:
+		return .ECDSA_P384
+	// case .Ecdsa_Secp521r1_Sha512:
+	// 	return .ECDSA_P521
 
-	.Rsa_Pss_Rsae_Sha256 = .RSA,
-	.Rsa_Pss_Rsae_Sha384 = .RSA,
-	.Rsa_Pss_Rsae_Sha512 = .RSA,
+	case .Rsa_Pss_Rsae_Sha256:
+		return .RSA
+	case .Rsa_Pss_Rsae_Sha384:
+		return .RSA
+	case .Rsa_Pss_Rsae_Sha512:
+		return .RSA
 
-	.Ed25519 = .Ed25519,
-	// .Ed448   = .Invalid,
+	case .Ed25519:
+		return .Ed25519
+	// case .Ed448:
+	// 	return .Unknown
 
-	.Rsa_Pss_Pss_Sha256 = .RSA,
-	.Rsa_Pss_Pss_Sha384 = .RSA,
-	.Rsa_Pss_Pss_Sha512 = .RSA,
+	case .Rsa_Pss_Pss_Sha256:
+		return .RSA
+	case .Rsa_Pss_Pss_Sha384:
+		return .RSA
+	case .Rsa_Pss_Pss_Sha512:
+		return .RSA
 
-	.Rsa_Pkcs1_Sha1 = .Unknown,
-	.Ecdsa_Sha1     = .Unknown,
+	case .Rsa_Pkcs1_Sha1:
+		return .Unknown
+	case .Ecdsa_Sha1:
+		return .Unknown
+	}
+	return .Unknown
 }
 
-@(rodata)
-CERTIFICATE_FORBIDDEN_EXTENSIONS := #sparse [Extension_Type]bool {
-	.Signature_Algorithms      = false, // RFC 9846
-	.Status_Request            = false, // RFC 6066, 9846
-	.Compress_Certificate      = false, // RFC 8879
-	.Delegated_Credential      = false, // RFC 9345
-	.Certificate_Authorities   = false, // RFC 9846
-	.Oid_Filters               = false, // RFC 9846
-	.Signature_Algorithms_Cert = false, // RFC 9846
-	.Transparency_Info         = false, // RFC 9162
-
-	.Server_Name                            = true,  // RFC 6066, 9261
-	.Supported_Groups                       = true, // RFC 7919, 9846
-	.Use_Srtp                               = true, // RFC 5764
-	.Heartbeat                              = true, // RFC 6520
-	.Application_Layer_Protocol_Negotiation = true, // RFC 7301
-	.Client_Certificate_Type                = true, // RFC 7250
-	.Server_Certificate_Type                = true, // RFC 7250
-	.Padding                                = true, // RFC 7685
-	.Record_Size_Limit                      = true, // RFC 8449
-	.Supported_Ekt_Ciphers                  = true, // RFC 8870
-	.Pre_Shared_Key                         = true, // RFC 9846
-	.Early_Data                             = true, // RFC 9846
-	.Supported_Versions                     = true, // RFC 9846
-	.Cookie                                 = true, // RFC 9846
-	.Psk_Key_Exchange_Modes                 = true, // RFC 9846
-	.Post_Handshake_Auth                    = true, // RFC 9846
-	.Key_Share                              = true, // RFC 9846
-	.External_Id_Hash                       = true, // RFC 8844
-	.External_Session_Id                    = true, // RFC 8844
-	.Quic_Transport_Parameters              = true, // RFC 9001
-	.Ticket_Request                         = true, // RFC 9149
-	.Ech_Outer_Extensions                   = true, // RFC 9849
-	.Encrypted_Client_Hello                 = true, // RFC 9849
-
-	// TLS 1.2
-	.Ec_Point_Formats                       = true, // RFC 8422
-	.Renegotiaton_Info                      = true, // RFC 5746
+is_certificate_forbidden_extension :: proc(ext_type: Extension_Type) -> bool {
+	#partial switch ext_type {
+	case .Signature_Algorithms:      // RFC 9846
+		return false
+	case .Status_Request:            // RFC 6066, 9846
+		return false
+	case .Compress_Certificate:      // RFC 8879
+		return false
+	case .Delegated_Credential:      // RFC 9345
+		return false
+	case .Certificate_Authorities:   // RFC 9846
+		return false
+	case .Oid_Filters:               // RFC 9846
+		return false
+	case .Signature_Algorithms_Cert: // RFC 9846
+		return false
+	case .Transparency_Info:         // RFC 9162
+		return false
+	}
+	return true
 }
 
 @(rodata)
