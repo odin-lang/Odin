@@ -44,7 +44,7 @@ when ODIN_OS == .Windows {
 		hosts_file  = "/etc/hosts",
 	}
 } else {
-	DEFAULT_DNS_CONFIGURATION :: DNS_Configuration{}
+	dns_configuration := DNS_Configuration{}
 }
 
 init_dns_configuration :: proc() {
@@ -344,12 +344,13 @@ parse_resolv_conf :: proc(resolv_str: string, allocator := context.allocator) ->
 	id_len := len(id_str)
 
 	_name_servers := make([dynamic]Endpoint, 0, allocator)
-	for line in strings.split_lines_iterator(&resolv_str) {
-		if len(line) == 0 || line[0] == '#' {
+	for raw_line in strings.split_lines_iterator(&resolv_str) {
+		line := strings.trim_left_space(raw_line)
+		if len(line) == 0 || line[0] == '#' || line[0] == ';' {
 			continue
 		}
 
-		if len(line) < id_len || strings.compare(line[:id_len], id_str) != 0 {
+		if len(line) <= id_len || strings.compare(line[:id_len], id_str) != 0 || (line[id_len] != ' ' && line[id_len] != '\t') {
 			continue
 		}
 
@@ -361,16 +362,14 @@ parse_resolv_conf :: proc(resolv_str: string, allocator := context.allocator) ->
 			continue
 		}
 
-		addr := parse_address(server_ip_str)
-		if addr == nil {
+		ep, ep_ok := parse_endpoint(server_ip_str)
+		if !ep_ok {
 			continue
 		}
-
-		endpoint := Endpoint{
-			addr,
-			53,
+		if ep.port == 0 {
+			ep.port = 53
 		}
-		append(&_name_servers, endpoint)
+		append(&_name_servers, ep)
 	}
 
 	return _name_servers[:]
@@ -423,7 +422,8 @@ parse_hosts :: proc(stream: io.Stream, allocator := context.allocator) -> (hosts
 // www.google.com -> 3www6google3com0
 encode_hostname :: proc(b: ^strings.Builder, hostname: string) -> (ok: bool) {
 	_hostname := strings.trim_suffix(hostname, ".")
-	if len(_hostname) == 0 || _hostname[len(_hostname)-1] == '.' {
+	// RFC 1035 §2.3.4: wire name max is 255 octets = 253 presentation chars + leading length + trailing 0.
+	if len(_hostname) == 0 || len(_hostname) > NAME_MAX - 2 || _hostname[len(_hostname)-1] == '.' {
 		return
 	}
 	for section in strings.split_iterator(&_hostname, ".") {
@@ -582,7 +582,8 @@ decode_hostname :: proc(packet: []u8, start_idx: int, allocator := context.alloc
 // Uses RFC 952 & RFC 1123 (accepts an optional single trailing root dot).
 validate_hostname :: proc(hostname: string) -> (ok: bool) {
 	_hostname := strings.trim_suffix(hostname, ".")
-	if len(_hostname) > NAME_MAX || len(_hostname) == 0 || _hostname[len(_hostname)-1] == '.' {
+	// RFC 1035 §2.3.4: wire name max is 255 octets (253 presentation chars without trailing dot).
+	if len(_hostname) > NAME_MAX - 2 || len(_hostname) == 0 || _hostname[len(_hostname)-1] == '.' {
 		return
 	}
 

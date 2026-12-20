@@ -88,6 +88,7 @@ _recv_single_byte :: proc(sock: nbio.TCP_Socket) -> (b: byte, ok: bool) {
 
 @(test)
 test_dial_validation_and_sync_callback_deferral :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -175,6 +176,7 @@ test_dial_validation_and_sync_callback_deferral :: proc(t: ^testing.T) {
 
 @(test)
 test_dial_loopback_ip_literals_and_addrs :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -231,6 +233,7 @@ test_dial_loopback_ip_literals_and_addrs :: proc(t: ^testing.T) {
 
 @(test)
 test_dial_happy_eyeballs_failover_stagger_and_preference :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -313,6 +316,7 @@ test_dial_happy_eyeballs_failover_stagger_and_preference :: proc(t: ^testing.T) 
 
 @(test)
 test_dial_mock_dns_end_to_end_and_timeouts :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -404,6 +408,7 @@ test_dial_mock_dns_end_to_end_and_timeouts :: proc(t: ^testing.T) {
 
 @(test)
 test_dial_async_wait_all_cancel_and_destroy_in_cb :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()

@@ -20,6 +20,9 @@ _test_cache_store :: proc(
 	for a in addrs {
 		append(&raw.addrs, a)
 	}
+	if err == nil {
+		dns._interleave_addresses_in_place(raw.addrs[:])
+	}
 
 	sync.mutex_lock(&c._mutex)
 	dns._ensure_ready_locked(c)
@@ -50,6 +53,7 @@ _test_cache_lookup :: proc(
 
 @(test)
 test_zero_init_client_ip_literals_and_validation :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	// Zero-initialized Client works directly without calling client_init.
 	c: dns.Client
 	defer dns.destroy(&c)
@@ -69,14 +73,29 @@ test_zero_init_client_ip_literals_and_validation :: proc(t: ^testing.T) {
 	testing.expect_value(t, em, dns.Error(dns.Lookup_Error.No_Addresses))
 
 	// Invalid IP/hostname forms are rejected without hitting network.
-	for bad in ([?]string{"[127.0.0.1]", "127.0.0.1.", "127.0.0.1:8080", "[::1]:8080", ""}) {
+	for bad in ([?]string{"[127.0.0.1]", "127.0.0.1.", "127.0.0.1:8080", "[::1]:8080", "[[::1]:80]", "[[::1]]", ""}) {
 		_, ebad := dns.resolve(&c, bad)
 		testing.expect_value(t, ebad, dns.Error(dns.Lookup_Error.Invalid_Hostname))
 	}
+
+	// 2- and 3-part all-numeric strings are not IPv4 literals (must not resolve via inet_aton shorthand).
+	for shorthand in ([?]string{"100.200", "10.20.30"}) {
+		_, _, is_lit := dns._try_resolve_ip_literal(shorthand, .Any)
+		testing.expect(t, !is_lit)
+	}
+
+	// RFC 1035 §2.3.4: 253 presentation chars (255 wire octets) is the max; 254+ is Invalid_Hostname.
+	long_254: [254]byte
+	for i in 0 ..< len(long_254) {
+		long_254[i] = '.' if (i > 0 && i % 64 == 63) else 'a'
+	}
+	_, elong := dns.resolve(&c, string(long_254[:]))
+	testing.expect_value(t, elong, dns.Error(dns.Lookup_Error.Invalid_Hostname))
 }
 
 @(test)
 test_interleaving_cache_normalization_and_lru_eviction :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	ip6_2 := net.IP6_Address{0, 0, 0, 0, 0, 0, 0, 2}
 	raw_addrs := [?]net.Address{net.IP6_Loopback, ip6_2, net.IP4_Loopback}
 
@@ -129,6 +148,7 @@ test_interleaving_cache_normalization_and_lru_eviction :: proc(t: ^testing.T) {
 
 @(test)
 test_cache_shared_across_preferences_and_min_ttl :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	c: dns.Client
 	defer dns.destroy(&c)
 
@@ -187,6 +207,7 @@ test_cache_shared_across_preferences_and_min_ttl :: proc(t: ^testing.T) {
 
 @(test)
 test_ttl_expiry_zero_ttl_disable_cache_and_negative_ttl :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	v4_ok := [?]net.Address{net.IP4_Loopback}
 
 	// 1. max_ttl clamps 60s TTL to 25ms and expires lazily on lookup.
@@ -249,6 +270,7 @@ test_ttl_expiry_zero_ttl_disable_cache_and_negative_ttl :: proc(t: ^testing.T) {
 
 @(test)
 test_start_wait_all_cancel_and_event_loop_control :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	c: dns.Client
 	defer dns.destroy(&c)
 
@@ -307,6 +329,7 @@ test_start_wait_all_cancel_and_event_loop_control :: proc(t: ^testing.T) {
 
 @(test)
 test_multithreaded_shared_client :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	c: dns.Client
 	defer dns.destroy(&c)
 
@@ -356,6 +379,7 @@ test_multithreaded_shared_client :: proc(t: ^testing.T) {
 
 @(test)
 test_sync_start_defers_cb_and_cancel :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()

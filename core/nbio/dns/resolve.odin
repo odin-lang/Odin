@@ -13,15 +13,15 @@ import "core:time"
 _Raw_Result :: struct {
 	addrs: Addresses,
 	ttl:   time.Duration,
-	err6:  Lookup_Error,
-	err4:  Lookup_Error,
+	err6:  Error,
+	err4:  Error,
 }
 
 _max_addrs_for_pref :: #force_inline proc(pref: Address_Preference) -> int {
 	return MAX_ADDRS / 2 if pref == .Any else MAX_ADDRS
 }
 
-_raw_set_err :: proc(raw: ^_Raw_Result, rec_type: net.DNS_Record_Type, err: Lookup_Error) {
+_raw_set_err :: proc(raw: ^_Raw_Result, rec_type: net.DNS_Record_Type, err: Error) {
 	if rec_type == .IP6 {
 		raw.err6 = err
 	} else {
@@ -38,11 +38,15 @@ _raw_merge_ttl :: proc(raw: ^_Raw_Result, prev_len, new_len: int, ttl: time.Dura
 }
 
 _Hosts_Cache :: struct {
-	mtime:   time.Time, // Zero means not yet loaded.
+	loaded:  bool,
+	mtime:   time.Time,
 	entries: []net.DNS_Host_Entry,
 }
 
 _effective_timeout :: #force_inline proc(c: ^Client) -> time.Duration {
+	if c.opts.timeout < 0 {
+		return -1
+	}
 	return c.opts.timeout if c.opts.timeout > 0 else DEFAULT_TIMEOUT
 }
 
@@ -75,7 +79,7 @@ _hosts_lookup :: proc(
 		old: []net.DNS_Host_Entry
 		c_alloc: runtime.Allocator
 		sync.mutex_lock(&c._mutex)
-		if c._hosts.mtime != {} {
+		if c._hosts.loaded {
 			old = c._hosts.entries
 			c_alloc = c.allocator
 			c._hosts = {}
@@ -90,7 +94,7 @@ _hosts_lookup :: proc(
 	c_alloc: runtime.Allocator
 	sync.mutex_lock(&c._mutex)
 	c_alloc = c.allocator
-	if mtime != {} && c._hosts.mtime == mtime {
+	if c._hosts.loaded && c._hosts.mtime == mtime {
 		addrs, matched = _hosts_scan_entries(c._hosts.entries, hostname, pref)
 	} else {
 		need_reload = true
@@ -118,6 +122,7 @@ _hosts_lookup :: proc(
 	old = c._hosts.entries
 	c._hosts.entries = parsed
 	c._hosts.mtime   = mtime
+	c._hosts.loaded  = true
 	addrs, matched = _hosts_scan_entries(c._hosts.entries, hostname, pref)
 	sync.mutex_unlock(&c._mutex)
 
@@ -170,6 +175,9 @@ _try_resolve_ip_literal :: proc(
 		return {}, Lookup_Error.Invalid_Hostname, true
 	}
 	lit_str := hostname[1:len(hostname)-1] if bracketed else hostname
+	if strings.index_any(lit_str, "[]") >= 0 {
+		return {}, Lookup_Error.Invalid_Hostname, true
+	}
 	if strings.has_suffix(lit_str, ".") {
 		return {}, nil, false
 	}
@@ -203,9 +211,9 @@ _finalize_raw_result :: proc(pref: Address_Preference, raw: ^_Raw_Result) -> Err
 	if len(raw.addrs) > 0 {
 		return nil
 	}
-	raw_err := raw.err4 if pref == .IP4 else (raw.err6 if pref == .IP6 else (raw.err4 if raw.err4 != .None else raw.err6))
-	if raw_err == .None {
-		raw_err = .No_Addresses
+	raw_err := raw.err4 if pref == .IP4 else (raw.err6 if pref == .IP6 else (raw.err4 if raw.err4 != nil else raw.err6))
+	if raw_err == nil {
+		raw_err = Lookup_Error.No_Addresses
 	}
 	return raw_err
 }

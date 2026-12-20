@@ -15,7 +15,7 @@ _OS_Config :: struct {}
 _os_config_destroy :: proc(_: ^_OS_Config, _: runtime.Allocator) {}
 
 _Resolve_State :: union {
-	_Wire_Resolve,
+	^_Wire_Resolve,
 	_Win_Resolve,
 }
 
@@ -43,7 +43,7 @@ _win_state :: #force_inline proc(inf: ^_In_Flight) -> ^_Win_Resolve {
 
 _resolve_cancel :: proc(inf: ^_In_Flight) {
 	switch _ in inf.resolve {
-	case _Wire_Resolve:
+	case ^_Wire_Resolve:
 		_wire_resolve_cancel(inf)
 	case _Win_Resolve:
 		_win_resolve_cancel(inf)
@@ -95,9 +95,9 @@ _win_resolve_start :: proc(inf: ^_In_Flight, timeout: time.Duration, ignore_host
 	}
 
 	// DnsQueryEx has no timeout of its own: arm the RFC 8305 Resolution Delay if one family already
-	// returned addresses synchronously, otherwise the overall timeout.
+	// returned addresses synchronously, otherwise the overall timeout (when enabled).
 	_inflight_arm_grace_timer(inf, _on_win_timeout)
-	if inf.timer_op == nil {
+	if inf.timer_op == nil && timeout > 0 {
 		inf.timer_op = nbio.timeout_poly(timeout, inf, _on_win_timeout)
 	}
 }
@@ -185,9 +185,12 @@ _win_sub_collect :: proc(sub: ^_Win_Sub, status: win.DNS_STATUS) {
 	}
 
 	if inf.client == nil {
-		_raw_set_err(&inf.raw, rec_type, .Canceled)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.Canceled)
 		return
 	}
+
+	DNSREC_SECTION_MASK :: 0x0000_0003
+	DNSREC_ANSWER       :: 0x0000_0001
 
 	switch u32(status) {
 	case 0:
@@ -196,6 +199,14 @@ _win_sub_collect :: proc(sub: ^_Win_Sub, status: win.DNS_STATUS) {
 		added := 0
 		min_ttl_s := max(u32)
 		for r := sub.result.pQueryRecords; r != nil; r = r.pNext {
+			// Ignore Authority and Additional (e.g. nameserver glue) sections.
+			if (r.Flags & DNSREC_SECTION_MASK) != DNSREC_ANSWER {
+				continue
+			}
+			if r.wType == u16(net.DNS_Record_Type.CNAME) {
+				min_ttl_s = min(min_ttl_s, _dns_ttl_seconds(u32(r.dwTtl)))
+				continue
+			}
 			if r.wType != sub.request.QueryType {
 				continue
 			}
@@ -212,33 +223,33 @@ _win_sub_collect :: proc(sub: ^_Win_Sub, status: win.DNS_STATUS) {
 			}
 			append(&inf.raw.addrs, addr)
 			added += 1
-			min_ttl_s = min(min_ttl_s, u32(r.dwTtl))
+			min_ttl_s = min(min_ttl_s, _dns_ttl_seconds(u32(r.dwTtl)))
 		}
-		_raw_set_err(&inf.raw, rec_type, .None)
-		_raw_merge_ttl(&inf.raw, prev_len, len(inf.raw.addrs), time.Duration(min_ttl_s) * time.Second)
+		_raw_set_err(&inf.raw, rec_type, nil)
+		_raw_merge_ttl(&inf.raw, prev_len, len(inf.raw.addrs), time.Duration(min_ttl_s) * time.Second if added > 0 else 0)
 
 	case win.DNS_INFO_NO_RECORDS:
-		_raw_set_err(&inf.raw, rec_type, .None)
+		_raw_set_err(&inf.raw, rec_type, nil)
 
 	case u32(win.System_Error.DNS_ERROR_RCODE_NAME_ERROR):
-		_raw_set_err(&inf.raw, rec_type, .No_Addresses)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.No_Addresses)
 
 	case win.ERROR_INVALID_NAME, u32(win.System_Error.DNS_ERROR_INVALID_NAME_CHAR):
-		_raw_set_err(&inf.raw, rec_type, .Invalid_Hostname)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.Invalid_Hostname)
 
 	case win.ERROR_TIMEOUT, u32(win.System_Error.DNS_ERROR_RECORD_TIMED_OUT), u32(win.System_Error.CANCELLED):
 		// User cancellation already returned above (`inf.client == nil`), so `CANCELLED` here
 		// came from `_on_win_timeout`.
-		_raw_set_err(&inf.raw, rec_type, .Timeout)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.Timeout)
 
 	case u32(win.System_Error.DNS_ERROR_RCODE_SERVER_FAILURE),
 	     u32(win.System_Error.DNS_ERROR_RCODE_FORMAT_ERROR),
 	     u32(win.System_Error.DNS_ERROR_RCODE_NOT_IMPLEMENTED),
 	     u32(win.System_Error.DNS_ERROR_RCODE_REFUSED),
 	     u32(win.System_Error.DNS_ERROR_BAD_PACKET):
-		_raw_set_err(&inf.raw, rec_type, .Server_Error)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.Server_Error)
 
 	case:
-		_raw_set_err(&inf.raw, rec_type, .Connection_Error)
+		_raw_set_err(&inf.raw, rec_type, Lookup_Error.Connection_Error)
 	}
 }

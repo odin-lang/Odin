@@ -13,7 +13,8 @@ import "core:sync"
 import "core:time"
 
 _OS_Config :: struct {
-	resolv_mtime: time.Time, // Zero means not yet loaded.
+	loaded:       bool,
+	resolv_mtime: time.Time,
 	nameservers:  []net.Endpoint,
 }
 
@@ -53,7 +54,7 @@ _resolv_snapshot_nameservers :: proc(
 	c_alloc: runtime.Allocator
 	sync.mutex_lock(&c._mutex)
 	c_alloc = c.allocator
-	if mtime != {} && c._os_config.resolv_mtime == mtime {
+	if c._os_config.loaded && c._os_config.resolv_mtime == mtime {
 		ns, err = slice.clone(c._os_config.nameservers, alloc)
 	} else {
 		need_reload = true
@@ -77,6 +78,7 @@ _resolv_snapshot_nameservers :: proc(
 	old = c._os_config.nameservers
 	c._os_config.nameservers  = parsed
 	c._os_config.resolv_mtime = mtime
+	c._os_config.loaded       = true
 	ns, err = slice.clone(c._os_config.nameservers, alloc)
 	sync.mutex_unlock(&c._mutex)
 

@@ -56,7 +56,7 @@ Address_Preference :: enum u8 {
 }
 
 Options :: struct {
-	// Query timeout per resolution; <= 0 defaults to `DEFAULT_TIMEOUT`.
+	// Query timeout per resolution; 0 defaults to `DEFAULT_TIMEOUT`, < 0 (e.g. `nbio.NO_TIMEOUT`) disables timeout.
 	timeout:           time.Duration,
 	// Maximum TTL cap in cache; <= 0 defaults to `DEFAULT_MAX_TTL`.
 	max_ttl:           time.Duration,
@@ -110,10 +110,9 @@ _In_Flight :: struct {
 	waiters:   ^Query,
 
 	// Shared resolution state across all backends.
-	deadline:  time.Time,
+	deadline:  time.Time,       // Zero when overall timeout is disabled (`Options.timeout < 0`).
 	timer_op:  ^nbio.Operation, // RFC 8305 50ms grace timer (wire/Android) or overall/grace timeout (Windows).
 	raw:       _Raw_Result,
-	alloc_err: runtime.Allocator_Error,
 	pending:   u8,
 
 	resolve:   _Resolve_State,
@@ -170,6 +169,9 @@ client_init :: proc(c: ^Client, opts: Options = {}, allocator := context.allocat
 	}
 }
 
+// Destroys `c` and releases its cache and OS config state.
+// Must not be called while any `Query` or `Dial` started on `c` is still in flight;
+// complete, cancel, or destroy all in-flight operations first.
 client_destroy :: proc(c: ^Client) {
 	if c == nil {
 		return
@@ -215,10 +217,6 @@ client_destroy :: proc(c: ^Client) {
 	for _, inf in orphaned {
 		if inf.key.loop == cur_loop && inf.pending > 0 {
 			_inflight_cancel(inf)
-		} else if inf.pending == 0 {
-			ia := inf.allocator
-			delete(inf.key.hostname, ia)
-			free(inf, ia)
 		}
 	}
 	delete(orphaned)
@@ -249,6 +247,7 @@ query_start :: proc(
 ) {
 	assert(c != nil)
 	assert(q != nil)
+	assert(!_query_in_flight(q), "dns.start called on an already in-flight dns.Query")
 
 	// `cb` is installed only once `start` is done: the only query that can complete while
 	// `start` is on the stack is `q` itself, so leaving `q.cb` nil keeps every synchronous
@@ -482,7 +481,9 @@ resolve :: proc(
 // --- Internal completion & waiter management ---
 
 _inflight_begin :: proc(inf: ^_In_Flight, timeout: time.Duration) -> (want_ip6, want_ip4: bool) {
-	inf.deadline = time.time_add(nbio.now(), timeout)
+	if timeout > 0 {
+		inf.deadline = time.time_add(nbio.now(), timeout)
+	}
 	want_ip6 = inf.key.pref == .Any || inf.key.pref == .IP6
 	want_ip4 = inf.key.pref == .Any || inf.key.pref == .IP4
 	// Start guard (+1) prevents synchronous sub-query completion from finishing `inf` before both start.
@@ -502,7 +503,7 @@ _inflight_arm_grace_timer :: proc(
 	if inf.pending != 1 || inf.client == nil || len(inf.raw.addrs) == 0 {
 		return
 	}
-	if time.diff(nbio.now(), inf.deadline) <= DEFAULT_RESOLUTION_DELAY {
+	if inf.deadline != {} && time.diff(nbio.now(), inf.deadline) <= DEFAULT_RESOLUTION_DELAY {
 		return
 	}
 	if inf.timer_op != nil {
@@ -526,10 +527,6 @@ _inflight_finish :: proc(inf: ^_In_Flight) {
 	}
 	if inf.client == nil {
 		_on_resolve_done(inf, Lookup_Error.Canceled)
-		return
-	}
-	if inf.alloc_err != nil {
-		_on_resolve_done(inf, inf.alloc_err)
 		return
 	}
 
@@ -569,19 +566,28 @@ _on_resolve_done :: proc(inf: ^_In_Flight, err: Error) {
 
 	_cache_free_prepared(&prep, alloc)
 
+	// Detach waiters and copy inline addresses before freeing `inf`, so even if a waiter's
+	// callback destroys `c` (and its custom allocator), `inf` is already freed.
+	waiters := inf.waiters
+	inf.waiters = nil
+	raw_addrs := inf.raw.addrs
+
+	delete(inf.key.hostname, alloc)
+	free(inf, alloc)
+
 	// Complete each waiter synchronously on this thread (the originating event loop).
 	// Popping one-by-one ensures re-entrant `cancel()`/`query_destroy()` on later waiters
 	// from inside an earlier waiter's callback cleanly unlinks them without double delivery.
-	for inf.waiters != nil {
-		w := inf.waiters
-		inf.waiters    = w._next_waiter
+	for waiters != nil {
+		w := waiters
+		waiters        = w._next_waiter
 		w._next_waiter = nil
 		w._inflight    = nil
 
 		w_addrs: Addresses
 		w_err := err
 		if w_err == nil {
-			w_addrs = _filter_addresses(inf.raw.addrs[:], w.pref)
+			w_addrs = _filter_addresses(raw_addrs[:], w.pref)
 			if len(w_addrs) == 0 {
 				w_err = Lookup_Error.No_Addresses
 			}
@@ -589,9 +595,6 @@ _on_resolve_done :: proc(inf: ^_In_Flight, err: Error) {
 
 		_query_finish(w, w_addrs, w_err)
 	}
-
-	delete(inf.key.hostname, alloc)
-	free(inf, alloc)
 }
 
 _query_finish :: proc(q: ^Query, addrs: Addresses, err: Error) {

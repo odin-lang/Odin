@@ -20,7 +20,8 @@ Lifetime and Threading:
 - A zero-initialized `Client{}` is valid with default options; call `client_init` for custom
   `Options` or a custom allocator.
 - `Client` is thread-safe, must not be copied once in use, and must outlive in-flight queries
-  and dials started on it.
+  and dials started on it (`client_destroy` must not be called while queries or dials are still
+  in flight; cancel/destroy or wait for them first).
 - `Query` and `Dial` are single-threaded handles bound to the originating thread's `nbio` event
   loop (`start`, `wait`, `cancel`, and `destroy` must be called on that thread).
 - Operations lazily ensure the current thread's `nbio` event loop; call
@@ -41,7 +42,8 @@ Backends:
 - Android: `android_res_nquery`, used over the wire resolver because Android has no
   `/etc/resolv.conf` and routes DNS (including Private DNS and VPNs) through `netd`.
 - Unix (Linux, macOS, FreeBSD, OpenBSD, NetBSD): UDP wire resolver (with TCP fallback on
-  truncated responses) using `/etc/resolv.conf` and `/etc/hosts`.
+  truncated responses) using `/etc/resolv.conf` and `/etc/hosts`. Note that `/etc/resolv.conf`
+  `search`, `domain`, and `ndots` directives are not expanded (unlike Windows `DnsQueryEx`).
 - Other non-JS targets: wire resolver when `Options.nameservers` is set.
 
 Example:

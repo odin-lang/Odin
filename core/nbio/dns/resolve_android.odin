@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:c"
 import "core:nbio"
 import "core:net"
+import "core:strings"
 import "core:sys/android"
 import "core:sys/linux"
 import "core:time"
@@ -16,7 +17,7 @@ _OS_Config :: struct {}
 _os_config_destroy :: proc(_: ^_OS_Config, _: runtime.Allocator) {}
 
 _Resolve_State :: union {
-	_Wire_Resolve,
+	^_Wire_Resolve,
 	_Android_Resolve,
 }
 
@@ -58,7 +59,7 @@ _android_sub_close :: proc(sub: ^_Android_Sub) {
 
 _resolve_cancel :: proc(inf: ^_In_Flight) {
 	switch _ in inf.resolve {
-	case _Wire_Resolve:
+	case ^_Wire_Resolve:
 		_wire_resolve_cancel(inf)
 	case _Android_Resolve:
 		_android_resolve_cancel(inf)
@@ -71,6 +72,18 @@ _resolve_start :: proc(inf: ^_In_Flight) {
 
 	if len(c.opts.nameservers) > 0 {
 		_wire_resolve_start(inf, c.opts.nameservers, timeout)
+		return
+	}
+
+	// `android_res_nquery` queries unicast DNS servers via netd, so route `.local` over mDNS.
+	if strings.has_suffix(inf.key.hostname, ".local") {
+		if inf.key.pref == .IP6 {
+			mdns_ns := [?]net.Endpoint{net.IP6_mDNS_Broadcast, net.IP4_mDNS_Broadcast}
+			_wire_resolve_start(inf, mdns_ns[:], timeout)
+		} else {
+			mdns_ns := [?]net.Endpoint{net.IP4_mDNS_Broadcast, net.IP6_mDNS_Broadcast}
+			_wire_resolve_start(inf, mdns_ns[:], timeout)
+		}
 		return
 	}
 
@@ -116,7 +129,7 @@ _android_sub_start :: proc(inf: ^_In_Flight, sub: ^_Android_Sub, host_cstr: cstr
 	}
 
 	sub.fd      = fd
-	sub.poll_op = nbio.poll_poly(net.TCP_Socket(fd), {.Receive}, sub, _on_android_poll, timeout = timeout)
+	sub.poll_op = nbio.poll_poly(net.TCP_Socket(fd), {.Receive}, sub, _on_android_poll, timeout = timeout if timeout > 0 else nbio.NO_TIMEOUT)
 }
 
 _on_android_poll :: proc(op: ^nbio.Operation, sub: ^_Android_Sub) {
@@ -131,7 +144,8 @@ _on_android_poll :: proc(op: ^nbio.Operation, sub: ^_Android_Sub) {
 		nbio.disassociate_socket(net.TCP_Socket(fd))
 	}
 
-	_raw_set_err(&inf.raw, rec_type, _android_read_result(op, inf, rec_type, fd))
+	err := _android_read_result(op, inf, rec_type, fd)
+	_raw_set_err(&inf.raw, rec_type, nil if err == .None else err)
 	_android_sub_done(sub)
 }
 
@@ -148,10 +162,14 @@ _android_read_result :: proc(op: ^nbio.Operation, inf: ^_In_Flight, rec_type: ne
 		}
 	}
 
-	// `android_res_nresult` reads the DNS wire response and closes `fd`.
-	answer: [4096]u8 = ---
+	// `android_res_nresult` reads the DNS wire response (up to 64 KiB for TCP) and closes `fd`.
+	fallback_buf: [4096]u8 = ---
+	heap_buf, aerr := make([]u8, 65536, inf.allocator)
+	defer if aerr == nil { delete(heap_buf, inf.allocator) }
+	answer := heap_buf if aerr == nil else fallback_buf[:]
+
 	rcode: c.int
-	size := android.android_res_nresult(fd, &rcode, raw_data(answer[:]), len(answer))
+	size := android.android_res_nresult(fd, &rcode, raw_data(answer), len(answer))
 	switch {
 	case size < 0:               return .Timeout if linux.Errno(-size) == .ETIMEDOUT else .Connection_Error
 	case int(size) > len(answer): return .Server_Error
@@ -185,7 +203,7 @@ _on_android_grace_timeout :: proc(_: ^nbio.Operation, inf: ^_In_Flight) {
 		sub := &res.subs[i]
 		if sub.poll_op != nil {
 			_android_sub_close(sub)
-			_raw_set_err(&inf.raw, _android_sub_type(sub), .Timeout)
+			_raw_set_err(&inf.raw, _android_sub_type(sub), Lookup_Error.Timeout)
 			inf.pending -= 1
 		}
 	}

@@ -120,6 +120,7 @@ dial_start :: proc(
 ) {
 	assert(c != nil)
 	assert(d != nil)
+	assert(!_dial_in_flight(d), "dns.start called on an already in-flight dns.Dial")
 
 	d^ = Dial{
 		hostname  = hostname,
@@ -167,6 +168,7 @@ dial_addrs_start :: proc(
 	user_data: rawptr = nil,
 ) {
 	assert(d != nil)
+	assert(!_dial_in_flight(d), "dns.start called on an already in-flight dns.Dial")
 
 	d^ = Dial{
 		port      = port,
@@ -369,7 +371,7 @@ _dial_on_dns_done :: proc(q: ^Query, _: []net.Address, err: Error) {
 
 _dial_on_connect :: proc(op: ^nbio.Operation, d: ^Dial) {
 	if d._done {
-		if op.dial.err == nil && op.dial.socket != 0 {
+		if op.dial.err == nil {
 			nbio.close(op.dial.socket)
 		}
 		return

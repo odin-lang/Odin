@@ -269,6 +269,7 @@ _mock_append_aaaa :: proc(b: ^[dynamic]byte, name_ptr_off: u16, ttl: u32, addr: 
 
 @(test)
 test_wire_parallel_aaaa_and_a_and_interleaving :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -355,6 +356,7 @@ test_wire_parallel_aaaa_and_a_and_interleaving :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_inflight_coalescing_and_partial_cancel :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -431,6 +433,7 @@ test_wire_inflight_coalescing_and_partial_cancel :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -491,6 +494,7 @@ test_wire_full_cancel_and_client_destroy_inflight :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -573,6 +577,7 @@ test_wire_timeout_and_nameserver_failover :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_nxdomain_stops_failover_and_negative_caches :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -620,6 +625,7 @@ test_wire_nxdomain_stops_failover_and_negative_caches :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -663,6 +669,17 @@ test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
 			_mock_send_reply(srv, b[:], src, false, 0)
 		}
 
+		// 2b. Right source endpoint, right xid, WRONG question name, with poisoned IP.
+		{
+			b: [dynamic]byte
+			defer delete(b)
+			_mock_build_header(&b, xid, .No_Error, false, 1, 1)
+			wrong_q := [?]byte{4, 'e', 'v', 'i', 'l', 4, 't', 'e', 's', 't', 0, 0, 1, 0, 1}
+			append(&b, ..wrong_q[:])
+			_mock_append_a(&b, 12, 60, net.IP4_Address{8, 8, 8, 8})
+			_mock_send_reply(srv, b[:], src, false, 0)
+		}
+
 		// 3. Delay legitimate reply briefly so both spoofed packets arrive and are actively rejected first.
 		{
 			b: [dynamic]byte
@@ -702,6 +719,7 @@ test_wire_spoofed_packet_ignored :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_truncated_tcp_fallback_cname_and_glue_ignored :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -790,6 +808,7 @@ test_wire_truncated_tcp_fallback_cname_and_glue_ignored :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_separate_prefs_inflight_and_nodata_cache :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -867,6 +886,7 @@ test_wire_separate_prefs_inflight_and_nodata_cache :: proc(t: ^testing.T) {
 
 @(test)
 test_wire_resolution_delay_cancels_blackholed_family :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -915,6 +935,7 @@ test_wire_resolution_delay_cancels_blackholed_family :: proc(t: ^testing.T) {
 
 @(test)
 test_nameservers_respect_hosts_and_ignore_hosts_opt :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
 	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
 	defer nbio.release_thread_event_loop()
 	defer _ = nbio.run()
@@ -966,5 +987,96 @@ test_nameservers_respect_hosts_and_ignore_hosts_opt :: proc(t: ^testing.T) {
 		testing.expect_value(t, err, nil)
 		testing.expect_value(t, srv.udp_count, count_before)
 		testing.expect(t, len(addrs) >= 1 && addrs[0] == net.IP4_Loopback)
+	}
+}
+
+@(test)
+test_wire_cname_ttl_msb_ttl_and_udp_retry :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 15 * time.Second)
+	testing.expect_value(t, nbio.acquire_thread_event_loop(), nil)
+	defer nbio.release_thread_event_loop()
+	defer _ = nbio.run()
+
+	// 1. Short CNAME TTL (0s) and RFC 2181 MSB-set TTL (0x8000003C) must not be cached.
+	srv_ttl: _Mock_DNS
+	_mock_dns_start(t, &srv_ttl, proc(srv: ^_Mock_DNS, req: []byte, src: net.Endpoint, is_tcp: bool, tcp_conn: net.TCP_Socket) {
+		xid, _, q, ok := _mock_parse_query(req)
+		if !ok { return }
+
+		b: [dynamic]byte
+		defer delete(b)
+
+		is_msb := len(q) >= 4 && string(q[1:4]) == "msb"
+		if is_msb {
+			_mock_build_header(&b, xid, .No_Error, false, 1, 1)
+			append(&b, ..q)
+			_mock_append_a(&b, 12, 0x8000_003C, net.IP4_Address{203, 0, 113, 11})
+		} else {
+			// CNAME with TTL=0 pointing to A record with TTL=3600 -> effective TTL must be 0.
+			_mock_build_header(&b, xid, .No_Error, false, 1, 2)
+			append(&b, ..q)
+			cname_rdata := [?]byte{4, 'e', 'd', 'g', 'e', 4, 't', 'e', 's', 't', 0}
+			_mock_append_u16be(&b, 0xC000 | 12)
+			_mock_append_u16be(&b, u16(net.DNS_Record_Type.CNAME))
+			_mock_append_u16be(&b, 1)
+			_mock_append_u32be(&b, 0)
+			_mock_append_u16be(&b, u16(len(cname_rdata)))
+			cname_off := u16(len(b))
+			append(&b, ..cname_rdata[:])
+			_mock_append_a(&b, cname_off, 3600, net.IP4_Address{203, 0, 113, 22})
+		}
+		_mock_send_reply(srv, b[:], src, false, 0)
+	})
+	defer _mock_dns_stop(&srv_ttl)
+
+	{
+		ns := [?]net.Endpoint{srv_ttl.endpoint}
+		c: dns.Client
+		dns.client_init(&c, {timeout = 2 * time.Second, nameservers = ns[:], ignore_hosts = true})
+		defer dns.destroy(&c)
+
+		a1, e1 := dns.resolve(&c, "cname-zero.test", .IP4)
+		testing.expect_value(t, e1, nil)
+		testing.expect_value(t, len(a1), 1)
+		_, _, cached1 := _test_cache_lookup(&c, "cname-zero.test", .IP4)
+		testing.expect(t, !cached1, "CNAME TTL=0 must prevent caching even when A TTL=3600")
+
+		a2, e2 := dns.resolve(&c, "msb.test", .IP4)
+		testing.expect_value(t, e2, nil)
+		testing.expect_value(t, len(a2), 1)
+		_, _, cached2 := _test_cache_lookup(&c, "msb.test", .IP4)
+		testing.expect(t, !cached2, "RFC 2181 MSB-set TTL must be treated as 0 (not cached)")
+	}
+
+	// 2. Single-nameserver UDP packet loss: drop 1st packet, answer 2nd -> retry succeeds.
+	srv_flaky: _Mock_DNS
+	_mock_dns_start(t, &srv_flaky, proc(srv: ^_Mock_DNS, req: []byte, src: net.Endpoint, is_tcp: bool, tcp_conn: net.TCP_Socket) {
+		if srv.udp_count == 1 {
+			return // Drop first packet.
+		}
+		xid, _, q, ok := _mock_parse_query(req)
+		if !ok { return }
+		b: [dynamic]byte
+		defer delete(b)
+		_mock_build_header(&b, xid, .No_Error, false, 1, 1)
+		append(&b, ..q)
+		_mock_append_a(&b, 12, 60, net.IP4_Address{203, 0, 113, 33})
+		_mock_send_reply(srv, b[:], src, false, 0)
+	})
+	defer _mock_dns_stop(&srv_flaky)
+
+	{
+		ns := [?]net.Endpoint{srv_flaky.endpoint}
+		c: dns.Client
+		dns.client_init(&c, {timeout = 2 * time.Second, nameservers = ns[:], ignore_hosts = true})
+		defer dns.destroy(&c)
+
+		addrs, err := dns.resolve(&c, "retry.test", .IP4)
+		testing.expect_value(t, err, nil)
+		testing.expect_value(t, srv_flaky.udp_count, 2)
+		testing.expect_value(t, len(addrs), 1)
+		if len(addrs) == 1 {
+			testing.expect_value(t, addrs[0], net.Address(net.IP4_Address{203, 0, 113, 33}))
+		}
 	}
 }

@@ -122,6 +122,20 @@ uring_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 
 @(private="package")
 uring_destroy :: proc(l: ^Event_Loop) {
+	for op in queue.pop_front_safe(&l.uring.unqueued) {
+		if op.type == .Close && !op.canceled {
+			if fd, ok := closable_to_fd(op.close.subject); ok {
+				_ = linux.close(fd)
+			}
+		}
+		_bufs_delete_op(op)
+	}
+	for op in queue.pop_front_safe(&l.uring.completed) {
+		_bufs_delete_op(op)
+	}
+	// Submit any already-enqueued SQEs (such as `nbio.close`) before tearing down the ring.
+	_, _ = uring.submit(&l.uring.ring, 0, nil)
+
 	linux.close(l.wake_fd)
 	free(l.uring.wake, l.allocator)
 

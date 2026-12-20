@@ -161,8 +161,8 @@ _cache_prepare_put :: proc(
 	if pref == .Any {
 		// If one family errored/timed out (e.g. 50ms RFC 8305 grace cutoff), cache only the
 		// clean family so the other family is not falsely cached as empty.
-		ip6_ok := raw.err6 == .None || (err != nil && raw.err6 == .No_Addresses)
-		ip4_ok := raw.err4 == .None || (err != nil && raw.err4 == .No_Addresses)
+		ip6_ok := raw.err6 == nil || (err != nil && raw.err6 == Lookup_Error.No_Addresses)
+		ip4_ok := raw.err4 == nil || (err != nil && raw.err4 == Lookup_Error.No_Addresses)
 		if ip6_ok && ip4_ok {
 			store_pref = .Any
 		} else if ip6_ok {
@@ -181,9 +181,6 @@ _cache_prepare_put :: proc(
 
 	if err == nil {
 		prep.entry.addrs = _filter_addresses(raw.addrs[:], store_pref)
-		if store_pref == .Any {
-			_interleave_addresses_in_place(prep.entry.addrs[:])
-		}
 	}
 
 	prep.key           = {hostname = host_copy, pref = store_pref}

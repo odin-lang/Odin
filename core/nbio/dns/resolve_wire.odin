@@ -26,6 +26,7 @@ _Wire_Sub :: struct {
 	ns_idx:      u16,
 	last_err:    Lookup_Error,
 	next:        _Wire_Next,
+	retried:     bool,
 	ns_deadline: time.Time,
 	sock:        net.Any_Socket,
 	send_op:     ^nbio.Operation, // Active UDP send (concurrent with recv_op) or TCP dial/send.
@@ -40,13 +41,14 @@ _Wire_Resolve :: struct {
 	subs:        [2]_Wire_Sub, // [0] = IP6 (AAAA), [1] = IP4 (A).
 }
 
-_wire_init_state :: #force_inline proc(inf: ^_In_Flight) -> ^_Wire_Resolve {
+_wire_init_state :: #force_inline proc(inf: ^_In_Flight) -> (res: ^_Wire_Resolve, err: runtime.Allocator_Error) {
 	when _Resolve_State == _Wire_Resolve {
-		inf.resolve = {}
-		return &inf.resolve
+		// `inf` was already zero-initialized by `new(_In_Flight)`.
+		return &inf.resolve, nil
 	} else {
-		inf.resolve = _Wire_Resolve{}
-		return &inf.resolve.(_Wire_Resolve)
+		res = new(_Wire_Resolve, inf.allocator) or_return
+		inf.resolve = res
+		return res, nil
 	}
 }
 
@@ -54,7 +56,7 @@ _wire_state :: #force_inline proc(inf: ^_In_Flight) -> ^_Wire_Resolve {
 	when _Resolve_State == _Wire_Resolve {
 		return &inf.resolve
 	} else {
-		return &inf.resolve.(_Wire_Resolve)
+		return inf.resolve.(^_Wire_Resolve)
 	}
 }
 
@@ -71,14 +73,67 @@ _wire_sub_xid :: #force_inline proc(sub: ^_Wire_Sub) -> u16be {
 	return transmute(u16be)[2]byte{sub.tx_buf[2], sub.tx_buf[3]}
 }
 
-_wire_sub_matches_header :: proc(sub: ^_Wire_Sub, pkt: []byte) -> bool {
+_wire_sub_matches_header :: proc(sub: ^_Wire_Sub, pkt: []byte, allow_zero_qd := false) -> bool {
 	if len(pkt) < 12 {
 		return false
 	}
 	xid := transmute(u16be)[2]byte{pkt[0], pkt[1]}
 	bits := transmute(u16be)[2]byte{pkt[2], pkt[3]}
 	hdr := net.unpack_dns_header(xid, bits)
-	return hdr.is_response && hdr.id == _wire_sub_xid(sub)
+	if !hdr.is_response || hdr.id != _wire_sub_xid(sub) {
+		return false
+	}
+
+	qdcount := transmute(u16be)[2]byte{pkt[4], pkt[5]}
+	if qdcount == 0 {
+		return allow_zero_qd
+	}
+	if qdcount != 1 {
+		return false
+	}
+
+	// RFC 5452 §9.1: verify echoed Question section (case-insensitive QNAME + exact QTYPE/QCLASS).
+	tx_len := _wire_sub_tx_len(sub)
+	if tx_len < 16 {
+		return false
+	}
+	expected_q := sub.tx_buf[14:2+tx_len]
+	if len(pkt) < 12 + len(expected_q) {
+		return false
+	}
+	resp_q := pkt[12:12+len(expected_q)]
+	qname_len := len(expected_q) - 4
+
+	off := 0
+	for off < qname_len {
+		lbl := int(expected_q[off])
+		if resp_q[off] != expected_q[off] {
+			return false
+		}
+		off += 1
+		if lbl == 0 {
+			break
+		}
+		if off + lbl > qname_len {
+			return false
+		}
+		for i in 0 ..< lbl {
+			a := expected_q[off+i]
+			b := resp_q[off+i]
+			if a != b {
+				if a >= 'A' && a <= 'Z' { a += 'a' - 'A' }
+				if b >= 'A' && b <= 'Z' { b += 'a' - 'A' }
+				if a != b {
+					return false
+				}
+			}
+		}
+		off += lbl
+	}
+	if off != qname_len {
+		return false
+	}
+	return slice.equal(expected_q[qname_len:], resp_q[qname_len:])
 }
 
 _wire_resolve_start :: proc(
@@ -92,7 +147,16 @@ _wire_resolve_start :: proc(
 		if take_ownership {
 			delete(nameservers, alloc)
 		}
-		_on_resolve_done(inf, Lookup_Error.No_Addresses)
+		_on_resolve_done(inf, Lookup_Error.Invalid_Config)
+		return
+	}
+
+	res, rerr := _wire_init_state(inf)
+	if rerr != nil {
+		if take_ownership {
+			delete(nameservers, alloc)
+		}
+		_on_resolve_done(inf, rerr)
 		return
 	}
 
@@ -101,12 +165,15 @@ _wire_resolve_start :: proc(
 		nerr: runtime.Allocator_Error
 		ns_copy, nerr = slice.clone(nameservers, alloc)
 		if nerr != nil {
+			when _Resolve_State != _Wire_Resolve {
+				free(res, alloc)
+				inf.resolve = nil
+			}
 			_on_resolve_done(inf, nerr)
 			return
 		}
 	}
 
-	res := _wire_init_state(inf)
 	res.nameservers = ns_copy
 	want_ip6, want_ip4 := _inflight_begin(inf, timeout)
 
@@ -188,7 +255,7 @@ _wire_sub_transition :: proc(sub: ^_Wire_Sub, action: _Wire_Next) {
 _wire_sub_check_stopped :: proc(sub: ^_Wire_Sub, op: ^nbio.Operation) -> bool {
 	if op.canceled || sub.inf.client == nil {
 		if sub.inf.client == nil {
-			_raw_set_err(&sub.inf.raw, _wire_sub_type(sub), .Canceled)
+			_raw_set_err(&sub.inf.raw, _wire_sub_type(sub), Lookup_Error.Canceled)
 		}
 		_wire_sub_transition(sub, sub.next if sub.next != .None else .Done)
 		return true
@@ -234,7 +301,7 @@ _on_wire_grace_timeout :: proc(_: ^nbio.Operation, inf: ^_In_Flight) {
 	for i in 0 ..< 2 {
 		sub := &res.subs[i]
 		if sub.send_op != nil || sub.recv_op != nil {
-			_raw_set_err(&inf.raw, _wire_sub_type(sub), .Timeout)
+			_raw_set_err(&inf.raw, _wire_sub_type(sub), Lookup_Error.Timeout)
 			_wire_sub_cancel(sub)
 		}
 	}
@@ -249,28 +316,43 @@ _wire_sub_start_ns :: proc(sub: ^_Wire_Sub) {
 		_wire_sub_cleanup(sub)
 
 		if inf.client == nil {
-			_raw_set_err(&inf.raw, rec_type, .Canceled)
-			_wire_sub_finish(sub)
-			return
-		}
-
-		if int(sub.ns_idx) >= len(res.nameservers) {
-			err := sub.last_err if sub.last_err != .None else Lookup_Error.Connection_Error
-			_raw_set_err(&inf.raw, rec_type, err)
+			_raw_set_err(&inf.raw, rec_type, Lookup_Error.Canceled)
 			_wire_sub_finish(sub)
 			return
 		}
 
 		now := nbio.now()
-		remaining := time.diff(now, inf.deadline)
-		if remaining <= 0 {
-			_raw_set_err(&inf.raw, rec_type, .Timeout)
+		has_deadline := inf.deadline != {}
+		remaining := time.diff(now, inf.deadline) if has_deadline else DEFAULT_TIMEOUT
+		if has_deadline && remaining <= 0 {
+			_raw_set_err(&inf.raw, rec_type, Lookup_Error.Timeout)
 			_wire_sub_finish(sub)
 			return
 		}
 
+		if int(sub.ns_idx) >= len(res.nameservers) {
+			// On UDP timeout (possible single-packet loss), allow one retry round while time remains.
+			if !sub.retried && sub.last_err == .Timeout && remaining > 0 {
+				sub.retried = true
+				sub.ns_idx  = 0
+			} else {
+				err := sub.last_err if sub.last_err != .None else Lookup_Error.Connection_Error
+				_raw_set_err(&inf.raw, rec_type, err)
+				_wire_sub_finish(sub)
+				return
+			}
+		}
+
 		left := len(res.nameservers) - int(sub.ns_idx)
-		ns_budget := max(remaining / time.Duration(left), time.Millisecond)
+		ns_budget: time.Duration
+		if !has_deadline {
+			ns_budget = DEFAULT_TIMEOUT / 2 if (!sub.retried && len(res.nameservers) == 1) else DEFAULT_TIMEOUT
+		} else if !sub.retried && len(res.nameservers) == 1 && remaining > time.Second {
+			// Leave room for one UDP retransmission if the first datagram is dropped.
+			ns_budget = min(remaining / 2, 1500 * time.Millisecond)
+		} else {
+			ns_budget = max(remaining / time.Duration(left), time.Millisecond)
+		}
 		sub.ns_deadline = time.time_add(now, ns_budget)
 
 		ns := res.nameservers[sub.ns_idx]
@@ -279,7 +361,7 @@ _wire_sub_start_ns :: proc(sub: ^_Wire_Sub) {
 
 		pkt, perr := net.make_dns_packet(sub.tx_buf[2:], xid, inf.key.hostname, rec_type)
 		if perr != nil {
-			_raw_set_err(&inf.raw, rec_type, .Invalid_Hostname)
+			_raw_set_err(&inf.raw, rec_type, Lookup_Error.Invalid_Hostname)
 			_wire_sub_finish(sub)
 			return
 		}
@@ -354,7 +436,7 @@ _on_udp_recv :: proc(op: ^nbio.Operation, sub: ^_Wire_Sub) {
 	pkt := sub.rx_buf[:op.recv.received]
 
 	src_ok := (src == ns) || (is_mdns && src.port == ns.port)
-	if !src_ok || !_wire_sub_matches_header(sub, pkt) {
+	if !src_ok || !_wire_sub_matches_header(sub, pkt, allow_zero_qd = is_mdns) {
 		// Ignore stray or spoofed UDP datagrams and keep waiting until ns_deadline.
 		rem, ok := _wire_sub_rem_or_failover(sub)
 		if !ok { return }
@@ -377,15 +459,16 @@ _wire_sub_start_tcp :: proc(sub: ^_Wire_Sub) {
 	_wire_sub_cleanup(sub)
 
 	if inf.client == nil {
-		_raw_set_err(&inf.raw, _wire_sub_type(sub), .Canceled)
+		_raw_set_err(&inf.raw, _wire_sub_type(sub), Lookup_Error.Canceled)
 		_wire_sub_finish(sub)
 		return
 	}
 
 	now := nbio.now()
-	overall_rem := time.diff(now, inf.deadline)
-	if overall_rem <= 0 {
-		_raw_set_err(&inf.raw, _wire_sub_type(sub), .Timeout)
+	has_deadline := inf.deadline != {}
+	overall_rem := time.diff(now, inf.deadline) if has_deadline else DEFAULT_TIMEOUT
+	if has_deadline && overall_rem <= 0 {
+		_raw_set_err(&inf.raw, _wire_sub_type(sub), Lookup_Error.Timeout)
 		_wire_sub_finish(sub)
 		return
 	}
@@ -470,8 +553,7 @@ _on_tcp_len :: proc(op: ^nbio.Operation, sub: ^_Wire_Sub) {
 		inf := sub.inf
 		buf, aerr := make([]byte, msg_len, inf.allocator)
 		if aerr != nil {
-			inf.alloc_err = aerr
-			_raw_set_err(&inf.raw, _wire_sub_type(sub), .Connection_Error)
+			_raw_set_err(&inf.raw, _wire_sub_type(sub), aerr)
 			_wire_sub_finish(sub)
 			return
 		}
@@ -528,10 +610,15 @@ _wire_sub_handle_response :: proc(
 		return
 	case:
 		// Success, or authoritative NXDOMAIN: stop failing over so negative caching can record No_Addresses.
-		_raw_set_err(&inf.raw, rec_type, err)
+		_raw_set_err(&inf.raw, rec_type, nil if err == .None else err)
 		_raw_merge_ttl(&inf.raw, prev_len, len(inf.raw.addrs), ttl)
 	}
 	_wire_sub_transition(sub, .Done)
+}
+
+// RFC 2181 §8: TTL values with the high bit set MUST be treated as 0.
+_dns_ttl_seconds :: #force_inline proc(raw_ttl: u32) -> u32 {
+	return 0 if (raw_ttl & 0x8000_0000) != 0 else raw_ttl
 }
 
 /*
@@ -540,7 +627,8 @@ Shared by the wire resolver and Android `android_res_nresult`.
 
 `err` is `.None` on success, `.No_Addresses` for NXDOMAIN, and `.Server_Error` for a malformed,
 truncated (also sets `truncated`), or otherwise failed response. `ttl` is the minimum TTL of the
-appended records. Nothing is appended unless `err == .None`.
+appended records (including any CNAME chain records in the Answer section), or 0 if none were appended.
+Nothing is appended unless `err == .None`.
 */
 _parse_response :: proc(
 	pkt:           []byte,
@@ -583,7 +671,14 @@ _parse_response :: proc(
 		}
 
 		// Class IN (1), masking off the mDNS cache-flush top bit (0x8000).
-		if (u16(rec.header.class) & 0x7FFF) != 1 || rec.header.type != u16be(rec_type) {
+		if (u16(rec.header.class) & 0x7FFF) != 1 {
+			continue
+		}
+		if rec.header.type == u16be(net.DNS_Record_Type.CNAME) {
+			min_ttl_s = min(min_ttl_s, _dns_ttl_seconds(u32(rec.header.ttl)))
+			continue
+		}
+		if rec.header.type != u16be(rec_type) {
 			continue
 		}
 
@@ -605,7 +700,7 @@ _parse_response :: proc(
 		if added < limit {
 			append(out, addr)
 			added += 1
-			min_ttl_s = min(min_ttl_s, u32(rec.header.ttl))
+			min_ttl_s = min(min_ttl_s, _dns_ttl_seconds(u32(rec.header.ttl)))
 		} else {
 			truncated_addrs = true
 		}
@@ -613,7 +708,7 @@ _parse_response :: proc(
 	if truncated_addrs {
 		_debugf("[dns] truncated %q type=%v at %d (MAX_ADDRS=%d)", hostname, rec_type, limit, MAX_ADDRS)
 	}
-	return time.Duration(min_ttl_s) * time.Second, .None, false
+	return time.Duration(min_ttl_s) * time.Second if added > 0 else 0, .None, false
 }
 
 _wire_finish :: proc(inf: ^_In_Flight) {
@@ -622,5 +717,9 @@ _wire_finish :: proc(inf: ^_In_Flight) {
 	_wire_sub_cleanup(&res.subs[1])
 	delete(res.nameservers, inf.allocator)
 	res.nameservers = nil
+	when _Resolve_State != _Wire_Resolve {
+		free(res, inf.allocator)
+		inf.resolve = nil
+	}
 	_inflight_finish(inf)
 }
