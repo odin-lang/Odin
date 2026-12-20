@@ -82,16 +82,6 @@ when ODIN_OS == .Windows {
 
 // GLIBC and MUSL compatible constants and types.
 when ODIN_OS == .Linux {
-	when ODIN_PLATFORM_SUBTARGET == .Android {
-		// Bionic keeps pthreads in libc.
-		foreign import libc "system:c"
-	} else {
-		foreign import libc {
-			"system:c",
-			"system:pthread",
-		}
-	}
-
 	thrd_success        :: 0
 	thrd_busy           :: 1
 	thrd_error          :: 2
@@ -121,6 +111,22 @@ when ODIN_OS == .Linux {
 		cnd_t           :: struct #raw_union { _: [12]int, _: [12 * size_of(int) / size_of(rawptr)]rawptr, }
 		// glibc's on arm64 is 48 bytes, musl's 40
 		mtx_t           :: struct #raw_union { _: [12 when ODIN_ARCH == .arm64 else 10 when size_of(long) == 8 else 6]int, _: [5 when size_of(long) == 8 else 6]rawptr, }
+	}
+}
+
+// glibc has C11 threads since 2.28. Below that floor, threads_pthread_linux.odin implements them over pthreads.
+@(private)
+C11_THREADS_OVER_PTHREADS :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 22800
+
+when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		// Bionic keeps pthreads in libc.
+		foreign import libc "system:c"
+	} else {
+		foreign import libc {
+			"system:c",
+			"system:pthread",
+		}
 	}
 
 	@(default_calling_convention="c")
