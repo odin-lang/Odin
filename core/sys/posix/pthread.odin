@@ -626,7 +626,8 @@ when ODIN_OS == .Darwin {
 		}
 
 		pthread_mutex_t :: struct {
-			__size: [32]c.char, // NOTE: may be smaller depending on libc or arch, but never larger.
+			// NOTE: glibc's is 48 bytes on arm64. May be smaller depending on libc or arch, but never larger.
+			__size: [40 when ODIN_ARCH == .arm64 else 32]c.char,
 			__align: c.long,
 		}
 	}
