@@ -1,10 +1,10 @@
 // NOTE(bill): `-minimum-glibc-version:<major>.<minor>` makes a Linux build run on any glibc at or above that version,
 // whichever glibc the build host has:
 //
-//   * every glibc reference is pinned with `.symver` to the newest version at or below the floor (llvm_backend.cpp)
+//   * every glibc reference is pinned with `.symver` to the newest version the floor's release has (llvm_backend.cpp)
 //   * an executable starts through Odin's own `_start`, whose `__libc_start_main` is pinned like the rest,
 //     instead of the host's `Scrt1.o`, which needs `__libc_start_main@GLIBC_2.34` on a glibc 2.34+ host
-//   * a glibc binding with no version at or below the floor is a compile-time error (checker.cpp)
+//   * a glibc binding the floor's release has no version of is a compile-time error (checker.cpp)
 //   * the link sees glibc through stub libraries for the floor, not the host's, so a reference the pins cannot see,
 //     such as one from C code in a static archive, gets the floor's version too (glibc_write_stub_libraries)
 //   * below 2.33, base:runtime defines `stat` and the others that `libc_nonshared.a` held until then, which C code
@@ -51,6 +51,7 @@ struct GlibcAbiMarker {
 };
 
 #include "glibc_abi_tables.cpp"
+#include "glibc_version.cpp"
 
 // The oldest floor accepted. glibc 2.17 is arm64's base version, and the release that moved `clock_gettime` into libc
 #define GLIBC_OLDEST_MINIMUM_VERSION 21700
@@ -63,28 +64,6 @@ gb_internal bool glibc_version_is_given(void) {
 // with -chain-loader, which starts libc through the system's dynamic loader (base/runtime/entry_chain_loader_linux.odin)
 gb_internal bool glibc_has_own_start(void) {
 	return build_context.chain_loader || (glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt);
-}
-
-// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100; 0 for anything else
-gb_internal u32 glibc_parse_version(String s, isize max_parts) {
-	u32 parts[3] = {};
-	isize count = 1;
-	isize digits = 0;
-	for (isize i = 0; i < s.len; i++) {
-		if (s[i] == '.' && digits != 0 && count < max_parts) {
-			count += 1;
-			digits = 0;
-		} else if (gb_char_is_digit(s[i]) && parts[count-1] < 10) {
-			parts[count-1] = parts[count-1]*10 + (s[i] - '0');
-			digits += 1;
-		} else {
-			return 0;
-		}
-	}
-	if (count < 2 || digits == 0) {
-		return 0;
-	}
-	return parts[0]*10000 + parts[1]*100 + parts[2];
 }
 
 // "GLIBC_2.2.5" -> 20205, a node with no symbols, such as "GLIBC_ABI_DT_RELR", -> the first release that has it,
@@ -111,6 +90,47 @@ gb_internal String glibc_version_to_string(u32 version) {
 		gb_snprintf(buf, 16, "%u.%u", major, minor);
 	}
 	return make_string_c(buf);
+}
+
+// A version as the floor's release has it
+struct GlibcFloorVersion {
+	u16 libs;  // the `GlibcLib` libraries that export it, none before `since`
+	u16 size;  // a data object's size, 0 for a function
+	u32 since; // the first release that has it in a library, which every later one keeps (gen/glibc_abi.cpp)
+};
+
+// The target's versions, and each as the floor's release has it, in the same order. The checker, the pins, and the
+// stub libraries all go by these: a version the checker accepts is one the pins bind and the stubs export
+gb_global GlibcAbiArch             glibc_abi;
+gb_global Array<GlibcFloorVersion> glibc_at_floor;
+
+gb_internal void glibc_init_floor_versions(GlibcAbiArch const &table, u32 floor) {
+	glibc_abi      = table;
+	glibc_at_floor = array_make<GlibcFloorVersion>(heap_allocator(), table.versions.count);
+	GlibcAbiData   const *data        = table.data.data;
+	GlibcAbiData   const *data_end    = data + table.data.count;
+	GlibcAbiChange const *change      = table.changes.data;
+	GlibcAbiChange const *changes_end = change + table.changes.count;
+	for (isize i = 0; i < table.versions.count; i++) {
+		GlibcAbiVersion const &v = table.versions[i];
+		GlibcFloorVersion &out = glibc_at_floor[i];
+		out.libs  = v.version <= floor ? v.libs : 0;
+		out.since = v.libs != 0 ? v.version : 0;
+		if (data < data_end && data->name == v.name && data->version == v.version) {
+			out.size = data->size;
+			data += 1;
+		}
+		for (/**/; change < changes_end && change->name == v.name && change->version == v.version; change++) {
+			out.since = out.since != 0 ? out.since : change->since;
+			if (change->since <= floor) {
+				out.libs = change->libs;
+			}
+		}
+	}
+}
+
+gb_internal GlibcFloorVersion glibc_floor_version(GlibcAbiVersion const &v) {
+	return glibc_at_floor[&v - glibc_abi.versions.data];
 }
 
 // Parses and validates `-minimum-glibc-version`, which is `major.minor` only
@@ -153,6 +173,7 @@ gb_internal bool glibc_init_minimum_version(BuildContext *bc) {
 	}
 
 	bc->minimum_glibc_version = version;
+	glibc_init_floor_versions(table, version);
 	return true;
 }
 
@@ -193,7 +214,7 @@ gb_internal String glibc_abi_name(GlibcAbiVersion const &v) {
 
 // Every version of a glibc symbol on the target architecture, oldest first, and none when it is no glibc symbol
 gb_internal Slice<GlibcAbiVersion const> glibc_symbol_versions(String name) {
-	Slice<GlibcAbiVersion const> table = glibc_abi_arch(build_context.metrics.arch).versions;
+	Slice<GlibcAbiVersion const> table = glibc_abi.versions;
 	isize lo = 0, hi = table.count;
 	while (lo < hi) {
 		isize mid = lo + (hi-lo)/2;
@@ -210,15 +231,14 @@ gb_internal Slice<GlibcAbiVersion const> glibc_symbol_versions(String name) {
 	return slice(table, lo, end);
 }
 
-// The newest version at or below the floor, which is the one to pin to: older versions of a symbol are
+// The newest version the floor's release has, which is the one to pin to: older versions of a symbol are
 // compatibility shims that keep old behaviour, such as `memcpy@GLIBC_2.2.5` being `memmove`
-gb_internal GlibcAbiVersion const *glibc_symbol_pin(Slice<GlibcAbiVersion const> versions, u32 floor) {
+gb_internal GlibcAbiVersion const *glibc_symbol_pin(Slice<GlibcAbiVersion const> versions) {
 	GlibcAbiVersion const *pin = nullptr;
 	for (GlibcAbiVersion const &v : versions) {
-		if (v.version > floor) {
-			break;
+		if (glibc_floor_version(v).libs != 0) {
+			pin = &v;
 		}
-		pin = &v;
 	}
 	return pin;
 }
@@ -624,35 +644,6 @@ gb_internal GlibcStubTarget glibc_stub_target(TargetArchKind arch) {
 	return {};
 }
 
-// A version as the floor's release has it
-struct GlibcFloorVersion {
-	u16 libs; // the `GlibcLib` libraries that export it, none when it is newer than the floor
-	u16 size; // a data object's size, 0 for a function
-};
-
-// The versions as the floor's release has them, in the order of `versions`
-gb_internal Array<GlibcFloorVersion> glibc_versions_at_floor(GlibcAbiArch const &table, u32 floor) {
-	auto out = array_make<GlibcFloorVersion>(temporary_allocator(), table.versions.count);
-	GlibcAbiData   const *data        = table.data.data;
-	GlibcAbiData   const *data_end    = data + table.data.count;
-	GlibcAbiChange const *change      = table.changes.data;
-	GlibcAbiChange const *changes_end = change + table.changes.count;
-	for (isize i = 0; i < table.versions.count; i++) {
-		GlibcAbiVersion const &v = table.versions[i];
-		out[i].libs = v.version <= floor ? v.libs : 0;
-		if (data < data_end && data->name == v.name && data->version == v.version) {
-			out[i].size = data->size;
-			data += 1;
-		}
-		for (/**/; change < changes_end && change->name == v.name && change->version == v.version; change++) {
-			if (change->since <= floor) {
-				out[i].libs = change->libs;
-			}
-		}
-	}
-	return out;
-}
-
 gb_internal void glibc_elf_put(Array<u8> *b, u64 value, isize size) {
 	for (isize i = 0; i < size; i++) {
 		array_add(b, cast(u8)(value >> (8*i))); // little-endian, as glibc_elf_read reads
@@ -769,14 +760,13 @@ gb_internal Array<u8> glibc_stub_library(GlibcLib lib, char const *soname) {
 
 	gbAllocator a = temporary_allocator();
 	u32 floor = build_context.minimum_glibc_version;
-	GlibcAbiArch table = glibc_abi_arch(build_context.metrics.arch);
+	GlibcAbiArch const &table = glibc_abi;
 	bool is_64 = build_context.metrics.ptr_size == 8;
 	isize word = cast(isize)build_context.metrics.ptr_size;
 	i64 sym_size = is_64 ? 24 : 16; // Elf64_Sym and Elf32_Sym
 
-	Array<GlibcFloorVersion> at_floor = glibc_versions_at_floor(table, floor);
 	auto in_stub = [&](isize i) -> bool {
-		return (at_floor[i].libs & lib) != 0;
+		return (glibc_at_floor[i].libs & lib) != 0;
 	};
 
 	auto dynstr = array_make<u8>(a);
@@ -835,11 +825,11 @@ gb_internal Array<u8> glibc_stub_library(GlibcLib lib, char const *soname) {
 
 		GlibcStubSymbol s = {name_offset, node_of(v.version), 0, GlibcStubSection_text, text_size, 0};
 		s.versym |= is_default ? 0 : VERSYM_HIDDEN;
-		if (at_floor[i].size != 0) {
+		if (glibc_at_floor[i].size != 0) {
 			String object = glibc_data_object(name);
 			s.info    = cast(u8)((object == name ? STB_GLOBAL : STB_WEAK) << 4 | STT_OBJECT);
 			s.section = GlibcStubSection_data;
-			s.size    = at_floor[i].size;
+			s.size    = glibc_at_floor[i].size;
 			if (i64 *found = string_map_get(&objects, object)) {
 				s.value = *found;
 			} else {
@@ -1129,6 +1119,11 @@ gb_internal bool glibc_check_versions(String path, bool is_library) {
 			s.link   = cast(u32)glibc_elf_read(&r, sh+24, 4);
 		}
 		array_add(&sections, s);
+	}
+	// The version needs are found through the section headers, which `llvm-objcopy --strip-sections` and `sstrip` remove
+	if (r.ok && sections.count == 0) {
+		gb_printf_err("%s: %.*s has no section headers, so its glibc versions cannot be checked\n", severity, LIT(path));
+		return false;
 	}
 
 	u32 const SHT_RELA        = 4;

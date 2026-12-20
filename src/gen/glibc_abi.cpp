@@ -22,6 +22,7 @@ Run it after each glibc release (February and August).
 */
 
 #include "../common.cpp"
+#include "../glibc_version.cpp"
 
 #if defined(GB_SYSTEM_WINDOWS)
 	#define popen  _popen
@@ -170,28 +171,6 @@ gb_internal isize line_fields(String line, String *fields, isize cap) {
 	return count;
 }
 
-// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100, as glibc.cpp reads them; 0 for anything else
-gb_internal u32 parse_version(String s, isize max_parts) {
-	u32 parts[3] = {};
-	isize count = 1;
-	isize digits = 0;
-	for (isize i = 0; i < s.len; i++) {
-		if (s[i] == '.' && digits != 0 && count < max_parts) {
-			count += 1;
-			digits = 0;
-		} else if (gb_char_is_digit(s[i]) && parts[count-1] < 10) {
-			parts[count-1] = parts[count-1]*10 + (s[i] - '0');
-			digits += 1;
-		} else {
-			return 0;
-		}
-	}
-	if (count < 2 || digits == 0) {
-		return 0;
-	}
-	return parts[0]*10000 + parts[1]*100 + parts[2];
-}
-
 // "0x438" -> 1080, the size of a data object; 0 for anything else
 gb_internal u16 parse_size(String s) {
 	String const prefix = str_lit("0x");
@@ -211,7 +190,7 @@ gb_internal u16 parse_size(String s) {
 // `GLIBC_2.2.5` -> 20205; 0 for anything else, such as `GLIBC_PRIVATE`
 gb_internal u32 node_version(String node) {
 	String const prefix = str_lit("GLIBC_");
-	return string_starts_with(node, prefix) ? parse_version(substring(node, prefix.len, node.len), 3) : 0;
+	return string_starts_with(node, prefix) ? glibc_parse_version(substring(node, prefix.len, node.len), 3) : 0;
 }
 
 // The release tags `glibc-2.N` from 2.17 on, oldest first.
@@ -224,7 +203,7 @@ gb_internal Array<GlibcAbiTag> release_tags(String repo) {
 	String const prefix = str_lit("glibc-"); // which every line has
 	String line = {};
 	for (isize offset = 0; next_line(text, &offset, &line); /**/) {
-		u32 version = parse_version(substring(line, prefix.len, line.len), 2);
+		u32 version = glibc_parse_version(substring(line, prefix.len, line.len), 2);
 		if (version >= GLIBC_ABI_OLDEST_TAG) {
 			array_add(&tags, GlibcAbiTag{line, version});
 		}
@@ -394,6 +373,23 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	// A version that a later release has in none of the libraries is left out, and so is a name left with none. No
+	// floor can bind to it: the executable would not load on that release. The linker finds such a name elsewhere, if
+	// at all, as it finds arm64's `pthread_atfork` in `libc_nonshared.a` from 2.18 on. Every version left keeps a
+	// library from its first on, so it is in a floor's libraries exactly when the floor is at or past that first
+	for (GlibcAbiArchTable &t : tables) {
+		for (auto &entry : t.symbols) {
+			for (isize i = entry.value.count-1; i >= 0; i--) {
+				for (GlibcAbiChange const &c : entry.value[i].changes) {
+					if (c.libs == 0) {
+						array_ordered_remove(&entry.value, i);
+						break;
+					}
+				}
+			}
+		}
+	}
+
 	// In byte-wise order, which is how `glibc_symbol_versions` searches them, in one string, as MSVC gives every
 	// string literal a section of its own
 	auto names = array_make<String>(heap_allocator());
@@ -401,7 +397,7 @@ int main(int argc, char **argv) {
 	string_map_init(&name_offsets, 1<<13);
 	for (GlibcAbiArchTable &t : tables) {
 		for (auto const &entry : t.symbols) {
-			if (string_map_get(&name_offsets, entry.key) == nullptr) {
+			if (entry.value.count != 0 && string_map_get(&name_offsets, entry.key) == nullptr) {
 				string_map_set(&name_offsets, entry.key, cast(isize)0);
 				array_add(&names, entry.key);
 			}
@@ -457,6 +453,9 @@ int main(int argc, char **argv) {
 	for (isize ai = 0; ai < GLIBC_ABI_ARCH_COUNT; ai++) {
 		auto entries = array_make<GlibcAbiEntry>(heap_allocator());
 		for (auto const &entry : tables[ai].symbols) {
+			if (entry.value.count == 0) {
+				continue;
+			}
 			isize name = string_map_must_get(&name_offsets, entry.key);
 			for (GlibcAbiSymbolVersion const &v : entry.value) {
 				array_add(&entries, GlibcAbiEntry{name, &v});

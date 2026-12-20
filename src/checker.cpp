@@ -7202,22 +7202,25 @@ gb_internal GlibcBinding glibc_binding_of(Entity *e, String *link_name) {
 	return GlibcBinding_Other;
 }
 
-// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that has no version at or below the floor is an error, 
+// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error, 
 // as the program would not start on that glibc. Only what is in the minimum dependency set counts,
 // so the unused bindings of a package, such as most of `core:sys/posix`, stay silent.
 gb_internal void check_glibc_versions(Checker *c) {
-	u32 floor = build_context.minimum_glibc_version;
 	for (Entity *e : c->info.entities) {
 		String name = {};
 		if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || glibc_binding_of(e, &name) != GlibcBinding_Glibc) {
 			continue;
 		}
 		Slice<GlibcAbiVersion const> versions = glibc_symbol_versions(name);
-		if (versions.count == 0 || glibc_symbol_pin(versions, floor) != nullptr) {
+		if (versions.count == 0 || glibc_symbol_pin(versions) != nullptr) {
 			continue;
 		}
+		u32 since = U32_MAX;
+		for (GlibcAbiVersion const &v : versions) {
+			since = gb_min(since, glibc_floor_version(v).since);
+		}
 		error(e->token, "'%.*s' needs glibc %.*s, newer than -minimum-glibc-version:%.*s",
-		      LIT(name), LIT(glibc_version_to_string(versions[0].version)), LIT(build_context.minimum_glibc_version_string));
+		      LIT(name), LIT(glibc_version_to_string(since)), LIT(build_context.minimum_glibc_version_string));
 	}
 }
 
