@@ -16,6 +16,17 @@ rand_bytes :: proc "contextless" (dst: []byte) {
 	}
 }
 
+/*
+Exits the process with `code`: the same as a return from `main`.
+
+The `@(fini)` procedures run first (at most once). Deferred statements still on the stack do not.
+*/
 exit :: proc "contextless" (code: int) -> ! {
+	when !ODIN_BEDROCK {
+		_cleanup_runtime_contextless()
+	}
+	when ODIN_CODEPAGE_MAGIC {
+		SetConsoleOutputCP(old_console_codepage)
+	}
 	_exit(code)
 }

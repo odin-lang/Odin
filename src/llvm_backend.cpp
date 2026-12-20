@@ -2645,12 +2645,30 @@ gb_internal lbProcedure *lb_create_cleanup_runtime(lbModule *main_module) { // C
 
 	lb_begin_procedure_body(p);
 
+	// NOTE(bill): The `@(fini)` procedures run at most once.
+	// A return from `main`, `runtime.exit`, and a manual `runtime._cleanup_runtime` call can all reach here.
+	LLVMTypeRef done_type = LLVMInt8TypeInContext(main_module->ctx);
+	LLVMValueRef done = LLVMAddGlobal(main_module->mod, done_type, "__$cleanup_runtime_done");
+	LLVMSetInitializer(done, LLVMConstNull(done_type));
+	LLVMSetLinkage(done, LLVMInternalLinkage);
+
+	LLVMValueRef was_done = LLVMBuildAtomicRMW(p->builder, LLVMAtomicRMWBinOpXchg, done, LLVMConstInt(done_type, 1, false), LLVMAtomicOrderingSequentiallyConsistent, false);
+
+	lbBlock *run_block  = lb_create_block(p, "cleanup.run");
+	lbBlock *done_block = lb_create_block(p, "cleanup.done");
+	lb_emit_if(p, {LLVMBuildIsNull(p->builder, was_done, ""), t_llvm_bool}, run_block, done_block);
+
+	lb_start_block(p, run_block);
+
 	CheckerInfo *info = main_module->gen->info;
 
 	for (Entity *e : info->fini_procedures) {
 		lbValue value = lb_find_procedure_value_from_entity(main_module, e);
 		lb_emit_call(p, value, {}, ProcInlining_none, ProcTailing_none);
 	}
+
+	lb_emit_jump(p, done_block);
+	lb_start_block(p, done_block);
 
 	lb_end_procedure_body(p);
 
@@ -3698,6 +3716,10 @@ gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *star
 		bool return_status = !build_context.no_crt && !is_dll_main && !is_arch_wasm() &&
 		                     build_context.metrics.os != TargetOs_freestanding;
 		if (return_status) {
+			// NOTE(bill): Unlike `runtime.exit`, a return does not run the `@(fini)` procedures.
+			lbValue cleanup_runtime_value = {cleanup_runtime->value, cleanup_runtime->type};
+			lb_emit_call(p, cleanup_runtime_value, {}, ProcInlining_none, ProcTailing_none);
+
 			lbValue status = lb_emit_select(p, result, lb_const_int(m, t_i32, 0), lb_const_int(m, t_i32, 1));
 			LLVMBuildRet(p->builder, status.value);
 		} else {
