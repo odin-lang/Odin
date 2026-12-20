@@ -1021,35 +1021,114 @@ when ODIN_CHAIN_LOADER {
 		if _, stem := chain_loader_match(CHAIN_LOADER_LFS64, name, "64"); stem != nil {
 			return rawptr(chain_loader_lookup(stem, nil))
 		}
-
+		// One that differs only in its locking, or in the width of its offset on a 32-bit system, is the same function
 		index, _ := chain_loader_match(CHAIN_LOADER_CHECKED, name)
 		switch index {
-		case 0:  return rawptr(__fgets_chk)
-		case 1:  return rawptr(__fprintf_chk)
-		case 2:  return rawptr(__fread_chk)
-		case 3:  return rawptr(__longjmp_chk)
-		case 4:  return rawptr(__memcpy_chk)
-		case 5:  return rawptr(__memmove_chk)
-		case 6:  return rawptr(__memset_chk)
-		case 7:  return rawptr(__printf_chk)
-		case 8:  return rawptr(__snprintf_chk)
-		case 9:  return rawptr(__sprintf_chk)
-		case 10: return rawptr(__strcat_chk)
-		case 11: return rawptr(__strcpy_chk)
-		case 12: return rawptr(__strncpy_chk)
-		case 13: return rawptr(__vfprintf_chk)
-		case 14: return rawptr(__vprintf_chk)
-		case 15: return rawptr(__vsnprintf_chk)
-		case 16: return rawptr(__vsprintf_chk)
+		case 0:  return rawptr(__asprintf_chk)
+		case 1:  return rawptr(__confstr_chk)
+		case 2:  return rawptr(__dprintf_chk)
+		case 3:  return rawptr(__explicit_bzero_chk)
+		case 4:  return rawptr(__fdelt_chk)
+		case 5:  return rawptr(__fgets_chk)
+		case 6:  return rawptr(__fgets_chk)
+		case 7:  return rawptr(__fgetws_chk)
+		case 8:  return rawptr(__fgetws_chk)
+		case 9:  return rawptr(__fprintf_chk)
+		case 10: return rawptr(__fread_chk)
+		case 11: return rawptr(__fread_chk)
+		case 12: return rawptr(__fwprintf_chk)
+		case 13: return rawptr(__getcwd_chk)
+		case 14: return rawptr(__getdomainname_chk)
+		case 15: return rawptr(__getgroups_chk)
+		case 16: return rawptr(__gethostname_chk)
+		case 17: return rawptr(__getlogin_r_chk)
+		case 18: return rawptr(__gets_chk)
+		case 19: return rawptr(__getwd_chk)
+		case 20: return rawptr(__inet_ntop_chk)
+		case 21: return rawptr(__inet_pton_chk)
+		case 22: return rawptr(__longjmp_chk)
+		case 23: return rawptr(__mbsnrtowcs_chk)
+		case 24: return rawptr(__mbsrtowcs_chk)
+		case 25: return rawptr(__mbstowcs_chk)
+		case 26: return rawptr(__memcpy_chk)
+		case 27: return rawptr(__memmove_chk)
+		case 28: return rawptr(__mempcpy_chk)
+		case 29: return rawptr(__memset_chk)
+		case 30: return rawptr(__memset_explicit_chk)
+		case 31: return rawptr(__poll_chk)
+		case 32: return rawptr(__ppoll_chk)
+		case 33: return rawptr(__pread_chk)
+		case 34: return rawptr(__pread_chk)
+		case 35: return rawptr(__printf_chk)
+		case 36: return rawptr(__ptsname_r_chk)
+		case 37: return rawptr(__read_chk)
+		case 38: return rawptr(__readlink_chk)
+		case 39: return rawptr(__readlinkat_chk)
+		case 40: return rawptr(__realpath_chk)
+		case 41: return rawptr(__recv_chk)
+		case 42: return rawptr(__recvfrom_chk)
+		case 43: return rawptr(__snprintf_chk)
+		case 44: return rawptr(__sprintf_chk)
+		case 45: return rawptr(__stpcpy_chk)
+		case 46: return rawptr(__stpncpy_chk)
+		case 47: return rawptr(__strcat_chk)
+		case 48: return rawptr(__strcpy_chk)
+		case 49: return rawptr(__strlcat_chk)
+		case 50: return rawptr(__strlcpy_chk)
+		case 51: return rawptr(__strncat_chk)
+		case 52: return rawptr(__strncpy_chk)
+		case 53: return rawptr(__swprintf_chk)
+		case 54: return rawptr(__syslog_chk)
+		case 55: return rawptr(__ttyname_r_chk)
+		case 56: return rawptr(__vasprintf_chk)
+		case 57: return rawptr(__vdprintf_chk)
+		case 58: return rawptr(__vfprintf_chk)
+		case 59: return rawptr(__vfwprintf_chk)
+		case 60: return rawptr(__vprintf_chk)
+		case 61: return rawptr(__vsnprintf_chk)
+		case 62: return rawptr(__vsprintf_chk)
+		case 63: return rawptr(__vswprintf_chk)
+		case 64: return rawptr(__vsyslog_chk)
+		case 65: return rawptr(__vwprintf_chk)
+		case 66: return rawptr(__wcpcpy_chk)
+		case 67: return rawptr(__wcpncpy_chk)
+		case 68: return rawptr(__wcrtomb_chk)
+		case 69: return rawptr(__wcscat_chk)
+		case 70: return rawptr(__wcscpy_chk)
+		case 71: return rawptr(__wcslcat_chk)
+		case 72: return rawptr(__wcslcpy_chk)
+		case 73: return rawptr(__wcsncat_chk)
+		case 74: return rawptr(__wcsncpy_chk)
+		case 75: return rawptr(__wcsnrtombs_chk)
+		case 76: return rawptr(__wcsrtombs_chk)
+		case 77: return rawptr(__wcstombs_chk)
+		case 78: return rawptr(__wctomb_chk)
+		case 79: return rawptr(__wmemcpy_chk)
+		case 80: return rawptr(__wmemmove_chk)
+		case 81: return rawptr(__wmempcpy_chk)
+		case 82: return rawptr(__wmemset_chk)
+		case 83: return rawptr(__wprintf_chk)
 		}
 		return nil
 	}
 
-	// In the order of `chain_loader_fallback`'s cases
+	// glibc's checked functions, in the order of `chain_loader_fallback`'s cases. Not `__obstack_printf_chk` and `__obstack_vprintf_chk`: musl has no obstacks. Not `__ppoll64_chk` either: only 32-bit systems have it
 	CHAIN_LOADER_CHECKED ::
-		"__fgets_chk\x00__fprintf_chk\x00__fread_chk\x00__longjmp_chk\x00__memcpy_chk\x00__memmove_chk\x00__memset_chk\x00" +
-		"__printf_chk\x00__snprintf_chk\x00__sprintf_chk\x00__strcat_chk\x00__strcpy_chk\x00__strncpy_chk\x00" +
-		"__vfprintf_chk\x00__vprintf_chk\x00__vsnprintf_chk\x00__vsprintf_chk\x00"
+		"__asprintf_chk\x00__confstr_chk\x00__dprintf_chk\x00__explicit_bzero_chk\x00__fdelt_chk\x00__fgets_chk\x00" +
+		"__fgets_unlocked_chk\x00__fgetws_chk\x00__fgetws_unlocked_chk\x00__fprintf_chk\x00__fread_chk\x00" +
+		"__fread_unlocked_chk\x00__fwprintf_chk\x00__getcwd_chk\x00__getdomainname_chk\x00__getgroups_chk\x00" +
+		"__gethostname_chk\x00__getlogin_r_chk\x00__gets_chk\x00__getwd_chk\x00__inet_ntop_chk\x00__inet_pton_chk\x00" +
+		"__longjmp_chk\x00__mbsnrtowcs_chk\x00__mbsrtowcs_chk\x00__mbstowcs_chk\x00__memcpy_chk\x00__memmove_chk\x00" +
+		"__mempcpy_chk\x00__memset_chk\x00__memset_explicit_chk\x00__poll_chk\x00__ppoll_chk\x00__pread64_chk\x00" +
+		"__pread_chk\x00__printf_chk\x00__ptsname_r_chk\x00__read_chk\x00__readlink_chk\x00__readlinkat_chk\x00" +
+		"__realpath_chk\x00__recv_chk\x00__recvfrom_chk\x00__snprintf_chk\x00__sprintf_chk\x00__stpcpy_chk\x00" +
+		"__stpncpy_chk\x00__strcat_chk\x00__strcpy_chk\x00__strlcat_chk\x00__strlcpy_chk\x00__strncat_chk\x00" +
+		"__strncpy_chk\x00__swprintf_chk\x00__syslog_chk\x00__ttyname_r_chk\x00__vasprintf_chk\x00__vdprintf_chk\x00" +
+		"__vfprintf_chk\x00__vfwprintf_chk\x00__vprintf_chk\x00__vsnprintf_chk\x00__vsprintf_chk\x00__vswprintf_chk\x00" +
+		"__vsyslog_chk\x00__vwprintf_chk\x00__wcpcpy_chk\x00__wcpncpy_chk\x00__wcrtomb_chk\x00__wcscat_chk\x00" +
+		"__wcscpy_chk\x00__wcslcat_chk\x00__wcslcpy_chk\x00__wcsncat_chk\x00__wcsncpy_chk\x00__wcsnrtombs_chk\x00" +
+		"__wcsrtombs_chk\x00__wcstombs_chk\x00__wctomb_chk\x00__wmemcpy_chk\x00__wmemmove_chk\x00__wmempcpy_chk\x00" +
+		"__wmemset_chk\x00__wprintf_chk\x00"
 
 	CHAIN_LOADER_LFS64 ::
 		"__fxstat\x00__fxstatat\x00__lxstat\x00__xstat\x00aio_cancel\x00aio_error\x00aio_fsync\x00aio_read\x00aio_return\x00" +
@@ -1059,17 +1138,17 @@ when ODIN_CHAIN_LOADER {
 		"open\x00openat\x00posix_fadvise\x00posix_fallocate\x00pread\x00preadv\x00prlimit\x00pwrite\x00pwritev\x00readdir\x00" +
 		"scandir\x00sendfile\x00setrlimit\x00stat\x00statfs\x00statvfs\x00tmpfile\x00truncate\x00versionsort\x00"
 
-	foreign import libc "system:c"
-
-	// As core:c/libc declares them. Called only once `_odin_chain_loader_link` has resolved them
-	foreign libc {
-		fgets     :: proc "c" (s: [^]u8, n: i32, stream: rawptr) -> [^]u8 ---
-		fread     :: proc "c" (ptr: rawptr, size, n: uint, stream: rawptr) -> uint ---
-		longjmp   :: proc "c" (env: rawptr, value: i32) -> ! ---
-		strncpy   :: proc "c" (dst: [^]u8, src: cstring, n: uint) -> [^]u8 ---
-		vfprintf  :: proc "c" (stream: rawptr, format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
-		vprintf   :: proc "c" (format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
-		vsnprintf :: proc "c" (s: [^]u8, n: uint, format: cstring, ap: Chain_Loader_Va_List) -> i32 ---
+	// The C library's function `name`, looked up the first time a checked function calls it and kept in `slot`: no executable references the functions only the checked ones call
+	chain_loader_libc :: proc "contextless" (slot: ^rawptr, name: cstring) -> rawptr {
+		f := intrinsics.atomic_load_explicit(slot, .Relaxed)
+		if f == nil {
+			f = rawptr(chain_loader_lookup(name, nil))
+			if f == nil {
+				chain_loader_missing(name, nil)
+			}
+			intrinsics.atomic_store_explicit(slot, f, .Relaxed)
+		}
+		return f
 	}
 
 	// C passes a `va_list` by value: on amd64 an array, passed by its address, and on arm64 a struct of more than 16
@@ -1084,24 +1163,89 @@ when ODIN_CHAIN_LOADER {
 		}
 	}
 
-	// Each checked function is given the size of what it writes to, `max(uint)` when the compiler does not know it.
-	// Their `flag` asks for checks of the format string, which are left out
+	// Each checked function is given the size of what it writes to, `max(uint)` when the compiler does not know it, in
+	// the units it writes: `wchar_t`, 4 bytes, for the wide ones. Their `flag` asks for checks of the format string,
+	// which are left out
 	chain_loader_check :: proc "contextless" (ok: bool, name: cstring) {
 		if !ok {
 			chain_loader_die("buffer overflow detected by ", name)
 		}
 	}
 
+	// The length of the string `s` of `size`-byte characters, at most `max`
+	chain_loader_strnlen :: proc "contextless" (s: rawptr, size: uint, max := max(uint)) -> (n: uint) #no_bounds_check {
+		for n < max && (size == 1 && ([^]u8)(s)[n] != 0 || size == 4 && ([^]u32)(s)[n] != 0) {
+			n += 1
+		}
+		return
+	}
+
+	// Copies `n` elements of `size` bytes to `dst`, which has room for `dst_len` of them, and returns the end of the copy
+	chain_loader_move :: proc "contextless" (dst, src: rawptr, n, dst_len, size: uint, name: cstring) -> rawptr {
+		chain_loader_check(n <= dst_len, name)
+		intrinsics.mem_copy(dst, src, int(n*size))
+		return rawptr(uintptr(dst) + uintptr(n*size))
+	}
+
+	// Writes `n` characters of `src` and a NUL at character `at` of `dst`, which has room for `dst_len` characters of `size` bytes, and returns where the NUL went
+	chain_loader_append :: proc "contextless" (dst, src: rawptr, at, n, dst_len, size: uint, name: cstring) -> rawptr {
+		chain_loader_check(at + n < dst_len, name)
+		end := chain_loader_move(rawptr(uintptr(dst) + uintptr(at*size)), src, n, n, size, name)
+		intrinsics.mem_zero(end, int(size))
+		return end
+	}
+
+	// Copies at most `n` characters of `src` to `dst`, which has room for `dst_len` of them, and fills the rest of the `n` with NULs, as `strncpy` does. Returns the end of the string copied
+	chain_loader_pad :: proc "contextless" (dst, src: rawptr, n, dst_len, size: uint, name: cstring) -> rawptr {
+		chain_loader_check(n <= dst_len, name)
+		m   := chain_loader_strnlen(src, size, n)
+		end := chain_loader_move(dst, src, m, m, size, name)
+		intrinsics.mem_zero(end, int((n - m)*size))
+		return end
+	}
+
+	// `strlcat`, or `strlcpy` when not `cat`, for a `dst` with room for `dst_len` characters: the length of the string it tried to make
+	chain_loader_lcat :: proc "contextless" (dst, src: rawptr, n, dst_len, size: uint, cat: bool, name: cstring) -> uint {
+		chain_loader_check(n <= dst_len, name)
+		at := chain_loader_strnlen(dst, size, n) if cat else 0
+		l  := chain_loader_strnlen(src, size)
+		if at < n {
+			chain_loader_append(dst, src, at, min(l, n - at - 1), n, size, name)
+		}
+		return at + l
+	}
+
+	chain_loader_mb_cur_max :: proc "contextless" () -> uint {
+		@(static) f: rawptr
+		return (cast(proc "c" () -> uint)chain_loader_libc(&f, "__ctype_get_mb_cur_max"))()
+	}
+
 	__memcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
-		chain_loader_check(n <= dst_len, "__memcpy_chk")
-		intrinsics.mem_copy_non_overlapping(dst, src, int(n))
+		chain_loader_move(dst, src, n, dst_len, 1, "__memcpy_chk")
 		return dst
 	}
 
 	__memmove_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
-		chain_loader_check(n <= dst_len, "__memmove_chk")
-		intrinsics.mem_copy(dst, src, int(n))
+		chain_loader_move(dst, src, n, dst_len, 1, "__memmove_chk")
 		return dst
+	}
+
+	__mempcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		return chain_loader_move(dst, src, n, dst_len, 1, "__mempcpy_chk")
+	}
+
+	__wmemcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_move(dst, src, n, dst_len, 4, "__wmemcpy_chk")
+		return dst
+	}
+
+	__wmemmove_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_move(dst, src, n, dst_len, 4, "__wmemmove_chk")
+		return dst
+	}
+
+	__wmempcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		return chain_loader_move(dst, src, n, dst_len, 4, "__wmempcpy_chk")
 	}
 
 	__memset_chk :: proc "c" (dst: rawptr, c: i32, n, dst_len: uint) -> rawptr {
@@ -1109,39 +1253,322 @@ when ODIN_CHAIN_LOADER {
 		return memset(dst, c, int(n))
 	}
 
-	__strcpy_chk :: proc "c" (dst: [^]u8, src: cstring, dst_len: uint) -> [^]u8 {
-		n := uint(len(src)) + 1
-		chain_loader_check(n <= dst_len, "__strcpy_chk")
-		intrinsics.mem_copy_non_overlapping(dst, rawptr(src), int(n))
+	__wmemset_chk :: proc "c" (dst: [^]u32, c: u32, n, dst_len: uint) -> [^]u32 #no_bounds_check {
+		chain_loader_check(n <= dst_len, "__wmemset_chk")
+		for i in 0..<n {
+			dst[i] = c
+		}
 		return dst
 	}
 
-	__strcat_chk :: proc "c" (dst: [^]u8, src: cstring, dst_len: uint) -> [^]u8 {
-		at := uint(len(cstring(dst)))
-		n  := uint(len(src)) + 1
-		chain_loader_check(at + n <= dst_len, "__strcat_chk")
-		intrinsics.mem_copy_non_overlapping(&dst[at], rawptr(src), int(n))
+	__memset_explicit_chk :: proc "c" (dst: [^]u8, c: i32, n, dst_len: uint) -> [^]u8 #no_bounds_check {
+		chain_loader_check(n <= dst_len, "__memset_explicit_chk")
+		for i in 0..<n {
+			intrinsics.volatile_store(&dst[i], u8(c))
+		}
 		return dst
 	}
 
-	__strncpy_chk :: proc "c" (dst: [^]u8, src: cstring, n, dst_len: uint) -> [^]u8 {
-		chain_loader_check(n <= dst_len, "__strncpy_chk")
-		return strncpy(dst, src, n)
+	__explicit_bzero_chk :: proc "c" (dst: rawptr, n, dst_len: uint) {
+		chain_loader_check(n <= dst_len, "__explicit_bzero_chk")
+		intrinsics.mem_zero_volatile(dst, int(n))
 	}
 
-	__fgets_chk :: proc "c" (s: [^]u8, size: uint, n: i32, stream: rawptr) -> [^]u8 {
+	__strcpy_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, 0, chain_loader_strnlen(src, 1), dst_len, 1, "__strcpy_chk")
+		return dst
+	}
+
+	__stpcpy_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		return chain_loader_append(dst, src, 0, chain_loader_strnlen(src, 1), dst_len, 1, "__stpcpy_chk")
+	}
+
+	__wcscpy_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, 0, chain_loader_strnlen(src, 4), dst_len, 4, "__wcscpy_chk")
+		return dst
+	}
+
+	__wcpcpy_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		return chain_loader_append(dst, src, 0, chain_loader_strnlen(src, 4), dst_len, 4, "__wcpcpy_chk")
+	}
+
+	__strcat_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, chain_loader_strnlen(dst, 1), chain_loader_strnlen(src, 1), dst_len, 1, "__strcat_chk")
+		return dst
+	}
+
+	__strncat_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, chain_loader_strnlen(dst, 1), chain_loader_strnlen(src, 1, n), dst_len, 1, "__strncat_chk")
+		return dst
+	}
+
+	__wcscat_chk :: proc "c" (dst, src: rawptr, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, chain_loader_strnlen(dst, 4), chain_loader_strnlen(src, 4), dst_len, 4, "__wcscat_chk")
+		return dst
+	}
+
+	__wcsncat_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_append(dst, src, chain_loader_strnlen(dst, 4), chain_loader_strnlen(src, 4, n), dst_len, 4, "__wcsncat_chk")
+		return dst
+	}
+
+	__strncpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_pad(dst, src, n, dst_len, 1, "__strncpy_chk")
+		return dst
+	}
+
+	__stpncpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		return chain_loader_pad(dst, src, n, dst_len, 1, "__stpncpy_chk")
+	}
+
+	__wcsncpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		chain_loader_pad(dst, src, n, dst_len, 4, "__wcsncpy_chk")
+		return dst
+	}
+
+	__wcpncpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> rawptr {
+		return chain_loader_pad(dst, src, n, dst_len, 4, "__wcpncpy_chk")
+	}
+
+	__strlcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		return chain_loader_lcat(dst, src, n, dst_len, 1, false, "__strlcpy_chk")
+	}
+
+	__strlcat_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		return chain_loader_lcat(dst, src, n, dst_len, 1, true, "__strlcat_chk")
+	}
+
+	__wcslcpy_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		return chain_loader_lcat(dst, src, n, dst_len, 4, false, "__wcslcpy_chk")
+	}
+
+	__wcslcat_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		return chain_loader_lcat(dst, src, n, dst_len, 4, true, "__wcslcat_chk")
+	}
+
+	__fgets_chk :: proc "c" (s: rawptr, size: uint, n: i32, stream: rawptr) -> rawptr {
 		chain_loader_check(n <= 0 || uint(n) <= size, "__fgets_chk")
-		return fgets(s, n, stream)
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, i32, rawptr) -> rawptr)chain_loader_libc(&f, "fgets"))(s, n, stream)
+	}
+
+	__fgetws_chk :: proc "c" (s: rawptr, size: uint, n: i32, stream: rawptr) -> rawptr {
+		chain_loader_check(n <= 0 || uint(n) <= size, "__fgetws_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, i32, rawptr) -> rawptr)chain_loader_libc(&f, "fgetws"))(s, n, stream)
 	}
 
 	__fread_chk :: proc "c" (ptr: rawptr, ptr_len, size, n: uint, stream: rawptr) -> uint {
 		bytes, overflow := intrinsics.overflow_mul(size, n)
 		chain_loader_check(!overflow && bytes <= ptr_len, "__fread_chk")
-		return fread(ptr, size, n, stream)
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint, uint, rawptr) -> uint)chain_loader_libc(&f, "fread"))(ptr, size, n, stream)
+	}
+
+	// A line from stdin, without its newline
+	__gets_chk :: proc "c" (s: [^]u8, size: uint) -> [^]u8 #no_bounds_check {
+		@(static) f: rawptr
+		getchar := cast(proc "c" () -> i32)chain_loader_libc(&f, "getchar")
+		n: uint
+		for c := getchar(); c != '\n'; c = getchar() {
+			if c < 0 { // the end of the file, or an error
+				if n == 0 {
+					return nil
+				}
+				break
+			}
+			chain_loader_check(n + 1 < size, "__gets_chk")
+			s[n] = u8(c)
+			n += 1
+		}
+		chain_loader_check(n < size, "__gets_chk")
+		s[n] = 0
+		return s
+	}
+
+	__read_chk :: proc "c" (fd: i32, buf: rawptr, n, buf_len: uint) -> int {
+		chain_loader_check(n <= buf_len, "__read_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint) -> int)chain_loader_libc(&f, "read"))(fd, buf, n)
+	}
+
+	__pread_chk :: proc "c" (fd: i32, buf: rawptr, n: uint, offset: i64, buf_len: uint) -> int {
+		chain_loader_check(n <= buf_len, "__pread_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint, i64) -> int)chain_loader_libc(&f, "pread"))(fd, buf, n, offset)
+	}
+
+	__recv_chk :: proc "c" (fd: i32, buf: rawptr, n, buf_len: uint, flags: i32) -> int {
+		chain_loader_check(n <= buf_len, "__recv_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint, i32) -> int)chain_loader_libc(&f, "recv"))(fd, buf, n, flags)
+	}
+
+	__recvfrom_chk :: proc "c" (fd: i32, buf: rawptr, n, buf_len: uint, flags: i32, addr, addr_len: rawptr) -> int {
+		chain_loader_check(n <= buf_len, "__recvfrom_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint, i32, rawptr, rawptr) -> int)chain_loader_libc(&f, "recvfrom"))(fd, buf, n, flags, addr, addr_len)
+	}
+
+	__readlink_chk :: proc "c" (path: cstring, buf: rawptr, n, buf_len: uint) -> int {
+		chain_loader_check(n <= buf_len, "__readlink_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (cstring, rawptr, uint) -> int)chain_loader_libc(&f, "readlink"))(path, buf, n)
+	}
+
+	__readlinkat_chk :: proc "c" (fd: i32, path: cstring, buf: rawptr, n, buf_len: uint) -> int {
+		chain_loader_check(n <= buf_len, "__readlinkat_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, cstring, rawptr, uint) -> int)chain_loader_libc(&f, "readlinkat"))(fd, path, buf, n)
+	}
+
+	__getcwd_chk :: proc "c" (buf: rawptr, n, buf_len: uint) -> rawptr {
+		chain_loader_check(n <= buf_len, "__getcwd_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint) -> rawptr)chain_loader_libc(&f, "getcwd"))(buf, n)
+	}
+
+	// `getwd` fills a buffer it takes to have room for any path: here, one that does not fit is the overflow
+	__getwd_chk :: proc "c" (buf: rawptr, buf_len: uint) -> rawptr {
+		path := __getcwd_chk(buf, buf_len, buf_len)
+		@(static) f: rawptr
+		chain_loader_check(path != nil || (cast(proc "c" () -> ^i32)chain_loader_libc(&f, "__errno_location"))()^ != 34 /*ERANGE*/, "__getwd_chk")
+		return path
+	}
+
+	__realpath_chk :: proc "c" (path: cstring, resolved: rawptr, resolved_len: uint) -> rawptr {
+		chain_loader_check(resolved_len >= 4096 /*PATH_MAX*/, "__realpath_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (cstring, rawptr) -> rawptr)chain_loader_libc(&f, "realpath"))(path, resolved)
+	}
+
+	__confstr_chk :: proc "c" (name: i32, buf: rawptr, n, buf_len: uint) -> uint {
+		chain_loader_check(n <= buf_len, "__confstr_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint) -> uint)chain_loader_libc(&f, "confstr"))(name, buf, n)
+	}
+
+	// The `n` of these is what the caller says the buffer holds, and `buf_len` what it does
+	__getdomainname_chk :: proc "c" (buf: rawptr, n, buf_len: uint) -> i32 {
+		chain_loader_check(n <= buf_len, "__getdomainname_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint) -> i32)chain_loader_libc(&f, "getdomainname"))(buf, n)
+	}
+
+	__gethostname_chk :: proc "c" (buf: rawptr, n, buf_len: uint) -> i32 {
+		chain_loader_check(n <= buf_len, "__gethostname_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint) -> i32)chain_loader_libc(&f, "gethostname"))(buf, n)
+	}
+
+	__getlogin_r_chk :: proc "c" (buf: rawptr, n, buf_len: uint) -> i32 {
+		chain_loader_check(n <= buf_len, "__getlogin_r_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint) -> i32)chain_loader_libc(&f, "getlogin_r"))(buf, n)
+	}
+
+	__ttyname_r_chk :: proc "c" (fd: i32, buf: rawptr, n, buf_len: uint) -> i32 {
+		chain_loader_check(n <= buf_len, "__ttyname_r_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint) -> i32)chain_loader_libc(&f, "ttyname_r"))(fd, buf, n)
+	}
+
+	__ptsname_r_chk :: proc "c" (fd: i32, buf: rawptr, n, buf_len: uint) -> i32 {
+		chain_loader_check(n <= buf_len, "__ptsname_r_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, uint) -> i32)chain_loader_libc(&f, "ptsname_r"))(fd, buf, n)
+	}
+
+	__getgroups_chk :: proc "c" (n: i32, list: rawptr, list_len: uint) -> i32 {
+		chain_loader_check(n <= 0 || uint(n) <= list_len / size_of(u32), "__getgroups_chk") // a `gid_t` is 4 bytes
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr) -> i32)chain_loader_libc(&f, "getgroups"))(n, list)
+	}
+
+	__poll_chk :: proc "c" (fds: rawptr, n: uint, timeout: i32, fds_len: uint) -> i32 {
+		chain_loader_check(n <= fds_len / 8, "__poll_chk") // a `struct pollfd` is 8 bytes
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint, i32) -> i32)chain_loader_libc(&f, "poll"))(fds, n, timeout)
+	}
+
+	__ppoll_chk :: proc "c" (fds: rawptr, n: uint, timeout, sigmask: rawptr, fds_len: uint) -> i32 {
+		chain_loader_check(n <= fds_len / 8, "__ppoll_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint, rawptr, rawptr) -> i32)chain_loader_libc(&f, "ppoll"))(fds, n, timeout, sigmask)
+	}
+
+	// The index of the word of an `fd_set` that holds `fd`, which `FD_SET` and its kin check is below `FD_SETSIZE`
+	__fdelt_chk :: proc "c" (fd: int) -> int {
+		chain_loader_check(0 <= fd && fd < 1024, "__fdelt_chk")
+		return fd / (8*size_of(int))
+	}
+
+	__inet_ntop_chk :: proc "c" (af: i32, src, dst: rawptr, n: u32, dst_len: uint) -> cstring {
+		chain_loader_check(uint(n) <= dst_len, "__inet_ntop_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, rawptr, rawptr, u32) -> cstring)chain_loader_libc(&f, "inet_ntop"))(af, src, dst, n)
+	}
+
+	// An address of `AF_INET` is 4 bytes and one of `AF_INET6` 16; `inet_pton` writes nothing for another family
+	__inet_pton_chk :: proc "c" (af: i32, src: cstring, dst: rawptr, dst_len: uint) -> i32 {
+		need: uint = 4 if af == 2 else 16 if af == 10 else 0
+		chain_loader_check(need <= dst_len, "__inet_pton_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, cstring, rawptr) -> i32)chain_loader_libc(&f, "inet_pton"))(af, src, dst)
+	}
+
+	__mbstowcs_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__mbstowcs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint) -> uint)chain_loader_libc(&f, "mbstowcs"))(dst, src, n)
+	}
+
+	__wcstombs_chk :: proc "c" (dst, src: rawptr, n, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__wcstombs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint) -> uint)chain_loader_libc(&f, "wcstombs"))(dst, src, n)
+	}
+
+	__mbsrtowcs_chk :: proc "c" (dst, src: rawptr, n: uint, state: rawptr, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__mbsrtowcs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint, rawptr) -> uint)chain_loader_libc(&f, "mbsrtowcs"))(dst, src, n, state)
+	}
+
+	__wcsrtombs_chk :: proc "c" (dst, src: rawptr, n: uint, state: rawptr, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__wcsrtombs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint, rawptr) -> uint)chain_loader_libc(&f, "wcsrtombs"))(dst, src, n, state)
+	}
+
+	__mbsnrtowcs_chk :: proc "c" (dst, src: rawptr, src_n, n: uint, state: rawptr, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__mbsnrtowcs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint, uint, rawptr) -> uint)chain_loader_libc(&f, "mbsnrtowcs"))(dst, src, src_n, n, state)
+	}
+
+	__wcsnrtombs_chk :: proc "c" (dst, src: rawptr, src_n, n: uint, state: rawptr, dst_len: uint) -> uint {
+		chain_loader_check(n <= dst_len, "__wcsnrtombs_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, uint, uint, rawptr) -> uint)chain_loader_libc(&f, "wcsnrtombs"))(dst, src, src_n, n, state)
+	}
+
+	// The longest character the locale has, `MB_CUR_MAX`, must fit
+	__wcrtomb_chk :: proc "c" (s: rawptr, c: u32, state: rawptr, s_len: uint) -> uint {
+		chain_loader_check(chain_loader_mb_cur_max() <= s_len, "__wcrtomb_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, u32, rawptr) -> uint)chain_loader_libc(&f, "wcrtomb"))(s, c, state)
+	}
+
+	__wctomb_chk :: proc "c" (s: rawptr, c: u32, s_len: uint) -> i32 {
+		chain_loader_check(chain_loader_mb_cur_max() <= s_len, "__wctomb_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, u32) -> i32)chain_loader_libc(&f, "wctomb"))(s, c)
 	}
 
 	__longjmp_chk :: proc "c" (env: rawptr, value: i32) -> ! {
-		longjmp(env, value)
+		@(static) f: rawptr
+		(cast(proc "c" (rawptr, i32) -> !)chain_loader_libc(&f, "longjmp"))(env, value)
 	}
 
 	__printf_chk :: proc "c" (flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
@@ -1152,7 +1579,20 @@ when ODIN_CHAIN_LOADER {
 	}
 
 	__vprintf_chk :: proc "c" (flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
-		return vprintf(format, chain_loader_va(ap))
+		@(static) f: rawptr
+		return (cast(proc "c" (cstring, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vprintf"))(format, chain_loader_va(ap))
+	}
+
+	__wprintf_chk :: proc "c" (flag: i32, format: rawptr, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vwprintf_chk(flag, format, &ap)
+	}
+
+	__vwprintf_chk :: proc "c" (flag: i32, format: rawptr, ap: ^intrinsics.c_va_list) -> i32 {
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vwprintf"))(format, chain_loader_va(ap))
 	}
 
 	__fprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
@@ -1163,31 +1603,95 @@ when ODIN_CHAIN_LOADER {
 	}
 
 	__vfprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
-		return vfprintf(stream, format, chain_loader_va(ap))
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, cstring, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vfprintf"))(stream, format, chain_loader_va(ap))
 	}
 
-	__sprintf_chk :: proc "c" (s: [^]u8, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
+	__fwprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: rawptr, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vfwprintf_chk(stream, flag, format, &ap)
+	}
+
+	__vfwprintf_chk :: proc "c" (stream: rawptr, flag: i32, format: rawptr, ap: ^intrinsics.c_va_list) -> i32 {
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, rawptr, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vfwprintf"))(stream, format, chain_loader_va(ap))
+	}
+
+	__dprintf_chk :: proc "c" (fd, flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vdprintf_chk(fd, flag, format, &ap)
+	}
+
+	__vdprintf_chk :: proc "c" (fd, flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		@(static) f: rawptr
+		return (cast(proc "c" (i32, cstring, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vdprintf"))(fd, format, chain_loader_va(ap))
+	}
+
+	__asprintf_chk :: proc "c" (s: ^cstring, flag: i32, format: cstring, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vasprintf_chk(s, flag, format, &ap)
+	}
+
+	__vasprintf_chk :: proc "c" (s: ^cstring, flag: i32, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		@(static) f: rawptr
+		return (cast(proc "c" (^cstring, cstring, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vasprintf"))(s, format, chain_loader_va(ap))
+	}
+
+	__sprintf_chk :: proc "c" (s: rawptr, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
 		ap: intrinsics.c_va_list
 		intrinsics.c_va_start(&ap, args)
 		defer intrinsics.c_va_end(&ap)
 		return __vsprintf_chk(s, flag, s_len, format, &ap)
 	}
 
-	__vsprintf_chk :: proc "c" (s: [^]u8, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
-		n := vsnprintf(s, s_len, format, chain_loader_va(ap))
+	// `vsprintf` writes as much as it is given, so the overflow is found once `vsnprintf` has cut it short
+	__vsprintf_chk :: proc "c" (s: rawptr, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+		n := __vsnprintf_chk(s, s_len, flag, s_len, format, ap)
 		chain_loader_check(n < 0 || uint(n) < s_len, "__vsprintf_chk")
 		return n
 	}
 
-	__snprintf_chk :: proc "c" (s: [^]u8, max_len: uint, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
+	__snprintf_chk :: proc "c" (s: rawptr, max_len: uint, flag: i32, s_len: uint, format: cstring, #c_vararg args: ..any) -> i32 {
 		ap: intrinsics.c_va_list
 		intrinsics.c_va_start(&ap, args)
 		defer intrinsics.c_va_end(&ap)
 		return __vsnprintf_chk(s, max_len, flag, s_len, format, &ap)
 	}
 
-	__vsnprintf_chk :: proc "c" (s: [^]u8, max_len: uint, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
+	__vsnprintf_chk :: proc "c" (s: rawptr, max_len: uint, flag: i32, s_len: uint, format: cstring, ap: ^intrinsics.c_va_list) -> i32 {
 		chain_loader_check(max_len <= s_len, "__vsnprintf_chk")
-		return vsnprintf(s, max_len, format, chain_loader_va(ap))
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint, cstring, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vsnprintf"))(s, max_len, format, chain_loader_va(ap))
+	}
+
+	__swprintf_chk :: proc "c" (s: rawptr, max_len: uint, flag: i32, s_len: uint, format: rawptr, #c_vararg args: ..any) -> i32 {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		return __vswprintf_chk(s, max_len, flag, s_len, format, &ap)
+	}
+
+	__vswprintf_chk :: proc "c" (s: rawptr, max_len: uint, flag: i32, s_len: uint, format: rawptr, ap: ^intrinsics.c_va_list) -> i32 {
+		chain_loader_check(max_len <= s_len, "__vswprintf_chk")
+		@(static) f: rawptr
+		return (cast(proc "c" (rawptr, uint, rawptr, Chain_Loader_Va_List) -> i32)chain_loader_libc(&f, "vswprintf"))(s, max_len, format, chain_loader_va(ap))
+	}
+
+	__syslog_chk :: proc "c" (priority, flag: i32, format: cstring, #c_vararg args: ..any) {
+		ap: intrinsics.c_va_list
+		intrinsics.c_va_start(&ap, args)
+		defer intrinsics.c_va_end(&ap)
+		__vsyslog_chk(priority, flag, format, &ap)
+	}
+
+	__vsyslog_chk :: proc "c" (priority, flag: i32, format: cstring, ap: ^intrinsics.c_va_list) {
+		@(static) f: rawptr
+		(cast(proc "c" (i32, cstring, Chain_Loader_Va_List))chain_loader_libc(&f, "vsyslog"))(priority, format, chain_loader_va(ap))
 	}
 }
