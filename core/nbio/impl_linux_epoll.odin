@@ -30,8 +30,15 @@ Epoll_Op_Flag :: enum u32 {
 	Owns_Fd,
 	In_Readers,
 	In_Writers,
+	In_Both,
 }
 Epoll_Op_Flags :: bit_set[Epoll_Op_Flag; u32]
+
+Watch_Mode :: enum {
+	Read,
+	Write,
+	Read_Write,
+}
 
 Epoll_Op_List :: struct {
 	head: ^Operation,
@@ -41,6 +48,7 @@ Epoll_Op_List :: struct {
 Epoll_Fd_State :: struct {
 	readers:    Epoll_Op_List,
 	writers:    Epoll_Op_List,
+	poll_both:  Epoll_Op_List,
 	registered: linux.EPoll_Event_Set,
 	dirty:      bool,
 }
@@ -104,6 +112,10 @@ epoll_destroy :: proc(l: ^Event_Loop) {
 			_bufs_delete_op(op)
 		}
 		for op := state.writers.head; op != nil; op = op._impl.epoll.next {
+			cleanup_op_handles(op, destroy = true)
+			_bufs_delete_op(op)
+		}
+		for op := state.poll_both.head; op != nil; op = op._impl.epoll.next {
 			cleanup_op_handles(op, destroy = true)
 			_bufs_delete_op(op)
 		}
@@ -226,7 +238,13 @@ epoll_exec :: proc(op: ^Operation) {
 	case .Send_File: result = sendfile_exec(op, allow_progress_cb = false)
 	case .Read:      result = read_exec(op)
 	case .Write:     result = write_exec(op)
-	case .Poll:      result = .Pending
+	case .Poll:
+		if op.poll.events == {} {
+			op.poll.result = .Invalid_Argument
+			result = .Done
+		} else {
+			result = .Pending
+		}
 	case .Timeout:   result = timeout_exec(op)
 	case .Open:
 		open_exec(op)
@@ -241,9 +259,9 @@ epoll_exec :: proc(op: ^Operation) {
 	if result == .Done {
 		push_completed(op.l, op)
 	} else if op.type != .Timeout {
-		fd, is_write, expires, ok := op_watch_info(op)
+		fd, mode, expires, ok := op_watch_info(op)
 		assert(ok)
-		watch_fd(op.l, fd, is_write, op)
+		watch_fd(op.l, fd, mode, op)
 		timers_add(op.l, op, expires)
 	}
 }
@@ -265,7 +283,7 @@ epoll_cancel :: proc(target: ^Operation, was_submitted: bool) {
 
 	was_armed := timers_remove(target.l, target)
 
-	if .In_Readers in target._impl.epoll.flags || .In_Writers in target._impl.epoll.flags {
+	if target._impl.epoll.flags & {.In_Readers, .In_Writers, .In_Both} != {} {
 		unwatch_op(target.l, target)
 		if target.cb == nil {
 			cleanup_op_handles(target)
@@ -351,6 +369,12 @@ op_list_remove :: proc(list: ^Epoll_Op_List, op: ^Operation) {
 	op._impl.epoll.next = nil
 }
 
+fd_desired_events :: #force_inline proc(state: ^Epoll_Fd_State) -> (desired: linux.EPoll_Event_Set) {
+	if state.readers.head != nil || state.poll_both.head != nil { desired += {.IN} }
+	if state.writers.head != nil || state.poll_both.head != nil { desired += {.OUT} }
+	return
+}
+
 mark_dirty :: proc(l: ^Event_Loop, fd: linux.Fd, state: ^Epoll_Fd_State) {
 	if !state.dirty {
 		state.dirty = true
@@ -359,21 +383,35 @@ mark_dirty :: proc(l: ^Event_Loop, fd: linux.Fd, state: ^Epoll_Fd_State) {
 	}
 }
 
-watch_fd :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool, op: ^Operation, push_front := false) {
+watch_fd :: proc(l: ^Event_Loop, fd: linux.Fd, mode: Watch_Mode, op: ^Operation, push_front := false) {
 	_, state, _, err := map_entry(&l.epoll.fds, fd)
 	ensure(err == nil, "fds map allocation failure")
 
 	op._impl.epoll.gen = l.epoll.gen
-	list := &state.writers if is_write else &state.readers
+	list: ^Epoll_Op_List
+	needed: linux.EPoll_Event_Set
+	switch mode {
+	case .Read:
+		list = &state.readers
+		op._impl.epoll.flags += {.In_Readers}
+		needed = {.IN}
+	case .Write:
+		list = &state.writers
+		op._impl.epoll.flags += {.In_Writers}
+		needed = {.OUT}
+	case .Read_Write:
+		list = &state.poll_both
+		op._impl.epoll.flags += {.In_Both}
+		needed = {.IN, .OUT}
+	}
+
 	if push_front {
 		op_list_push_front(list, op)
 	} else {
 		op_list_push_back(list, op)
 	}
-	op._impl.epoll.flags += {.In_Writers} if is_write else {.In_Readers}
 
-	flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
-	if flag not_in state.registered {
+	if needed & state.registered != needed {
 		mark_dirty(l, fd, state)
 	}
 }
@@ -384,14 +422,20 @@ unwatch_op :: proc(l: ^Event_Loop, op: ^Operation) {
 	state := &l.epoll.fds[fd]
 	assert(state != nil)
 
-	is_write := .In_Writers in op._impl.epoll.flags
-	list := &state.writers if is_write else &state.readers
+	list: ^Epoll_Op_List
+	switch {
+	case .In_Both in op._impl.epoll.flags:
+		list = &state.poll_both
+	case .In_Writers in op._impl.epoll.flags:
+		list = &state.writers
+	case:
+		list = &state.readers
+	}
 	op_list_remove(list, op)
-	op._impl.epoll.flags -= {.In_Readers, .In_Writers}
+	op._impl.epoll.flags -= {.In_Readers, .In_Writers, .In_Both}
 
 	if list.head == nil {
-		flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
-		if flag in state.registered {
+		if fd_desired_events(state) != state.registered {
 			mark_dirty(l, fd, state)
 		}
 	}
@@ -410,11 +454,13 @@ forget_fd :: proc(l: ^Event_Loop, fd: linux.Fd) {
 	if state.registered != {} {
 		_ = linux.epoll_ctl(l.epoll.epfd, .DEL, fd, nil)
 	}
-	readers := state.readers.head
-	writers := state.writers.head
+	readers   := state.readers.head
+	writers   := state.writers.head
+	poll_both := state.poll_both.head
 	delete_key(&l.epoll.fds, fd)
 	fail_fd_ops(l, readers, .EBADF)
 	fail_fd_ops(l, writers, .EBADF)
+	fail_fd_ops(l, poll_both, .EBADF)
 }
 
 close_fd :: proc(l: ^Event_Loop, fd: linux.Fd) -> linux.Errno {
@@ -447,9 +493,7 @@ flush_dirty_fds :: proc(l: ^Event_Loop) {
 		}
 		state.dirty = false
 
-		desired: linux.EPoll_Event_Set
-		if state.readers.head != nil { desired += {.IN} }
-		if state.writers.head != nil { desired += {.OUT} }
+		desired := fd_desired_events(state)
 
 		if desired != state.registered {
 			ev := linux.EPoll_Event{
@@ -476,18 +520,20 @@ flush_dirty_fds :: proc(l: ^Event_Loop) {
 
 			if cerr != nil {
 				// Fail all pending operations on this invalid/unpollable fd so the loop never hangs.
-				readers := state.readers.head
-				writers := state.writers.head
+				readers   := state.readers.head
+				writers   := state.writers.head
+				poll_both := state.poll_both.head
 				delete_key(&l.epoll.fds, fd)
 				fail_fd_ops(l, readers, cerr)
 				fail_fd_ops(l, writers, cerr)
+				fail_fd_ops(l, poll_both, cerr)
 				continue
 			}
 
 			state.registered = desired
 		}
 
-		if state.registered == {} && state.readers.head == nil && state.writers.head == nil {
+		if state.registered == {} && state.readers.head == nil && state.writers.head == nil && state.poll_both.head == nil {
 			delete_key(&l.epoll.fds, fd)
 		}
 	}
@@ -500,7 +546,7 @@ fail_fd_ops :: proc(l: ^Event_Loop, head: ^Operation, errno: linux.Errno) {
 		next := op._impl.epoll.next
 		op._impl.epoll.next = nil
 		op._impl.epoll.prev = nil
-		op._impl.epoll.flags -= {.In_Readers, .In_Writers}
+		op._impl.epoll.flags -= {.In_Readers, .In_Writers, .In_Both}
 		timers_remove(l, op)
 
 		set_op_errno(op, errno)
@@ -510,11 +556,45 @@ fail_fd_ops :: proc(l: ^Event_Loop, head: ^Operation, errno: linux.Errno) {
 }
 
 handle_fd_ready :: proc(l: ^Event_Loop, fd: linux.Fd, events: linux.EPoll_Event_Set) {
+	if events & {.IN, .OUT, .ERR, .HUP} != {} {
+		run_poll_both_list(l, fd, events)
+	}
 	if events & {.IN, .ERR, .HUP} != {} {
 		run_ready_list(l, fd, is_write = false)
 	}
 	if events & {.OUT, .ERR, .HUP} != {} {
 		run_ready_list(l, fd, is_write = true)
+	}
+}
+
+run_poll_both_list :: proc(l: ^Event_Loop, fd: linux.Fd, events: linux.EPoll_Event_Set) {
+	ready: Poll_Events
+	if events & {.IN, .ERR, .HUP}  != {} { ready += {.Receive} }
+	if events & {.OUT, .ERR, .HUP} != {} { ready += {.Send} }
+
+	for {
+		state := &l.epoll.fds[fd]
+		if state == nil {
+			break
+		}
+		op := state.poll_both.head
+		if op == nil {
+			if fd_desired_events(state) != state.registered {
+				mark_dirty(l, fd, state)
+			}
+			break
+		}
+		if op._impl.epoll.gen == l.epoll.gen {
+			break
+		}
+
+		op_list_remove(&state.poll_both, op)
+		op._impl.epoll.flags -= {.In_Both}
+		op.poll.result = .Ready
+		op.poll.ready  = ready & op.poll.events
+
+		timers_remove(l, op)
+		_finish_op(op)
 	}
 }
 
@@ -529,7 +609,7 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 		op := list.head
 		if op == nil {
 			flag := linux.EPoll_Event_Kind.OUT if is_write else .IN
-			if flag in state.registered {
+			if flag in state.registered && state.poll_both.head == nil {
 				mark_dirty(l, fd, state)
 			}
 			break
@@ -539,7 +619,7 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 		}
 
 		op_list_remove(list, op)
-		op._impl.epoll.flags -= {.In_Readers, .In_Writers}
+		op._impl.epoll.flags -= {.In_Readers, .In_Writers, .In_Both}
 
 		result: Op_Result
 		#partial switch op.type {
@@ -552,13 +632,14 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 		case .Write:     result = write_exec(op)
 		case .Poll:
 			op.poll.result = .Ready
+			op.poll.ready  = {.Send} if is_write else {.Receive}
 			result = .Done
 		case:
 			unreachable()
 		}
 
 		if result == .Pending && !op.canceled {
-			watch_fd(l, fd, is_write, op, push_front = true)
+			watch_fd(l, fd, .Write if is_write else .Read, op, push_front = true)
 			break
 		}
 
@@ -571,7 +652,7 @@ check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
 	for op in timers_pop_expired(l) {
 		expired += 1
 		if op.type != .Timeout {
-			if .In_Readers in op._impl.epoll.flags || .In_Writers in op._impl.epoll.flags {
+			if op._impl.epoll.flags & {.In_Readers, .In_Writers, .In_Both} != {} {
 				unwatch_op(l, op)
 			}
 			timers_set_op_timeout(op)
@@ -614,18 +695,26 @@ cleanup_op_handles :: proc(op: ^Operation, destroy := false) {
 	}
 }
 
-op_watch_info :: proc(op: ^Operation) -> (fd: linux.Fd, is_write: bool, expires: time.Time, ok: bool) {
+op_watch_info :: proc(op: ^Operation) -> (fd: linux.Fd, mode: Watch_Mode, expires: time.Time, ok: bool) {
 	#partial switch op.type {
-	case .Accept:    return linux.Fd(op.accept.socket), false, op.accept.expires, true
-	case .Dial:      return linux.Fd(op.dial.socket), true, op.dial.expires, true
-	case .Read:      return op.read.handle, false, op.read.expires, true
-	case .Write:     return op.write.handle, true, op.write.expires, true
-	case .Recv:      return linux.Fd(net.any_socket_to_socket(op.recv.socket)), false, op.recv.expires, true
-	case .Send:      return linux.Fd(net.any_socket_to_socket(op.send.socket)), true, op.send.expires, true
-	case .Send_File: return linux.Fd(op.sendfile.socket), true, op.sendfile.expires, true
-	case .Poll:      return linux.Fd(net.any_socket_to_socket(op.poll.socket)), op.poll.event == .Send, op.poll.expires, true
+	case .Accept:    return linux.Fd(op.accept.socket), .Read, op.accept.expires, true
+	case .Dial:      return linux.Fd(op.dial.socket), .Write, op.dial.expires, true
+	case .Read:      return op.read.handle, .Read, op.read.expires, true
+	case .Write:     return op.write.handle, .Write, op.write.expires, true
+	case .Recv:      return linux.Fd(net.any_socket_to_socket(op.recv.socket)), .Read, op.recv.expires, true
+	case .Send:      return linux.Fd(net.any_socket_to_socket(op.send.socket)), .Write, op.send.expires, true
+	case .Send_File: return linux.Fd(op.sendfile.socket), .Write, op.sendfile.expires, true
+	case .Poll:
+		poll_mode: Watch_Mode
+		switch op.poll.events {
+		case {.Receive}:        poll_mode = .Read
+		case {.Send}:           poll_mode = .Write
+		case {.Receive, .Send}: poll_mode = .Read_Write
+		case:                   return -1, .Read, {}, false
+		}
+		return linux.Fd(net.any_socket_to_socket(op.poll.socket)), poll_mode, op.poll.expires, true
 	}
-	return -1, false, {}, false
+	return -1, .Read, {}, false
 }
 
 set_op_errno :: proc(op: ^Operation, errno: linux.Errno) {

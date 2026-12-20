@@ -157,16 +157,16 @@ and calls any callbacks which are ready. You would typically call this in a loop
 
 Blocks for up-to timeout waiting for events if there is nothing to do.
 */
-tick :: proc(timeout: time.Duration = NO_TIMEOUT) -> General_Error {
+tick :: proc(timeout: time.Duration = NO_TIMEOUT, loc := #caller_location) -> General_Error {
 	l := &_tls_event_loop
 	if l.refs == 0 { return nil }
-	return _tick(l, timeout)
+	return _tick(l, timeout, loc)
 }
 
 /*
 Runs the event loop by ticking in a loop until there is no more work to be done.
 */
-run :: proc() -> General_Error {
+run :: proc(loc := #caller_location) -> General_Error {
 	l := &_tls_event_loop
 	if l.refs == 0 { return nil }
 
@@ -174,7 +174,7 @@ run :: proc() -> General_Error {
 	defer release_thread_event_loop()
 
 	for num_waiting() > 0 {
-		if errno := _tick(l, NO_TIMEOUT); errno != nil {
+		if errno := _tick(l, NO_TIMEOUT, loc); errno != nil {
 			return errno
 		}
 	}
@@ -184,7 +184,7 @@ run :: proc() -> General_Error {
 /*
 Runs the event loop by ticking in a loop until there is no more work to be done, or the flag `done` is `true`.
 */
-run_until :: proc(done: ^bool) -> General_Error {
+run_until :: proc(done: ^bool, loc := #caller_location) -> General_Error {
 	l := &_tls_event_loop
 	if l.refs == 0 { return nil }
 
@@ -192,7 +192,7 @@ run_until :: proc(done: ^bool) -> General_Error {
 	defer release_thread_event_loop()
 
 	for num_waiting() > 0 && !intrinsics.volatile_load(done) {
-		if errno := _tick(l, NO_TIMEOUT); errno != nil {
+		if errno := _tick(l, NO_TIMEOUT, loc); errno != nil {
 			return errno
 		}
 	}

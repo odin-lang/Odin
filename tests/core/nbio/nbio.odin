@@ -124,9 +124,9 @@ all_poly_work :: proc(tt: ^testing.T) {
 		nbio.timeout_poly2(1, 1, 2, two)
 		nbio.timeout_poly3(1, 1, 2, 3, three)
 
-		nbio.poll_poly(TCP_SOCKET, .Receive, 1, one)
-		nbio.poll_poly2(TCP_SOCKET, .Receive, 1, 2, two)
-		nbio.poll_poly3(TCP_SOCKET, .Receive, 1, 2, 3, three)
+		nbio.poll_poly(TCP_SOCKET, {.Receive}, 1, one)
+		nbio.poll_poly2(TCP_SOCKET, {.Receive}, 1, 2, two)
+		nbio.poll_poly3(TCP_SOCKET, {.Receive}, 1, 2, 3, three)
 
 		nbio.open_poly("", 1, one)
 		nbio.open_poly2("", 1, 2, two)
@@ -158,10 +158,11 @@ two_ops_at_the_same_time :: proc(t: ^testing.T) {
 
 		// Server.
 		{
-			nbio.poll_poly(server, .Receive, t, on_poll)
+			nbio.poll_poly(server, {.Receive}, t, on_poll)
 
 			on_poll :: proc(op: ^nbio.Operation, t: ^testing.T) {
 				ev(t, op.poll.result, nbio.Poll_Result.Ready)
+				ev(t, op.poll.ready, nbio.Poll_Events{.Receive})
 			}
 
 			buf: [128]byte
