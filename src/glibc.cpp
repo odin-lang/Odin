@@ -432,9 +432,9 @@ gb_internal gbString glibc_start_asm(void) {
 
 // -chain-loader's entry points, around base/runtime/entry_chain_loader_linux.odin:
 //
-//   * `_start`, where the kernel starts the executable. It has no PT_INTERP, so nothing is loaded or relocated yet
-//   * `_odin_chain_loader_jump(stack, entry)`, which enters the system's dynamic loader with the stack the kernel
-//     gave `_start`. The kernel leaves no `rtld_fini` for a loader
+//   * `_start`, where the kernel starts the executable. It has no PT_INTERP, so nothing is loaded or relocated yet.
+//     `_odin_chain_loader_start` maps the system's dynamic loader, which `_start` then enters with the stack the
+//     kernel gave it. The kernel leaves no `rtld_fini` for a loader
 //   * `_odin_chain_loader_entry`, where the loader enters the program, at AT_ENTRY. As `glibc_start_asm`'s `_start`
 //     does, it calls `__libc_start_main`, which the loader looked up for the stub, but with no `init`: the runtime
 //     runs `.init_array` itself
@@ -444,7 +444,6 @@ gb_internal gbString glibc_start_asm(void) {
 //     instruction fetches, as `__clear_cache` would
 gb_internal gbString chain_loader_start_asm(void) {
 	char const *start = nullptr;
-	char const *jump  = nullptr;
 	char const *entry = nullptr;
 	char const *main  = nullptr;
 	char const *sync  = nullptr;
@@ -452,17 +451,16 @@ gb_internal gbString chain_loader_start_asm(void) {
 	case TargetArch_amd64:
 		start =
 			"\txorl %ebp, %ebp\n"                                       // the outermost frame
+			"\tmovq %rsp, %rbx\n"                                       // the kernel's stack, which the loader gets
 			"\tmovq %rsp, %rdi\n"                                       // argc, argv..., envp..., auxv...
 			"\tleaq __ehdr_start(%rip), %rsi\n"                         // where the kernel mapped the executable
 			"\tleaq _DYNAMIC(%rip), %rdx\n"
+			"\tleaq _odin_chain_loader_entry(%rip), %rcx\n"             // for AT_ENTRY, as the GOT isn't relocated yet
 			"\tandq $-16, %rsp\n"
 			"\tcall _odin_chain_loader_start\n"
-			"\thlt\n";
-		jump =
-			"\tmovq %rdi, %rsp\n"
-			"\txorl %ebp, %ebp\n"
+			"\tmovq %rbx, %rsp\n"
 			"\txorl %edx, %edx\n"                                       // rtld_fini
-			"\tjmp *%rsi\n";
+			"\tjmp *%rax\n";
 		entry =
 			"\txorl %ebp, %ebp\n"
 			"\tmovq %rdx, %r9\n"                                        // rtld_fini
@@ -497,14 +495,15 @@ gb_internal gbString chain_loader_start_asm(void) {
 			"\tadd x1, x1, :lo12:__ehdr_start\n"
 			"\tadrp x2, _DYNAMIC\n"
 			"\tadd x2, x2, :lo12:_DYNAMIC\n"
+			"\tadrp x3, _odin_chain_loader_entry\n"                     // for AT_ENTRY, as the GOT isn't relocated yet
+			"\tadd x3, x3, :lo12:_odin_chain_loader_entry\n"
+			"\tmov x19, sp\n"                                           // the kernel's stack, which the loader gets
 			"\tbl _odin_chain_loader_start\n"
-			"\tbrk #0\n";
-		jump =
-			"\tmov sp, x0\n"
-			"\tmov x29, #0\n"
+			"\tmov sp, x19\n"
 			"\tmov x30, #0\n"
+			"\tmov x16, x0\n"
 			"\tmov x0, #0\n"                                            // rtld_fini
-			"\tbr x1\n";
+			"\tbr x16\n";
 		entry =
 			"\tmov x29, #0\n"
 			"\tmov x30, #0\n"
@@ -559,7 +558,6 @@ gb_internal gbString chain_loader_start_asm(void) {
 
 	gbString s = gb_string_make(heap_allocator(), "");
 	s = glibc_asm_function(s, "_start",                   start);
-	s = glibc_asm_function(s, "_odin_chain_loader_jump",  jump);
 	s = glibc_asm_function(s, "_odin_chain_loader_entry", entry);
 	s = glibc_asm_function(s, "_odin_chain_loader_main",  main);
 	if (sync != nullptr) {

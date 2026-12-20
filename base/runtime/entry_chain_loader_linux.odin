@@ -30,7 +30,9 @@ import "base:intrinsics"
 //
 // amd64 and arm64. Before the loader runs, this file can make system calls only. Until `_odin_chain_loader_link`
 // has resolved the executable's references, even `memcpy`, `memset`, and `strlen` are out of reach: copies go through
-// volatile loads and stores, which LLVM never turns into calls to them.
+// volatile loads and stores, which LLVM never turns into calls to them. Until `chain_loader_relocate_self` has run,
+// the GOT holds link-time addresses, so `_start` passes in the addresses `_odin_chain_loader_start` needs: GNU ld
+// keeps arm64's GOT loads, and LLVM hoists them to the top of a procedure.
 
 when ODIN_CHAIN_LOADER {
 	// The stub's GOT, which the loader fills: `_odin_chain_loader_entry` calls `__libc_start_main` through it
@@ -39,10 +41,6 @@ when ODIN_CHAIN_LOADER {
 
 	foreign {
 		// See `chain_loader_start_asm`
-		@(link_name="_odin_chain_loader_jump")
-		_odin_chain_loader_jump  :: proc "c" (stack: rawptr, entry: uintptr) -> ! ---
-		@(link_name="_odin_chain_loader_entry")
-		_odin_chain_loader_entry :: proc "c" () ---
 		@(link_name="_odin_chain_loader_sync_code")
 		_odin_chain_loader_sync_code :: proc "c" (start, end: uintptr) ---
 
@@ -284,9 +282,10 @@ when ODIN_CHAIN_LOADER {
 
 	chain_loader: Chain_Loader
 
-	// From `_start`: the stack the kernel set up, where it mapped the executable, and its dynamic section
+	// From `_start`: the stack the kernel set up, where it mapped the executable, its dynamic section, and
+	// `_odin_chain_loader_entry`. Returns the loader's entry, which `_start` enters with the same stack
 	@(link_name="_odin_chain_loader_start", linkage="strong", require)
-	_odin_chain_loader_start :: proc "c" (sp: [^]uintptr, base: uintptr, dynv: [^]Chain_Loader_Dyn) -> ! #no_bounds_check {
+	_odin_chain_loader_start :: proc "c" (sp: [^]uintptr, base: uintptr, dynv: [^]Chain_Loader_Dyn, entry: uintptr) -> uintptr #no_bounds_check {
 		chain_loader.base = base
 		chain_loader.dynv = dynv
 		chain_loader_read_dynamic()
@@ -326,10 +325,10 @@ when ODIN_CHAIN_LOADER {
 			case AT_PHNUM:  auxv[i+1] = uintptr(phnum)
 			case AT_PHENT:  auxv[i+1] = size_of(Chain_Loader_Phdr)
 			case AT_BASE:   auxv[i+1] = loader_base
-			case AT_ENTRY:  auxv[i+1] = uintptr(rawptr(_odin_chain_loader_entry))
+			case AT_ENTRY:  auxv[i+1] = entry
 			}
 		}
-		_odin_chain_loader_jump(sp, loader_entry)
+		return loader_entry
 	}
 
 	// From `_odin_chain_loader_main`, which `__libc_start_main` calls in place of `main`: libc is running
