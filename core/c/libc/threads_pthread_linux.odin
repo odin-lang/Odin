@@ -19,6 +19,14 @@ when C11_THREADS_OVER_PTHREADS {
 	// NOTE(bill): glibc's is 8 bytes on arm64, and `pthread_mutexattr_init` clears all of it
 	@(private="file") pthread_mutexattr_t :: struct { _: [2]u32 }
 
+	// The `struct timespec` of glibc's plain functions: two `long`s, where libc's `timespec` has a 64-bit `tv_sec` on 32-bit systems too
+	@(private="file") c_timespec :: struct { tv_sec, tv_nsec: long }
+
+	@(private="file")
+	to_c_timespec :: proc "contextless" (ts: ^timespec) -> c_timespec {
+		return {long(ts.tv_sec), ts.tv_nsec}
+	}
+
 	// The pthreads functions with the C11 signatures
 	@(default_calling_convention="c")
 	foreign pthread {
@@ -35,7 +43,7 @@ when C11_THREADS_OVER_PTHREADS {
 		pthread_cond_destroy      :: proc(cond: ^cnd_t) -> int ---
 		pthread_cond_init         :: proc(cond: ^cnd_t, attr: rawptr) -> int ---
 		pthread_cond_signal       :: proc(cond: ^cnd_t) -> int ---
-		pthread_cond_timedwait    :: proc(cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int ---
+		pthread_cond_timedwait    :: proc(cond: ^cnd_t, mtx: ^mtx_t, ts: ^c_timespec) -> int ---
 		pthread_cond_wait         :: proc(cond: ^cnd_t, mtx: ^mtx_t) -> int ---
 
 		pthread_mutexattr_destroy :: proc(attr: ^pthread_mutexattr_t) -> int ---
@@ -44,7 +52,7 @@ when C11_THREADS_OVER_PTHREADS {
 		pthread_mutex_destroy     :: proc(mtx: ^mtx_t) -> int ---
 		pthread_mutex_init        :: proc(mtx: ^mtx_t, attr: ^pthread_mutexattr_t) -> int ---
 		pthread_mutex_lock        :: proc(mtx: ^mtx_t) -> int ---
-		pthread_mutex_timedlock   :: proc(mtx: ^mtx_t, ts: ^timespec) -> int ---
+		pthread_mutex_timedlock   :: proc(mtx: ^mtx_t, ts: ^c_timespec) -> int ---
 		pthread_mutex_trylock     :: proc(mtx: ^mtx_t) -> int ---
 		pthread_mutex_unlock      :: proc(mtx: ^mtx_t) -> int ---
 
@@ -52,7 +60,7 @@ when C11_THREADS_OVER_PTHREADS {
 		pthread_detach            :: proc(thr: thrd_t) -> int ---
 		pthread_exit              :: proc(res: rawptr) -> ! ---
 		pthread_join              :: proc(thr: thrd_t, res: ^rawptr) -> int ---
-		nanosleep                 :: proc(duration, remaining: ^timespec) -> int ---
+		nanosleep                 :: proc(duration, remaining: ^c_timespec) -> int ---
 		sched_yield               :: proc() -> int ---
 
 		pthread_key_create        :: proc(key: ^tss_t, dtor: tss_dtor_t) -> int ---
@@ -83,8 +91,12 @@ when C11_THREADS_OVER_PTHREADS {
 	cnd_destroy   :: proc "c" (cond: ^cnd_t)                                     { pthread_cond_destroy(cond) }
 	cnd_init      :: proc "c" (cond: ^cnd_t) -> int                              { return thrd_result(pthread_cond_init(cond, nil)) }
 	cnd_signal    :: proc "c" (cond: ^cnd_t) -> int                              { return thrd_result(pthread_cond_signal(cond)) }
-	cnd_timedwait :: proc "c" (cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int { return thrd_result(pthread_cond_timedwait(cond, mtx, ts)) }
 	cnd_wait      :: proc "c" (cond: ^cnd_t, mtx: ^mtx_t) -> int                 { return thrd_result(pthread_cond_wait(cond, mtx)) }
+
+	cnd_timedwait :: proc "c" (cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int {
+		c_ts := to_c_timespec(ts)
+		return thrd_result(pthread_cond_timedwait(cond, mtx, &c_ts))
+	}
 
 	// 7.26.4 Mutex functions
 	mtx_destroy :: proc "c" (mtx: ^mtx_t) {
@@ -107,7 +119,10 @@ when C11_THREADS_OVER_PTHREADS {
 	@(synchronizes=.Acquire)
 	mtx_lock      :: proc "c" (mtx: ^mtx_t) -> int                { return thrd_result(pthread_mutex_lock(mtx)) }
 	@(synchronizes=.Acquire)
-	mtx_timedlock :: proc "c" (mtx: ^mtx_t, ts: ^timespec) -> int { return thrd_result(pthread_mutex_timedlock(mtx, ts)) }
+	mtx_timedlock :: proc "c" (mtx: ^mtx_t, ts: ^timespec) -> int {
+		c_ts := to_c_timespec(ts)
+		return thrd_result(pthread_mutex_timedlock(mtx, &c_ts))
+	}
 	@(synchronizes=.Acquire)
 	mtx_trylock   :: proc "c" (mtx: ^mtx_t) -> int                { return thrd_result(pthread_mutex_trylock(mtx)) }
 	@(synchronizes=.Release)
@@ -163,8 +178,12 @@ when C11_THREADS_OVER_PTHREADS {
 	}
 
 	thrd_sleep :: proc "c" (duration, remaining: ^timespec) -> int {
-		if nanosleep(duration, remaining) == 0 {
+		c_duration, c_remaining := to_c_timespec(duration), c_timespec{}
+		if nanosleep(&c_duration, &c_remaining) == 0 {
 			return 0
+		}
+		if remaining != nil {
+			remaining^ = {time_t(c_remaining.tv_sec), c_remaining.tv_nsec}
 		}
 		return -1 if errno()^ == EINTR else -2
 	}
