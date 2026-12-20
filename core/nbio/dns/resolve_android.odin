@@ -116,7 +116,7 @@ _android_sub_start :: proc(inf: ^_In_Flight, sub: ^_Android_Sub, host_cstr: cstr
 	}
 
 	sub.fd      = fd
-	sub.poll_op = nbio.poll_poly(net.TCP_Socket(fd), .Receive, sub, _on_android_poll, timeout = timeout)
+	sub.poll_op = nbio.poll_poly(net.TCP_Socket(fd), {.Receive}, sub, _on_android_poll, timeout = timeout)
 }
 
 _on_android_poll :: proc(op: ^nbio.Operation, sub: ^_Android_Sub) {
