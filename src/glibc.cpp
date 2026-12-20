@@ -40,9 +40,10 @@ gb_internal bool glibc_version_is_given(void) {
 	return build_context.minimum_glibc_version != 0;
 }
 
-// An executable starts through Odin's own `_start` (`glibc_start_asm`)
+// An executable starts through Odin's own `_start` (`glibc_start_asm`), unless -chain-loader gives it another, which
+// starts libc through the system's dynamic loader (base/runtime/entry_chain_loader_linux.odin)
 gb_internal bool glibc_has_own_start(void) {
-	return glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt;
+	return glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt && !build_context.chain_loader;
 }
 
 // "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100

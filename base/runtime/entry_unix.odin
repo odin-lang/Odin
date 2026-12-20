@@ -7,8 +7,9 @@ import "base:intrinsics"
 
 // NOTE(bill): With -minimum-glibc-version, an executable starts through the compiler's own `_start`, which passes this
 // to `__libc_start_main` as `init`. glibc before 2.34 runs the executable's constructors only through `init`,
-// and glibc from 2.34 on calls a non-nil `init` instead of running them itself.
-when ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_BUILD_MODE == .Executable && !ODIN_NO_CRT {
+// and glibc from 2.34 on calls a non-nil `init` instead of running them itself. With -chain-loader,
+// `_odin_chain_loader_link` runs them instead.
+when ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_BUILD_MODE == .Executable && !ODIN_NO_CRT && !ODIN_CHAIN_LOADER {
 	@(link_name="_odin_glibc_init", linkage="strong", require)
 	_odin_glibc_init :: proc "c" (argc: i32, argv: [^]cstring, envp: [^]cstring) {
 		start := uintptr(&__init_array_start)

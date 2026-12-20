@@ -3478,7 +3478,8 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		if (print_flag("-chain-loader")) {
 			print_usage_line(2, "Linux amd64 executables only. Links the executable without a dynamic loader (no PT_INTERP).");
 			print_usage_line(2, "At startup it maps the system's own loader, glibc's or musl's, and enters it as the kernel would.");
-			print_usage_line(2, "Its references to shared libraries are then resolved through dlsym, whichever libc the system has.");
+			print_usage_line(2, "It then binds its references to shared libraries: on glibc to the versions it was linked against, on musl by name.");
+			print_usage_line(2, "Combine it with -minimum-glibc-version to run on a glibc older than the build machine's.");
 		}
 	}
 

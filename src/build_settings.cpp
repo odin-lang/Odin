@@ -2798,11 +2798,6 @@ gb_internal bool init_build_paths(String init_filename) {
 			gb_printf_err("-chain-loader and -no-crt cannot be used together: -chain-loader uses the system's libc\n");
 			return false;
 		}
-		if (build_context.minimum_glibc_version != 0) {
-			// NOTE(bill): both would define `_start`, and the floor's pinned versions would be lost: symbols are bound by `dlsym`
-			gb_printf_err("-chain-loader and -minimum-glibc-version cannot be used together: -chain-loader ignores symbol versions\n");
-			return false;
-		}
 		// NOTE(bill): the libraries' data is reached through the GOT, never copied into the executable: libc only
 		// ever uses its own `environ`, `optind` and others, as the loader never sees the executable's copies
 		if (build_context.reloc_mode == RelocMode_Default) {
