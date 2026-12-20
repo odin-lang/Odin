@@ -175,7 +175,8 @@ _process_fork :: proc(desc: Process_Desc, exe: cstring, cmd: [^]cstring, env: [^
 			#assert(len(posix.Errno) < max(u8))
 			errno := u8(posix.errno())
 			posix.write(parent_fd, &errno, 1)
-			posix.exit(126)
+			// NOTE(bill): `_exit`, not `exit`: the child must not run the parent's `atexit` handlers or flush its copied stdio buffers.
+			posix._exit(126)
 		}
 
 		null := posix.open("/dev/null", {.RDWR})

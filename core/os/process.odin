@@ -90,11 +90,13 @@ delete_args :: proc "contextless" () {
 }
 
 /*
-Tells the OS to exit the current process directly.
+Exits the current process with `code`, the same as a return from `main`.
 
-IMPORTANT: `@(fini)` blocks won't be executed.
+The `@(fini)` procedures run first (at most once). Deferred statements still on the stack do not.
+To run the deferred statements of `main` first, defer the exit at its top:
 
-If you want `@(fini)` cleanup to happen, call `runtime._cleanup_runtime` first.
+	code := 0
+	defer os.exit(code)
 */
 exit :: proc "contextless" (code: int) -> ! {
 	runtime.exit(code)
