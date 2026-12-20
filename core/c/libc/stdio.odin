@@ -67,7 +67,8 @@ when ODIN_OS == .Linux {
 	_IOLBF        :: 1
 	_IONBF        :: 2
 
-	BUFSIZ        :: 1024
+	// glibc's `setbuf` uses this much of the buffer, musl's 1024 of it
+	BUFSIZ        :: 1024 when ODIN_PLATFORM_SUBTARGET == .Android else 8192
 
 	EOF           :: int(-1)
 
