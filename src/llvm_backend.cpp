@@ -3563,7 +3563,6 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 			if (version != nullptr) {
 				String v = glibc_version_to_string(version->version);
 				s = gb_string_append_fmt(s, ".symver %.*s, %.*s@GLIBC_%.*s\n", LIT(name), LIT(name), LIT(v));
-				glibc_pinned_libs |= version->libs;
 			}
 		};
 

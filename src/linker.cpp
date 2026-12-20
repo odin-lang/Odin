@@ -1305,11 +1305,7 @@ try_cross_linking:;
 							bool has_dir = string_contains_char(lib, '/') || string_contains_char(lib, '\\');
 							// NOTE(jeroen): Archives are passed by path. Shared libraries are passed as `-L<dir>
 							// -l:<name>`, so `DT_NEEDED` is a bare file name whichever host links them.
-							if (lib == "crypt" && glibc_version_is_given()) {
-								// NOTE(bill): glibc's libcrypt, whose versions the references are pinned to (glibc.cpp). libxcrypt keeps it
-								// as `libcrypt.so.1`, but `-lcrypt` can find its own `libcrypt.so.2`
-								lib_str = gb_string_appendc(lib_str, " -l:libcrypt.so.1 ");
-							} else if (is_static && has_dir) {
+							if (is_static && has_dir) {
 								lib_str = gb_string_appendc(lib_str, " ");
 								lib_str = append_quoted(lib_str, lib);
 								lib_str = gb_string_appendc(lib_str, " ");
@@ -1542,28 +1538,21 @@ try_cross_linking:;
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,now -Wl,-z,relro ");
 
 				if (glibc_version_is_given()) {
-					u32 floor = build_context.minimum_glibc_version;
+					// NOTE(bill): the link sees glibc through stub libraries for the floor, see glibc.cpp. The host's other
+					// shared libraries can need newer glibc versions than the stubs have, which is for the system that runs the program
+					String stubs = glibc_write_stub_libraries();
+					if (stubs.len == 0) {
+						return 1;
+					}
+					platform_lib_str = gb_string_appendc(platform_lib_str, "-L");
+					platform_lib_str = append_quoted(platform_lib_str, stubs);
+					platform_lib_str = gb_string_appendc(platform_lib_str, " -Wl,--allow-shlib-undefined ");
+
 					if (glibc_has_own_start()) {
 						// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
 						link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
 					}
-					if (floor < 23400) {
-						// NOTE(bill): before glibc 2.34, `pthread_*`, `dl*` and others were in libraries of their own, 
-						// where the old versions the references are pinned to are looked up. 
-						// They are empty on a glibc 2.34+ host.
-						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--push-state,--no-as-needed -l:libpthread.so.0 -l:libdl.so.2 ");
-						if (glibc_pinned_libs & GlibcLib_rt) {
-							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:librt.so.1 ");
-						}
-						if (glibc_pinned_libs & GlibcLib_util) {
-							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:libutil.so.1 ");
-						}
-						if (glibc_pinned_libs & GlibcLib_anl) {
-							platform_lib_str = gb_string_appendc(platform_lib_str, "-l:libanl.so.1 ");
-						}
-						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--pop-state ");
-					}
-					if (floor < 23600) {
+					if (build_context.minimum_glibc_version < 23600) {
 						// NOTE(bill): packed relative relocations need `GLIBC_ABI_DT_RELR`, which is glibc 2.36's
 						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,nopack-relative-relocs ");
 					}
