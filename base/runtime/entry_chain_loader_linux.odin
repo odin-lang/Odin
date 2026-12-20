@@ -632,9 +632,9 @@ when ODIN_CHAIN_LOADER {
 			if p.filesz != 0 {
 				anon = chain_loader_round(file_end)
 				mmap(path, start, anon - start, prot, MAP_PRIVATE|MAP_FIXED, fd, chain_loader_trunc(p.offset))
-				// The rest of the last page of the file is the start of .bss
+				// The rest of the file's last page is zeroed, as the kernel does: .bss starts there, and glibc's loader takes what follows its `_end` for its first allocations, as memory that is already zero
 				if mem_end > file_end && prot & PROT_WRITE != 0 {
-					for q := file_end; q < min(anon, mem_end); q += 1 {
+					for q := file_end; q < anon; q += 1 {
 						intrinsics.volatile_store((^u8)(rawptr(q)), 0)
 					}
 				}
