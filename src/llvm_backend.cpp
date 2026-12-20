@@ -4638,6 +4638,81 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		lb_create_main_procedure(default_module, gen->startup_runtime, gen->cleanup_runtime);
 	}
 
+	if (build_context.chain_loader) {
+		// NOTE(bill): -chain-loader's entry points, around base/runtime/entry_chain_loader_linux.odin:
+		//   * `_start`, where the kernel starts the executable. It has no PT_INTERP, so nothing is loaded or relocated yet
+		//   * `_odin_chain_loader_jump`, which enters the system's dynamic loader with the stack the kernel gave `_start`
+		//   * `_odin_chain_loader_entry`, where the loader enters the program, at AT_ENTRY. As the C runtime's
+		//     `_start` would, it calls `__libc_start_main`, which the loader looked up for the stub
+		//   * `_odin_chain_loader_main`, which `__libc_start_main` calls: `_odin_chain_loader_link`, then `main`
+		// `-nostartfiles` drops `crtbegin.o` as well, so this also defines `__dso_handle`, which C and C++ code
+		// passes to `__cxa_atexit`
+		char const *code =
+			".text\n"
+			".globl _start\n"
+			".type _start, @function\n"
+			"_start:\n"
+			"\txorl %ebp, %ebp\n"                                       // the outermost frame
+			"\tmovq %rsp, %rdi\n"                                       // argc, argv..., envp..., auxv...
+			"\tleaq __ehdr_start(%rip), %rsi\n"                         // where the kernel mapped the executable
+			"\tleaq _DYNAMIC(%rip), %rdx\n"
+			"\tandq $-16, %rsp\n"
+			"\tcall _odin_chain_loader_start\n"
+			"\thlt\n"
+			".size _start, .-_start\n"
+
+			".globl _odin_chain_loader_jump\n"
+			".hidden _odin_chain_loader_jump\n"
+			".type _odin_chain_loader_jump, @function\n"
+			"_odin_chain_loader_jump:\n"                                // (stack, entry)
+			"\tmovq %rdi, %rsp\n"
+			"\txorl %ebp, %ebp\n"
+			"\txorl %edx, %edx\n"                                       // the kernel leaves no `rtld_fini` for a loader
+			"\tjmp *%rsi\n"
+			".size _odin_chain_loader_jump, .-_odin_chain_loader_jump\n"
+
+			".globl _odin_chain_loader_entry\n"
+			".hidden _odin_chain_loader_entry\n"
+			".type _odin_chain_loader_entry, @function\n"
+			"_odin_chain_loader_entry:\n"
+			"\txorl %ebp, %ebp\n"
+			"\tmovq %rdx, %r9\n"                                        // rtld_fini
+			"\tmovq %rsp, %r10\n"                                       // argc, argv..., envp...
+			"\tmovq (%r10), %rsi\n"                                     // argc
+			"\tleaq 8(%r10), %rdx\n"                                    // argv
+			"\tandq $-16, %rsp\n"
+			"\tpushq %r10\n"                                            // keeps %rsp 16-byte aligned at the call
+			"\tpushq %r10\n"                                            // stack_end, the seventh argument
+			"\txorl %r8d, %r8d\n"                                       // fini
+			"\txorl %ecx, %ecx\n"                                       // init: the runtime runs `.init_array` itself
+			"\tleaq _odin_chain_loader_main(%rip), %rdi\n"              // main
+			"\tmovq _odin_chain_loader_libc_start_main(%rip), %rax\n"   // the stub's slot for `__libc_start_main`
+			"\tcall *(%rax)\n"
+			"\thlt\n"
+			".size _odin_chain_loader_entry, .-_odin_chain_loader_entry\n"
+
+			".type _odin_chain_loader_main, @function\n"
+			"_odin_chain_loader_main:\n"                                // (argc, argv, envp), from `__libc_start_main`
+			"\tpushq %rdi\n"
+			"\tpushq %rsi\n"
+			"\tpushq %rdx\n"                                            // with the return address, %rsp is 16-byte aligned at the call
+			"\tcall _odin_chain_loader_link\n"                          // resolves the executable's references and runs its constructors
+			"\tpopq %rdx\n"
+			"\tpopq %rsi\n"
+			"\tpopq %rdi\n"
+			"\tjmp main\n"
+			".size _odin_chain_loader_main, .-_odin_chain_loader_main\n"
+
+			".section .data.rel.ro,\"aw\",@progbits\n"
+			".p2align 3\n"
+			".globl __dso_handle\n"
+			".hidden __dso_handle\n"
+			"__dso_handle:\n"
+			"\t.quad 0\n"
+			".text\n";
+		LLVMAppendModuleInlineAsm(default_module->mod, code, gb_strlen(code));
+	}
+
 	TIME_SECTION("LLVM Procedure Generation (queued)");
 	lb_generate_queued_procedures(gen, do_threading);
 

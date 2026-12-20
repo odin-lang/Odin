@@ -477,6 +477,7 @@ enum BuildFlagKind {
 	BuildFlag_NoDynamicLiterals,
 	BuildFlag_DynamicLiterals,
 	BuildFlag_NoCRT,
+	BuildFlag_ChainLoader,
 	BuildFlag_NoRPath,
 	BuildFlag_NoEntryPoint,
 	BuildFlag_NoEscapeAnalysis,
@@ -686,6 +687,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_NoDynamicLiterals,       str_lit("no-dynamic-literals"),       BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_DynamicLiterals,         str_lit("dynamic-literals"),          BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoCRT,                   str_lit("no-crt"),                    BuildFlagParam_None,    Command__does_build);
+	add_flag(&build_flags, BuildFlag_ChainLoader,             str_lit("chain-loader"),              BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoRPath,                 str_lit("no-rpath"),                  BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_NoEntryPoint,            str_lit("no-entry-point"),            BuildFlagParam_None,    Command__does_check &~ Command_test);
 	add_flag(&build_flags, BuildFlag_NoEscapeAnalysis,        str_lit("no-escape-analysis"),        BuildFlagParam_None,    Command__does_check);
@@ -1482,6 +1484,9 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							break;
 						case BuildFlag_NoCRT:
 							build_context.no_crt = true;
+							break;
+						case BuildFlag_ChainLoader:
+							build_context.chain_loader = true;
 							break;
 						case BuildFlag_NoRPath:
 							build_context.no_rpath = true;
@@ -3468,6 +3473,12 @@ gb_internal int print_show_help(String const arg0, String command, String option
 
 		if (print_flag("-no-crt")) {
 			print_usage_line(2, "Disables automatic linking with the C Run Time.");
+		}
+
+		if (print_flag("-chain-loader")) {
+			print_usage_line(2, "Linux amd64 executables only. Links the executable without a dynamic loader (no PT_INTERP).");
+			print_usage_line(2, "At startup it maps the system's own loader, glibc's or musl's, and enters it as the kernel would.");
+			print_usage_line(2, "Its references to shared libraries are then resolved through dlsym, whichever libc the system has.");
 		}
 	}
 

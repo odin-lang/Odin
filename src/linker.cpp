@@ -1568,6 +1568,15 @@ try_cross_linking:;
 						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,nopack-relative-relocs ");
 					}
 				}
+
+				if (build_context.chain_loader) {
+					// NOTE(bill): no PT_INTERP: the kernel starts the executable at the compiler's own `_start`,
+					// which maps the system's dynamic loader itself (base/runtime/entry_chain_loader_linux.odin).
+					// The shared libraries are linked as usual, which leaves dynamic relocations for the runtime to resolve.
+					// A copy relocation would give libc a copy of its own data that it never uses
+					link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
+					platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-dynamic-linker -Wl,-z,nocopyreloc ");
+				}
 			}
 
 			if (is_android) {

@@ -604,6 +604,7 @@ struct BuildContext {
 	bool   dynamic_literals;  // Opt-in to `#+feature dynamic-literals` project-wide.
 	bool   no_output_files;
 	bool   no_crt;
+	bool   chain_loader; // -chain-loader, see base/runtime/entry_chain_loader_linux.odin
 	bool   no_rpath;
 	bool   no_entry_point;
 	u64    no_analysis_flags; // AnalysisFlags, by -no-<name>-analysis
@@ -2775,6 +2776,39 @@ gb_internal bool init_build_paths(String init_filename) {
 		case TargetOs_freebsd:
 		case TargetOs_netbsd:
 			gb_printf_err("-no-crt is not supported on %s, because it has no stable system call interface outside libc\n", build_context.metrics.os == TargetOs_freebsd ? "FreeBSD" : "NetBSD");
+			return false;
+		}
+	}
+
+	if (build_context.chain_loader) {
+		// NOTE(bill): the executable maps the system's dynamic loader itself, see base/runtime/entry_chain_loader_linux.odin
+		if (build_context.metrics.os != TargetOs_linux || selected_subtarget == Subtarget_Android) {
+			gb_printf_err("-chain-loader is only for Linux, and not for Android\n");
+			return false;
+		}
+		if (build_context.metrics.arch != TargetArch_amd64) {
+			gb_printf_err("-chain-loader only supports amd64 for now\n");
+			return false;
+		}
+		if (build_context.build_mode != BuildMode_Executable) {
+			gb_printf_err("-chain-loader is only for executables: a library is loaded by its host's dynamic loader\n");
+			return false;
+		}
+		if (build_context.no_crt) {
+			gb_printf_err("-chain-loader and -no-crt cannot be used together: -chain-loader uses the system's libc\n");
+			return false;
+		}
+		if (build_context.minimum_glibc_version != 0) {
+			// NOTE(bill): both would define `_start`, and the floor's pinned versions would be lost: symbols are bound by `dlsym`
+			gb_printf_err("-chain-loader and -minimum-glibc-version cannot be used together: -chain-loader ignores symbol versions\n");
+			return false;
+		}
+		// NOTE(bill): the libraries' data is reached through the GOT, never copied into the executable: libc only
+		// ever uses its own `environ`, `optind` and others, as the loader never sees the executable's copies
+		if (build_context.reloc_mode == RelocMode_Default) {
+			build_context.reloc_mode = RelocMode_PIC;
+		} else if (build_context.reloc_mode != RelocMode_PIC) {
+			gb_printf_err("-chain-loader needs -reloc-mode:pic\n");
 			return false;
 		}
 	}
