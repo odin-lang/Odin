@@ -828,7 +828,7 @@ try_cross_linking:;
 							String filename = filename_without_directory(asm_file);
 							gbString obj_name = gb_string_make(temporary_allocator(), "");
 							obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-							
+
 							// NOTE(bill): numbered in the (sorted) order of the foreign libraries and not by an address, as the path is recorded in the PDB
 							obj_name = gb_string_append_fmt(obj_name, "-%td.obj", asm_files.entries.count);
 							String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
@@ -900,7 +900,7 @@ try_cross_linking:;
 				} else {
 					link_settings = gb_string_append_fmt(link_settings, " /defaultlib:libcmt");
 				}
-				
+
 				// radlink writes 0 (as '/RAD_TIME_STAMP:0'), lld-link and link.exe write a hash of the image.
 				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
 			}
@@ -1143,7 +1143,7 @@ try_cross_linking:;
 						String filename = filename_without_directory(asm_file);
 						gbString obj_name = gb_string_make(temporary_allocator(), "");
 						obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-						
+
 						// NOTE(bill): Numbered in the (sorted) order of the foreign libraries and not by an address
 						obj_name = gb_string_append_fmt(obj_name, "-%td.o", asm_files.entries.count);
 						String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
@@ -1561,10 +1561,10 @@ try_cross_linking:;
 				if (build_context.chain_loader) {
 					// NOTE(bill): no PT_INTERP: the kernel starts the executable at the compiler's own `_start`,
 					// which maps the system's dynamic loader itself (base/runtime/entry_chain_loader_linux.odin).
-					// The shared libraries are linked as usual, which leaves dynamic relocations for the runtime to resolve.
-					// A copy relocation would give libc a copy of its own data that it never uses
+					// The shared libraries are linked as usual, which leaves dynamic relocations for the runtime to resolve,
+					// apart from copy relocations, which the loader applies
 					link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
-					platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-dynamic-linker -Wl,-z,nocopyreloc ");
+					platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-dynamic-linker ");
 				}
 			}
 
