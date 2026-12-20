@@ -2673,15 +2673,12 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 
 		case "row_major", "column_major":
 			type := parse_type(p)
-			if _, ok := ast.unparen_expr(type).derived_expr.(^ast.Matrix_Type); !ok {
+			if mt, ok := ast.unparen_expr(type).derived_expr.(^ast.Matrix_Type); ok {
+				mt.is_row_major = name.text == "row_major"
+			} else {
 				error(p, type.pos, "expected a matrix type after #%s", name.text)
 			}
-			expr := parse_atom_expr(p, type, lhs)
-			te := ast.new(ast.Tag_Expr, tok.pos, expr)
-			te.op   = tok
-			te.name = name.text
-			te.expr = expr
-			return te
+			return type
 
 		case "bounds_check", "no_bounds_check", "type_assert", "no_type_assert":
 			operand := parse_expr(p, lhs)
