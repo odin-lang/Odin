@@ -63,8 +63,8 @@ gb_internal bool glibc_has_own_start(void) {
 	return glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt && !build_context.chain_loader;
 }
 
-// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100
-gb_internal bool glibc_parse_version(String s, isize max_parts, u32 *version_) {
+// "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100; 0 for anything else
+gb_internal u32 glibc_parse_version(String s, isize max_parts) {
 	u32 parts[3] = {};
 	isize count = 1;
 	isize digits = 0;
@@ -76,14 +76,13 @@ gb_internal bool glibc_parse_version(String s, isize max_parts, u32 *version_) {
 			parts[count-1] = parts[count-1]*10 + (s[i] - '0');
 			digits += 1;
 		} else {
-			return false;
+			return 0;
 		}
 	}
 	if (count < 2 || digits == 0) {
-		return false;
+		return 0;
 	}
-	*version_ = parts[0]*10000 + parts[1]*100 + parts[2];
-	return true;
+	return parts[0]*10000 + parts[1]*100 + parts[2];
 }
 
 // "GLIBC_2.2.5" -> 20205, a node with no symbols, such as "GLIBC_ABI_DT_RELR", -> the first release that has it,
@@ -95,11 +94,7 @@ gb_internal u32 glibc_node_version(String node) {
 		}
 	}
 	String prefix = str_lit("GLIBC_");
-	u32 version = 0;
-	if (string_starts_with(node, prefix)) {
-		glibc_parse_version(substring(node, prefix.len, node.len), 3, &version);
-	}
-	return version;
+	return string_starts_with(node, prefix) ? glibc_parse_version(substring(node, prefix.len, node.len), 3) : 0;
 }
 
 // 20205 -> "2.2.5", 21700 -> "2.17"
@@ -123,8 +118,8 @@ gb_internal bool glibc_init_minimum_version(BuildContext *bc) {
 		return true;
 	}
 
-	u32 version = 0;
-	if (!glibc_parse_version(s, 2, &version) || version/10000 != 2) {
+	u32 version = glibc_parse_version(s, 2);
+	if (version/10000 != 2) {
 		gb_printf_err("-minimum-glibc-version:%.*s must be a glibc version as <major>.<minor>, such as 2.17\n", LIT(s));
 		return false;
 	}
@@ -890,7 +885,6 @@ gb_internal String glibc_write_stub_libraries(void) {
 struct GlibcElfReader {
 	u8 const *data;
 	isize     size;
-	bool      is_64;
 	bool      ok;
 };
 
@@ -952,24 +946,23 @@ gb_internal bool glibc_check_output_versions(String path) {
 	}
 	defer (gb_file_free_contents(&fc));
 
-	GlibcElfReader r = {cast(u8 const *)fc.data, fc.size, false, true};
+	GlibcElfReader r = {cast(u8 const *)fc.data, fc.size, true};
 	if (r.size < 0x34 || memcmp(r.data, "\x7f" "ELF", 4) != 0 || r.data[5] != 1 /*ELFDATA2LSB*/) {
 		gb_printf_err("Error: %.*s is no little-endian ELF file, so its glibc versions cannot be checked\n", LIT(path));
 		return false;
 	}
-	r.is_64 = r.data[4] == 2; // ELFCLASS64
+	bool is_64 = r.data[4] == 2; // ELFCLASS64
 
-	u64 shoff     = r.is_64 ? glibc_elf_read(&r, 0x28, 8) : glibc_elf_read(&r, 0x20, 4);
-	u64 shentsize = glibc_elf_read(&r, r.is_64 ? 0x3a : 0x2e, 2);
-	u64 shnum     = glibc_elf_read(&r, r.is_64 ? 0x3c : 0x30, 2);
+	u64 shoff     = is_64 ? glibc_elf_read(&r, 0x28, 8) : glibc_elf_read(&r, 0x20, 4);
+	u64 shentsize = glibc_elf_read(&r, is_64 ? 0x3a : 0x2e, 2);
+	u64 shnum     = glibc_elf_read(&r, is_64 ? 0x3c : 0x30, 2);
 
-	auto sections = array_make<GlibcElfSection>(heap_allocator(), 0, cast(isize)shnum);
-	defer (array_free(&sections));
+	auto sections = array_make<GlibcElfSection>(temporary_allocator(), 0, cast(isize)shnum);
 	for (u64 i = 0; i < shnum && r.ok; i++) {
 		u64 sh = shoff + i*shentsize;
 		GlibcElfSection s = {};
 		s.type = cast(u32)glibc_elf_read(&r, sh+4, 4);
-		if (r.is_64) {
+		if (is_64) {
 			s.offset = glibc_elf_read(&r, sh+24, 8);
 			s.size   = glibc_elf_read(&r, sh+32, 8);
 			s.link   = cast(u32)glibc_elf_read(&r, sh+40, 4);
@@ -993,46 +986,40 @@ gb_internal bool glibc_check_output_versions(String path) {
 		case SHT_DYNSYM:      dynsym  = &s; break;
 		}
 	}
-	if (verneed == nullptr) {
-		return r.ok; // no versioned references at all
-	}
-
 	u32 floor = build_context.minimum_glibc_version;
-	auto too_new = array_make<GlibcVersionNeed>(heap_allocator());
-	defer (array_free(&too_new));
+	auto too_new = array_make<GlibcVersionNeed>(temporary_allocator());
 
 	// Every offset only moves forward and every read is bounds checked, so a malformed chain ends in `!r.ok`
-	GlibcElfSection strtab = glibc_elf_section(&r, sections, verneed->link);
-	for (u64 vn = verneed->offset; r.ok; /**/) {
-		u64 vn_cnt  = glibc_elf_read(&r, vn+2, 2);
-		u64 vn_file = glibc_elf_read(&r, vn+4, 4);
-		u64 vn_aux  = glibc_elf_read(&r, vn+8, 4);
-		u64 vn_next = glibc_elf_read(&r, vn+12, 4);
-		String file = glibc_elf_string(&r, strtab, vn_file);
+	if (verneed != nullptr) { // none when nothing is versioned
+		GlibcElfSection strtab = glibc_elf_section(&r, sections, verneed->link);
+		for (u64 vn = verneed->offset; r.ok; /**/) {
+			u64 vn_cnt  = glibc_elf_read(&r, vn+2, 2);
+			u64 vn_file = glibc_elf_read(&r, vn+4, 4);
+			u64 vn_aux  = glibc_elf_read(&r, vn+8, 4);
+			u64 vn_next = glibc_elf_read(&r, vn+12, 4);
+			String file = glibc_elf_string(&r, strtab, vn_file);
 
-		u64 vna = vn + vn_aux;
-		for (u64 j = 0; r.ok && j < vn_cnt; j++) {
-			u64 vna_other = glibc_elf_read(&r, vna+6, 2);
-			u64 vna_name  = glibc_elf_read(&r, vna+8, 4);
-			u64 vna_next  = glibc_elf_read(&r, vna+12, 4);
-			String node = glibc_elf_string(&r, strtab, vna_name);
-			if (string_starts_with(node, str_lit("GLIBC_"))) {
-				u32 version = glibc_node_version(node);
-				if (version == 0 || version > floor) {
+			u64 vna = vn + vn_aux;
+			for (u64 j = 0; r.ok && j < vn_cnt; j++) {
+				u64 vna_other = glibc_elf_read(&r, vna+6, 2);
+				u64 vna_name  = glibc_elf_read(&r, vna+8, 4);
+				u64 vna_next  = glibc_elf_read(&r, vna+12, 4);
+				String node = glibc_elf_string(&r, strtab, vna_name);
+				u32  version  = glibc_node_version(node); // 0 for another library's own nodes too
+				bool is_glibc = string_starts_with(node, str_lit("GLIBC_")) || string_starts_with(file, str_lit("libcrypt.so"));
+				if (version > floor || (version == 0 && is_glibc)) {
 					array_add(&too_new, GlibcVersionNeed{file, node, version, cast(u16)vna_other});
 				}
-			} else if (string_starts_with(file, str_lit("libcrypt.so"))) {
-				array_add(&too_new, GlibcVersionNeed{file, node, 0, cast(u16)vna_other});
+				if (vna_next == 0) {
+					break;
+				}
+				vna += vna_next;
 			}
-			if (vna_next == 0) {
+			if (vn_next == 0) {
 				break;
 			}
-			vna += vna_next;
+			vn += vn_next;
 		}
-		if (vn_next == 0) {
-			break;
-		}
-		vn += vn_next;
 	}
 	if (!r.ok) {
 		gb_printf_err("Error: %.*s has malformed version sections, so its glibc versions cannot be checked\n", LIT(path));
@@ -1043,7 +1030,7 @@ gb_internal bool glibc_check_output_versions(String path) {
 	}
 
 	GlibcElfSection dynstr = {};
-	u64 const sym_size = r.is_64 ? 24 : 16; // Elf64_Sym and Elf32_Sym
+	u64 const sym_size = is_64 ? 24 : 16; // Elf64_Sym and Elf32_Sym
 	u64 sym_count = 0;
 	if (dynsym != nullptr && versym != nullptr) {
 		dynstr    = glibc_elf_section(&r, sections, dynsym->link);
