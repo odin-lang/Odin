@@ -402,25 +402,6 @@ jobs:
             fi
             echo "::endgroup::"
           done
-      # TEMPORARY: where the ubuntu-24.04-arm runner's no-floor demo crashes. Remove once that is fixed.
-      - name: Diagnose a crash on the runner
-        if: failure()
-        run: |
-          set +e
-          uname -a; getconf PAGESIZE; ldd --version | head -n 1; ld --version | head -n 1
-          grep -m 1 Features /proc/cpuinfo
-          readlink -f /bin/sh; readelf -lW /bin/sh | grep interpreter
-          for exe in demo_none demo_2.17; do
-            ./chain_loader/$exe > /dev/null 2>&1; echo "$exe: exit $?"
-            setarch "$(uname -m)" -R ./chain_loader/$exe > /dev/null 2>&1; echo "$exe without ASLR: exit $?"
-          done
-          sudo dmesg | tail -n 60
-          readelf -hlW chain_loader/demo_none
-          readelf -dW chain_loader/demo_none
-          (LD_DEBUG=all ./chain_loader/demo_none > /dev/null; echo "exit $?") 2>&1 | tail -n 60
-          command -v gdb > /dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq gdb > /dev/null; }
-          gdb -q -batch -iex 'set debuginfod enabled off' -ex 'set disable-randomization off' -ex run -ex bt \
-            -ex 'info registers' -ex 'x/16i $pc-32' -ex 'info sharedlibrary' -ex 'info proc mappings' ./chain_loader/demo_none
 
   build_windows:
     name: Windows ${{ matrix.arch }} Build, Check, and Test
