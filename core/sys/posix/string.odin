@@ -21,6 +21,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/strerror_r.html ]]
 	*/
+	@(link_name=LSTRERROR_R)
 	strerror_r :: proc(errnum: Errno, strerrbuf: [^]byte, buflen: c.size_t) -> Errno ---
 
 	/*
@@ -31,4 +32,12 @@ foreign lib {
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/strsignal.html ]]
 	*/
 	strsignal :: proc(sig: Signal) -> cstring ---
+}
+
+// glibc's `strerror_r` is the GNU one: it returns the message, and may not write it to the buffer. glibc and musl
+// both export the XSI one as `__xpg_strerror_r`. Bionic's `strerror_r` is already the XSI one.
+when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+	@(private) LSTRERROR_R :: "__xpg_strerror_r"
+} else {
+	@(private) LSTRERROR_R :: "strerror_r"
 }
