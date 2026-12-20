@@ -1891,6 +1891,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 
 						case BuildFlag_PrintLinkerFlags:
 							build_context.print_linker_flags = true;
+							build_context.keep_object_files  = true;
 							break;
 
 						case BuildFlag_IntegerDivisionByZero:
@@ -3589,7 +3590,8 @@ gb_internal int print_show_help(String const arg0, String command, String option
 
 	if (build) {
 		if (print_flag("-print-linker-flags")) {
-			print_usage_line(2, "Prints the all of the flags/arguments that will be passed to the linker.");
+			print_usage_line(2, "Prints all of the flags/arguments that will be passed to the linker.");
+			print_usage_line(2, "Keeps the files they name: the objects next to the output, and the others in the temporary directory it reports.");
 		}
 	}
 

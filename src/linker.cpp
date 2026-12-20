@@ -16,7 +16,7 @@ gb_global Array<String> build_temp_files;
 
 gb_internal void build_temp_cleanup(void) {
 	mutex_lock(&build_temp_mutex);
-	if (build_context.keep_temp_files) {
+	if (build_context.keep_temp_files || build_context.print_linker_flags) {
 		gb_printf_err("Temporary files kept in %.*s\n", LIT(build_temp_dir_path));
 		mutex_unlock(&build_temp_mutex);
 		return;
