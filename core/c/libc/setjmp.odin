@@ -65,6 +65,11 @@ jmp_buf :: struct #align(16) { _: [4096]char, }
 when ODIN_OS == .NetBSD {
 	@(private) LSETJMP  :: "__setjmp14"
 	@(private) LLONGJMP :: "__longjmp14"
+} else when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+	// glibc's `setjmp` saves the signal mask, for `longjmp` to restore, but its <setjmp.h> makes `setjmp` a call to
+	// `_setjmp`, which doesn't. musl's saves it in neither.
+	@(private) LSETJMP  :: "_setjmp"
+	@(private) LLONGJMP :: "longjmp"
 } else {
 	@(private) LSETJMP  :: "setjmp"
 	@(private) LLONGJMP :: "longjmp"
