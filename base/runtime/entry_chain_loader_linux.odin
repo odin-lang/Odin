@@ -28,21 +28,23 @@ import "base:intrinsics"
 //   * We set AT_ENTRY to `_odin_chain_loader_entry` which initializes libc through the stub's `__libc_start_main`.
 //     The program continues on the stack we gave the loader without needing `setjmp` or `longjmp`.
 //
-// Only amd64 for now. Before the loader runs, this file can make system calls only. Until `_odin_chain_loader_link`
+// amd64 and arm64. Before the loader runs, this file can make system calls only. Until `_odin_chain_loader_link`
 // has resolved the executable's references, even `memcpy`, `memset`, and `strlen` are out of reach: copies go through
 // volatile loads and stores, which LLVM never turns into calls to them.
 
 when ODIN_CHAIN_LOADER {
-	// The stub's slot for `__libc_start_main`, which `_odin_chain_loader_entry` calls
-	@(link_name="_odin_chain_loader_libc_start_main", linkage="strong", require)
-	_odin_chain_loader_libc_start_main: ^rawptr
+	// The stub's GOT, which the loader fills: `_odin_chain_loader_entry` calls `__libc_start_main` through it
+	@(link_name="_odin_chain_loader_got", linkage="strong", require)
+	chain_loader_got: [len(chain_loader_stub_symbols)]rawptr
 
 	foreign {
-		// See `lb_generate_code`
+		// See `chain_loader_start_asm`
 		@(link_name="_odin_chain_loader_jump")
 		_odin_chain_loader_jump  :: proc "c" (stack: rawptr, entry: uintptr) -> ! ---
 		@(link_name="_odin_chain_loader_entry")
 		_odin_chain_loader_entry :: proc "c" () ---
+		@(link_name="_odin_chain_loader_sync_code")
+		_odin_chain_loader_sync_code :: proc "c" (start, end: uintptr) ---
 
 		__dso_handle:          u8
 		__preinit_array_start: Chain_Loader_Init_Proc
@@ -121,16 +123,68 @@ when ODIN_CHAIN_LOADER {
 		next:  u32,
 	}
 
-	PAGE_SIZE :: 4096
+	// One per function the system's libraries do not have: `chain_loader_trap_code`, which passes the two words after
+	// it, the function's name and version, to `chain_loader_missing`, which the third word holds
+	TRAP_SIZE  :: len(chain_loader_trap_code) + 3*size_of(uintptr)
+	TRAPS_SIZE :: 64*1024
 
-	SYS_write      :: 1
-	SYS_close      :: 3
-	SYS_mmap       :: 9
-	SYS_mprotect   :: 10
-	SYS_pread64    :: 17
-	SYS_exit_group :: 231
-	SYS_openat     :: 257
-	SYS_faccessat  :: 269
+	when ODIN_ARCH == .amd64 {
+		SYS_write      :: 1
+		SYS_close      :: 3
+		SYS_mmap       :: 9
+		SYS_mprotect   :: 10
+		SYS_pread64    :: 17
+		SYS_exit_group :: 231
+		SYS_openat     :: 257
+		SYS_faccessat  :: 269
+
+		EM_MACHINE   :: 62 // EM_X86_64
+		GLIBC_LOADER :: "/lib64/ld-linux-x86-64.so.2"
+		MUSL_LOADER  :: "/lib/ld-musl-x86_64.so.1"
+
+		R_ABS64     :: 1
+		R_COPY      :: 5
+		R_GLOB_DAT  :: 6
+		R_JUMP_SLOT :: 7
+		R_RELATIVE  :: 8
+
+		// movq name(%rip), %rdi; movq version(%rip), %rsi; jmp *missing(%rip); int3, to align the words
+		@(rodata)
+		chain_loader_trap_code := [?]u8{
+			0x48, 0x8b, 0x3d, 0x11, 0x00, 0x00, 0x00,
+			0x48, 0x8b, 0x35, 0x12, 0x00, 0x00, 0x00,
+			0xff, 0x25, 0x14, 0x00, 0x00, 0x00,
+			0xcc, 0xcc, 0xcc, 0xcc,
+		}
+	} else when ODIN_ARCH == .arm64 {
+		SYS_write      :: 64
+		SYS_close      :: 57
+		SYS_mmap       :: 222
+		SYS_mprotect   :: 226
+		SYS_pread64    :: 67
+		SYS_exit_group :: 94
+		SYS_openat     :: 56
+		SYS_faccessat  :: 48
+
+		EM_MACHINE   :: 183 // EM_AARCH64
+		GLIBC_LOADER :: "/lib/ld-linux-aarch64.so.1"
+		MUSL_LOADER  :: "/lib/ld-musl-aarch64.so.1"
+
+		R_ABS64     :: 257
+		R_COPY      :: 1024
+		R_GLOB_DAT  :: 1025
+		R_JUMP_SLOT :: 1026
+		R_RELATIVE  :: 1027
+
+		// ldr x0, name; ldr x1, version; ldr x16, missing; br x16
+		@(rodata)
+		chain_loader_trap_code := [?]u8{
+			0x80, 0x00, 0x00, 0x58,
+			0xa1, 0x00, 0x00, 0x58,
+			0xd0, 0x00, 0x00, 0x58,
+			0x00, 0x02, 0x1f, 0xd6,
+		}
+	}
 
 	AT_FDCWD      :: ~uintptr(99) // -100
 	O_CLOEXEC     :: 0x80000
@@ -142,15 +196,15 @@ when ODIN_CHAIN_LOADER {
 	MAP_FIXED     :: 0x10
 	MAP_ANONYMOUS :: 0x20
 
-	AT_NULL  :: 0
-	AT_PHDR  :: 3
-	AT_PHENT :: 4
-	AT_PHNUM :: 5
-	AT_BASE  :: 7
-	AT_ENTRY :: 9
+	AT_NULL   :: 0
+	AT_PHDR   :: 3
+	AT_PHENT  :: 4
+	AT_PHNUM  :: 5
+	AT_PAGESZ :: 6
+	AT_BASE   :: 7
+	AT_ENTRY  :: 9
 
 	ET_DYN    :: 3
-	EM_X86_64 :: 62
 
 	PT_LOAD         :: 1
 	PT_DYNAMIC      :: 2
@@ -189,31 +243,41 @@ when ODIN_CHAIN_LOADER {
 	STB_WEAK   :: 2
 	STT_FUNC   :: 2
 
-	R_X86_64_64        :: 1
-	R_X86_64_COPY      :: 5
-	R_X86_64_GLOB_DAT  :: 6
-	R_X86_64_JUMP_SLOT :: 7
-	R_X86_64_RELATIVE  :: 8
-
 	RTLD_NOW    :: 0x002
 	RTLD_GLOBAL :: 0x100
 
-	// What the stub references, in the order of its slots
-	STUB_SYMBOLS :: [4]string{"__libc_start_main", "dlopen", "dlsym", "dlvsym"}
-	STUB_DLOPEN  :: 1
-	STUB_DLSYM   :: 2
-	STUB_DLVSYM  :: 3
+	// What the stub references, in the order of its GOT
+	@(rodata)
+	chain_loader_stub_symbols := [4]string{"__libc_start_main", "dlopen", "dlsym", "dlvsym"}
+	STUB_DLOPEN :: 1
+	STUB_DLSYM  :: 2
+	STUB_DLVSYM :: 3
 
-	// One per function the system's libraries do not have
-	TRAP_SIZE  :: 32
-	TRAPS_SIZE :: 16*PAGE_SIZE
+	// What the executable's own dynamic section gives, as addresses and sizes
+	Chain_Loader_Dynamic :: struct {
+		strtab:   uintptr,
+		strsz:    uintptr,
+		symtab:   uintptr,
+		hash:     uintptr,
+		gnu_hash: uintptr,
+		versym:   uintptr,
+		verneed:  uintptr,
+		rela:     uintptr,
+		relasz:   uintptr,
+		jmprel:   uintptr,
+		pltrelsz: uintptr,
+		relr:     uintptr,
+		relrsz:   uintptr,
+		runpath:  uintptr, // an offset into `strtab`, or ~0
+	}
 
 	Chain_Loader :: struct {
 		base:       uintptr,                 // where the kernel mapped the executable
+		page_size:  uintptr,
 		dynv:       [^]Chain_Loader_Dyn,     // and its own dynamic section, which the loader never sees
+		exe:        Chain_Loader_Dynamic,
 		phdrs:      [^]Chain_Loader_Phdr,
 		phnum:      int,
-		got:        [^]rawptr,               // the stub's, in the order of `STUB_SYMBOLS`
 		traps:      [^]u8,
 		traps_used: int,
 	}
@@ -223,9 +287,10 @@ when ODIN_CHAIN_LOADER {
 	// From `_start`: the stack the kernel set up, where it mapped the executable, and its dynamic section
 	@(link_name="_odin_chain_loader_start", linkage="strong", require)
 	_odin_chain_loader_start :: proc "c" (sp: [^]uintptr, base: uintptr, dynv: [^]Chain_Loader_Dyn) -> ! #no_bounds_check {
-		chain_loader_relocate_self(base, dynv)
 		chain_loader.base = base
 		chain_loader.dynv = dynv
+		chain_loader_read_dynamic()
+		chain_loader_relocate_self()
 
 		// argc, argv..., 0, envp..., 0, auxv...
 		argc := int(sp[0])
@@ -237,15 +302,16 @@ when ODIN_CHAIN_LOADER {
 		auxv := envp[envc+1:]
 		for i := 0; auxv[i] != AT_NULL; i += 2 {
 			switch auxv[i] {
-			case AT_PHDR:  chain_loader.phdrs = ([^]Chain_Loader_Phdr)(rawptr(auxv[i+1]))
-			case AT_PHNUM: chain_loader.phnum = int(auxv[i+1])
+			case AT_PHDR:   chain_loader.phdrs     = ([^]Chain_Loader_Phdr)(rawptr(auxv[i+1]))
+			case AT_PHNUM:  chain_loader.phnum     = int(auxv[i+1])
+			case AT_PAGESZ: chain_loader.page_size = auxv[i+1]
 			}
 		}
 
 		path_buf: [256]u8 = ---
 		loader := chain_loader_find_loader(&path_buf)
 		if loader == nil {
-			chain_loader_die("no dynamic loader: /bin/sh names none, and neither /lib64/ld-linux-x86-64.so.2 nor /lib/ld-musl-x86_64.so.1 exists", nil)
+			chain_loader_die("no dynamic loader: /bin/sh names none, and neither " + GLIBC_LOADER + " nor " + MUSL_LOADER + " exists", nil)
 		}
 		loader_base, loader_entry, ok := chain_loader_map(loader)
 		if !ok {
@@ -256,11 +322,11 @@ when ODIN_CHAIN_LOADER {
 		// The rest of the vector stays as the kernel left it: AT_EXECFN still names the executable
 		for i := 0; auxv[i] != AT_NULL; i += 2 {
 			switch auxv[i] {
-			case AT_PHDR:  auxv[i+1] = uintptr(rawptr(phdrs))
-			case AT_PHNUM: auxv[i+1] = uintptr(phnum)
-			case AT_PHENT: auxv[i+1] = size_of(Chain_Loader_Phdr)
-			case AT_BASE:  auxv[i+1] = loader_base
-			case AT_ENTRY: auxv[i+1] = uintptr(rawptr(_odin_chain_loader_entry))
+			case AT_PHDR:   auxv[i+1] = uintptr(rawptr(phdrs))
+			case AT_PHNUM:  auxv[i+1] = uintptr(phnum)
+			case AT_PHENT:  auxv[i+1] = size_of(Chain_Loader_Phdr)
+			case AT_BASE:   auxv[i+1] = loader_base
+			case AT_ENTRY:  auxv[i+1] = uintptr(rawptr(_odin_chain_loader_entry))
 			}
 		}
 		_odin_chain_loader_jump(sp, loader_entry)
@@ -269,38 +335,15 @@ when ODIN_CHAIN_LOADER {
 	// From `_odin_chain_loader_main`, which `__libc_start_main` calls in place of `main`: libc is running
 	@(link_name="_odin_chain_loader_link", linkage="strong", require)
 	_odin_chain_loader_link :: proc "c" (argc: i32, argv: [^]cstring, envp: [^]cstring) #no_bounds_check {
-		dlopen := cast(proc "c" (name: cstring, flags: i32) -> rawptr)chain_loader.got[STUB_DLOPEN]
-
-		strtab:   uintptr
-		symtab:   uintptr
-		versym:   uintptr
-		verneed:  uintptr
-		rela:     uintptr
-		relasz:   uintptr
-		jmprel:   uintptr
-		pltrelsz: uintptr
-
-		base := chain_loader.base
-
-		for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
-			d := &chain_loader.dynv[i]
-			switch d.tag {
-			case DT_STRTAB:   strtab   = base + d.val
-			case DT_SYMTAB:   symtab   = base + d.val
-			case DT_VERSYM:   versym   = base + d.val
-			case DT_VERNEED:  verneed  = base + d.val
-			case DT_RELA:     rela     = base + d.val
-			case DT_RELASZ:   relasz   = d.val
-			case DT_JMPREL:   jmprel   = base + d.val
-			case DT_PLTRELSZ: pltrelsz = d.val
-			}
-		}
+		dlopen := cast(proc "c" (name: cstring, flags: i32) -> rawptr)chain_loader_got[STUB_DLOPEN]
+		base   := chain_loader.base
+		exe    := &chain_loader.exe
 
 		// The libraries the executable was linked against, but not by the loader's name, which differs between
 		// glibc and musl. One that fails to load is left out: musl has libcrypt's `crypt`, but no libcrypt.so.1
 		for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
 			if chain_loader.dynv[i].tag == DT_NEEDED {
-				name := ([^]u8)(rawptr(strtab + chain_loader.dynv[i].val))
+				name := ([^]u8)(rawptr(exe.strtab + chain_loader.dynv[i].val))
 				if !(name[0] == 'l' &&
 				     name[1] == 'd' &&
 				     name[2] == '-') {
@@ -311,22 +354,23 @@ when ODIN_CHAIN_LOADER {
 
 		// Until this is done, `memcpy` and `memset` are unresolved like everything else, so no aggregates are zeroed
 		// or copied here, which the compiler does through them
-		resolve :: proc "contextless" (relocs, size, symtab, strtab, versym, verneed: uintptr) #no_bounds_check {
-			syms := ([^]Chain_Loader_Sym)(rawptr(symtab))
+		resolve :: proc "contextless" (relocs, size: uintptr) #no_bounds_check {
+			exe  := &chain_loader.exe
+			syms := ([^]Chain_Loader_Sym)(rawptr(exe.symtab))
 			for off := uintptr(0); off < size; off += size_of(Chain_Loader_Rela) {
 				rel  := (^Chain_Loader_Rela)(rawptr(relocs + off))
 				kind := u32(rel.info)
 				switch kind {
-				case R_X86_64_RELATIVE, R_X86_64_COPY:
+				case R_RELATIVE, R_COPY:
 					continue // `_odin_chain_loader_start` and the loader applied them
 				}
 
 				sym     := &syms[rel.info >> 32]
-				name    := cstring(rawptr(strtab + uintptr(sym.name)))
-				version := chain_loader_version(versym, verneed, strtab, rel.info >> 32)
+				name    := cstring(rawptr(exe.strtab + uintptr(sym.name)))
+				version := chain_loader_version(rel.info >> 32)
 				addr    := chain_loader_lookup(name, version) if sym.shndx == 0 else chain_loader.base + sym.value
 				if addr == 0 && sym.info >> 4 != STB_WEAK {
-					if kind != R_X86_64_JUMP_SLOT && sym.info & 0xf != STT_FUNC {
+					if kind != R_JUMP_SLOT && sym.info & 0xf != STT_FUNC {
 						chain_loader_die("this system's libraries have no ", name, version)
 					}
 					addr = chain_loader_trap(name, version)
@@ -335,9 +379,7 @@ when ODIN_CHAIN_LOADER {
 				slot := (^uintptr)(rawptr(chain_loader.base + rel.offset))
 
 				switch kind {
-				case R_X86_64_GLOB_DAT, R_X86_64_JUMP_SLOT:
-					slot^ = addr
-				case R_X86_64_64:
+				case R_GLOB_DAT, R_JUMP_SLOT, R_ABS64:
 					slot^ = addr + uintptr(rel.addend)
 				case:
 					chain_loader_die("unsupported relocation for ", name)
@@ -358,15 +400,18 @@ when ODIN_CHAIN_LOADER {
 			intrinsics.syscall(SYS_mprotect, relro_start, relro_end - relro_start, PROT_READ|PROT_WRITE)
 		}
 
-		resolve(rela,   relasz,   symtab, strtab, versym, verneed)
-		resolve(jmprel, pltrelsz, symtab, strtab, versym, verneed)
+		resolve(exe.rela,   exe.relasz)
+		resolve(exe.jmprel, exe.pltrelsz)
 
 		if relro_end > relro_start {
 			intrinsics.syscall(SYS_mprotect, relro_start, relro_end - relro_start, PROT_READ)
 		}
 
-		if chain_loader.traps != nil {
-			intrinsics.syscall(SYS_mprotect, uintptr(rawptr(chain_loader.traps)), TRAPS_SIZE, PROT_READ|PROT_EXEC)
+		if traps := uintptr(rawptr(chain_loader.traps)); traps != 0 {
+			when ODIN_ARCH == .arm64 {
+				_odin_chain_loader_sync_code(traps, traps + uintptr(chain_loader.traps_used*TRAP_SIZE))
+			}
+			intrinsics.syscall(SYS_mprotect, traps, TRAPS_SIZE, PROT_READ|PROT_EXEC)
 		}
 
 		// The loader runs the constructors and destructors of the stub, which has none, so the executable runs its own
@@ -387,27 +432,28 @@ when ODIN_CHAIN_LOADER {
 	// which is the wrong one for a function whose ABI has changed since, such as `realpath`
 	chain_loader_lookup :: proc "contextless" (name, version: cstring) -> uintptr {
 		if version != nil {
-			dlvsym := cast(proc "c" (handle: rawptr, name, version: cstring) -> rawptr)chain_loader.got[STUB_DLVSYM]
+			dlvsym := cast(proc "c" (handle: rawptr, name, version: cstring) -> rawptr)chain_loader_got[STUB_DLVSYM]
 			return uintptr(dlvsym(nil, name, version))
 		}
-		dlsym := cast(proc "c" (handle: rawptr, name: cstring) -> rawptr)chain_loader.got[STUB_DLSYM]
+		dlsym := cast(proc "c" (handle: rawptr, name: cstring) -> rawptr)chain_loader_got[STUB_DLSYM]
 		return uintptr(dlsym(nil, name))
 	}
 
 	// The version a symbol was linked against, from the executable's version needs, or nil: musl has no versions, and
 	// no `dlvsym` to bind one with. Indices 0 and 1 are unversioned, and no version need has them
-	chain_loader_version :: proc "contextless" (versym, verneed, strtab: uintptr, sym_index: u64) -> cstring #no_bounds_check {
-		if versym == 0 || chain_loader.got[STUB_DLVSYM] == nil {
+	chain_loader_version :: proc "contextless" (sym_index: u64) -> cstring #no_bounds_check {
+		exe := &chain_loader.exe
+		if exe.versym == 0 || chain_loader_got[STUB_DLVSYM] == nil {
 			return nil
 		}
-		index := ([^]u16)(rawptr(versym))[sym_index] & 0x7fff // the top bit only marks a definition hidden
-		for need := verneed; need != 0; {
+		index := ([^]u16)(rawptr(exe.versym))[sym_index] & 0x7fff // the top bit only marks a definition hidden
+		for need := exe.verneed; need != 0; {
 			n   := (^Chain_Loader_Verneed)(rawptr(need))
 			aux := need + uintptr(n.aux)
 			for _ in 0..<n.cnt {
 				a := (^Chain_Loader_Vernaux)(rawptr(aux))
 				if a.other == index {
-					return cstring(rawptr(strtab + uintptr(a.name)))
+					return cstring(rawptr(exe.strtab + uintptr(a.name)))
 				}
 				aux += uintptr(a.next)
 			}
@@ -423,31 +469,46 @@ when ODIN_CHAIN_LOADER {
 		}
 	}
 
-	// R_X86_64_RELATIVE and DT_RELR, as the loader would for a program it maps
-	chain_loader_relocate_self :: proc "contextless" (base: uintptr, dynv: [^]Chain_Loader_Dyn) #no_bounds_check {
-		rela:   uintptr
-		relasz: uintptr
-		relr:   uintptr
-		relrsz: uintptr
-		for i := 0; dynv[i].tag != DT_NULL; i += 1 {
-			switch dynv[i].tag {
-			case DT_RELA:   rela   = base + dynv[i].val
-			case DT_RELASZ: relasz = dynv[i].val
-			case DT_RELR:   relr   = base + dynv[i].val
-			case DT_RELRSZ: relrsz = dynv[i].val
+	chain_loader_read_dynamic :: proc "contextless" () #no_bounds_check {
+		base := chain_loader.base
+		exe  := &chain_loader.exe
+		exe.runpath = ~uintptr(0)
+		for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
+			val := chain_loader.dynv[i].val
+			switch chain_loader.dynv[i].tag {
+			case DT_STRTAB:            exe.strtab   = base + val
+			case DT_STRSZ:             exe.strsz    = val
+			case DT_SYMTAB:            exe.symtab   = base + val
+			case DT_HASH:              exe.hash     = base + val
+			case DT_GNU_HASH:          exe.gnu_hash = base + val
+			case DT_VERSYM:            exe.versym   = base + val
+			case DT_VERNEED:           exe.verneed  = base + val
+			case DT_RELA:              exe.rela     = base + val
+			case DT_RELASZ:            exe.relasz   = val
+			case DT_JMPREL:            exe.jmprel   = base + val
+			case DT_PLTRELSZ:          exe.pltrelsz = val
+			case DT_RELR:              exe.relr     = base + val
+			case DT_RELRSZ:            exe.relrsz   = val
+			case DT_RUNPATH, DT_RPATH: exe.runpath  = val
 			}
 		}
-		for off := uintptr(0); off < relasz; off += size_of(Chain_Loader_Rela) {
-			r := (^Chain_Loader_Rela)(rawptr(rela + off))
-			if u32(r.info) == R_X86_64_RELATIVE {
+	}
+
+	// The RELATIVE relocations and DT_RELR, as the loader would for a program it maps
+	chain_loader_relocate_self :: proc "contextless" () #no_bounds_check {
+		base := chain_loader.base
+		exe  := &chain_loader.exe
+		for off := uintptr(0); off < exe.relasz; off += size_of(Chain_Loader_Rela) {
+			r := (^Chain_Loader_Rela)(rawptr(exe.rela + off))
+			if u32(r.info) == R_RELATIVE {
 				(^uintptr)(rawptr(base + r.offset))^ = base + uintptr(r.addend)
 			}
 		}
 
 		// An address, then bitmaps of the 63 words after it
 		at: uintptr
-		for off := uintptr(0); off < relrsz; off += size_of(uintptr) {
-			entry := (^uintptr)(rawptr(relr + off))^
+		for off := uintptr(0); off < exe.relrsz; off += size_of(uintptr) {
+			entry := (^uintptr)(rawptr(exe.relr + off))^
 			if entry & 1 == 0 {
 				at = base + entry
 				(^uintptr)(rawptr(at))^ += base
@@ -470,11 +531,11 @@ when ODIN_CHAIN_LOADER {
 		if chain_loader_read_interp("/bin/sh", buf) && chain_loader_is_executable(cstring(&buf[0])) {
 			return cstring(&buf[0])
 		}
-		if chain_loader_is_executable("/lib64/ld-linux-x86-64.so.2") {
-			return "/lib64/ld-linux-x86-64.so.2"
+		if chain_loader_is_executable(GLIBC_LOADER) {
+			return GLIBC_LOADER
 		}
-		if chain_loader_is_executable("/lib/ld-musl-x86_64.so.1") {
-			return "/lib/ld-musl-x86_64.so.1"
+		if chain_loader_is_executable(MUSL_LOADER) {
+			return MUSL_LOADER
 		}
 		return nil
 	}
@@ -487,7 +548,7 @@ when ODIN_CHAIN_LOADER {
 		return r > ~uintptr(4095) // -4095 to -1
 	}
 
-	// Opens an amd64 ELF file and reads its headers
+	// Opens an ELF file of this architecture and reads its headers
 	chain_loader_open :: proc "contextless" (path: cstring, ehdr: ^Chain_Loader_Ehdr, phdrs: ^[32]Chain_Loader_Phdr) -> (fd: uintptr, ok: bool) {
 		fd = intrinsics.syscall(SYS_openat, AT_FDCWD, uintptr(rawptr(path)), O_CLOEXEC)
 		if chain_loader_failed(fd) {
@@ -495,7 +556,7 @@ when ODIN_CHAIN_LOADER {
 		}
 		ok = intrinsics.syscall(SYS_pread64, fd, uintptr(ehdr), size_of(Chain_Loader_Ehdr), 0) == size_of(Chain_Loader_Ehdr) &&
 		     ehdr.ident[0] == 0x7f && ehdr.ident[1] == 'E' && ehdr.ident[2] == 'L' && ehdr.ident[3] == 'F' &&
-		     ehdr.ident[4] == 2 && ehdr.machine == EM_X86_64 &&
+		     ehdr.ident[4] == 2 && ehdr.machine == EM_MACHINE &&
 		     ehdr.phentsize == size_of(Chain_Loader_Phdr) && int(ehdr.phnum) <= len(phdrs^)
 		if ok {
 			phsize := uintptr(ehdr.phnum) * size_of(Chain_Loader_Phdr)
@@ -599,29 +660,13 @@ when ODIN_CHAIN_LOADER {
 	// own. Only its definitions are in the stub's hash table, which is where libraries look for the main program's
 	// symbols, including the data a copy relocation moves and the other names of that data, such as `environ`'s.
 	chain_loader_make_stub :: proc "contextless" (loader: cstring) -> (phdrs: [^]Chain_Loader_Phdr, phnum: int) #no_bounds_check {
-		base    := chain_loader.base
-		runpath := ~uintptr(0)
-		strtab, strsz, symtab, hash, gnu_hash, versym, verneed, rela, relasz: uintptr
-		for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
-			d := &chain_loader.dynv[i]
-			switch d.tag {
-			case DT_STRTAB:            strtab   = base + d.val
-			case DT_STRSZ:             strsz    = d.val
-			case DT_SYMTAB:            symtab   = base + d.val
-			case DT_HASH:              hash     = base + d.val
-			case DT_GNU_HASH:          gnu_hash = base + d.val
-			case DT_VERSYM:            versym   = base + d.val
-			case DT_VERNEED:           verneed  = base + d.val
-			case DT_RELA:              rela     = base + d.val
-			case DT_RELASZ:            relasz   = d.val
-			case DT_RUNPATH, DT_RPATH: runpath  = d.val
-			}
-		}
+		base := chain_loader.base
+		exe  := &chain_loader.exe
 
-		nexe  := chain_loader_symbol_count(hash, gnu_hash)
-		nsyms := nexe + len(STUB_SYMBOLS)
-		strs_size := int(strsz) + len("libc.so.6") + 1 + len("libdl.so.2") + 1
-		for name in STUB_SYMBOLS {
+		nexe  := chain_loader_symbol_count(exe.hash, exe.gnu_hash)
+		nsyms := nexe + len(chain_loader_stub_symbols)
+		strs_size := int(exe.strsz) + len("libc.so.6") + 1 + len("libdl.so.2") + 1
+		for name in chain_loader_stub_symbols {
 			strs_size += len(name) + 1
 		}
 
@@ -638,7 +683,6 @@ when ODIN_CHAIN_LOADER {
 		dyn_at    := take(&at, (16 + nexe)*size_of(Chain_Loader_Dyn))
 		syms_at   := take(&at, nsyms*size_of(Chain_Loader_Sym))
 		relas_at  := take(&at, nsyms*size_of(Chain_Loader_Rela))
-		got_at    := take(&at, len(STUB_SYMBOLS)*size_of(rawptr))
 		vers_at   := take(&at, nsyms*size_of(u16))
 		needs_at  := take(&at, nexe*(size_of(Chain_Loader_Verneed) + size_of(Chain_Loader_Vernaux)))
 		hash_at   := take(&at, (2 + nexe + nsyms)*size_of(u32))
@@ -654,7 +698,6 @@ when ODIN_CHAIN_LOADER {
 		dyn    := ([^]Chain_Loader_Dyn)(rawptr(m + dyn_at))
 		syms   := ([^]Chain_Loader_Sym)(rawptr(m + syms_at))
 		relas  := ([^]Chain_Loader_Rela)(rawptr(m + relas_at))
-		got    := ([^]rawptr)(rawptr(m + got_at))
 		vers   := ([^]u16)(rawptr(m + vers_at))
 		needs  := m + needs_at
 		hashes := ([^]u32)(rawptr(m + hash_at))
@@ -667,26 +710,26 @@ when ODIN_CHAIN_LOADER {
 		interp_len := min(chain_loader_cstring_len(loader), 255)
 		chain_loader_copy(interp, ([^]u8)(rawptr(loader)), interp_len)
 
-		chain_loader_copy(strs, ([^]u8)(rawptr(strtab)), int(strsz))
-		chain_loader_copy(([^]u8)(syms), ([^]u8)(rawptr(symtab)), nexe*size_of(Chain_Loader_Sym))
-		if versym != 0 {
-			chain_loader_copy(([^]u8)(vers), ([^]u8)(rawptr(versym)), nexe*size_of(u16))
+		chain_loader_copy(strs, ([^]u8)(rawptr(exe.strtab)), int(exe.strsz))
+		chain_loader_copy(([^]u8)(syms), ([^]u8)(rawptr(exe.symtab)), nexe*size_of(Chain_Loader_Sym))
+		if exe.versym != 0 {
+			chain_loader_copy(([^]u8)(vers), ([^]u8)(rawptr(exe.versym)), nexe*size_of(u16))
 		}
 
-		strsz_used := int(strsz)
+		strsz_used := int(exe.strsz)
 		libc  := chain_loader_append(strs, &strsz_used, "libc.so.6")
 		libdl := chain_loader_append(strs, &strsz_used, "libdl.so.2")
-		for name, i in STUB_SYMBOLS {
+		for name, i in chain_loader_stub_symbols {
 			binding := STB_WEAK if i == STUB_DLVSYM else STB_GLOBAL // musl has no `dlvsym`
 			syms[nexe+i].name = u32(chain_loader_append(strs, &strsz_used, name))
 			syms[nexe+i].info = u8(binding<<4 | STT_FUNC)
 			vers[nexe+i]      = 1 // unversioned
-			relas[i].offset   = rel(&got[i])
-			relas[i].info     = u64(nexe+i)<<32 | R_X86_64_GLOB_DAT
+			relas[i].offset   = rel(&chain_loader_got[i])
+			relas[i].info     = u64(nexe+i)<<32 | R_GLOB_DAT
 		}
-		nrelas := len(STUB_SYMBOLS)
-		for off := uintptr(0); off < relasz; off += size_of(Chain_Loader_Rela) {
-			if r := (^Chain_Loader_Rela)(rawptr(rela + off)); u32(r.info) == R_X86_64_COPY {
+		nrelas := len(chain_loader_stub_symbols)
+		for off := uintptr(0); off < exe.relasz; off += size_of(Chain_Loader_Rela) {
+			if r := (^Chain_Loader_Rela)(rawptr(exe.rela + off)); u32(r.info) == R_COPY {
 				relas[nrelas].offset = r.offset
 				relas[nrelas].info   = r.info
 				nrelas += 1
@@ -728,7 +771,7 @@ when ODIN_CHAIN_LOADER {
 		prev: ^Chain_Loader_Verneed
 		out    := needs
 		nneeds := 0
-		for need := verneed; need != 0; {
+		for need := exe.verneed; need != 0; {
 			n   := (^Chain_Loader_Verneed)(rawptr(need))
 			o   := (^Chain_Loader_Verneed)(rawptr(out))
 			aux := need + uintptr(n.aux)
@@ -763,8 +806,8 @@ when ODIN_CHAIN_LOADER {
 		}
 
 		// The executable's RUNPATH, for `dlopen`, which searches the paths of the program it is called from
-		if runpath != ~uintptr(0) {
-			add(dyn, &d, DT_RUNPATH, runpath)
+		if exe.runpath != ~uintptr(0) {
+			add(dyn, &d, DT_RUNPATH, exe.runpath)
 		}
 		add(dyn, &d, DT_HASH,    rel(hashes))
 		add(dyn, &d, DT_STRTAB,  rel(strs))
@@ -819,8 +862,6 @@ when ODIN_CHAIN_LOADER {
 		phdrs[0].filesz = uintptr(n) * size_of(Chain_Loader_Phdr)
 		phdrs[0].memsz  = uintptr(n) * size_of(Chain_Loader_Phdr)
 
-		chain_loader.got = got
-		_odin_chain_loader_libc_start_main = &got[0]
 		return phdrs, n
 	}
 
@@ -899,20 +940,15 @@ when ODIN_CHAIN_LOADER {
 			chain_loader_die("too many functions missing from this system's libraries, such as ", name, version)
 		}
 
-		code := chain_loader.traps[chain_loader.traps_used*TRAP_SIZE:]
+		trap := chain_loader.traps[chain_loader.traps_used*TRAP_SIZE:]
 		chain_loader.traps_used += 1
 
-		code[0], code[1] = 0x48, 0xbf // movabs $name, %rdi
-		intrinsics.unaligned_store((^uintptr)(&code[2]), uintptr(rawptr(name)))
-
-		code[10], code[11] = 0x48, 0xbe // movabs $version, %rsi
-		intrinsics.unaligned_store((^uintptr)(&code[12]), uintptr(rawptr(version)))
-
-		code[20], code[21] = 0x48, 0xb8 // movabs $chain_loader_missing, %rax
-		intrinsics.unaligned_store((^uintptr)(&code[22]), uintptr(rawptr(chain_loader_missing)))
-
-		code[30], code[31] = 0xff, 0xe0 // jmp *%rax
-		return uintptr(rawptr(code))
+		chain_loader_copy(trap, &chain_loader_trap_code[0], len(chain_loader_trap_code))
+		words := ([^]uintptr)(rawptr(&trap[len(chain_loader_trap_code)]))
+		words[0] = uintptr(rawptr(name))
+		words[1] = uintptr(rawptr(version))
+		words[2] = uintptr(rawptr(chain_loader_missing))
+		return uintptr(rawptr(trap))
 	}
 
 	chain_loader_missing :: proc "c" (name, version: cstring) -> ! {
@@ -941,11 +977,12 @@ when ODIN_CHAIN_LOADER {
 		intrinsics.syscall(SYS_write, 2, uintptr(raw_data(s)), uintptr(len(s)))
 	}
 
+	// The kernel's page size, which is 4, 16, or 64 KiB on arm64
 	chain_loader_trunc :: #force_inline proc "contextless" (x: uintptr) -> uintptr {
-		return x &~ (PAGE_SIZE-1)
+		return x &~ (chain_loader.page_size-1)
 	}
 
 	chain_loader_round :: #force_inline proc "contextless" (x: uintptr) -> uintptr {
-		return (x + PAGE_SIZE-1) &~ (PAGE_SIZE-1)
+		return chain_loader_trunc(x + chain_loader.page_size-1)
 	}
 }

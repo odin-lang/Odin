@@ -2786,8 +2786,8 @@ gb_internal bool init_build_paths(String init_filename) {
 			gb_printf_err("-chain-loader is only for Linux, and not for Android\n");
 			return false;
 		}
-		if (build_context.metrics.arch != TargetArch_amd64) {
-			gb_printf_err("-chain-loader only supports amd64 for now\n");
+		if (build_context.metrics.arch != TargetArch_amd64 && build_context.metrics.arch != TargetArch_arm64) {
+			gb_printf_err("-chain-loader only supports amd64 and arm64 for now\n");
 			return false;
 		}
 		if (build_context.build_mode != BuildMode_Executable) {
@@ -2798,8 +2798,7 @@ gb_internal bool init_build_paths(String init_filename) {
 			gb_printf_err("-chain-loader and -no-crt cannot be used together: -chain-loader uses the system's libc\n");
 			return false;
 		}
-		// NOTE(bill): the libraries' data is reached through the GOT, never copied into the executable: libc only
-		// ever uses its own `environ`, `optind` and others, as the loader never sees the executable's copies
+		// NOTE(bill): `_start` relocates the executable itself, which must be position independent
 		if (build_context.reloc_mode == RelocMode_Default) {
 			build_context.reloc_mode = RelocMode_PIC;
 		} else if (build_context.reloc_mode != RelocMode_PIC) {

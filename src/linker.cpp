@@ -1537,6 +1537,11 @@ try_cross_linking:;
 				// required for RELRO
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,now -Wl,-z,relro ");
 
+				if (glibc_has_own_start()) {
+					// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
+					link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
+				}
+
 				if (glibc_version_is_given()) {
 					// NOTE(bill): the link sees glibc through stub libraries for the floor, see glibc.cpp. The host's other
 					// shared libraries can need newer glibc versions than the stubs have, which is for the system that runs the program
@@ -1548,10 +1553,6 @@ try_cross_linking:;
 					platform_lib_str = append_quoted(platform_lib_str, stubs);
 					platform_lib_str = gb_string_appendc(platform_lib_str, " -Wl,--allow-shlib-undefined ");
 
-					if (glibc_has_own_start()) {
-						// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
-						link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
-					}
 					if (build_context.minimum_glibc_version < 23600) {
 						// NOTE(bill): packed relative relocations need `GLIBC_ABI_DT_RELR`, which is glibc 2.36's
 						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,nopack-relative-relocs ");
@@ -1563,7 +1564,6 @@ try_cross_linking:;
 					// which maps the system's dynamic loader itself (base/runtime/entry_chain_loader_linux.odin).
 					// The shared libraries are linked as usual, which leaves dynamic relocations for the runtime to resolve,
 					// apart from copy relocations, which the loader applies
-					link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
 					platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-dynamic-linker ");
 				}
 			}

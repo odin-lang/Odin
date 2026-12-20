@@ -59,10 +59,10 @@ gb_internal bool glibc_version_is_given(void) {
 	return build_context.minimum_glibc_version != 0;
 }
 
-// An executable starts through Odin's own `_start` (`glibc_start_asm`), unless -chain-loader gives it another, which
-// starts libc through the system's dynamic loader (base/runtime/entry_chain_loader_linux.odin)
+// An executable starts through Odin's own `_start`: `glibc_start_asm`'s with a floor, and `chain_loader_start_asm`'s
+// with -chain-loader, which starts libc through the system's dynamic loader (base/runtime/entry_chain_loader_linux.odin)
 gb_internal bool glibc_has_own_start(void) {
-	return glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt && !build_context.chain_loader;
+	return build_context.chain_loader || (glibc_version_is_given() && build_context.build_mode == BuildMode_Executable && !build_context.no_crt);
 }
 
 // "2.2.5" -> 20205: from two to `max_parts` numbers, each below 100; 0 for anything else
@@ -259,6 +259,47 @@ gb_global char const *const glibc_stat_wrappers[] = {
 	"stat", "fstat", "lstat", "fstatat", "stat64", "fstat64", "lstat64", "fstatat64", "mknod", "mknodat",
 };
 
+// A function of module asm
+gb_internal gbString glibc_asm_function(gbString s, char const *name, char const *code) {
+	return gb_string_append_fmt(s,
+		".pushsection .text\n"
+		".globl %s\n"
+		".hidden %s\n"
+		".type %s, %%function\n"
+		".p2align 4\n"
+		"%s:\n"
+		"%s"
+		".size %s, .-%s\n"
+		".popsection\n",
+		name, name, name, name, code, name, name);
+}
+
+// `-nostartfiles` drops `crtbegin.o` as well, so an executable with its own `_start` also defines `__dso_handle`,
+// which C and C++ code passes to `__cxa_atexit`, and `_IO_stdin_used`, which tells glibc that the program uses the
+// current `FILE` (0x20001, csu/init.c)
+gb_internal gbString glibc_asm_crt_symbols(gbString s) {
+	int ptr_size = cast(int)build_context.metrics.ptr_size;
+	return gb_string_append_fmt(s,
+		".pushsection .data.rel.ro,\"aw\"\n"
+		".weak __dso_handle\n"
+		".hidden __dso_handle\n"
+		".type __dso_handle, %%object\n"
+		".balign %d\n"
+		"__dso_handle:\n"
+		"\t.%dbyte __dso_handle\n"
+		".size __dso_handle, %d\n"
+		".popsection\n"
+		".pushsection .rodata\n"
+		".globl _IO_stdin_used\n"
+		".type _IO_stdin_used, %%object\n"
+		".balign 4\n"
+		"_IO_stdin_used:\n"
+		"\t.4byte 0x20001\n"
+		".size _IO_stdin_used, 4\n"
+		".popsection\n",
+		ptr_size, ptr_size, ptr_size);
+}
+
 // Odin's own `_start` for an executable, which replaces the host's `Scrt1.o` (`-nostartfiles`):
 //
 //     __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end)
@@ -274,10 +315,6 @@ gb_global char const *const glibc_stat_wrappers[] = {
 //   * `stack_end` is where the stack started: argc, then argv and envp
 //
 // The ABI of each architecture says what is in the registers and on the stack at the entry point.
-//
-// `-nostartfiles` drops `crtbegin.o` as well, so this also defines `__dso_handle`, which C and C++ code
-// passes to `__cxa_atexit`, and `_IO_stdin_used`, which tells glibc that the program uses the current `FILE`
-// (0x20001, csu/init.c).
 gb_internal gbString glibc_start_asm(void) {
 	TargetArchKind arch = build_context.metrics.arch;
 	char const *code = nullptr;
@@ -385,42 +422,150 @@ gb_internal gbString glibc_start_asm(void) {
 	}
 	GB_ASSERT(code != nullptr);
 
-	gbString s = gb_string_make(heap_allocator(), ".pushsection .text\n");
+	gbString s = gb_string_make(heap_allocator(), "");
 	if (arch == TargetArch_arm32) {
 		s = gb_string_appendc(s, ".arm\n"); // whichever instruction set the module asm starts in
 	}
-	s = gb_string_appendc(s,
-		".globl _start\n"
-		".type _start, %function\n"
-		".p2align 4\n"
-		"_start:\n");
-	s = gb_string_appendc(s, code);
-	s = gb_string_appendc(s,
-		".size _start, .-_start\n"
-		".popsection\n");
+	s = glibc_asm_function(s, "_start", code);
+	return glibc_asm_crt_symbols(s);
+}
 
-	int ptr_size = cast(int)build_context.metrics.ptr_size;
-	s = gb_string_append_fmt(s,
-		".pushsection .data.rel.ro,\"aw\"\n"
-		".weak __dso_handle\n"
-		".hidden __dso_handle\n"
-		".type __dso_handle, %%object\n"
-		".balign %d\n"
-		"__dso_handle:\n"
-		"\t.%dbyte __dso_handle\n"
-		".size __dso_handle, %d\n"
-		".popsection\n",
-		ptr_size, ptr_size, ptr_size);
+// -chain-loader's entry points, around base/runtime/entry_chain_loader_linux.odin:
+//
+//   * `_start`, where the kernel starts the executable. It has no PT_INTERP, so nothing is loaded or relocated yet
+//   * `_odin_chain_loader_jump(stack, entry)`, which enters the system's dynamic loader with the stack the kernel
+//     gave `_start`. The kernel leaves no `rtld_fini` for a loader
+//   * `_odin_chain_loader_entry`, where the loader enters the program, at AT_ENTRY. As `glibc_start_asm`'s `_start`
+//     does, it calls `__libc_start_main`, which the loader looked up for the stub, but with no `init`: the runtime
+//     runs `.init_array` itself
+//   * `_odin_chain_loader_main(argc, argv, envp)`, which `__libc_start_main` calls: `_odin_chain_loader_link`, then
+//     `main`
+//   * `_odin_chain_loader_sync_code(start, end)`, on arm64 only, which makes code the runtime wrote visible to
+//     instruction fetches, as `__clear_cache` would
+gb_internal gbString chain_loader_start_asm(void) {
+	char const *start = nullptr;
+	char const *jump  = nullptr;
+	char const *entry = nullptr;
+	char const *main  = nullptr;
+	char const *sync  = nullptr;
+	switch (build_context.metrics.arch) {
+	case TargetArch_amd64:
+		start =
+			"\txorl %ebp, %ebp\n"                                       // the outermost frame
+			"\tmovq %rsp, %rdi\n"                                       // argc, argv..., envp..., auxv...
+			"\tleaq __ehdr_start(%rip), %rsi\n"                         // where the kernel mapped the executable
+			"\tleaq _DYNAMIC(%rip), %rdx\n"
+			"\tandq $-16, %rsp\n"
+			"\tcall _odin_chain_loader_start\n"
+			"\thlt\n";
+		jump =
+			"\tmovq %rdi, %rsp\n"
+			"\txorl %ebp, %ebp\n"
+			"\txorl %edx, %edx\n"                                       // rtld_fini
+			"\tjmp *%rsi\n";
+		entry =
+			"\txorl %ebp, %ebp\n"
+			"\tmovq %rdx, %r9\n"                                        // rtld_fini
+			"\tmovq %rsp, %r10\n"                                       // argc, argv..., envp...
+			"\tmovq (%r10), %rsi\n"                                     // argc
+			"\tleaq 8(%r10), %rdx\n"                                    // argv
+			"\tandq $-16, %rsp\n"
+			"\tpushq %r10\n"                                            // keeps %rsp 16-byte aligned at the call
+			"\tpushq %r10\n"                                            // stack_end, the seventh argument
+			"\txorl %r8d, %r8d\n"                                       // fini
+			"\txorl %ecx, %ecx\n"                                       // init
+			"\tleaq _odin_chain_loader_main(%rip), %rdi\n"              // main
+			"\tcall *_odin_chain_loader_got(%rip)\n"                    // `__libc_start_main`, from the stub's GOT
+			"\thlt\n";
+		main =
+			"\tpushq %rdi\n"
+			"\tpushq %rsi\n"
+			"\tpushq %rdx\n"                                            // with the return address, %rsp is 16-byte aligned at the call
+			"\tcall _odin_chain_loader_link\n"
+			"\tpopq %rdx\n"
+			"\tpopq %rsi\n"
+			"\tpopq %rdi\n"
+			"\tjmp main\n";
+		break;
 
-	return gb_string_appendc(s,
-		".pushsection .rodata\n"
-		".globl _IO_stdin_used\n"
-		".type _IO_stdin_used, %object\n"
-		".balign 4\n"
-		"_IO_stdin_used:\n"
-		"\t.4byte 0x20001\n"
-		".size _IO_stdin_used, 4\n"
-		".popsection\n");
+	case TargetArch_arm64:
+		start =
+			"\tmov x29, #0\n"                                           // the outermost frame
+			"\tmov x30, #0\n"
+			"\tmov x0, sp\n"                                            // argc, argv..., envp..., auxv...
+			"\tadrp x1, __ehdr_start\n"                                 // where the kernel mapped the executable
+			"\tadd x1, x1, :lo12:__ehdr_start\n"
+			"\tadrp x2, _DYNAMIC\n"
+			"\tadd x2, x2, :lo12:_DYNAMIC\n"
+			"\tbl _odin_chain_loader_start\n"
+			"\tbrk #0\n";
+		jump =
+			"\tmov sp, x0\n"
+			"\tmov x29, #0\n"
+			"\tmov x30, #0\n"
+			"\tmov x0, #0\n"                                            // rtld_fini
+			"\tbr x1\n";
+		entry =
+			"\tmov x29, #0\n"
+			"\tmov x30, #0\n"
+			"\tmov x5, x0\n"                                            // rtld_fini
+			"\tmov x6, sp\n"                                            // stack_end: argc, argv..., envp...
+			"\tldr x1, [x6]\n"                                          // argc
+			"\tadd x2, x6, #8\n"                                        // argv
+			"\tadr x0, _odin_chain_loader_main\n"                       // main
+			"\tmov x3, #0\n"                                            // init
+			"\tmov x4, #0\n"                                            // fini
+			"\tadrp x7, _odin_chain_loader_got\n"                       // `__libc_start_main`, from the stub's GOT
+			"\tldr x7, [x7, :lo12:_odin_chain_loader_got]\n"
+			"\tblr x7\n"
+			"\tbrk #0\n";
+		main =
+			"\tstp x29, x30, [sp, #-48]!\n"
+			"\tstp x0, x1, [sp, #16]\n"
+			"\tstr x2, [sp, #32]\n"
+			"\tbl _odin_chain_loader_link\n"
+			"\tldp x0, x1, [sp, #16]\n"
+			"\tldr x2, [sp, #32]\n"
+			"\tldp x29, x30, [sp], #48\n"
+			"\tb main\n";
+		// NOTE(bill): the data cache is cleaned to where instruction fetches see it, then the instruction cache is
+		// invalidated, a line at a time. CTR_EL0 gives the lines' sizes, in log2 words
+		sync =
+			"\tmrs x3, ctr_el0\n"
+			"\tmov x4, #4\n"
+			"\tubfx x5, x3, #16, #4\n"
+			"\tlsl x5, x4, x5\n"                                        // the data cache's line size
+			"\tsub x6, x5, #1\n"
+			"\tbic x2, x0, x6\n"
+			"1:\tdc cvau, x2\n"
+			"\tadd x2, x2, x5\n"
+			"\tcmp x2, x1\n"
+			"\tb.lo 1b\n"
+			"\tdsb ish\n"
+			"\tand x5, x3, #15\n"
+			"\tlsl x5, x4, x5\n"                                        // the instruction cache's line size
+			"\tsub x6, x5, #1\n"
+			"\tbic x2, x0, x6\n"
+			"2:\tic ivau, x2\n"
+			"\tadd x2, x2, x5\n"
+			"\tcmp x2, x1\n"
+			"\tb.lo 2b\n"
+			"\tdsb ish\n"
+			"\tisb\n"
+			"\tret\n";
+		break;
+	}
+	GB_ASSERT(start != nullptr);
+
+	gbString s = gb_string_make(heap_allocator(), "");
+	s = glibc_asm_function(s, "_start",                   start);
+	s = glibc_asm_function(s, "_odin_chain_loader_jump",  jump);
+	s = glibc_asm_function(s, "_odin_chain_loader_entry", entry);
+	s = glibc_asm_function(s, "_odin_chain_loader_main",  main);
+	if (sync != nullptr) {
+		s = glibc_asm_function(s, "_odin_chain_loader_sync_code", sync);
+	}
+	return glibc_asm_crt_symbols(s);
 }
 
 
