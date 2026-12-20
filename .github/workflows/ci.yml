@@ -322,13 +322,18 @@ jobs:
       # The tests find their assets through ODIN_ROOT, an absolute path, and expect a regular user.
       # The core:net and core:nbio tests need IPv6 loopback and io_uring, which Docker's defaults take away.
       # The time zone and certificate store tests need the system's time zones and CA certificates, which minimal images leave out.
+      # On amd64, CentOS 7 gets only the system calls of its own kernel, Linux 3.10: newer ones answer ENOSYS, and MADV_FREE EINVAL.
       - name: Run them on CentOS 7, Ubuntu 18.04, and Debian 11
         run: |
           for pair in centos:7=2.17 ubuntu:18.04=2.27 debian:bullseye=2.31; do
             image=${pair%=*}
             floor=${pair#*=}
+            seccomp=unconfined
+            if [ $image = centos:7 ] && [ "$(uname -m)" = x86_64 ]; then
+              seccomp=.github/seccomp_linux_3.10.json
+            fi
             echo "::group::$image, glibc $floor"
-            docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
+            docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=$seccomp \
               -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
               -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
               "$image" sh -c "./minimum_glibc/demo_$floor && ./minimum_glibc/core_$floor"
@@ -372,11 +377,15 @@ jobs:
             image=${pair%=*}
             floor=${pair#*=}
             run="./chain_loader/demo_$floor && ./chain_loader/core_$floor"
+            seccomp=unconfined
+            if [ $image = centos:7 ]; then
+              seccomp=.github/seccomp_linux_3.10.json
+            fi
             echo "::group::$image, glibc floor $floor"
             if [ $image = runner ]; then
               sh -c "$run"
             else
-              docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=unconfined \
+              docker run --rm --user "$(id -u):$(id -g)" --network host --security-opt seccomp=$seccomp \
                 -v "$PWD:$PWD" -w "$PWD" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
                 -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
                 "$image" sh -c "$run"
