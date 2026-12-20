@@ -907,6 +907,17 @@ when ODIN_CHAIN_LOADER {
 		return n
 	}
 
+	// Whether `name` starts with `prefix`. Volatile, or LLVM may make it a call to `strncmp`
+	chain_loader_starts :: proc "contextless" (name: cstring, prefix: string) -> bool #no_bounds_check {
+		p := ([^]u8)(rawptr(name))
+		for c, i in transmute([]u8)prefix {
+			if intrinsics.volatile_load(&p[i]) != c {
+				return false
+			}
+		}
+		return true
+	}
+
 	// Whether `name` is `s` and then `suffix`. Volatile, or LLVM may make it a call to `strcmp`
 	chain_loader_is :: proc "contextless" (name, s: cstring, suffix := "") -> bool #no_bounds_check {
 		p := ([^]u8)(rawptr(name))
@@ -1019,6 +1030,21 @@ when ODIN_CHAIN_LOADER {
 	// are written here
 	chain_loader_fallback :: proc "contextless" (name: cstring) -> rawptr {
 		if _, stem := chain_loader_match(CHAIN_LOADER_LFS64, name, "64"); stem != nil {
+			return rawptr(chain_loader_lookup(stem, nil))
+		}
+		// glibc 2.38's C23 forms of the strto and scanf functions read a `0b` prefix, and bind to the forms without it. The scanf ones bind to the `__isoc99_` ones: glibc's plain ones read `%as` as GNU's allocation. musl has no `_l` forms. There, one taking a locale binds to the form without: musl's ignore the locale, and a C function ignores a fourth argument it does not take
+		if n := chain_loader_cstring_len(name); n < 32 && chain_loader_starts(name, "__isoc23_") {
+			c99: [32]u8 = ---
+			chain_loader_copy(&c99[0], ([^]u8)(rawptr(name)), n+1)
+			c99[6], c99[7] = '9', '9'
+			if chain_loader_is(cstring(&c99[n-5]), "scanf") {
+				return rawptr(chain_loader_lookup(cstring(&c99[0]), nil))
+			}
+			stem := cstring(&c99[9])
+			if f := chain_loader_lookup(stem, nil); f != 0 || !chain_loader_is(cstring(&c99[n-2]), "_l") {
+				return rawptr(f)
+			}
+			c99[n-2] = 0
 			return rawptr(chain_loader_lookup(stem, nil))
 		}
 		// One that differs only in its locking, or in the width of its offset on a 32-bit system, is the same function
