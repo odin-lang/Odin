@@ -7,6 +7,8 @@
 //   * a glibc binding with no version at or below the floor is a compile-time error (checker.cpp)
 //   * the link sees glibc through stub libraries for the floor, not the host's, so a reference the pins cannot see,
 //     such as one from C code in a static archive, gets the floor's version too (glibc_write_stub_libraries)
+//   * below 2.33, base:runtime defines `stat` and the others that `libc_nonshared.a` held until then, which C code
+//     built with a newer glibc calls as functions (glibc_stat_wrappers)
 //   * after the link, every glibc version the output needs is checked against the floor (linker.cpp)
 //   * libcrypt counts as glibc: it was part of glibc until 2.39, and libxcrypt's `libcrypt.so.1` keeps its versions.
 //     Its stub is `libcrypt.so.1`, never libxcrypt's `libcrypt.so.2`, which has none of them
@@ -249,6 +251,12 @@ gb_global char const *const glibc_libcalls[] = {
 	"fminimum",  "fminimumf",  "fmaximum",  "fmaximumf",
 	"fminimum_num", "fminimum_numf", "fmaximum_num", "fmaximum_numf",
 	"ldexp",     "ldexpf",     "frexp",     "frexpf",     "modf",  "modff",
+};
+
+// The functions `libc_nonshared.a` held before glibc 2.33, which base:runtime defines below a 2.33 floor
+// (glibc_stat_linux.odin). They are hidden, as glibc's own were: a shared library never exports them
+gb_global char const *const glibc_stat_wrappers[] = {
+	"stat", "fstat", "lstat", "fstatat", "stat64", "fstat64", "lstat64", "fstatat64", "mknod", "mknodat",
 };
 
 // Odin's own `_start` for an executable, which replaces the host's `Scrt1.o` (`-nostartfiles`):

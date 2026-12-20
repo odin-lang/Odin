@@ -3500,6 +3500,8 @@ gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
 //   * A name the program defines is never pinned, as `.symver` on a defined name defines `name@VERSION`,
 //     and neither is a name bound to a library that is not glibc
 //   * Always `@` and never `@@`, which is an error on an undefined name
+//
+// Below a 2.33 floor, it also hides base:runtime's stand-ins for what `libc_nonshared.a` held (`glibc_stat_wrappers`).
 gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 	u32 floor = build_context.minimum_glibc_version;
 
@@ -3539,6 +3541,12 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobalAlias(mod); v != nullptr; v = LLVMGetNextGlobalAlias(v)) {
 			exclude(value_name(v));
+		}
+		for (char const *name : glibc_stat_wrappers) {
+			LLVMValueRef v = LLVMGetNamedFunction(mod, name);
+			if (floor < 23300 && v != nullptr && !LLVMIsDeclaration(v)) {
+				LLVMSetVisibility(v, LLVMHiddenVisibility);
+			}
 		}
 	}
 
