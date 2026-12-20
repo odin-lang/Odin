@@ -146,6 +146,9 @@ when ODIN_CHAIN_LOADER {
 		R_JUMP_SLOT :: 7
 		R_RELATIVE  :: 8
 
+		// The x86-64 psABI binds GLOB_DAT and JUMP_SLOT to the symbol alone, and GNU ld's `-z mark-plt` puts each PLT entry's offset in their addends
+		GOT_ADDEND :: false
+
 		// movq name(%rip), %rdi; movq version(%rip), %rsi; jmp *missing(%rip); int3, to align the words
 		@(rodata)
 		chain_loader_trap_code := [?]u8{
@@ -173,6 +176,8 @@ when ODIN_CHAIN_LOADER {
 		R_GLOB_DAT  :: 1025
 		R_JUMP_SLOT :: 1026
 		R_RELATIVE  :: 1027
+
+		GOT_ADDEND :: true // AArch64 binds GLOB_DAT and JUMP_SLOT to the symbol plus the addend
 
 		// ldr x0, name; ldr x1, version; ldr x16, missing; br x16
 		@(rodata)
@@ -379,7 +384,8 @@ when ODIN_CHAIN_LOADER {
 					}
 					addr = chain_loader_trap(name, version)
 				}
-				(^uintptr)(rawptr(chain_loader.base + rel.offset))^ = addr + uintptr(rel.addend)
+				addend := uintptr(rel.addend) if GOT_ADDEND || kind == R_ABS64 else 0
+				(^uintptr)(rawptr(chain_loader.base + rel.offset))^ = addr + addend
 			}
 		}
 

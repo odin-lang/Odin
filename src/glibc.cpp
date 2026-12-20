@@ -1131,6 +1131,7 @@ gb_internal bool glibc_check_versions(String path, bool is_library) {
 		array_add(&sections, s);
 	}
 
+	u32 const SHT_RELA        = 4;
 	u32 const SHT_DYNSYM      = 11;
 	u32 const SHT_GNU_verneed = 0x6ffffffe;
 	u32 const SHT_GNU_versym  = 0x6fffffff;
@@ -1178,12 +1179,30 @@ gb_internal bool glibc_check_versions(String path, bool is_library) {
 			vn += vn_next;
 		}
 	}
+	// The x86-64 psABI binds GLOB_DAT and JUMP_SLOT to the symbol alone, and GNU ld's `-z mark-plt` puts each PLT entry's offset in their addends; glibc before 2.36 adds them to what it binds
+	bool has_got_addends = false;
+	if (build_context.metrics.arch == TargetArch_amd64 && floor < 23600) {
+		for (GlibcElfSection const &s : sections) {
+			for (u64 rela = s.offset; s.type == SHT_RELA && r.ok && rela + 24 <= s.offset + s.size; rela += 24) {
+				u64 type   = glibc_elf_read(&r, rela+8, 4);
+				u64 addend = glibc_elf_read(&r, rela+16, 8);
+				has_got_addends |= (type == 6 /*R_X86_64_GLOB_DAT*/ || type == 7 /*R_X86_64_JUMP_SLOT*/) && addend != 0;
+			}
+		}
+	}
 	if (!r.ok) {
-		gb_printf_err("%s: %.*s has malformed version sections, so its glibc versions cannot be checked\n", severity, LIT(path));
+		gb_printf_err("%s: %.*s has malformed sections, so its glibc versions cannot be checked\n", severity, LIT(path));
 		return false;
 	}
+	if (has_got_addends) {
+		gb_printf_err("%s: %.*s has GOT relocations with addends, as GNU ld's -z mark-plt gives them, and a glibc older than 2.36 binds them to the wrong address\n",
+		              severity, LIT(path));
+		if (!is_library) {
+			gb_printf_err("\tLink with -extra-linker-flags:\"-Wl,-z,nomark-plt\"\n");
+		}
+	}
 	if (too_new.count == 0) {
-		return true;
+		return !has_got_addends;
 	}
 
 	GlibcElfSection dynstr = {};
