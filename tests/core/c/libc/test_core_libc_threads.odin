@@ -4,14 +4,13 @@ package test_core_libc
 import "base:intrinsics"
 import "core:c/libc"
 import "core:testing"
+import "core:time"
 
+// From core:time, which reads the clock without libc: on 32-bit, libc's `timespec_get` needs glibc 2.34
 @(private="file")
-deadline :: proc "contextless" (ms: libc.long) -> (ts: libc.timespec) {
-	libc.timespec_get(&ts, libc.TIME_UTC)
-	ts.tv_nsec += ms * 1_000_000
-	ts.tv_sec  += libc.time_t(ts.tv_nsec / 1_000_000_000)
-	ts.tv_nsec %= 1_000_000_000
-	return
+deadline :: proc "contextless" (ms: i64) -> libc.timespec {
+	ns := time.to_unix_nanoseconds(time.now()) + ms*1_000_000
+	return {tv_sec = libc.time_t(ns / 1_000_000_000), tv_nsec = libc.long(ns % 1_000_000_000)}
 }
 
 @(test)
