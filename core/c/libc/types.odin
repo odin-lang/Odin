@@ -4,6 +4,12 @@ import "core:c"
 
 #assert(!ODIN_NO_CRT, `"core:c/libc" cannot be imported when '-no-crt' is used`)
 
+// glibc on 32-bit Linux, as C gets it with `_TIME_BITS=64`: 64-bit `off_t` and `time_t`,
+// under names such as `fopen64` and `__time64`.
+// The time functions need glibc 2.34.
+@(private)
+GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+
 char           :: c.char // assuming -funsigned-char
 
 schar          :: c.schar

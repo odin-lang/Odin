@@ -1,3 +1,9 @@
+// On 32-bit Linux, core:sys/posix follows glibc's 64-bit file and time ABI.
+#if defined(__linux__) && !defined(__ANDROID__) && (defined(__i386__) || defined(__arm__))
+#define _FILE_OFFSET_BITS 64
+#define _TIME_BITS 64
+#endif
+
 #include <stddef.h>
 #include <dirent.h>
 #include <fcntl.h>

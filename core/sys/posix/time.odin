@@ -169,6 +169,15 @@ when ODIN_OS == .NetBSD {
 	@(private) LCLOCKSETTIME :: "__clock_settime50"
 	@(private) LNANOSLEEP    :: "__nanosleep50"
 	@(private) LTIMEZONE     :: "__timezone13"
+} else when GLIBC_TIME64 {
+	@(private) LCTIMER       :: "__ctime64_r"
+	@(private) LGMTIMER      :: "__gmtime64_r"
+	@(private) LLOCALTIMER   :: "__localtime64_r"
+	@(private) LCLOCKGETRES  :: "__clock_getres64"
+	@(private) LCLOCKGETTIME :: "__clock_gettime64"
+	@(private) LCLOCKSETTIME :: "__clock_settime64"
+	@(private) LNANOSLEEP    :: "__nanosleep64"
+	@(private) LTIMEZONE     :: "timezone"
 } else {
 	@(private) LCTIMER       :: "ctime_r"
 	@(private) LGMTIMER      :: "gmtime_r"

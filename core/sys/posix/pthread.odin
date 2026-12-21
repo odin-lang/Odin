@@ -598,6 +598,9 @@ when ODIN_OS == .Darwin {
 	} else when ODIN_ARCH == .arm64 {
 		@(private)
 		__SIZEOF_PTHREAD_ATTR_T :: 64
+	} else when size_of(rawptr) == 4 {
+		@(private)
+		__SIZEOF_PTHREAD_ATTR_T :: 36
 	} else {
 		@(private)
 		__SIZEOF_PTHREAD_ATTR_T :: 56
@@ -618,6 +621,17 @@ when ODIN_OS == .Darwin {
 
 		pthread_mutex_t :: struct {
 			__private: [10 when size_of(rawptr) == 8 else 1]i32,
+		}
+	} else when size_of(rawptr) == 4 {
+		// glibc's and musl's sizes; glibc aligns `pthread_cond_t` as `long long`.
+		pthread_cond_t :: struct #raw_union {
+			__size:  [48]c.char,
+			__align: c.longlong,
+		}
+
+		pthread_mutex_t :: struct #raw_union {
+			__size:  [24]c.char,
+			__align: c.long,
 		}
 	} else {
 		pthread_cond_t :: struct {

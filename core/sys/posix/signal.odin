@@ -1151,7 +1151,7 @@ when ODIN_OS == .Darwin {
 		__SI_PAD_SIZE :: (__SI_MAX_SIZE / size_of(c.int)) - 3
 	}
 
-	siginfo_t :: struct #align(8) {
+	siginfo_t :: struct {
 		si_signo:  Signal, /* [PSX] signal number */
 		si_errno:  Errno,  /* [PSX] errno value associated with this signal */
 		si_code: struct #raw_union { /* [PSX] specific more detailed codes per signal */

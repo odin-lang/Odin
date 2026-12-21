@@ -56,6 +56,7 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 		mktime       :: proc(timeptr: ^tm) -> time_t ---
 		@(link_name=LTIME)
 		time         :: proc(timer: ^time_t) -> time_t ---
+		@(link_name=LTIMESPEC_GET)
 		timespec_get :: proc(ts: ^timespec, base: int) -> int ---
 
 		// 7.27.3 Time conversion functions
@@ -70,19 +71,29 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 	}
 
 	when ODIN_OS == .NetBSD {
-		@(private) LDIFFTIME  :: "__difftime50"
-		@(private) LMKTIME    :: "__mktime50"
-		@(private) LTIME      :: "__time50"
-		@(private) LCTIME     :: "__ctime50"
-		@(private) LGMTIME    :: "__gmtime50"
-		@(private) LLOCALTIME :: "__localtime50"
+		@(private) LDIFFTIME     :: "__difftime50"
+		@(private) LMKTIME       :: "__mktime50"
+		@(private) LTIME         :: "__time50"
+		@(private) LCTIME        :: "__ctime50"
+		@(private) LGMTIME       :: "__gmtime50"
+		@(private) LLOCALTIME    :: "__localtime50"
+		@(private) LTIMESPEC_GET :: "timespec_get"
+	} else when GLIBC_TIME64 {
+		@(private) LDIFFTIME     :: "__difftime64"
+		@(private) LMKTIME       :: "__mktime64"
+		@(private) LTIME         :: "__time64"
+		@(private) LCTIME        :: "__ctime64"
+		@(private) LGMTIME       :: "__gmtime64"
+		@(private) LLOCALTIME    :: "__localtime64"
+		@(private) LTIMESPEC_GET :: "__timespec_get64"
 	} else {
-		@(private) LDIFFTIME  :: "difftime"
-		@(private) LMKTIME    :: "mktime"
-		@(private) LTIME      :: "time"
-		@(private) LCTIME     :: "ctime"
-		@(private) LGMTIME    :: "gmtime"
-		@(private) LLOCALTIME :: "localtime"
+		@(private) LDIFFTIME     :: "difftime"
+		@(private) LMKTIME       :: "mktime"
+		@(private) LTIME         :: "time"
+		@(private) LCTIME        :: "ctime"
+		@(private) LGMTIME       :: "gmtime"
+		@(private) LLOCALTIME    :: "localtime"
+		@(private) LTIMESPEC_GET :: "timespec_get"
 	}
 
 	when ODIN_OS == .OpenBSD {
@@ -101,9 +112,17 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 		clock_t :: distinct long
 	}
 
-	timespec :: struct {
-		tv_sec:  time_t,
-		tv_nsec: long,
+	when GLIBC_TIME64 {
+		timespec :: struct {
+			tv_sec:  time_t,
+			tv_nsec: long,
+			_:       i32, // glibc pads `tv_nsec` to 64 bits; i386 aligns `i64` to 4 and would not
+		}
+	} else {
+		timespec :: struct {
+			tv_sec:  time_t,
+			tv_nsec: long,
+		}
 	}
 
 	tm :: struct {

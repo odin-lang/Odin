@@ -75,3 +75,9 @@ when ODIN_OS == .Darwin && ODIN_ARCH == .amd64 {
 	INODE_SUFFIX :: ""
 }
 
+// glibc on 32-bit Linux, as C gets it with `_TIME_BITS=64`: 64-bit `off_t`, `ino_t`, and `time_t`,
+// under names such as `lseek64`, `__stat64_time64`, and `__clock_gettime64`.
+// The time functions need glibc 2.34.
+@(private)
+GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+

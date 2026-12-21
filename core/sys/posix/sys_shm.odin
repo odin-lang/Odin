@@ -55,6 +55,8 @@ SHM_Flags :: bit_set[SHM_Flag_Bits; c.int]
 
 when ODIN_OS == .NetBSD {
 	@(private) LSHMCTL :: "__shmctl50"
+} else when GLIBC_TIME64 {
+	@(private) LSHMCTL :: "__shmctl64"
 } else {
 	@(private) LSHMCTL :: "shmctl"
 }

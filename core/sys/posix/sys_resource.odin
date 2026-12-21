@@ -44,6 +44,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getrlimit.html ]]
 	*/
+	@(link_name=LGETRLIMIT)
 	getrlimit :: proc(resource: Resource, rlp: ^rlimit) -> result ---
 
 	/*
@@ -51,6 +52,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getrlimit.html ]]
 	*/
+	@(link_name=LSETRLIMIT)
 	setrlimit :: proc(resource: Resource, rlp: ^rlimit) -> result ---
 
 	/*
@@ -91,8 +93,16 @@ Resource :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
+	@(private) LGETRLIMIT :: "getrlimit"
+	@(private) LSETRLIMIT :: "setrlimit"
 	@(private) LGETRUSAGE :: "__getrusage50"
+} else when GLIBC_TIME64 {
+	@(private) LGETRLIMIT :: "getrlimit64"
+	@(private) LSETRLIMIT :: "setrlimit64"
+	@(private) LGETRUSAGE :: "__getrusage64"
 } else {
+	@(private) LGETRLIMIT :: "getrlimit"
+	@(private) LSETRLIMIT :: "setrlimit"
 	@(private) LGETRUSAGE :: "getrusage"
 }
 

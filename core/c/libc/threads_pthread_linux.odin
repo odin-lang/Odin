@@ -183,7 +183,7 @@ when C11_THREADS_OVER_PTHREADS {
 			return 0
 		}
 		if remaining != nil {
-			remaining^ = {time_t(c_remaining.tv_sec), c_remaining.tv_nsec}
+			remaining^ = {tv_sec = time_t(c_remaining.tv_sec), tv_nsec = c_remaining.tv_nsec}
 		}
 		return -1 if errno()^ == EINTR else -2
 	}

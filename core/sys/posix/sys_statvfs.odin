@@ -41,6 +41,9 @@ VFS_Flags :: bit_set[VFS_Flag_Bits; c.ulong]
 when ODIN_OS == .NetBSD {
 	@(private) LFSTATVFS :: "__fstatvfs90"
 	@(private) LSTATVFS  :: "__statvfs90"
+} else when GLIBC_TIME64 {
+	@(private) LFSTATVFS :: "fstatvfs64"
+	@(private) LSTATVFS  :: "statvfs64"
 } else {
 	@(private) LFSTATVFS :: "fstatvfs"
 	@(private) LSTATVFS  :: "statvfs"

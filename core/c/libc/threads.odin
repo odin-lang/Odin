@@ -108,7 +108,7 @@ when ODIN_OS == .Linux {
 		cnd_t           :: struct { _: [12 when size_of(rawptr) == 8 else 1]i32, }
 		mtx_t           :: struct { _: [10 when size_of(rawptr) == 8 else 1]i32, }
 	} else {
-		cnd_t           :: struct #raw_union { _: [12]int, _: [12 * size_of(int) / size_of(rawptr)]rawptr, }
+		cnd_t           :: struct #raw_union { _: [12]int, _: [12 * size_of(int) / size_of(rawptr)]rawptr, _: longlong, }
 		// glibc's on arm64 is 48 bytes, musl's 40
 		mtx_t           :: struct #raw_union { _: [12 when ODIN_ARCH == .arm64 else 10 when size_of(long) == 8 else 6]int, _: [5 when size_of(long) == 8 else 6]rawptr, }
 	}
@@ -129,6 +129,16 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		}
 	}
 
+	when GLIBC_TIME64 {
+		@(private) LCND_TIMEDWAIT :: "__cnd_timedwait64"
+		@(private) LMTX_TIMEDLOCK :: "__mtx_timedlock64"
+		@(private) LTHRD_SLEEP    :: "__thrd_sleep64"
+	} else {
+		@(private) LCND_TIMEDWAIT :: "cnd_timedwait"
+		@(private) LMTX_TIMEDLOCK :: "mtx_timedlock"
+		@(private) LTHRD_SLEEP    :: "thrd_sleep"
+	}
+
 	@(default_calling_convention="c")
 	foreign libc {
 		// 7.26.2 Initialization functions
@@ -140,6 +150,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		cnd_destroy   :: proc(cond: ^cnd_t) ---
 		cnd_init      :: proc(cond: ^cnd_t) -> int ---
 		cnd_signal    :: proc(cond: ^cnd_t) -> int ---
+		@(link_name=LCND_TIMEDWAIT)
 		cnd_timedwait :: proc(cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int ---
 		cnd_wait      :: proc(cond: ^cnd_t, mtx: ^mtx_t) -> int ---
 		
@@ -149,6 +160,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		@(synchronizes=.Acquire)
 		mtx_lock      :: proc(mtx: ^mtx_t) -> int ---
 		@(synchronizes=.Acquire)
+		@(link_name=LMTX_TIMEDLOCK)
 		mtx_timedlock :: proc(mtx: ^mtx_t, ts: ^timespec) -> int ---
 		@(synchronizes=.Acquire)
 		mtx_trylock   :: proc(mtx: ^mtx_t) -> int ---
@@ -164,6 +176,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		thrd_exit     :: proc(res: int) -> ! ---
 		@(synchronizes=.Acquire)
 		thrd_join     :: proc(thr: thrd_t, res: ^int) -> int ---
+		@(link_name=LTHRD_SLEEP)
 		thrd_sleep    :: proc(duration, remaining: ^timespec) -> int ---
 		thrd_yield    :: proc() ---
 

@@ -17,6 +17,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/creat.html ]]
 	*/
+	@(link_name=LCREAT)
 	creat :: proc(path: cstring, mode: mode_t) -> FD ---
 
 	/*
@@ -24,6 +25,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fcntl.html ]]
 	*/
+	@(link_name=LFCNTL)
 	fcntl :: proc(fd: FD, cmd: FCNTL_Cmd, #c_vararg args: ..any) -> c.int ---
 
 	/*
@@ -59,6 +61,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
+	@(link_name=LOPEN)
 	open :: proc(path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 
 	/*
@@ -70,6 +73,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
+	@(link_name=LOPENAT)
 	openat :: proc(fd: FD, path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 }
 
@@ -147,6 +151,18 @@ AT_Flag_Bits :: enum c.int {
 	REMOVEDIR        = log2(AT_REMOVEDIR),
 }
 AT_Flags :: bit_set[AT_Flag_Bits; c.int]
+
+when GLIBC_TIME64 {
+	@(private) LCREAT  :: "creat64"
+	@(private) LFCNTL  :: "__fcntl_time64"
+	@(private) LOPEN   :: "open64"
+	@(private) LOPENAT :: "openat64"
+} else {
+	@(private) LCREAT  :: "creat"
+	@(private) LFCNTL  :: "fcntl"
+	@(private) LOPEN   :: "open"
+	@(private) LOPENAT :: "openat"
+}
 
 when ODIN_OS == .Darwin {
 
@@ -419,14 +435,22 @@ when ODIN_OS == .Darwin {
 	F_SETFD  :: 2
 	F_GETFL  :: 3
 	F_SETFL  :: 4
-	F_GETLK  :: 5
-	F_SETLK  :: 6
-	F_SETLKW :: 7
 	F_SETOWN :: 8
 	F_GETOWN :: 9
 	F_RDLCK  :: 0
 	F_UNLCK  :: 2
 	F_WRLCK  :: 1
+
+	// glibc's 64-bit `flock` takes the `F_GETLK64` commands.
+	when GLIBC_TIME64 {
+		F_GETLK  :: 12
+		F_SETLK  :: 13
+		F_SETLKW :: 14
+	} else {
+		F_GETLK  :: 5
+		F_SETLK  :: 6
+		F_SETLKW :: 7
+	}
 
 	F_DUPFD_CLOEXEC :: 1030
 

@@ -51,6 +51,9 @@ foreign lib {
 when ODIN_OS == .NetBSD {
 	LPSELECT :: "__pselect50"
 	LSELECT  :: "__select50"
+} else when GLIBC_TIME64 {
+	LPSELECT :: "__pselect64"
+	LSELECT  :: "__select64"
 } else {
 	LPSELECT :: "pselect"
 	LSELECT  :: "select"
@@ -58,7 +61,14 @@ when ODIN_OS == .NetBSD {
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {
 
-	suseconds_t :: distinct (c.int32_t when ODIN_OS == .Darwin || ODIN_OS == .NetBSD else c.long)
+	when ODIN_OS == .Darwin || ODIN_OS == .NetBSD {
+		suseconds_t :: distinct c.int32_t
+	} else when GLIBC_TIME64 {
+		// glibc's `timeval` has a 64-bit `tv_usec`, though its `suseconds_t` stays 32-bit.
+		suseconds_t :: distinct i64
+	} else {
+		suseconds_t :: distinct c.long
+	}
 
 	timeval :: struct {
 		tv_sec:  time_t,      /* [PSX] seconds */

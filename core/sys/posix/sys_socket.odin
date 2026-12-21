@@ -91,6 +91,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getsockopt.html ]]
 	*/
+	@(link_name=LGETSOCKOPT)
 	getsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -107,6 +108,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/setsockopt.html ]]
 	*/
+	@(link_name=LSETSOCKOPT)
 	setsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -162,6 +164,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/recvmsg.html ]]
 	*/
+	@(link_name=LRECVMSG)
 	recvmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -180,6 +183,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sendmsg.html ]]
 	*/
+	@(link_name=LSENDMSG)
 	sendmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -323,9 +327,23 @@ Sock_Option :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LSOCKET :: "__socket30"
+	@(private) LSOCKET     :: "__socket30"
+	@(private) LGETSOCKOPT :: "getsockopt"
+	@(private) LSETSOCKOPT :: "setsockopt"
+	@(private) LRECVMSG    :: "recvmsg"
+	@(private) LSENDMSG    :: "sendmsg"
+} else when GLIBC_TIME64 {
+	@(private) LSOCKET     :: "socket"
+	@(private) LGETSOCKOPT :: "__getsockopt64"
+	@(private) LSETSOCKOPT :: "__setsockopt64"
+	@(private) LRECVMSG    :: "__recvmsg64"
+	@(private) LSENDMSG    :: "__sendmsg64"
 } else {
-	@(private) LSOCKET :: "socket"
+	@(private) LSOCKET     :: "socket"
+	@(private) LGETSOCKOPT :: "getsockopt"
+	@(private) LSETSOCKOPT :: "setsockopt"
+	@(private) LRECVMSG    :: "recvmsg"
+	@(private) LSENDMSG    :: "sendmsg"
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {
@@ -362,7 +380,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		@(private)
 		_SS_SIZE :: 128
 		@(private)
-		_SS_PADSIZE :: _SS_SIZE - size_of(c.uint16_t) - size_of(c.uint64_t)
+		_SS_PADSIZE :: _SS_SIZE - size_of(c.uint16_t) - size_of(c.ulong)
 	} else {
 		@(private)
 		_SS_MAXSIZE   :: 128
@@ -378,7 +396,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		sockaddr_storage :: struct {
 			ss_family:    sa_family_t,          /* [PSX] address family */
 			__ss_padding: [_SS_PADSIZE]c.char,
-			__ss_align:   c.uint64_t,           /* force structure storage alignment */
+			__ss_align:   c.ulong,              /* force structure storage alignment */
 		}
 
 		msghdr :: struct {

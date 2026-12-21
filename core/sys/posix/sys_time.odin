@@ -60,6 +60,11 @@ when ODIN_OS == .NetBSD {
 	@(private) LSETITIMER    :: "__setitimer50"
 	@(private) LGETTIMEOFDAY :: "__gettimeofday50"
 	@(private) LUTIMES       :: "__utimes50"
+} else when GLIBC_TIME64 {
+	@(private) LGETITIMER    :: "__getitimer64"
+	@(private) LSETITIMER    :: "__setitimer64"
+	@(private) LGETTIMEOFDAY :: "__gettimeofday64"
+	@(private) LUTIMES       :: "__utimes64"
 } else {
 	@(private) LGETITIMER    :: "getitimer"
 	@(private) LSETITIMER    :: "setitimer"

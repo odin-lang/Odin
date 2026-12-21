@@ -257,6 +257,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mkdtemp.html ]]
 	*/
+	@(link_name=LMKSTEMP)
 	mkstemp :: proc(template: cstring) -> FD ---
 
 	/*
@@ -370,10 +371,17 @@ when ODIN_OS != .Linux {
 
 when ODIN_OS == .NetBSD {
 	@(private) LINITSTATE :: "__initstate60"
+	@(private) LMKSTEMP   :: "mkstemp"
 	@(private) LSRANDOM   :: "__srandom60"
 	@(private) LUNSETENV  :: "__unsetenv13"
+} else when GLIBC_TIME64 {
+	@(private) LINITSTATE :: "initstate"
+	@(private) LMKSTEMP   :: "mkstemp64"
+	@(private) LSRANDOM   :: "srandom"
+	@(private) LUNSETENV  :: "unsetenv"
 } else {
 	@(private) LINITSTATE :: "initstate"
+	@(private) LMKSTEMP   :: "mkstemp"
 	@(private) LSRANDOM   :: "srandom"
 	@(private) LUNSETENV  :: "unsetenv"
 }

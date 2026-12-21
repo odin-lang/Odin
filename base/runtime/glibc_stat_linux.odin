@@ -9,7 +9,7 @@ package runtime
 // take their place. Like glibc's own, they are weak and hidden. Odin has no attribute for hidden, and the compiler
 // hides them itself (`glibc_stat_wrappers`).
 when ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00 && !ODIN_NO_CRT {
-	// `_STAT_VER` and `_MKNOD_VER` from glibc 2.32's bits/stat.h, as core:sys/posix has them
+	// `_STAT_VER` and `_MKNOD_VER` from glibc 2.32's bits/stat.h
 	when ODIN_ARCH == .amd64 {
 		STAT_VER  :: 1
 		MKNOD_VER :: 0

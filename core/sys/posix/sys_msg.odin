@@ -54,6 +54,8 @@ foreign lib {
 
 when ODIN_OS == .NetBSD {
 	@(private) LMSGCTL :: "__msgctl50"
+} else when GLIBC_TIME64 {
+	@(private) LMSGCTL :: "__msgctl64"
 } else {
 	@(private) LMSGCTL :: "msgctl"
 }

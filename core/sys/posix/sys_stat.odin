@@ -20,7 +20,7 @@ foreign lib {
 
 		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fstatat.html ]]
 		*/
-		@(link_name="fstatat" + INODE_SUFFIX)
+		@(link_name=LFSTATAT)
 		fstatat :: proc(fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result ---
 
 		/*
@@ -126,6 +126,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/futimens.html ]]
 	*/
+	@(link_name=LFUTIMENS)
 	futimens :: proc(fd: FD, times: ^[2]timespec) -> result ---
 
 	/*
@@ -135,6 +136,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/futimens.html ]]
 	*/
+	@(link_name=LUTIMENSAT)
 	utimensat :: proc(fd: FD, path: cstring, times: ^[2]timespec, flag: AT_Flags) -> result ---
 
 	/*
@@ -265,17 +267,15 @@ _S_IFMT   :: 0o170000
 
 // Before glibc 2.33, libc had no stat, fstat, lstat, fstatat, mknod, or mknodat. <sys/stat.h> made them calls to
 // __xstat and the others, which take a version number: of struct stat, or of mknod's interface.
+// On 32-bit, none of them fills the `stat_t` of glibc's 64-bit time, which needs glibc 2.34.
 @(private="file")
-USE_XSTAT :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00
+USE_XSTAT :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00 && !GLIBC_TIME64
 
 when USE_XSTAT {
 	// _STAT_VER and _MKNOD_VER from glibc 2.32's bits/stat.h
 	when ODIN_ARCH == .amd64 {
 		@(private="file") _STAT_VER  :: 1
 		@(private="file") _MKNOD_VER :: 0
-	} else when ODIN_ARCH == .i386 || ODIN_ARCH == .arm32 {
-		@(private="file") _STAT_VER  :: 3
-		@(private="file") _MKNOD_VER :: 1
 	} else {
 		@(private="file") _STAT_VER  :: 0
 		@(private="file") _MKNOD_VER :: 0
@@ -319,15 +319,29 @@ when USE_XSTAT {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LSTAT  :: "__stat50"
-	@(private) LFSTAT :: "__fstat50"
-	@(private) LLSTAT :: "__lstat50"
-	@(private) LMKNOD :: "__mknod50"
+	@(private) LSTAT      :: "__stat50"
+	@(private) LFSTAT     :: "__fstat50"
+	@(private) LLSTAT     :: "__lstat50"
+	@(private) LFSTATAT   :: "fstatat"
+	@(private) LMKNOD     :: "__mknod50"
+	@(private) LFUTIMENS  :: "futimens"
+	@(private) LUTIMENSAT :: "utimensat"
+} else when GLIBC_TIME64 {
+	@(private) LSTAT      :: "__stat64_time64"
+	@(private) LFSTAT     :: "__fstat64_time64"
+	@(private) LLSTAT     :: "__lstat64_time64"
+	@(private) LFSTATAT   :: "__fstatat64_time64"
+	@(private) LMKNOD     :: "mknod"
+	@(private) LFUTIMENS  :: "__futimens64"
+	@(private) LUTIMENSAT :: "__utimensat64"
 } else {
-	@(private) LSTAT  :: "stat"  + INODE_SUFFIX
-	@(private) LFSTAT :: "fstat" + INODE_SUFFIX
-	@(private) LLSTAT :: "lstat" + INODE_SUFFIX
-	@(private) LMKNOD :: "mknod"
+	@(private) LSTAT      :: "stat"    + INODE_SUFFIX
+	@(private) LFSTAT     :: "fstat"   + INODE_SUFFIX
+	@(private) LLSTAT     :: "lstat"   + INODE_SUFFIX
+	@(private) LFSTATAT   :: "fstatat" + INODE_SUFFIX
+	@(private) LMKNOD     :: "mknod"
+	@(private) LFUTIMENS  :: "futimens"
+	@(private) LUTIMENSAT :: "utimensat"
 }
 
 when ODIN_OS == .Darwin {
@@ -520,6 +534,22 @@ when ODIN_OS == .Darwin {
 			st_mtim:          timespec,     /* [PSX] time of last data modification */
 			st_ctim:          timespec,     /* [PSX] time of last status change */
 			__unused:         [3]c.long,
+		}
+	} else when GLIBC_TIME64 {
+		stat_t :: struct {
+			st_dev:           dev_t,        /* [PSX] ID of device containing file */
+			st_ino:           ino_t,        /* [PSX] file serial number */
+			st_mode:          mode_t,       /* [PSX] mode of file */
+			st_nlink:         nlink_t,      /* [PSX] number of hard links */
+			st_uid:           uid_t,        /* [PSX] user ID of the file */
+			st_gid:           gid_t,        /* [PSX] group ID of the file */
+			st_rdev:          dev_t,        /* [PSX] device ID */
+			st_size:          off_t,        /* [PSX] file size, in bytes */
+			st_blksize:       blksize_t,    /* [PSX] optimal blocksize for I/O */
+			st_blocks:        blkcnt_t,     /* [PSX] blocks allocated for file */
+			st_atim:          timespec,     /* [PSX] time of last access */
+			st_mtim:          timespec,     /* [PSX] time of last data modification */
+			st_ctim:          timespec,     /* [PSX] time of last status change */
 		}
 	} else {
 		stat_t :: struct {

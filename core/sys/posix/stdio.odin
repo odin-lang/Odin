@@ -85,6 +85,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fseeko.html ]]
 	*/
+	@(link_name=LFSEEKO)
 	fseeko :: proc(stream: ^FILE, offset: off_t, whence: Whence) -> result ---
 
 	/*
@@ -94,6 +95,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/ftello.html ]]
 	*/
+	@(link_name=LFTELLO)
 	ftello :: proc(^FILE) -> off_t ---
 
 	/*
@@ -149,6 +151,14 @@ foreign lib {
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/renameat.html ]]
 	*/
 	renameat :: proc(oldfd: FD, old: cstring, newfd: FD, new: cstring) -> result ---
+}
+
+when GLIBC_TIME64 {
+	@(private) LFSEEKO :: "fseeko64"
+	@(private) LFTELLO :: "ftello64"
+} else {
+	@(private) LFSEEKO :: "fseeko"
+	@(private) LFTELLO :: "ftello"
 }
 
 when ODIN_OS == .Darwin {
