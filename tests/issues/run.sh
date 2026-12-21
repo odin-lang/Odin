@@ -1101,6 +1101,16 @@ else
 fi
 $ODIN build ../test_issue_asm_baseless_riscv -target:linux_riscv64 -build-mode:obj $COMMON_CHECK
 $ODIN build ../test_issue_asm_keyword_mnemonic -target:linux_amd64 -build-mode:obj $COMMON_CHECK
+for target in linux_amd64 linux_arm64 linux_riscv64; do
+	if [[ $($ODIN check ../test_issue_asm_system_call_flow -target:$target $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error:") -eq 1 &&
+	      $($ODIN check ../test_issue_asm_system_call_flow -target:$target $COMMON_CHECK 2>&1 >/dev/null | grep -c "can fall through the end") -eq 1 &&
+	      $($ODIN check ../test_issue_asm_system_call_flow -target:$target $COMMON_CHECK 2>&1 >/dev/null | grep -c "Warning:") -eq 0 ]]; then
+		echo "SUCCESSFUL 1/1"
+	else
+		echo "SUCCESSFUL 0/1"
+		exit 1
+	fi
+done
 
 $ODIN run ../test_issue_wasm_union_i128 $COMMON
 $ODIN build ../test_issue_wasm_union_i128 -target:js_wasm32 -build-mode:obj $COMMON_CHECK
