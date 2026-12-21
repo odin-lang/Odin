@@ -1,9 +1,10 @@
 package test_core_nbio_dns
 
+import "core:math/rand"
 import "core:mem"
 import "core:nbio"
-import "core:net"
 import "core:nbio/dns"
+import "core:net"
 import "core:testing"
 import "core:time"
 
@@ -39,9 +40,12 @@ _mock_dns_start :: proc(t: ^testing.T, srv: ^_Mock_DNS, handler: _Mock_Handler, 
 	}
 
 	if with_tcp {
-		// Bind TCP ephemeral port first, then bind UDP to the exact same port.
-		for _ in 0 ..< 32 {
-			tsock, terr := nbio.listen_tcp({address = net.IP4_Loopback, port = 0})
+		// Try OS-assigned ephemeral ports first, then fall back to random unprivileged ports.
+		// Windows assigns ephemeral ports sequentially and can have 100-port UDP/TCP excluded
+		// ranges (e.g. Hyper-V/WinNAT) where sequential retries all fail.
+		for attempt in 0 ..< 64 {
+			port := 0 if attempt < 4 else rand.int_range(10000, 60000)
+			tsock, terr := nbio.listen_tcp({address = net.IP4_Loopback, port = port})
 			if terr != nil {
 				continue
 			}
