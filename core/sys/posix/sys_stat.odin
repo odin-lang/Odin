@@ -104,7 +104,7 @@ foreign lib {
 	*/
 	mkfifoat :: proc(fd: FD, path: cstring, mode: mode_t) -> result ---
 
-	when !USE_XSTAT {
+	when !USE_XMKNOD {
 		/*
 		Make directory, special file, or regular file.
 
@@ -267,20 +267,43 @@ _S_IFMT   :: 0o170000
 
 // Before glibc 2.33, libc had no stat, fstat, lstat, fstatat, mknod, or mknodat. <sys/stat.h> made them calls to
 // __xstat and the others, which take a version number: of struct stat, or of mknod's interface.
-// On 32-bit, none of them fills the `stat_t` of glibc's 64-bit time, which needs glibc 2.34.
+// On 32-bit, no __xstat fills the `stat_t` of glibc's 64-bit time, which needs glibc 2.34.
 @(private="file")
-USE_XSTAT :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00 && !GLIBC_TIME64
+USE_XMKNOD :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00
+@(private="file")
+USE_XSTAT  :: USE_XMKNOD && !GLIBC_TIME64
 
-when USE_XSTAT {
+when USE_XMKNOD {
 	// _STAT_VER and _MKNOD_VER from glibc 2.32's bits/stat.h
 	when ODIN_ARCH == .amd64 {
 		@(private="file") _STAT_VER  :: 1
 		@(private="file") _MKNOD_VER :: 0
+	} else when ODIN_ARCH == .i386 || ODIN_ARCH == .arm32 {
+		@(private="file") _STAT_VER  :: 3
+		@(private="file") _MKNOD_VER :: 1
 	} else {
 		@(private="file") _STAT_VER  :: 0
 		@(private="file") _MKNOD_VER :: 0
 	}
 
+	mknod :: proc "c" (path: cstring, mode: mode_t, dev: dev_t) -> result {
+		dev := dev
+		return __xmknod(_MKNOD_VER, path, mode, &dev)
+	}
+
+	mknodat :: proc "c" (fd: FD, path: cstring, mode: mode_t, dev: dev_t) -> result {
+		dev := dev
+		return __xmknodat(_MKNOD_VER, fd, path, mode, &dev)
+	}
+
+	@(private="file")
+	foreign lib {
+		__xmknod   :: proc(ver: c.int, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
+		__xmknodat :: proc(ver: c.int, fd: FD, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
+	}
+}
+
+when USE_XSTAT {
 	fstatat :: proc "c" (fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result {
 		return __fxstatat(_STAT_VER, fd, path, buf, flag)
 	}
@@ -297,24 +320,12 @@ when USE_XSTAT {
 		return __lxstat(_STAT_VER, path, buf)
 	}
 
-	mknod :: proc "c" (path: cstring, mode: mode_t, dev: dev_t) -> result {
-		dev := dev
-		return __xmknod(_MKNOD_VER, path, mode, &dev)
-	}
-
-	mknodat :: proc "c" (fd: FD, path: cstring, mode: mode_t, dev: dev_t) -> result {
-		dev := dev
-		return __xmknodat(_MKNOD_VER, fd, path, mode, &dev)
-	}
-
 	@(private="file")
 	foreign lib {
 		__fxstatat :: proc(ver: c.int, fd: FD, path: cstring, buf: ^stat_t, flag: AT_Flags) -> result ---
 		__xstat    :: proc(ver: c.int, path: cstring, buf: ^stat_t) -> result ---
 		__fxstat   :: proc(ver: c.int, fildes: FD, buf: ^stat_t) -> result ---
 		__lxstat   :: proc(ver: c.int, path: cstring, buf: ^stat_t) -> result ---
-		__xmknod   :: proc(ver: c.int, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
-		__xmknodat :: proc(ver: c.int, fd: FD, path: cstring, mode: mode_t, dev: ^dev_t) -> result ---
 	}
 }
 
