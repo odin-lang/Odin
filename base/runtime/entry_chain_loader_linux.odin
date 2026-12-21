@@ -814,14 +814,21 @@ when ODIN_CHAIN_LOADER {
 			need = need + uintptr(n.next) if n.next != 0 else 0
 		}
 
-		// A copy relocation without a version is of data from a library without versions, which the loader must load
-		// first too: any library that no version need names. glibc versions all of its own symbols
-		versioned :: proc "contextless" (file: uintptr) -> bool #no_bounds_check {
-			exe := &chain_loader.exe
-			for need := exe.verneed; need != 0; {
-				n := (^Chain_Loader_Verneed)(rawptr(need))
-				if chain_loader_is(cstring(rawptr(exe.strtab + uintptr(n.file))), cstring(rawptr(exe.strtab + file))) {
+		// A copy relocation without a version is of data a library defines without one. The loader must load it first
+		// too: any library the executable needs but glibc's, whose versions are GLIBC_ ones. glibc versions all of its
+		// symbols. One the stub needs already is skipped, which keeps the count within what the executable needs
+		skip :: proc "contextless" (dyn: [^]Chain_Loader_Dyn, d: int, strs: [^]u8, file: uintptr) -> bool #no_bounds_check {
+			name := cstring(&strs[file])
+			for i in 0..<d {
+				if dyn[i].tag == DT_NEEDED && chain_loader_is(cstring(&strs[dyn[i].val]), name) {
 					return true
+				}
+			}
+			for need := chain_loader.exe.verneed; need != 0; {
+				n := (^Chain_Loader_Verneed)(rawptr(need))
+				if chain_loader_is(cstring(&strs[n.file]), name) {
+					a := (^Chain_Loader_Vernaux)(rawptr(need + uintptr(n.aux)))
+					return chain_loader_starts(cstring(&strs[a.name]), "GLIBC_")
 				}
 				need = need + uintptr(n.next) if n.next != 0 else 0
 			}
@@ -829,7 +836,7 @@ when ODIN_CHAIN_LOADER {
 		}
 		if unversioned {
 			for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
-				if chain_loader.dynv[i].tag == DT_NEEDED && !versioned(chain_loader.dynv[i].val) {
+				if chain_loader.dynv[i].tag == DT_NEEDED && !skip(dyn, d, strs, chain_loader.dynv[i].val) {
 					add(dyn, &d, DT_NEEDED, chain_loader.dynv[i].val)
 				}
 			}
