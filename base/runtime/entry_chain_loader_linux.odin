@@ -270,6 +270,7 @@ when ODIN_CHAIN_LOADER {
 		relr:     uintptr,
 		relrsz:   uintptr,
 		runpath:  uintptr, // an offset into `strtab`, or ~0
+		needed:   int,     // how many libraries it needs
 	}
 
 	Chain_Loader :: struct {
@@ -442,13 +443,16 @@ when ODIN_CHAIN_LOADER {
 	}
 
 	// The version a symbol was linked against, from the executable's version needs, or nil: musl has no versions, and
-	// no `dlvsym` to bind one with. Indices 0 and 1 are unversioned, and no version need has them
+	// no `dlvsym` to bind one with
 	chain_loader_version :: proc "contextless" (sym_index: u64) -> cstring #no_bounds_check {
 		exe := &chain_loader.exe
 		if exe.versym == 0 || chain_loader_got[STUB_DLVSYM] == nil {
 			return nil
 		}
 		index := ([^]u16)(rawptr(exe.versym))[sym_index] & 0x7fff // the top bit only marks a definition hidden
+		if index <= 1 {
+			return nil // unversioned
+		}
 		for need := exe.verneed; need != 0; {
 			n   := (^Chain_Loader_Verneed)(rawptr(need))
 			aux := need + uintptr(n.aux)
@@ -492,6 +496,7 @@ when ODIN_CHAIN_LOADER {
 			case DT_RELR:              exe.relr     = base + val
 			case DT_RELRSZ:            exe.relrsz   = val
 			case DT_RUNPATH, DT_RPATH: exe.runpath  = val
+			case DT_NEEDED:            exe.needed  += 1
 			}
 		}
 	}
@@ -671,7 +676,7 @@ when ODIN_CHAIN_LOADER {
 		strsz := int(exe.strsz) + len(STUB_STRINGS)
 
 		// The executable's symbols bound the rest: each copy relocation, and each version need the stub keeps, has a
-		// definition of its own
+		// definition of its own. Each library the stub needs, other than its own two, is one the executable needs
 		at := uintptr(0)
 		take :: proc "contextless" (at: ^uintptr, size: int) -> uintptr {
 			p := at^
@@ -679,7 +684,7 @@ when ODIN_CHAIN_LOADER {
 			return p
 		}
 		phdrs_at := take(&at, 16*size_of(Chain_Loader_Phdr))
-		dyn_at   := take(&at, (16 + nexe)*size_of(Chain_Loader_Dyn))
+		dyn_at   := take(&at, (16 + exe.needed)*size_of(Chain_Loader_Dyn))
 		syms_at  := take(&at, nsyms*size_of(Chain_Loader_Sym))
 		relas_at := take(&at, nsyms*size_of(Chain_Loader_Rela))
 		vers_at  := take(&at, nsyms*size_of(u16))
@@ -732,12 +737,14 @@ when ODIN_CHAIN_LOADER {
 			syms[alias].name = u32(next(strs, &str))
 			vers[alias]      = vers[signgam]
 		}
-		nrelas := STUB_SYMBOLS
+		nrelas      := STUB_SYMBOLS
+		unversioned := false
 		for off := uintptr(0); off < exe.relasz; off += size_of(Chain_Loader_Rela) {
 			if r := (^Chain_Loader_Rela)(rawptr(exe.rela + off)); u32(r.info) == R_COPY {
 				relas[nrelas].offset = r.offset
 				relas[nrelas].info   = r.info
 				nrelas += 1
+				unversioned ||= vers[r.info >> 32] & 0x7fff <= 1
 			}
 		}
 
@@ -805,6 +812,27 @@ when ODIN_CHAIN_LOADER {
 				add(dyn, &d, DT_NEEDED, uintptr(n.file))
 			}
 			need = need + uintptr(n.next) if n.next != 0 else 0
+		}
+
+		// A copy relocation without a version is of data from a library without versions, which the loader must load
+		// first too: any library that no version need names. glibc versions all of its own symbols
+		versioned :: proc "contextless" (file: uintptr) -> bool #no_bounds_check {
+			exe := &chain_loader.exe
+			for need := exe.verneed; need != 0; {
+				n := (^Chain_Loader_Verneed)(rawptr(need))
+				if chain_loader_is(cstring(rawptr(exe.strtab + uintptr(n.file))), cstring(rawptr(exe.strtab + file))) {
+					return true
+				}
+				need = need + uintptr(n.next) if n.next != 0 else 0
+			}
+			return false
+		}
+		if unversioned {
+			for i := 0; chain_loader.dynv[i].tag != DT_NULL; i += 1 {
+				if chain_loader.dynv[i].tag == DT_NEEDED && !versioned(chain_loader.dynv[i].val) {
+					add(dyn, &d, DT_NEEDED, chain_loader.dynv[i].val)
+				}
+			}
 		}
 
 		// The executable's RUNPATH, for `dlopen`, which searches the paths of the program it is called from
