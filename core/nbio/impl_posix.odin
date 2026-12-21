@@ -35,6 +35,8 @@ _Event_Loop :: struct {
 	// Contains all operations that were immediately completed in `exec`.
 	// These ops did not block so can call back next tick.
 	completed: queue.Queue(^Operation),
+	// Deduplicated scratch list of operations ready to complete in `handle_results`.
+	ready_ops: [dynamic]^Operation,
 	kqueue:    kq.KQ,
 }
 
@@ -86,7 +88,11 @@ _Write :: struct {}
 _Timeout :: struct {}
 
 @(private="package")
-_Poll :: struct {}
+_Poll :: struct {
+	// Secondary links used for the `.Write` list when polling both `{.Receive, .Send}`.
+	write_prev: ^Operation,
+	write_next: ^Operation,
+}
 
 @(private="package")
 _Send_File :: struct {
@@ -112,6 +118,7 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 	l.submitted.allocator = allocator
 	l.pending.allocator = allocator
 	l.completed.data.allocator = allocator
+	l.ready_ops.allocator = allocator
 	l.kqueue = kqueue
 
 	if aerr := reserve(&l.pending, QUEUE_SIZE); aerr != nil {
@@ -134,6 +141,7 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 _destroy :: proc(l: ^Event_Loop) {
 	delete(l.submitted)
 	delete(l.pending)
+	delete(l.ready_ops)
 	queue.destroy(&l.completed)
 	posix.close(l.kqueue)
 }
@@ -267,8 +275,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			debug(len(results), "events completed")
 		}
 
-		// Mark all operations that have an event returned as not `.For_Kernel`.
-		// We have to do this right away, or we may process an operation as if we think the kernel is responsible.
+		// Pass 1a: remove all returned (ident, filter) keys from `l.submitted`, clear kernel flags,
+		// and record event status / poll readiness before any operation can be completed or recycled.
 		for &event in results {
 			if ODIN_OS != .Darwin {
 				// On the BSDs, a `.Delete` that results in an `.Error` does not keep the `.Delete` flag in the result.
@@ -293,11 +301,33 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			_, del := delete_key(&l.submitted, Queue_Identifier{ ident = event.ident, filter = event.filter })
 			assert(del.head != nil)
 
-			for next := op; next != nil; next = next._impl.next {
-				assert(.For_Kernel in next._impl.flags)
-				next._impl.flags -= {.For_Kernel}
+			for curr := op; curr != nil; curr = op_next(curr, event.filter)^ {
+				kflag := op_kernel_flag(curr, event.filter)
+				assert(kflag in curr._impl.flags)
+				curr._impl.flags -= {kflag}
+
+				if .Error in event.flags {
+					curr._impl.flags += {.Error}
+					curr._impl.result = event.data
+				} else {
+					if .EOF in event.flags { curr._impl.flags += {.EOF} }
+					if .Error not_in curr._impl.flags {
+						curr._impl.result = event.data
+					}
+					if curr.type == .Poll {
+						#partial switch event.filter {
+						case .Read:  curr.poll.ready += {.Receive}
+						case .Write: curr.poll.ready += {.Send}
+						}
+					}
+				}
 			}
 		}
+
+		// Pass 1b: unlink fired chains, deduplicate dual-event polls that fired on both filters,
+		// and cancel any still-pending sibling filter on dual-event polls before callbacks run.
+		ready_start := len(l.ready_ops)
+		defer resize(&l.ready_ops, ready_start)
 
 		for event in results {
 			if event.filter == .User && event.ident == IDENT_WAKE_UP {
@@ -320,19 +350,37 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			assert(op != nil)
 			assert(op.type != .None)
 
-			// Weird loop, but we need to get the next ptr before handle_completed(curr), curr is freed in handle_completed.
-			for curr, next := op, op._impl.next; curr != nil; curr, next = next, next == nil ? nil : next._impl.next {
-				if .Error in event.flags { curr._impl.flags += {.Error} }
-				if .EOF   in event.flags { curr._impl.flags += {.EOF} }
-				curr._impl.result = event.data
+			for curr := op; curr != nil; {
+				next_ptr := op_next(curr, event.filter)
+				prev_ptr := op_prev(curr, event.filter)
+				next := next_ptr^
+				prev_ptr^ = nil
+				next_ptr^ = nil
 
-				// Remove refs to the list in case the operation would still block and `add_pending`
-				// is executed on it again.
-				curr._impl.prev = nil
-				curr._impl.next = nil
+				if .Queued_Complete not_in curr._impl.flags {
+					curr._impl.flags += {.Queued_Complete}
+					if is_dual_poll(curr) {
+						ident := uintptr(net.any_socket_to_socket(curr.poll.socket))
+						if .For_Kernel in curr._impl.flags {
+							unlink_submitted_filter(curr, ident, .Read)
+						}
+						if .For_Kernel_Write in curr._impl.flags {
+							unlink_submitted_filter(curr, ident, .Write)
+						}
+					}
+					_, aerr := append(&l.ready_ops, curr)
+					ensure(aerr == nil, "allocation failure")
+				}
 
-				handle_completed(curr)
+				curr = next
 			}
+		}
+
+		// Pass 2: complete each deduplicated operation once.
+		for i := ready_start; i < len(l.ready_ops); i += 1 {
+			curr := l.ready_ops[i]
+			curr._impl.flags -= {.Queued_Complete}
+			handle_completed(curr)
 		}
 	}
 }
@@ -384,7 +432,6 @@ _exec :: proc(op: ^Operation) {
 		result = write_exec(op)
 	case .Poll:
 		result = poll_exec(op)
-		assert(result == .Pending)
 	case .Open:
 		open_exec(op)
 	case .Stat:
@@ -425,7 +472,7 @@ _cancel :: proc(target: ^Operation, was_submitted: bool) {
 
 	was_armed := timers_remove(target.l, target)
 
-	if .For_Kernel in target._impl.flags {
+	if .For_Kernel in target._impl.flags || .For_Kernel_Write in target._impl.flags {
 		unlink_submitted(target)
 		if target.cb == nil {
 			cleanup_op_handles(target)
@@ -578,6 +625,8 @@ Op_Result :: enum {
 Operation_Flag :: enum {
 	Done,
 	For_Kernel,
+	For_Kernel_Write,
+	Queued_Complete,
 	EOF,
 	Error,
 	Non_Seekable,
@@ -765,6 +814,7 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Poll)
 
 	if .Error in op._impl.flags {
+		op.poll.ready = {}
 		#partial switch posix.Errno(op._impl.result) {
 		case .EBADF: op.poll.result = .Invalid_Argument
 		case:        op.poll.result = .Error
@@ -772,27 +822,27 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 		return .Done
 	}
 
-	if op._impl.result != 0 {
-		op.poll.result = .Ready
-		return .Done
-	}
-
 	if op.poll.result != .Ready {
 		return .Done
 	}
 
-	if .EOF in op._impl.flags {
+	if op.poll.ready != {} {
 		op.poll.result = .Ready
 		return .Done
 	}
 
-	filter: kq.Filter
-	switch op.poll.event {
-	case .Receive: filter = .Read
-	case .Send:    filter = .Write
+	if op.poll.events == {} {
+		op.poll.result = .Invalid_Argument
+		return .Done
 	}
 
-	add_pending(op, filter, uintptr(net.any_socket_to_socket(op.poll.socket)))
+	ident := uintptr(net.any_socket_to_socket(op.poll.socket))
+	if .Receive in op.poll.events {
+		add_pending(op, .Read, ident)
+	}
+	if .Send in op.poll.events {
+		add_pending(op, .Write, ident)
+	}
 	timers_add(op.l, op, op.poll.expires)
 	return .Pending
 }
@@ -1235,11 +1285,36 @@ stat_exec :: proc(op: ^Operation) {
 	op.stat.last_modified = time.unix(i64(stat.st_mtim.tv_sec), i64(stat.st_mtim.tv_nsec))
 }
 
+is_dual_poll :: #force_inline proc(op: ^Operation) -> bool {
+	return op.type == .Poll && op.poll.events == {.Receive, .Send}
+}
+
+op_next :: #force_inline proc(op: ^Operation, filter: kq.Filter) -> ^^Operation {
+	if filter == .Write && is_dual_poll(op) {
+		return &op.poll._impl.write_next
+	}
+	return &op._impl.next
+}
+
+op_prev :: #force_inline proc(op: ^Operation, filter: kq.Filter) -> ^^Operation {
+	if filter == .Write && is_dual_poll(op) {
+		return &op.poll._impl.write_prev
+	}
+	return &op._impl.prev
+}
+
+op_kernel_flag :: #force_inline proc(op: ^Operation, filter: kq.Filter) -> Operation_Flag {
+	if filter == .Write && is_dual_poll(op) {
+		return .For_Kernel_Write
+	}
+	return .For_Kernel
+}
+
 add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 	debug("adding pending", op.type)
-	assert(op._impl.next == nil)
-	assert(op._impl.prev == nil)
-	op._impl.flags += {.For_Kernel}
+	assert(op_next(op, filter)^ == nil)
+	assert(op_prev(op, filter)^ == nil)
+	op._impl.flags += {op_kernel_flag(op, filter)}
 
 	_, val, just_inserted, err := map_entry(&op.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
 	ensure(err == nil, "allocation failure")
@@ -1256,11 +1331,11 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 		debug("already have this operation on the kqueue, bundling it")
 
 		last := val.head
-		for last._impl.next != nil {
-			last = last._impl.next
+		for op_next(last, filter)^ != nil {
+			last = op_next(last, filter)^
 		}
-		last._impl.next = op
-		op._impl.prev   = last
+		op_next(last, filter)^ = op
+		op_prev(op, filter)^   = last
 	}
 }
 
@@ -1280,43 +1355,61 @@ op_kq_ident_filter :: proc(target: ^Operation) -> (ident: uintptr, filter: kq.Fi
 	case .Send_File: return uintptr(target.sendfile.socket), .Write, true
 	case .Poll:
 		ident = uintptr(net.any_socket_to_socket(target.poll.socket))
-		switch target.poll.event {
-		case .Receive: return ident, .Read, true
-		case .Send:    return ident, .Write, true
+		switch target.poll.events {
+		case {.Receive}: return ident, .Read, true
+		case {.Send}:    return ident, .Write, true
 		}
 	}
 	return 0, .Read, false
 }
 
 unlink_submitted :: proc(target: ^Operation) {
+	if is_dual_poll(target) {
+		ident := uintptr(net.any_socket_to_socket(target.poll.socket))
+		if .For_Kernel in target._impl.flags {
+			unlink_submitted_filter(target, ident, .Read)
+		}
+		if .For_Kernel_Write in target._impl.flags {
+			unlink_submitted_filter(target, ident, .Write)
+		}
+		return
+	}
+
 	ident, filter, ok := op_kq_ident_filter(target)
 	if !ok {
 		return
 	}
+	unlink_submitted_filter(target, ident, filter)
+}
+
+unlink_submitted_filter :: proc(target: ^Operation, ident: uintptr, filter: kq.Filter) {
+	next_ptr := op_next(target, filter)
+	prev_ptr := op_prev(target, filter)
+	kflag    := op_kernel_flag(target, filter)
 
 	// If there are other ops linked to this kevent, pull target out of the list instead of deleting.
-	if target._impl.next != nil || target._impl.prev != nil {
+	if next_ptr^ != nil || prev_ptr^ != nil {
 		debug("removing target by pulling it out of the linked list, other ops depend on the kevent")
 
-		if target._impl.next != nil {
-			target._impl.next._impl.prev = target._impl.prev
+		if next_ptr^ != nil {
+			op_prev(next_ptr^, filter)^ = prev_ptr^
 		}
 
-		if target._impl.prev != nil {
-			target._impl.prev._impl.next = target._impl.next
+		if prev_ptr^ != nil {
+			op_next(prev_ptr^, filter)^ = next_ptr^
 		} else {
 			debug("target was the head of the list, updating map to point at new head")
 
 			_, vp, _, err := map_entry(&target.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
 			ensure(err == nil, "allocation failure")
 			assert(vp.head == target)
-			vp.head = target._impl.next
+			vp.head = next_ptr^
 
 			updated := false
 			for i := len(target.l.pending) - 1; i >= 0; i -= 1 {
 				if target.l.pending[i].ident == ident && target.l.pending[i].filter == filter {
 					if .Add in target.l.pending[i].flags {
-						target.l.pending[i].udata = target._impl.next
+						target.l.pending[i].udata = next_ptr^
 						updated = true
 					}
 					break
@@ -1328,20 +1421,20 @@ unlink_submitted :: proc(target: ^Operation) {
 					filter = filter,
 					ident  = ident,
 					flags  = {.Add, .Enable, .One_Shot},
-					udata  = target._impl.next,
+					udata  = next_ptr^,
 				})
 			}
 		}
 
-		target._impl.next = nil
-		target._impl.prev = nil
-		target._impl.flags -= {.For_Kernel}
-	} else if .For_Kernel in target._impl.flags {
+		next_ptr^ = nil
+		prev_ptr^ = nil
+		target._impl.flags -= {kflag}
+	} else if kflag in target._impl.flags {
 		debug("adding delete event")
 
 		_, entry := delete_key(&target.l.submitted, Queue_Identifier{ ident = ident, filter = filter })
 		assert(entry.head == target)
-		target._impl.flags -= {.For_Kernel}
+		target._impl.flags -= {kflag}
 
 		// Strip any unflushed .Add for this (ident, filter) so we never submit a stale udata.
 		for i := len(target.l.pending) - 1; i >= 0; i -= 1 {

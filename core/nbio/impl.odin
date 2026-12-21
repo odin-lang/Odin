@@ -111,8 +111,8 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 	return l
 }
 
-_tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
-	assert(l.now == {}, "cannot re-enter nbio event loop from inside a tick callback (avoid calling nbio.run/tick inside an event-loop callback)")
+_tick :: proc(l: ^Event_Loop, timeout: time.Duration, loc := #caller_location) -> (err: General_Error) {
+	assert(l.now == {}, "cannot re-enter nbio event loop from inside a tick callback (avoid calling nbio.run/tick inside an event-loop callback)", loc)
 	l.now = time.now()
 	defer l.now = {}
 
@@ -167,6 +167,7 @@ _set_canceled_err :: proc(op: ^Operation) {
 		op.write.err = .Canceled
 	case .Poll:
 		op.poll.result = .Canceled
+		op.poll.ready  = {}
 	case .Send_File:
 		op.sendfile.err = FS_Error.Canceled
 	case .Open:

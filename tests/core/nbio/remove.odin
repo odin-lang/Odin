@@ -93,8 +93,8 @@ remove_multiple_poll :: proc(t: ^testing.T) {
 
 		hit: bool
 
-		first := nbio.poll(removed_sock, .Receive, on_poll)
-		nbio.poll_poly2(kept_sock, .Receive, t, &hit, on_poll2)
+		first := nbio.poll(removed_sock, {.Receive}, on_poll)
+		nbio.poll_poly2(kept_sock, {.Receive}, t, &hit, on_poll2)
 
 		on_poll :: proc(op: ^nbio.Operation) {
 			log.error("shouldn't be called")
@@ -102,6 +102,7 @@ remove_multiple_poll :: proc(t: ^testing.T) {
 
 		on_poll2 :: proc(op: ^nbio.Operation, t: ^testing.T, hit: ^bool) {
 			ev(t, op.poll.result, nbio.Poll_Result.Ready)
+			ev(t, op.poll.ready, nbio.Poll_Events{.Receive})
 			hit^ = true
 		}
 
@@ -278,7 +279,7 @@ cancel_unexecuted_prepared :: proc(t: ^testing.T) {
 		op_to.user_data[0] = &st
 		op_rv := nbio.prep_recv(sock, {buf1[:], buf2[:]}, cb)
 		op_rv.user_data[0] = &st
-		op_pl := nbio.prep_poll(sock, .Receive, cb)
+		op_pl := nbio.prep_poll(sock, {.Receive}, cb)
 		op_pl.user_data[0] = &st
 		op_op := nbio.prep_open(#file, cb)
 		op_op.user_data[0] = &st
