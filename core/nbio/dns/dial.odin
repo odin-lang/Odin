@@ -36,11 +36,10 @@ Dial_Callback :: #type proc(d: ^Dial, sock: nbio.TCP_Socket, endpoint: net.Endpo
 /*
 Asynchronous RFC 8305 Happy Eyeballs TCP dial handle.
 
-A `Dial` is single-threaded: `start` (`dial_start` / `dial_addrs_start`), `cancel`, `wait`,
-and `destroy` must all be called on the same thread (its originating `nbio` event loop).
+A `Dial` is single-threaded. Related procs must all be called on the same thread.
 
-On success, `socket` is a non-blocking, `nbio`-associated `nbio.TCP_Socket` owned by the caller;
-close it with `nbio.close(sock)`. `dial_destroy` only cancels in-flight operations and does not
+On success, `socket` is a non-blocking, `nbio`-associated `nbio.TCP_Socket` owned by the caller.
+Close it with `nbio.close(sock)`. `dial_destroy` only cancels in-flight operations and does not
 close an already-connected `socket`.
 */
 Dial :: struct {
@@ -105,9 +104,6 @@ current thread's `nbio` event loop with the caller-provided `d: ^Dial`.
 `d` must remain valid until it completes, is canceled, or is destroyed with `destroy(d)`.
 `c` must outlive `d` while DNS resolution is in flight. `hostname` is consumed synchronously
 during `dial_start` and does not need to outlive the call unless the caller reads `d.hostname`.
-
-If `d` fails synchronously (e.g. invalid port/hostname or cached negative hit) and `cb != nil`,
-`cb` is deferred to the next event-loop tick so `dial_start` never re-enters user code.
 */
 dial_start :: proc(
 	c:         ^Client,
@@ -243,8 +239,6 @@ dial_destroy :: proc(d: ^Dial) {
 	}
 	query_destroy(&d._query)
 }
-
-// --- Internal state machine ---
 
 _dial_validate_port :: #force_inline proc(port: int) -> Dial_Error {
 	if port == 0 {

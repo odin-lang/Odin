@@ -389,7 +389,7 @@ _wire_sub_start_ns :: proc(sub: ^_Wire_Sub) {
 
 		sub.sock = udp_sock
 		// Arm UDP recv and send concurrently on the bound socket to avoid an extra tick between
-		// send completion and posting recv (and to batch both in one submission on io_uring).
+		// send completion and posting recv.
 		sub.recv_op = nbio.recv_poly(
 			udp_sock,
 			{sub.rx_buf[:]},

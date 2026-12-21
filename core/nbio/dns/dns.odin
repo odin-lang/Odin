@@ -65,12 +65,11 @@ Options :: struct {
 	// Maximum cached hostnames (LRU eviction); <= 0 defaults to `DEFAULT_MAX_CACHE_ENTRIES`.
 	max_cache_entries: int,
 	disable_cache:     bool,
-	// Skip consulting the OS hosts file (`/etc/hosts` on Unix, `%WINDIR%\system32\drivers\etc\hosts` on Windows).
+	// Skip consulting the OS hosts file.
 	ignore_hosts:      bool,
 	// Optional custom DNS nameservers.
 	// When non-empty, opts out of the OS resolver (`/etc/resolv.conf`, mDNS, Windows `DnsQueryEx`,
 	// Android `android_res_nquery`) and uses the non-blocking wire resolver directly on all platforms.
-	// The OS hosts file is still consulted unless `ignore_hosts` is set.
 	// Backing slice must remain valid while the `Client` is in use.
 	nameservers:       []net.Endpoint,
 }
@@ -80,13 +79,12 @@ Query_Callback :: #type proc(q: ^Query, addrs: []net.Address, err: Error)
 /*
 Asynchronous DNS query handle.
 
-A `Query` is single-threaded: `start`, `cancel`, `wait`, and `query_destroy` must all be
-called on the same thread (its originating `nbio` event loop).
+A `Query` is single-threaded. Related procs must all be called on the same thread.
 */
 Query :: struct {
 	hostname:  string,
 	pref:      Address_Preference,
-	addrs:     Addresses, // Interleaved IPv6/IPv4 per RFC 8305.
+	addrs:     Addresses, // Interleaved IPv6/IPv4.
 	err:       Error,
 	user_data: rawptr,
 	cb:        Query_Callback,
@@ -119,9 +117,9 @@ _In_Flight :: struct {
 }
 
 /*
-Thread-safe, LRU + TTL-caching DNS client.
+Thread-safe, caching DNS client.
 
-Zero-initialized `Client{}` is valid with default options; call `client_init` only when custom
+Zero-initialized `Client` is valid with default options; call `client_init` when custom
 options or a specific allocator are needed. Destroy with `destroy(&c)` (or `client_destroy(&c)`).
 Do not copy once in use.
 */
@@ -159,7 +157,7 @@ destroy :: proc {
 	dial_destroy,
 }
 
-// Configures `c` with custom `opts` and `allocator` (not needed when using zero-init `Client{}`).
+// Configures `c` with custom `opts` and `allocator` (not needed when using zero-init `Client`).
 client_init :: proc(c: ^Client, opts: Options = {}, allocator := context.allocator) {
 	assert(c != nil)
 
@@ -232,10 +230,6 @@ using the caller-provided `q: ^Query`.
 `q` must remain valid until it completes, is canceled, or is destroyed with `destroy(q)`
 (or `query_destroy(q)`). `hostname` is consumed synchronously during `start` and does not
 need to outlive the call unless the caller reads `q.hostname` later.
-
-Work begins immediately (without an extra tick). If the query completes synchronously
-(IP literal, cache hit, hosts-file hit, or synchronous OS hit) and `cb != nil`, `cb` is
-deferred to the next event-loop tick so `start` never re-enters callbacks.
 */
 query_start :: proc(
 	c:         ^Client,
@@ -458,7 +452,7 @@ query_destroy :: proc(q: ^Query) {
 	clear(&q.addrs)
 }
 
-// Addresses are interleaved IPv6-first per RFC 8305.
+// Starts a query and waits for its results.
 @(require_results)
 resolve :: proc(
 	c:        ^Client,
@@ -477,8 +471,6 @@ resolve :: proc(
 	}
 	return addrs, q.err
 }
-
-// --- Internal completion & waiter management ---
 
 _inflight_begin :: proc(inf: ^_In_Flight, timeout: time.Duration) -> (want_ip6, want_ip4: bool) {
 	if timeout > 0 {
