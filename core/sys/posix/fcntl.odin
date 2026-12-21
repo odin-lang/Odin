@@ -25,7 +25,6 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fcntl.html ]]
 	*/
-	@(link_name=LFCNTL)
 	fcntl :: proc(fd: FD, cmd: FCNTL_Cmd, #c_vararg args: ..any) -> c.int ---
 
 	/*
@@ -152,14 +151,14 @@ AT_Flag_Bits :: enum c.int {
 }
 AT_Flags :: bit_set[AT_Flag_Bits; c.int]
 
+// fcntl keeps its name: every glibc passes the F_GETLK64 commands to the kernel as they are. The name glibc's
+// headers give it, __fcntl_time64, is fcntl64 under another name, and needs glibc 2.34
 when GLIBC_TIME64 {
 	@(private) LCREAT  :: "creat64"
-	@(private) LFCNTL  :: "__fcntl_time64"
 	@(private) LOPEN   :: "open64"
 	@(private) LOPENAT :: "openat64"
 } else {
 	@(private) LCREAT  :: "creat"
-	@(private) LFCNTL  :: "fcntl"
 	@(private) LOPEN   :: "open"
 	@(private) LOPENAT :: "openat"
 }
