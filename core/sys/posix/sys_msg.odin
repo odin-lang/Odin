@@ -160,17 +160,36 @@ when ODIN_OS == .Darwin {
 
 	MSG_NOERROR :: 0o10000
 
-	msqid_ds :: struct {
-		msg_perm:    ipc_perm,  /* [PSX] operation permission structure */
-		msg_stime:   time_t,    /* [PSX] time of last msgsnd() */
-		msg_rtime:   time_t,    /* [PSX] time of last msgrcv() */
-		msg_ctime:   time_t,    /* [PSX] time of last change */
-		msg_cbytes:  c.ulong,
-		msg_qnum:    msgqnum_t, /* [PSX] number of messages currently on queue */
-		msg_qbytes:  msglen_t,  /* [PSX] maximum number of bytes allowed on queue */
-		msg_lspid:   pid_t,     /* [PSX] process ID of last msgsnd() */
-		msg_lrpid:   pid_t,     /* [PSX] process ID of last msgrcv() */
-		__unused:    [2]c.ulong,
+	when BIONIC_LP32 {
+		// The kernel keeps a high word beside each 32-bit time.
+		msqid_ds :: struct {
+			msg_perm:         ipc_perm,  /* [PSX] operation permission structure */
+			msg_stime:        time_t,    /* [PSX] time of last msgsnd() */
+			__msg_stime_high: c.ulong,
+			msg_rtime:        time_t,    /* [PSX] time of last msgrcv() */
+			__msg_rtime_high: c.ulong,
+			msg_ctime:        time_t,    /* [PSX] time of last change */
+			__msg_ctime_high: c.ulong,
+			msg_cbytes:       c.ulong,
+			msg_qnum:         msgqnum_t, /* [PSX] number of messages currently on queue */
+			msg_qbytes:       msglen_t,  /* [PSX] maximum number of bytes allowed on queue */
+			msg_lspid:        pid_t,     /* [PSX] process ID of last msgsnd() */
+			msg_lrpid:        pid_t,     /* [PSX] process ID of last msgrcv() */
+			__unused:         [2]c.ulong,
+		}
+	} else {
+		msqid_ds :: struct {
+			msg_perm:    ipc_perm,  /* [PSX] operation permission structure */
+			msg_stime:   time_t,    /* [PSX] time of last msgsnd() */
+			msg_rtime:   time_t,    /* [PSX] time of last msgrcv() */
+			msg_ctime:   time_t,    /* [PSX] time of last change */
+			msg_cbytes:  c.ulong,
+			msg_qnum:    msgqnum_t, /* [PSX] number of messages currently on queue */
+			msg_qbytes:  msglen_t,  /* [PSX] maximum number of bytes allowed on queue */
+			msg_lspid:   pid_t,     /* [PSX] process ID of last msgsnd() */
+			msg_lrpid:   pid_t,     /* [PSX] process ID of last msgrcv() */
+			__unused:    [2]c.ulong,
+		}
 	}
 
 }

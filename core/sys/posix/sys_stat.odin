@@ -503,9 +503,17 @@ when ODIN_OS == .Darwin {
 
 } else when ODIN_OS == .Linux {
 
-	dev_t     :: distinct u64
-	_mode_t   :: distinct c.uint 
-	blkcnt_t  :: distinct i64
+	when BIONIC_LP32 {
+		dev_t     :: distinct u32
+		_mode_t   :: distinct c.ushort
+		blkcnt_t  :: distinct c.ulong
+		ino_t     :: distinct c.ulong
+	} else {
+		dev_t     :: distinct u64
+		_mode_t   :: distinct c.uint
+		blkcnt_t  :: distinct i64
+		ino_t     :: distinct u64
+	}
 
 	when ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 {
 		nlink_t   :: distinct c.uint
@@ -514,8 +522,6 @@ when ODIN_OS == .Darwin {
 		nlink_t   :: distinct c.size_t
 		blksize_t :: distinct c.long
 	}
-
-	ino_t :: distinct u64
 
 	when ODIN_ARCH == .amd64 {
 		stat_t :: struct {
@@ -550,6 +556,27 @@ when ODIN_OS == .Darwin {
 			st_atim:          timespec,     /* [PSX] time of last access */
 			st_mtim:          timespec,     /* [PSX] time of last data modification */
 			st_ctim:          timespec,     /* [PSX] time of last status change */
+		}
+	} else when BIONIC_LP32 {
+		// `st_dev`, `st_rdev`, `st_ino`, and `st_blocks` are wider than their types.
+		stat_t :: struct {
+			st_dev:           c.ulonglong,  /* [PSX] ID of device containing file */
+			__pad0:           [4]c.uchar,
+			__st_ino:         c.ulong,
+			st_mode:          mode_t,       /* [PSX] mode of file */
+			_:                c.ushort,     // bionic's `st_mode` is an `unsigned int`
+			st_nlink:         nlink_t,      /* [PSX] number of hard links */
+			st_uid:           uid_t,        /* [PSX] user ID of the file */
+			st_gid:           gid_t,        /* [PSX] group ID of the file */
+			st_rdev:          c.ulonglong,  /* [PSX] device ID */
+			__pad3:           [4]c.uchar,
+			st_size:          off_t,        /* [PSX] file size, in bytes */
+			st_blksize:       blksize_t,    /* [PSX] optimal blocksize for I/O */
+			st_blocks:        c.ulonglong,  /* [PSX] blocks allocated for file */
+			st_atim:          timespec,     /* [PSX] time of last access */
+			st_mtim:          timespec,     /* [PSX] time of last data modification */
+			st_ctim:          timespec,     /* [PSX] time of last status change */
+			st_ino:           c.ulonglong,  /* [PSX] file serial number */
 		}
 	} else {
 		stat_t :: struct {

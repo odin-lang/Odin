@@ -81,3 +81,8 @@ when ODIN_OS == .Darwin && ODIN_ARCH == .amd64 {
 @(private)
 GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
 
+// Bionic on 32-bit Android, as C gets it with `_FILE_OFFSET_BITS=64`: 64-bit `off_t` under names such as
+// `lseek64`, but 32-bit `time_t`, `dev_t`, `ino_t`, and `rlim_t`, and a 16-bit `mode_t`.
+@(private)
+BIONIC_LP32 :: ODIN_PLATFORM_SUBTARGET == .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+

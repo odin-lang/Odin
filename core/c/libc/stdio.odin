@@ -234,6 +234,13 @@ when ODIN_OS == .NetBSD {
 	@(private) LFREOPEN :: "freopen64"
 	@(private) LFGETPOS :: "fgetpos64"
 	@(private) LFSETPOS :: "fsetpos64"
+} else when BIONIC_LP32 {
+	@(private) LRENAME  :: "rename"
+	@(private) LTMPFILE :: "tmpfile"
+	@(private) LFOPEN   :: "fopen"
+	@(private) LFREOPEN :: "freopen"
+	@(private) LFGETPOS :: "fgetpos64"
+	@(private) LFSETPOS :: "fsetpos64"
 } else {
 	@(private) LRENAME  :: "rename"
 	@(private) LTMPFILE :: "tmpfile"

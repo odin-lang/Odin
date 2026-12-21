@@ -169,7 +169,7 @@ MAdvice :: enum c.int {
 when ODIN_OS == .NetBSD {
 	@(private) LMMAP  :: "mmap"
 	@(private) LMSYNC :: "__msync13"
-} else when GLIBC_TIME64 {
+} else when GLIBC_TIME64 || BIONIC_LP32 {
 	@(private) LMMAP  :: "mmap64"
 	@(private) LMSYNC :: "msync"
 } else {

@@ -10,6 +10,11 @@ import "core:c"
 @(private)
 GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
 
+// Bionic on 32-bit Android, as C gets it with `_FILE_OFFSET_BITS=64`: 64-bit `off_t` under names such as
+// `fgetpos64`, but 32-bit `time_t`.
+@(private)
+BIONIC_LP32 :: ODIN_PLATFORM_SUBTARGET == .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+
 char           :: c.char // assuming -funsigned-char
 
 schar          :: c.schar

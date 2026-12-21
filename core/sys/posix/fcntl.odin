@@ -441,8 +441,8 @@ when ODIN_OS == .Darwin {
 	F_UNLCK  :: 2
 	F_WRLCK  :: 1
 
-	// glibc's 64-bit `flock` takes the `F_GETLK64` commands.
-	when GLIBC_TIME64 {
+	// The 64-bit `flock` of 32-bit glibc and bionic takes the `F_GETLK64` commands.
+	when GLIBC_TIME64 || BIONIC_LP32 {
 		F_GETLK  :: 12
 		F_SETLK  :: 13
 		F_SETLKW :: 14

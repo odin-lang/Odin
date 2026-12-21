@@ -1086,7 +1086,7 @@ when ODIN_OS == .NetBSD {
 	@(private) LPREAD     :: "pread"
 	@(private) LPWRITE    :: "pwrite"
 	@(private) LTRUNCATE  :: "truncate"
-} else when GLIBC_TIME64 {
+} else when GLIBC_TIME64 || BIONIC_LP32 {
 	@(private) LCHOWN     :: "chown"
 	@(private) LFCHOWN    :: "fchown"
 	@(private) LFTRUNCATE :: "ftruncate64"

@@ -104,7 +104,11 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 
 	TIME_UTC :: 1
 
-	time_t :: distinct i64
+	when BIONIC_LP32 {
+		time_t :: distinct long
+	} else {
+		time_t :: distinct i64
+	}
 
 	when ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD {
 		clock_t :: distinct int32_t

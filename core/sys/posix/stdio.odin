@@ -153,7 +153,7 @@ foreign lib {
 	renameat :: proc(oldfd: FD, old: cstring, newfd: FD, new: cstring) -> result ---
 }
 
-when GLIBC_TIME64 {
+when GLIBC_TIME64 || BIONIC_LP32 {
 	@(private) LFSEEKO :: "fseeko64"
 	@(private) LFTELLO :: "ftello64"
 } else {
