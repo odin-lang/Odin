@@ -1,6 +1,6 @@
 package libc
 
-// 7.26 Threads, over pthreads, for a glibc floor below 2.28
+// 7.26 Threads, over pthreads, for a glibc floor below 2.28, or below 2.34 on 32-bit
 
 when C11_THREADS_OVER_PTHREADS {
 	foreign import pthread {
@@ -22,9 +22,10 @@ when C11_THREADS_OVER_PTHREADS {
 	// The `struct timespec` of glibc's plain functions: two `long`s, where libc's `timespec` has a 64-bit `tv_sec` on 32-bit systems too
 	@(private="file") c_timespec :: struct { tv_sec, tv_nsec: long }
 
+	// A time past what a 32-bit `long` holds, as a deadline far off, is the furthest it holds
 	@(private="file")
 	to_c_timespec :: proc "contextless" (ts: ^timespec) -> c_timespec {
-		return {long(ts.tv_sec), ts.tv_nsec}
+		return {long(clamp(ts.tv_sec, time_t(min(long)), time_t(max(long)))), ts.tv_nsec}
 	}
 
 	// The pthreads functions with the C11 signatures

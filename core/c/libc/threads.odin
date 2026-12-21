@@ -114,9 +114,10 @@ when ODIN_OS == .Linux {
 	}
 }
 
-// glibc has C11 threads since 2.28. Below that floor, threads_pthread_linux.odin implements them over pthreads.
+// glibc has C11 threads since 2.28, and on 32-bit those of its 64-bit time since 2.34. Below that floor,
+// threads_pthread_linux.odin implements them over pthreads.
 @(private)
-C11_THREADS_OVER_PTHREADS :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 22800
+C11_THREADS_OVER_PTHREADS :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < (2_34_00 when GLIBC_TIME64 else 2_28_00)
 
 when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
