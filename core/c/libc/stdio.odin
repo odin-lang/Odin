@@ -61,7 +61,11 @@ when ODIN_OS == .Windows {
 
 // GLIBC and MUSL compatible.
 when ODIN_OS == .Linux {
-	fpos_t        :: struct #raw_union { _: [16]char, _: longlong, _: double, }
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		fpos_t    :: distinct i64 // bionic's `off64_t`
+	} else {
+		fpos_t    :: struct #raw_union { _: [16]char, _: longlong, _: double, }
+	}
 
 	_IOFBF        :: 0
 	_IOLBF        :: 1
