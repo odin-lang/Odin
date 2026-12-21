@@ -273,7 +273,11 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		StringHashKey key = string_hash_string(link_name);
 		lbValue *found = string_map_get(&m->members, key);
 		if (found) {
-			lb_add_entity(m, entity, *found);
+			// NOTE(bill): Two foreign declarations of one name may give it different types, such as an `enum` result
+			// and an `int` one. Each keeps its own, so a call through it converts as that declaration says
+			lbValue value = *found;
+			value.type = entity->type;
+			lb_add_entity(m, entity, value);
 			return string_map_must_get(&m->procedures, key);
 		}
 	}
