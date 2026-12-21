@@ -404,6 +404,19 @@ gb_internal bool linker_section_name(BuildContext *bc, String *name) {
 	return false;
 }
 
+// NOTE(bill): Odin gives clang no `-target` on Linux and it links against whichever libc its toolchain has
+gb_internal bool clang_links_for_musl(BuildContext *bc, String *triple) {
+	String clang = quote_arg(temporary_allocator(), link_tool_path(bc, LinkTool_clang));
+	gbString output = gb_string_make(heap_allocator(), "");
+	defer (gb_string_free(output));
+	char const *cmd = alloc_cstring(temporary_allocator(), concatenate_strings(temporary_allocator(), clang, str_lit(" -dumpmachine")));
+	if (!system_exec_command_line_app_output(cmd, &output) || !string_contains_string(make_string_c(output), str_lit("musl"))) {
+		return false;
+	}
+	*triple = copy_string(temporary_allocator(), string_trim_whitespace(make_string_c(output)));
+	return true;
+}
+
 gb_internal bool link_tools_check(BuildContext *bc) {
 	if ((bc->command_kind & Command__does_build) == 0 || bc->print_linker_flags) {
 		return true;
@@ -476,18 +489,11 @@ gb_internal bool link_tools_check(BuildContext *bc) {
 		links_with_clang |= needed[i] == LinkTool_clang;
 	}
 
-	if (ok && links_with_clang && bc->minimum_glibc_version != 0) {
-		// NOTE(bill): Odin gives clang no `-target` on Linux and it links against whichever libc its toolchain has
-		// musl also has no symbol versions to pin
-		String clang = quote_arg(temporary_allocator(), link_tool_path(bc, LinkTool_clang));
-		gbString triple = gb_string_make(heap_allocator(), "");
-		defer (gb_string_free(triple));
-		char const *cmd = alloc_cstring(temporary_allocator(), concatenate_strings(temporary_allocator(), clang, str_lit(" -dumpmachine")));
-		if (system_exec_command_line_app_output(cmd, &triple) && string_contains_string(make_string_c(triple), str_lit("musl"))) {
-			String t = string_trim_whitespace(make_string_c(triple));
-			gb_printf_err("-minimum-glibc-version needs a glibc toolchain, but clang links for %.*s, which uses musl\n", LIT(t));
-			return false;
-		}
+	// NOTE(bill): musl has no symbol versions to pin
+	String triple = {};
+	if (ok && links_with_clang && bc->minimum_glibc_version != 0 && clang_links_for_musl(bc, &triple)) {
+		gb_printf_err("-minimum-glibc-version needs a glibc toolchain, but clang links for %.*s, which uses musl\n", LIT(triple));
+		return false;
 	}
 	return ok;
 }
@@ -1696,6 +1702,14 @@ try_cross_linking:;
 			}
 
 			if (result) {
+				// NOTE(bill): on i386 and arm32, `core:sys/posix` and `core:c/libc` link glibc's names for its 64-bit time
+				// functions, such as `__stat64_time64`, which musl names differently
+				String triple = {};
+				if (build_context.metrics.os == TargetOs_linux && !is_android &&
+				    (build_context.metrics.arch == TargetArch_i386 || build_context.metrics.arch == TargetArch_arm32) &&
+				    clang_links_for_musl(&build_context, &triple)) {
+					gb_printf_err("32-bit musl is not supported: clang links for %.*s, but core:sys/posix and core:c/libc link glibc's 64-bit time functions\n", LIT(triple));
+				}
 				return result;
 			}
 
