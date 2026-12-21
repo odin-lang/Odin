@@ -353,6 +353,8 @@ Inflate_Decoder :: struct {
 	last:         i32,                // The current block is the last
 	state:        Inflate_State,
 	fixed_loaded: bool,               // The fixed code's tables are loaded
+	pause:        bool,               // Stop at a block boundary when the input runs out (`reader_continue`)
+	paused:       bool,               // Stopped there; waiting for more input
 }
 
 // Decompresses as it is read; set one up with `reader_init`
@@ -1122,7 +1124,16 @@ inflate_stream_fill :: proc(r: ^Reader) -> (err: Error) {
 
 	switch r.format {
 	case .Raw, .Raw64:
-		r.done = true
+		if !r.decoder.pause {
+			r.done = true
+			break
+		}
+		// More blocks may follow a final one in the same part, from the next byte on. A bare sync
+		// marker lacks its block header, so it can't be one: the receiver added it, drop it
+		if rest := r.z.window; len(rest) == 4 && rest[0] == 0x00 && rest[1] == 0x00 && rest[2] == 0xff && rest[3] == 0xff {
+			r.z.window = rest[4:]
+		}
+		inflate_decoder_init(&r.decoder, r.z)
 	case .Zlib:
 		adler, adler_err := compress.read_data(r.z, u32be)
 		if adler_err != nil {
