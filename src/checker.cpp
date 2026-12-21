@@ -1500,18 +1500,20 @@ gb_internal void init_universal(void) {
 	}
 
 	{
-		int minimum_os_version = 0;
+		i64 minimum_os_version = 0;
 		if (build_context.minimum_os_version_string != "") {
-			int major    = 0;
-			int minor    = 0;
-			int revision = 0;
+			i64 major     = 0;
+			i64 minor     = 0;
+			i64 revision  = 0;
+			i64 build_rev = 0;
 
 		#if defined(GB_SYSTEM_WINDOWS)
-			sscanf_s(cast(const char *)(build_context.minimum_os_version_string.text), "%d.%d.%d", &major, &minor, &revision);
+			sscanf_s(cast(const char *)(build_context.minimum_os_version_string.text), "%lld.%lld.%lld.%lld", &major, &minor, &revision, &build_rev);
+			minimum_os_version = (major*1000000000000)+(minor*10000000000)+(revision*100000)+build_rev;
 		#else
-			sscanf(cast(const char *)(build_context.minimum_os_version_string.text), "%d.%d.%d", &major, &minor, &revision);
-		#endif
+			sscanf(cast(const char *)(build_context.minimum_os_version_string.text), "%lld.%lld.%lld", &major, &minor, &revision);
 			minimum_os_version = (major*10000)+(minor*100)+revision;
+		#endif
 		}
 		add_global_constant("ODIN_MINIMUM_OS_VERSION", t_untyped_integer, exact_value_i64(minimum_os_version));
 	}
