@@ -766,6 +766,7 @@ accept_exec :: proc(op: ^Operation) -> Op_Result {
 			return .Done
 		}
 
+		forget_fd(op.l, client)
 		op.accept.client = TCP_Socket(client)
 		op._impl.epoll.flags += {.Owns_Fd}
 		op.accept.client_endpoint = sockaddr_to_endpoint(&sockaddr)
