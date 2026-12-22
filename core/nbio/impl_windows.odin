@@ -1000,6 +1000,11 @@ cancel_iocp_op :: proc(op: ^Operation) {
 	}
 }
 
+@(private="package")
+_close_no_loop :: proc(op: ^Operation) {
+	close_exec(op)
+}
+
 close_exec :: proc(op: ^Operation) {
 	assert(op.type == .Close)
 

@@ -231,6 +231,12 @@ Inputs:
 Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close :: #force_inline proc(subject: Closable, cb: Callback = empty_callback, l: ^Event_Loop = nil) -> ^Operation {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op) }
+		return nil
+	}
 	op := prep_close(subject, cb, l)
 	exec(op)
 	return op
@@ -254,6 +260,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly :: #force_inline proc(subject: Closable, p: $T, cb: $C/proc(op: ^Operation, p: T), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb(C, T), l)
 	_put_user_data(op, cb, p)
@@ -280,6 +292,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly2 :: #force_inline proc(subject: Closable, p: $T, p2: $T2, cb: $C/proc(op: ^Operation, p: T, p2: T2), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) + size_of(T2) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p, p2) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb2(C, T, T2), l)
 	_put_user_data2(op, cb, p, p2)
@@ -307,6 +325,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly3 :: #force_inline proc(subject: Closable, p: $T, p2: $T2, p3: $T3, cb: $C/proc(op: ^Operation, p: T, p2: T2, p3: T3), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) + size_of(T2) + size_of(T3) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p, p2, p3) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb3(C, T, T2, T3), l)
 	_put_user_data3(op, cb, p, p2, p3)

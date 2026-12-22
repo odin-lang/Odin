@@ -232,7 +232,7 @@ _open_sync :: proc(l: ^Event_Loop, path: string, dir: Handle, mode: File_Flags, 
 }
 
 _create_socket :: proc(
-	_: ^Event_Loop,
+	l: ^Event_Loop,
 	family: Address_Family,
 	protocol: Socket_Protocol,
 ) -> (
@@ -243,6 +243,9 @@ _create_socket :: proc(
 	if berr := net.set_blocking(socket, false); berr != nil {
 		net.close(socket)
 		return nil, .Invalid_Argument
+	}
+	if l != nil && !is_uring(l) {
+		epoll_forget_fd(l, linux.Fd(net.any_socket_to_socket(socket)))
 	}
 	return
 }
@@ -287,7 +290,22 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 		case:                      return Association_Error(net.last_platform_error())
 		}
 	}
+	if l != nil && !is_uring(l) {
+		epoll_forget_fd(l, linux.Fd(net.any_socket_to_socket(socket)))
+	}
 	return nil
+}
+
+_close_no_loop :: proc(op: ^Operation) {
+	assert(op.type == .Close)
+	fd, ok := closable_to_fd(op.close.subject)
+	if !ok {
+		op.close.err = .Invalid_Argument
+		return
+	}
+	if err := linux.close(fd); err != nil {
+		op.close.err = FS_Error(err)
+	}
 }
 
 _disassociate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) {

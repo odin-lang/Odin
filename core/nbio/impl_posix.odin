@@ -847,6 +847,11 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 	return .Pending
 }
 
+@(private="package")
+_close_no_loop :: proc(op: ^Operation) {
+	close_exec(op)
+}
+
 close_exec :: proc(op: ^Operation) {
 	assert(op.type == .Close)
 
