@@ -647,12 +647,14 @@ buffer_send_finished :: proc(
 }
 
 @(require_results)
-buffer_send_empty_certificate :: proc(
+buffer_write_empty_certificate :: proc(
 	buf:         ^Buffer,
-	socket:      ^Socket,
 	request_ctx: []byte,
+	server_hash: ^hash.Context,
+	client_hash: ^hash.Context,
 ) -> (err: Error) {
-	payload_size := 1 + 1 + len(request_ctx) + 3
+	body_size := 1 + len(request_ctx) + 3
+	payload_size := 1 + 3 + body_size
 
 	buffer_clear(buf)
 	buffer_check_write(buf, TLS_RECORD_HEADER_SIZE + payload_size + TLS13_AEAD_OVERHEAD) or_return
@@ -661,12 +663,17 @@ buffer_send_empty_certificate :: proc(
 	buffer_unchecked_write_u16(buf, u16(payload_size + TLS13_AEAD_OVERHEAD))
 
 	buffer_unchecked_write_u8(buf, u8(Handshake_Type.Certificate))
+	buffer_unchecked_write_u24(buf, body_size)
 	buffer_unchecked_write_u8(buf, u8(len(request_ctx)))
 	buffer_unchecked_write_bytes(buf, request_ctx)
 	buffer_unchecked_write_u24(buf, 0)
+
+	// Hash the handshake message before appending the inner content type.
+	hash.clone(client_hash, server_hash)
+	hash.update(client_hash, buffer_bytes_at(buf, TLS_RECORD_HEADER_SIZE))
 	buffer_unchecked_write_u8(buf, u8(Content_Type.Handshake))
 
-	return buffer_send_record(buf, socket)
+	return nil
 }
 
 @(require_results)

@@ -535,13 +535,17 @@ _client_handshake :: proc(
 	// Send ChangeCipherSpec
 	buffer_send_change_cipher_spec(socket) or_return
 
-	// If a Certificate_Request was received, send a Certificate.
+	// Application traffic secrets use the transcript through the server
+	// Finished. Only the client Finished includes our empty Certificate.
 	if got_certificate_request {
-		buffer_send_empty_certificate(&record_buf, socket, certificate_request_ctx[:]) or_return
+		client_hash: hash.Context = ---
+		defer hash.reset(&client_hash)
+		buffer_write_empty_certificate(&record_buf, certificate_request_ctx[:], &running_hash, &client_hash) or_return
+		buffer_send_record(&record_buf, socket) or_return
+		buffer_send_finished(&record_buf, socket, &client_hash) or_return
+	} else {
+		buffer_send_finished(&record_buf, socket, &running_hash) or_return
 	}
-
-	// Send Finished
-	buffer_send_finished(&record_buf, socket, &running_hash) or_return
 
 	// Switch to the AEAD keys derived from the master secret.
 	finished_connection_secrets(&socket._state.secrets, &handshake_keys, &running_hash)
