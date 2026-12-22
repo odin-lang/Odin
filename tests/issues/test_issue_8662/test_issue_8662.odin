@@ -6,11 +6,19 @@ package test_issue
 // own body. If it is inlined, the `ret` returns from the caller instead.
 
 stub :: proc "naked" () {
-	asm() -> ! { ret }()
+	when ODIN_ARCH == .arm64 {
+		asm() -> ! [#preserve %x30] { ret }()
+	} else {
+		asm() -> ! { ret }()
+	}
 }
 
 forced_stub :: #force_inline proc "naked" () {
-	asm() -> ! { ret }()
+	when ODIN_ARCH == .arm64 {
+		asm() -> ! [#preserve %x30] { ret }()
+	} else {
+		asm() -> ! { ret }()
+	}
 }
 
 calls: int
