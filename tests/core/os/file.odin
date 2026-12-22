@@ -298,3 +298,36 @@ test_pipe_read_entire_file_while_writing :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_err, nil)
 	testing.expect_value(t, string(data), "hellope")
 }
+
+when ODIN_OS == .Darwin {
+	@(test)
+	test_open_pipe_via_dev_fd :: proc(t: ^testing.T) {
+		r, w, err := os.pipe()
+		if !testing.expect_value(t, err, nil) {
+			return
+		}
+		defer os.close(r)
+		defer os.close(w)
+
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "/dev/fd/")
+		strings.write_int(&sb, int(os.fd(r)))
+		path := strings.to_string(sb)
+
+		f, oerr := os.open(path)
+		if !testing.expect_value(t, oerr, nil) || !testing.expect(t, f != nil) {
+			return
+		}
+		defer os.close(f)
+		testing.expect_value(t, os.name(f), path)
+
+		n, werr := os.write(w, transmute([]byte)string("hellope"))
+		testing.expect_value(t, n, 7)
+		testing.expect_value(t, werr, nil)
+
+		buf: [16]byte
+		rn, rerr := os.read(f, buf[:])
+		testing.expect_value(t, rerr, nil)
+		testing.expect_value(t, string(buf[:rn]), "hellope")
+	}
+}
