@@ -6,3 +6,4 @@ package tests_vendor
 @(require) import _ "commonmark"
 @(require) import _ "OpenEXRCore"
 @(require) import _ "kb_text_shape"
+@(require) import _ "openssl"
