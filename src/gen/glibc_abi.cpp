@@ -1,7 +1,7 @@
 /*
-Generates `src/glibc_abi_tables.cpp`, the per-architecture glibc symbol version table
-behind `-minimum-glibc-version`, with the size of each data object and the libraries that
-export it in each release, from the `*.abilist` files in glibc's own source.
+Generates `src/glibc_abi_tables.cpp`, the glibc symbol versions behind `-minimum-glibc-version`,
+with the size of each data object and the libraries that export it in each release, from the
+`*.abilist` files in glibc's own source.
 
 Every release tag from glibc-2.17 on is read, not only the newest. The 2.34 release moved
 the `pthread_*`, `dl*` and other symbols into libc.so.6, and the newer lists no longer say
@@ -43,9 +43,10 @@ struct GlibcAbiArchInfo {
 	char const *dirs[3]; // where the lists live in a tag, the first that has libc.abilist wins
 };
 
+// From the oldest glibc to the newest: a row starts from a symbol's version on the oldest, and the others join it
 gb_global GlibcAbiArchInfo const glibc_abi_arches[] = {
-	{"amd64",   {"sysdeps/unix/sysv/linux/x86_64/64", "sysdeps/unix/sysv/linux/x86_64/64/nptl"}},
 	{"i386",    {"sysdeps/unix/sysv/linux/i386", "sysdeps/unix/sysv/linux/i386/nptl"}},
+	{"amd64",   {"sysdeps/unix/sysv/linux/x86_64/64", "sysdeps/unix/sysv/linux/x86_64/64/nptl"}},
 	{"arm32",   {"sysdeps/unix/sysv/linux/arm/le", "sysdeps/unix/sysv/linux/arm", "ports/sysdeps/unix/sysv/linux/arm/nptl"}},
 	{"arm64",   {"sysdeps/unix/sysv/linux/aarch64", "ports/sysdeps/unix/sysv/linux/aarch64/nptl"}},
 	{"riscv64", {"sysdeps/unix/sysv/linux/riscv/rv64"}},
@@ -57,24 +58,16 @@ enum {GLIBC_ABI_ARCH_COUNT = gb_count_of(glibc_abi_arches)};
 gb_global char const *const glibc_abi_libs[] = {"libc", "libm", "ld", "libpthread", "libdl", "librt", "libutil", "libanl", "libcrypt"};
 GB_STATIC_ASSERT(gb_count_of(glibc_abi_libs) <= 16); // a bit each in a u16
 
-// A tag that changed the libraries that export a symbol version
-struct GlibcAbiChange {
-	u32 since;
-	u16 libs;
-};
-
-struct GlibcAbiSymbolVersion {
-	u32 version;
-	u16 size;     // a data object's size, 0 for a function
-	u16 libs;     // bit per library that exports it in the first tag read with the version
-	u16 tag_libs; // those that export it in the tag being read
-	Array<GlibcAbiChange> changes; // oldest first
-};
-
-struct GlibcAbiArchTable {
-	StringMap<Array<GlibcAbiSymbolVersion>> symbols;
-	u32 base;
-	u32 last_tag; // the last tag read with lists for the architecture
+// A version of a symbol on an architecture
+struct GlibcAbiEntry {
+	isize arch;
+	u32   version;
+	u16   size;       // a data object's size, 0 for a function
+	u16   libs;       // bit per library that exports it in the first tag read with the version
+	u32   moved;      // the tag that moved it to other libraries, 0 for none
+	u16   moved_libs; // the libraries from `moved` on
+	u16   tag_libs;   // those that export it in the tag being read
+	bool  dropped;    // a later tag has it in none of the libraries
 };
 
 struct GlibcAbiTag {
@@ -82,9 +75,12 @@ struct GlibcAbiTag {
 	u32    version;
 };
 
-struct GlibcAbiEntry {
-	isize name; // where its name starts in the names string
-	GlibcAbiSymbolVersion const *v;
+// A symbol in a row of the table, and what the architectures of the row have in common for it
+struct GlibcAbiRowSymbol {
+	String        name;
+	GlibcAbiEntry entry; // `arch` and `version` are the first architecture's
+	u32           arches;
+	String        facts; // as they are written
 };
 
 gb_internal void fatal(char const *fmt, ...) {
@@ -131,46 +127,6 @@ gb_internal String git(String repo, Slice<String> args, bool allow_failure = fal
 	return make_string(cast(u8 const *)out, gb_string_length(out));
 }
 
-// The next line of `text` from `*offset`, without its line ending; false at the end
-gb_internal bool next_line(String text, isize *offset, String *line) {
-	if (*offset >= text.len) {
-		return false;
-	}
-	isize start = *offset;
-	isize end   = start;
-	while (end < text.len && text[end] != '\n') {
-		end += 1;
-	}
-	*offset = end + 1;
-	*line = substring(text, start, end);
-	if (string_ends_with(*line, cast(u8)'\r')) {
-		line->len -= 1;
-	}
-	return true;
-}
-
-// The fields of a line split by spaces and tabs; returns how many there are, keeping at most `cap`
-gb_internal isize line_fields(String line, String *fields, isize cap) {
-	isize count = 0;
-	isize i = 0;
-	while (i < line.len) {
-		while (i < line.len && (line[i] == ' ' || line[i] == '\t')) {
-			i += 1;
-		}
-		isize start = i;
-		while (i < line.len && line[i] != ' ' && line[i] != '\t') {
-			i += 1;
-		}
-		if (i > start) {
-			if (count < cap) {
-				fields[count] = substring(line, start, i);
-			}
-			count += 1;
-		}
-	}
-	return count;
-}
-
 // "0x438" -> 1080, the size of a data object; 0 for anything else
 gb_internal u16 parse_size(String s) {
 	String const prefix = str_lit("0x");
@@ -187,12 +143,6 @@ gb_internal u16 parse_size(String s) {
 	return cast(u16)size;
 }
 
-// `GLIBC_2.2.5` -> 20205; 0 for anything else, such as `GLIBC_PRIVATE`
-gb_internal u32 node_version(String node) {
-	String const prefix = str_lit("GLIBC_");
-	return string_starts_with(node, prefix) ? glibc_parse_version(substring(node, prefix.len, node.len), 3) : 0;
-}
-
 // The release tags `glibc-2.N` from 2.17 on, oldest first.
 // Development tags such as `glibc-2.25.90` and `glibc-2.44.9000` are left out.
 gb_internal Array<GlibcAbiTag> release_tags(String repo) {
@@ -201,8 +151,8 @@ gb_internal Array<GlibcAbiTag> release_tags(String repo) {
 	String text = git(repo, {args, gb_count_of(args)});
 
 	String const prefix = str_lit("glibc-"); // which every line has
-	String line = {};
-	for (isize offset = 0; next_line(text, &offset, &line); /**/) {
+	String_Iterator lines = {text};
+	for (String line = {}; string_split_iterator_next(&lines, '\n', &line); /**/) {
 		u32 version = glibc_parse_version(substring(line, prefix.len, line.len), 2);
 		if (version >= GLIBC_ABI_OLDEST_TAG) {
 			array_add(&tags, GlibcAbiTag{line, version});
@@ -218,84 +168,81 @@ gb_internal Array<GlibcAbiTag> release_tags(String repo) {
 // glibc 2.24 have a version line, `GLIBC_2.2.5`, then its symbols indented, ` malloc F`.
 // A data object has its size after its type, `GLIBC_2.2.5 stdin D 0x8`.
 // Symbols of type `A` only name a version, and `GLIBC_PRIVATE` is no interface.
-gb_internal void read_abilist(GlibcAbiArchTable *t, String text, u16 lib_bit) {
+gb_internal void read_abilist(StringMap<Array<GlibcAbiEntry>> *symbols, isize arch, String text, u16 lib_bit) {
 	u32 current = 0; // the version node of the lines that follow, 0 when it is no glibc version
-	String line = {};
-	for (isize offset = 0; next_line(text, &offset, &line); /**/) {
+	String_Iterator lines = {text};
+	for (String line = {}; string_split_iterator_next(&lines, '\n', &line); /**/) {
 		String f[4] = {};
-		isize count = line_fields(line, f, gb_count_of(f));
-		if (count == 0) {
+		String_Iterator fields = {line};
+		isize count = line[0] == ' ' ? 1 : 0; // an indented line has no version of its own
+		while (count < gb_count_of(f) && string_split_iterator_next(&fields, ' ', &f[count])) {
+			count += 1;
+		}
+		if (f[0].len != 0) {
+			current = glibc_parse_node(f[0]);
+		}
+		if (count == 1) {
 			continue;
 		}
-		bool indented = line[0] == ' ' || line[0] == '\t';
-
-		String name = {}, kind = {}, size_field = {};
-		if (!indented && count == 1) {
-			current = node_version(f[0]);
-			continue;
-		} else if (indented && count >= 2) {
-			name       = f[0];
-			kind       = f[1];
-			size_field = f[2];
-		} else if (!indented && count >= 3) {
-			current    = node_version(f[0]);
-			name       = f[1];
-			kind       = f[2];
-			size_field = f[3];
-		} else {
-			fatal("unexpected abilist line: \"%.*s\"", LIT(line));
-		}
+		String name = f[1], kind = f[2];
 		if (kind == "A" || current == 0) {
 			continue;
 		}
-		u16 size = kind == "D" ? parse_size(size_field) : 0;
+		u16 size = kind == "D" ? parse_size(f[3]) : 0;
 		if (size == 0 && kind != "F") {
 			fatal("unexpected abilist line: \"%.*s\"", LIT(line));
 		}
 
-		if (t->base == 0 || current < t->base) {
-			t->base = current;
+		Array<GlibcAbiEntry> *entries = string_map_get(symbols, name);
+		if (entries == nullptr) {
+			string_map_set(symbols, name, array_make<GlibcAbiEntry>(heap_allocator()));
+			entries = string_map_get(symbols, name);
 		}
-		Array<GlibcAbiSymbolVersion> *versions = string_map_get(&t->symbols, name);
-		if (versions == nullptr) {
-			string_map_set(&t->symbols, name, array_make<GlibcAbiSymbolVersion>(heap_allocator()));
-			versions = string_map_get(&t->symbols, name);
-		}
-		GlibcAbiSymbolVersion *v = nullptr;
-		for (GlibcAbiSymbolVersion &it : *versions) {
-			if (it.version == current) {
-				v = &it;
-				break;
+		GlibcAbiEntry *entry = nullptr;
+		for (GlibcAbiEntry &e : *entries) {
+			if (e.arch == arch && e.version == current) {
+				entry = &e;
 			}
 		}
-		if (v == nullptr) {
-			array_add(versions, GlibcAbiSymbolVersion{current, size, 0, 0, array_make<GlibcAbiChange>(heap_allocator())});
-			v = &(*versions)[versions->count-1];
-		} else if (v->size != size) {
-			fatal("%.*s has sizes %u and %u in one version", LIT(name), v->size, size);
+		if (entry == nullptr) {
+			array_add(entries, GlibcAbiEntry{arch, current, size});
+			entry = &(*entries)[entries->count-1];
+		} else if (entry->size != size) {
+			fatal("%.*s has sizes %u and %u in one version", LIT(name), entry->size, size);
 		}
-		v->tag_libs |= lib_bit;
+		entry->tag_libs |= lib_bit;
 	}
 }
 
 // Ends a tag's lists for an architecture. A version new in the tag that an earlier tag could have had, such as one
 // 2.34 moved into libc from libresolv, was in none of the libraries then. A library with no list in the tag keeps
 // its versions: libcrypt left glibc in 2.39, and libxcrypt's `libcrypt.so.1` keeps them
-gb_internal void end_tag(GlibcAbiArchTable *t, u32 tag, u16 lists) {
-	for (auto &entry : t->symbols) {
-		for (GlibcAbiSymbolVersion &v : entry.value) {
-			u16 last = v.changes.count != 0 ? v.changes[v.changes.count-1].libs : v.libs;
-			u16 libs = v.tag_libs | (last & ~lists);
-			v.tag_libs = 0;
-			bool is_new = v.libs == 0 && v.changes.count == 0; // a version has libraries from its first tag on
-			if (is_new && (t->last_tag == 0 || v.version > t->last_tag)) {
-				v.libs = libs;
+//
+// A version that a later release has in none of the libraries is dropped. No floor can bind to it: the executable
+// would not load on that release. The linker finds such a name elsewhere, if at all, as it finds arm64's
+// `pthread_atfork` in `libc_nonshared.a` from 2.18 on
+gb_internal void end_tag(StringMap<Array<GlibcAbiEntry>> *symbols, isize arch, u32 last_tag, u32 tag, u16 lists) {
+	for (auto &symbol : *symbols) {
+		for (GlibcAbiEntry &e : symbol.value) {
+			if (e.arch != arch) {
+				continue;
+			}
+			u16 last = e.moved != 0 ? e.moved_libs : e.libs;
+			u16 libs = e.tag_libs | (last & ~lists);
+			e.tag_libs = 0;
+			if (last == 0 && (last_tag == 0 || e.version > last_tag)) {
+				e.libs = libs;
+			} else if (libs == 0) {
+				e.dropped = true;
 			} else if (libs != last) {
-				array_add(&v.changes, GlibcAbiChange{tag, libs});
+				if (e.moved != 0) {
+					fatal("%.*s moved in %u and in %u, and a row has room for one", LIT(symbol.key), e.moved, tag);
+				}
+				e.moved      = tag;
+				e.moved_libs = libs;
 			}
 		}
 	}
-	t->last_tag = tag;
 }
 
 int main(int argc, char **argv) {
@@ -314,10 +261,9 @@ int main(int argc, char **argv) {
 	GlibcAbiTag const &oldest = tags[0];
 	GlibcAbiTag const &newest = tags[tags.count-1];
 
-	GlibcAbiArchTable tables[GLIBC_ABI_ARCH_COUNT] = {};
-	for (GlibcAbiArchTable &t : tables) {
-		string_map_init(&t.symbols, 1<<13);
-	}
+	StringMap<Array<GlibcAbiEntry>> symbols = {};
+	string_map_init(&symbols, 1<<13);
+	u32 last_tags[GLIBC_ABI_ARCH_COUNT] = {}; // the last tag read with lists for the architecture
 	// Version nodes with no symbols, such as `GLIBC_ABI_DT_RELR`, which a link can still need
 	StringMap<u32> markers = {};
 	string_map_init(&markers);
@@ -327,9 +273,9 @@ int main(int argc, char **argv) {
 			String args[] = {str_lit("grep"), str_lit("--no-color"), str_lit("-h"), str_lit("-o"), str_lit("-I"),
 			                 str_lit("GLIBC_ABI_[A-Z0-9_]*"), tag.name, str_lit("--"), str_lit("*Versions")};
 			String found = git(repo, {args, gb_count_of(args)}, true);
-			String name = {};
-			for (isize offset = 0; next_line(found, &offset, &name); /**/) {
-				if (name.len != 0 && string_map_get(&markers, name) == nullptr) {
+			String_Iterator lines = {found};
+			for (String name = {}; string_split_iterator_next(&lines, '\n', &name); /**/) {
+				if (string_map_get(&markers, name) == nullptr) {
 					string_map_set(&markers, name, tag.version); // the oldest tag wins
 				}
 			}
@@ -339,8 +285,8 @@ int main(int argc, char **argv) {
 		String listing = git(repo, {ls_args, gb_count_of(ls_args)});
 		StringSet files = {};
 		string_set_init(&files, 1<<15);
-		String file = {};
-		for (isize offset = 0; next_line(listing, &offset, &file); /**/) {
+		String_Iterator lines = {listing};
+		for (String file = {}; string_split_iterator_next(&lines, '\n', &file); /**/) {
 			string_set_add(&files, file);
 		}
 
@@ -366,52 +312,54 @@ int main(int argc, char **argv) {
 				gb_snprintf(object, gb_size_of(object), "%.*s:%s", LIT(tag.name), path);
 				String show_args[] = {str_lit("show"), make_string_c(object)};
 				u16 bit = cast(u16)(1u << li);
-				read_abilist(&tables[ai], git(repo, {show_args, gb_count_of(show_args)}), bit);
+				read_abilist(&symbols, ai, git(repo, {show_args, gb_count_of(show_args)}), bit);
 				lists |= bit;
 			}
-			end_tag(&tables[ai], tag.version, lists);
+			end_tag(&symbols, ai, last_tags[ai], tag.version, lists);
+			last_tags[ai] = tag.version;
 		}
 	}
 
-	// A version that a later release has in none of the libraries is left out, and so is a name left with none. No
-	// floor can bind to it: the executable would not load on that release. The linker finds such a name elsewhere, if
-	// at all, as it finds arm64's `pthread_atfork` in `libc_nonshared.a` from 2.18 on. Every version left keeps a
-	// library from its first on, so it is in a floor's libraries exactly when the floor is at or past that first
-	for (GlibcAbiArchTable &t : tables) {
-		for (auto &entry : t.symbols) {
-			for (isize i = entry.value.count-1; i >= 0; i--) {
-				for (GlibcAbiChange const &c : entry.value[i].changes) {
-					if (c.libs == 0) {
-						array_ordered_remove(&entry.value, i);
-						break;
-					}
+	u32 bases[GLIBC_ABI_ARCH_COUNT] = {}; // the oldest version of each architecture
+	for (auto const &symbol : symbols) {
+		for (GlibcAbiEntry const &e : symbol.value) {
+			bases[e.arch] = bases[e.arch] != 0 ? gb_min(bases[e.arch], e.version) : e.version;
+		}
+	}
+
+	// An architecture joins a row when it has the same facts, and the row's version or, when its glibc is newer than
+	// that, its own first one
+	auto rows = array_make<GlibcAbiRowSymbol>(heap_allocator());
+	for (auto const &symbol : symbols) {
+		isize first = rows.count;
+		for (GlibcAbiEntry const &e : symbol.value) {
+			if (e.dropped) {
+				continue;
+			}
+			isize i = first;
+			for (/**/; i < rows.count; i++) {
+				GlibcAbiEntry const &r = rows[i].entry;
+				if (gb_max(r.version, bases[e.arch]) == e.version && r.size == e.size &&
+				    r.libs == e.libs && r.moved == e.moved && r.moved_libs == e.moved_libs) {
+					break;
 				}
 			}
-		}
-	}
-
-	// In byte-wise order, which is how `glibc_symbol_versions` searches them, in one string, as MSVC gives every
-	// string literal a section of its own
-	auto names = array_make<String>(heap_allocator());
-	StringMap<isize> name_offsets = {}; // where each starts in the string
-	string_map_init(&name_offsets, 1<<13);
-	for (GlibcAbiArchTable &t : tables) {
-		for (auto const &entry : t.symbols) {
-			if (entry.value.count != 0 && string_map_get(&name_offsets, entry.key) == nullptr) {
-				string_map_set(&name_offsets, entry.key, cast(isize)0);
-				array_add(&names, entry.key);
+			if (i == rows.count) {
+				array_add(&rows, GlibcAbiRowSymbol{symbol.key, e});
 			}
+			rows[i].arches |= 1u << e.arch;
 		}
 	}
-	natural_merge_sort(names.data, names.count, string_compare);
-	isize names_size = 0;
-	for (String const &name : names) {
-		if (names_size > U16_MAX) {
-			fatal("the names do not fit a u16 offset");
-		}
-		string_map_set(&name_offsets, name, names_size);
-		names_size += name.len + 1;
+	for (GlibcAbiRowSymbol &row : rows) {
+		GlibcAbiEntry const &e = row.entry;
+		gbString facts = gb_string_append_fmt(gb_string_make(heap_allocator(), ""), "0x%02x, %u, %u, 0x%03x, %u, 0x%03x",
+		                                      row.arches, e.version, cast(u32)e.size, cast(u32)e.libs, e.moved, cast(u32)e.moved_libs);
+		row.facts = make_string(cast(u8 const *)facts, gb_string_length(facts));
 	}
+	natural_merge_sort(rows.data, rows.count, [](GlibcAbiRowSymbol const &x, GlibcAbiRowSymbol const &y) -> int {
+		int cmp = string_compare(x.facts, y.facts);
+		return cmp != 0 ? cmp : string_compare(x.name, y.name);
+	});
 
 	gbString b = gb_string_make_reserve(heap_allocator(), 1<<20);
 	b = gb_string_appendc(b, "// =============================================================================\n");
@@ -432,13 +380,6 @@ int main(int argc, char **argv) {
 	}
 	b = gb_string_appendc(b, "};\n\n");
 
-	b = gb_string_append_fmt(b, "// %td names, each ending in a NUL\n", names.count);
-	b = gb_string_appendc(b, "gb_global char const glibc_abi_names[] =\n");
-	for (String const &name : names) {
-		b = gb_string_append_fmt(b, "\t\"%.*s\\0\"\n", LIT(name));
-	}
-	b = gb_string_appendc(b, "\t;\n\n");
-
 	auto marker_names = array_make<String>(heap_allocator());
 	for (auto const &entry : markers) {
 		array_add(&marker_names, entry.key);
@@ -450,62 +391,30 @@ int main(int argc, char **argv) {
 	}
 	b = gb_string_appendc(b, "};\n\n");
 
+	b = gb_string_append_fmt(b, "// In the order of the bits in `GlibcAbiRow.arches`\ngb_global GlibcAbiArch const glibc_abi_arches[%d] = {\n", GLIBC_ABI_ARCH_COUNT);
 	for (isize ai = 0; ai < GLIBC_ABI_ARCH_COUNT; ai++) {
-		auto entries = array_make<GlibcAbiEntry>(heap_allocator());
-		for (auto const &entry : tables[ai].symbols) {
-			if (entry.value.count == 0) {
-				continue;
-			}
-			isize name = string_map_must_get(&name_offsets, entry.key);
-			for (GlibcAbiSymbolVersion const &v : entry.value) {
-				array_add(&entries, GlibcAbiEntry{name, &v});
-			}
-		}
-		natural_merge_sort(entries.data, entries.count, [](GlibcAbiEntry const &x, GlibcAbiEntry const &y) -> int {
-			if (x.name != y.name) {
-				return isize_cmp(x.name, y.name);
-			}
-			return u64_cmp(x.v->version, y.v->version);
-		});
-
-		char const *arch = glibc_abi_arches[ai].name;
-		b = gb_string_append_fmt(b, "gb_global GlibcAbiVersion const glibc_abi_%s[%td] = {\n", arch, entries.count);
-		isize data_count   = 0;
-		isize change_count = 0;
-		for (GlibcAbiEntry const &e : entries) {
-			b = gb_string_append_fmt(b, "\t{%u, %td, 0x%02x},\n", e.v->version, e.name, cast(u32)e.v->libs);
-			data_count   += e.v->size != 0;
-			change_count += e.v->changes.count;
-		}
-		b = gb_string_appendc(b, "};\n\n");
-
-		b = gb_string_append_fmt(b, "gb_global GlibcAbiData const glibc_abi_%s_data[%td] = {\n", arch, data_count);
-		for (GlibcAbiEntry const &e : entries) {
-			if (e.v->size != 0) {
-				b = gb_string_append_fmt(b, "\t{%u, %td, %u},\n", e.v->version, e.name, cast(u32)e.v->size);
-			}
-		}
-		b = gb_string_appendc(b, "};\n\n");
-
-		b = gb_string_append_fmt(b, "gb_global GlibcAbiChange const glibc_abi_%s_changes[%td] = {\n", arch, change_count);
-		for (GlibcAbiEntry const &e : entries) {
-			for (GlibcAbiChange const &c : e.v->changes) {
-				b = gb_string_append_fmt(b, "\t{%u, %td, 0x%02x, %u},\n", e.v->version, e.name, cast(u32)c.libs, c.since);
-			}
-		}
-		b = gb_string_appendc(b, "};\n\n");
+		b = gb_string_append_fmt(b, "\t{TargetArch_%s, %u},\n", glibc_abi_arches[ai].name, bases[ai]);
 	}
+	b = gb_string_appendc(b, "};\n\n");
 
-	b = gb_string_appendc(b, "gb_internal GlibcAbiArch glibc_abi_arch(TargetArchKind arch) {\n");
-	b = gb_string_appendc(b, "\tswitch (arch) {\n");
-	for (isize ai = 0; ai < GLIBC_ABI_ARCH_COUNT; ai++) {
-		char const *name = glibc_abi_arches[ai].name;
-		b = gb_string_append_fmt(b, "\tcase TargetArch_%s: return {%u, {glibc_abi_%s, gb_count_of(glibc_abi_%s)}, {glibc_abi_%s_data, gb_count_of(glibc_abi_%s_data)}, {glibc_abi_%s_changes, gb_count_of(glibc_abi_%s_changes)}};\n",
-		                         name, tables[ai].base, name, name, name, name, name, name);
+	b = gb_string_appendc(b, "// arches, version, size, libs, moved, moved_libs, names\ngb_global GlibcAbiRow const glibc_abi_rows[] = {");
+	isize line = 0; // where the line starts
+	for (isize i = 0; i < rows.count; i++) {
+		GlibcAbiRowSymbol const &row = rows[i];
+		if (i == 0 || rows[i-1].facts != row.facts) {
+			b = gb_string_appendc(b, i == 0 ? "\n" : "\"},\n");
+			line = gb_string_length(b);
+			b = gb_string_append_fmt(b, "\t{%.*s, \"", LIT(row.facts));
+		} else if (gb_string_length(b) - line + row.name.len > 118) {
+			b = gb_string_appendc(b, " \"\n");
+			line = gb_string_length(b);
+			b = gb_string_appendc(b, "\t\t\"");
+		} else {
+			b = gb_string_appendc(b, " ");
+		}
+		b = gb_string_append_length(b, row.name.text, row.name.len);
 	}
-	b = gb_string_appendc(b, "\t}\n");
-	b = gb_string_appendc(b, "\treturn {};\n");
-	b = gb_string_appendc(b, "}\n");
+	b = gb_string_appendc(b, "\"},\n};\n");
 
 	gbFile out = {};
 	if (gb_file_create(&out, out_path) != gbFileError_None ||
@@ -514,9 +423,6 @@ int main(int argc, char **argv) {
 		fatal("could not write %s", out_path);
 	}
 
-	gb_printf("%s: %td names, from %.*s to %.*s\n", out_path, names.count, LIT(oldest.name), LIT(newest.name));
-	for (isize ai = 0; ai < GLIBC_ABI_ARCH_COUNT; ai++) {
-		gb_printf("  %-8s base %u, %u symbols\n", glibc_abi_arches[ai].name, tables[ai].base, tables[ai].symbols.count);
-	}
+	gb_printf("%s: %td symbols in the rows, from %.*s to %.*s\n", out_path, rows.count, LIT(oldest.name), LIT(newest.name));
 	return 0;
 }

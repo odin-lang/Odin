@@ -22,3 +22,9 @@ gb_internal u32 glibc_parse_version(String s, isize max_parts) {
 	}
 	return parts[0]*10000 + parts[1]*100 + parts[2];
 }
+
+// "GLIBC_2.2.5" -> 20205; 0 for anything else, such as "GLIBC_PRIVATE"
+gb_internal u32 glibc_parse_node(String node) {
+	String const prefix = str_lit("GLIBC_");
+	return string_starts_with(node, prefix) ? glibc_parse_version(substring(node, prefix.len, node.len), 3) : 0;
+}

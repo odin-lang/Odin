@@ -3567,9 +3567,9 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 			if (string_set_exists(&not_glibc, name) || string_set_update(&pinned, name)) {
 				return;
 			}
-			GlibcAbiVersion const *version = glibc_symbol_pin(glibc_symbol_versions(name));
-			if (version != nullptr) {
-				String v = glibc_version_to_string(version->version);
+			GlibcSymbol const *symbol = glibc_symbol_pin(glibc_symbol_versions(name));
+			if (symbol != nullptr) {
+				String v = glibc_version_to_string(symbol->version);
 				s = gb_string_append_fmt(s, ".symver %.*s, %.*s@GLIBC_%.*s\n", LIT(name), LIT(name), LIT(v));
 			}
 		};

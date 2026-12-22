@@ -7211,13 +7211,13 @@ gb_internal void check_glibc_versions(Checker *c) {
 		if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || glibc_binding_of(e, &name) != GlibcBinding_Glibc) {
 			continue;
 		}
-		Slice<GlibcAbiVersion const> versions = glibc_symbol_versions(name);
+		Slice<GlibcSymbol> versions = glibc_symbol_versions(name);
 		if (versions.count == 0 || glibc_symbol_pin(versions) != nullptr) {
 			continue;
 		}
 		u32 since = U32_MAX;
-		for (GlibcAbiVersion const &v : versions) {
-			since = gb_min(since, glibc_floor_version(v).since);
+		for (GlibcSymbol const &s : versions) {
+			since = gb_min(since, s.since);
 		}
 		error(e->token, "'%.*s' needs glibc %.*s, newer than -minimum-glibc-version:%.*s",
 		      LIT(name), LIT(glibc_version_to_string(since)), LIT(build_context.minimum_glibc_version_string));
