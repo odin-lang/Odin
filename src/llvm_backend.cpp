@@ -3134,7 +3134,11 @@ gb_internal WORKER_TASK_PROC(lb_llvm_module_pass_worker_proc) {
 	// by the linker's sanitizer pass.
 	if (build_context.lto_kind == LTO_None) {
 		if (build_context.sanitizer_flags & SanitizerFlag_Address) {
+#if LLVM_VERSION_MAJOR >= 21
+			array_add(&sanitizers, "asan<use-after-scope>");
+#else
 			array_add(&sanitizers, "asan");
+#endif
 		}
 		if (build_context.sanitizer_flags & SanitizerFlag_Memory) {
 			array_add(&sanitizers, "msan");
