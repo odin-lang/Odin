@@ -5074,14 +5074,16 @@ gb_internal lbAddr lb_add_local(lbProcedure *p, Type *type, Entity *e, bool zero
 
 	if (!zero_init && !force_no_init) {
 		// If there is any padding of any kind, just zero init regardless of zero_init parameter
+		Type *check_type = type;
 		LLVMTypeKind kind = LLVMGetTypeKind(llvm_type);
 		if (kind == LLVMArrayTypeKind) {
-			kind = LLVMGetTypeKind(lb_type(p->module, core_array_type(type)));
+			check_type = core_array_type(type);
+			kind = LLVMGetTypeKind(lb_type(p->module, check_type));
 		}
 
 		if (kind == LLVMStructTypeKind) {
-			i64 sz = type_size_of(type);
-			if (type_size_of_struct_pretend_is_packed(type) != sz) {
+			i64 sz = type_size_of(check_type);
+			if (type_size_of_struct_pretend_is_packed(check_type) != sz) {
 				zero_init = true;
 			}
 		}
