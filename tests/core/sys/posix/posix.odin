@@ -1,6 +1,7 @@
 #+build linux, darwin, freebsd, openbsd, netbsd
 package tests_core_posix
 
+import "core:c"
 import "core:log"
 import "core:path/filepath"
 import "core:strings"
@@ -118,6 +119,55 @@ test_fnmatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, posix.fnmatch("*.odin", #file, {}), 0)
 	testing.expect_value(t, posix.fnmatch("*.txt", #file, {}), posix.FNM_NOMATCH)
 	testing.expect_value(t, posix.fnmatch("**/*.odin", #file, {}), 0)
+}
+
+@(test)
+test_ftw :: proc(t: ^testing.T) {
+	// The callbacks have no user data parameter.
+	@(static) seen: bit_set[posix.FTW_Type]
+	@(static) root_level: c.int
+
+	visit_nftw :: proc "c" (path: cstring, stat: ^posix.stat_t, flag: c.int, ftw: ^posix.FTW) -> c.int {
+		type := posix.ftw_type(flag)
+		seen += { type }
+		if type == .DP {
+			root_level = ftw.level
+		}
+		return 0
+	}
+
+	stop :: proc "c" (path: cstring, stat: ^posix.stat_t, flag: c.int, ftw: ^posix.FTW) -> c.int {
+		return 42
+	}
+
+	dir := [?]byte{0..<32 = 0}
+	copy(dir[:], "/tmp/odin_ftw_XXXXXX")
+	root := cstring(posix.mkdtemp(raw_data(dir[:])))
+	if !testing.expect(t, root != nil) { return }
+	defer posix.rmdir(root)
+
+	file := strings.clone_to_cstring(strings.concatenate({string(root), "/file"}, context.temp_allocator), context.temp_allocator)
+	link := strings.clone_to_cstring(strings.concatenate({string(root), "/link"}, context.temp_allocator), context.temp_allocator)
+
+	fd := posix.open(file, { .WRONLY, .CREAT, .EXCL }, { .IRUSR, .IWUSR })
+	if !testing.expect(t, fd != -1) { return }
+	posix.close(fd)
+	defer posix.unlink(file)
+
+	testing.expect_value(t, posix.symlink("missing", link), posix.result.OK)
+	defer posix.unlink(link)
+
+	seen = {}
+	root_level = -1
+	testing.expect_value(t, posix.nftw(root, visit_nftw, 4, { .PHYS, .DEPTH }), 0)
+	testing.expect_value(t, seen, bit_set[posix.FTW_Type]{ .DP, .F, .SL })
+	testing.expect_value(t, root_level, 0)
+
+	seen = {}
+	testing.expect_value(t, posix.nftw(root, visit_nftw, 4, {}), 0)
+	testing.expect_value(t, seen, bit_set[posix.FTW_Type]{ .D, .F, .SLN })
+
+	testing.expect_value(t, posix.nftw(root, stop, 4, {}), 42)
 }
 
 @(test)

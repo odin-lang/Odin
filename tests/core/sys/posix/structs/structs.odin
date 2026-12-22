@@ -6,6 +6,7 @@ import "core:sys/posix"
 main :: proc() {
 	fmt.println("dirent", size_of(posix.dirent), align_of(posix.dirent))
 	fmt.println("flock", size_of(posix.flock), align_of(posix.flock))
+	fmt.println("FTW", size_of(posix.FTW), align_of(posix.FTW))
 	fmt.println("glob_t", size_of(posix.glob_t), align_of(posix.glob_t))
 	fmt.println("group", size_of(posix.group), align_of(posix.group))
 	fmt.println("lconv", size_of(posix.lconv), align_of(posix.lconv))
