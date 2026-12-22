@@ -169,17 +169,10 @@ when ODIN_OS == .NetBSD {
 	}
 
 } else {
-	when GLIBC_TIME64 {
-		@(private) LALPHASORT :: "alphasort64"
-		@(private) LSCANDIR   :: "scandir64"
-		@(private) LOPENDIR   :: "opendir"
-		@(private) LREADDIR   :: "readdir64"
-	} else {
-		@(private) LALPHASORT :: "alphasort" + INODE_SUFFIX
-		@(private) LSCANDIR   :: "scandir"   + INODE_SUFFIX
-		@(private) LOPENDIR   :: "opendir"   + INODE_SUFFIX
-		@(private) LREADDIR   :: "readdir"   + INODE_SUFFIX
-	}
+	@(private) LALPHASORT :: "alphasort" + INODE_SUFFIX + TIME64_SUFFIX
+	@(private) LSCANDIR   :: "scandir"   + INODE_SUFFIX + TIME64_SUFFIX
+	@(private) LOPENDIR   :: "opendir"   + INODE_SUFFIX
+	@(private) LREADDIR   :: "readdir"   + INODE_SUFFIX + TIME64_SUFFIX
 
 	foreign lib {
 		/*

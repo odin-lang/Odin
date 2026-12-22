@@ -17,7 +17,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/creat.html ]]
 	*/
-	@(link_name=LCREAT)
+	@(link_name="creat" + TIME64_SUFFIX)
 	creat :: proc(path: cstring, mode: mode_t) -> FD ---
 
 	/*
@@ -60,7 +60,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
-	@(link_name=LOPEN)
+	@(link_name="open" + TIME64_SUFFIX)
 	open :: proc(path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 
 	/*
@@ -72,7 +72,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
-	@(link_name=LOPENAT)
+	@(link_name="openat" + TIME64_SUFFIX)
 	openat :: proc(fd: FD, path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 }
 
@@ -150,18 +150,6 @@ AT_Flag_Bits :: enum c.int {
 	REMOVEDIR        = log2(AT_REMOVEDIR),
 }
 AT_Flags :: bit_set[AT_Flag_Bits; c.int]
-
-// fcntl keeps its name: every glibc passes the F_GETLK64 commands to the kernel as they are. The name glibc's
-// headers give it, __fcntl_time64, is fcntl64 under another name, and needs glibc 2.34
-when GLIBC_TIME64 {
-	@(private) LCREAT  :: "creat64"
-	@(private) LOPEN   :: "open64"
-	@(private) LOPENAT :: "openat64"
-} else {
-	@(private) LCREAT  :: "creat"
-	@(private) LOPEN   :: "open"
-	@(private) LOPENAT :: "openat"
-}
 
 when ODIN_OS == .Darwin {
 
@@ -440,16 +428,11 @@ when ODIN_OS == .Darwin {
 	F_UNLCK  :: 2
 	F_WRLCK  :: 1
 
-	// The 64-bit `flock` of 32-bit glibc and bionic takes the `F_GETLK64` commands.
-	when GLIBC_TIME64 || BIONIC_LP32 {
-		F_GETLK  :: 12
-		F_SETLK  :: 13
-		F_SETLKW :: 14
-	} else {
-		F_GETLK  :: 5
-		F_SETLK  :: 6
-		F_SETLKW :: 7
-	}
+	// `F_GETLK64` and its kin, for a 64-bit `off_t`. `fcntl` keeps its name: every glibc passes them to the kernel as
+	// they are, and `__fcntl_time64`, which glibc's headers make it, is `fcntl64` under another name and needs glibc 2.34
+	F_GETLK  :: 12 when GLIBC_TIME64 || BIONIC_LP32 else 5
+	F_SETLK  :: 13 when GLIBC_TIME64 || BIONIC_LP32 else 6
+	F_SETLKW :: 14 when GLIBC_TIME64 || BIONIC_LP32 else 7
 
 	F_DUPFD_CLOEXEC :: 1030
 

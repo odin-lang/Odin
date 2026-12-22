@@ -10,16 +10,12 @@ package runtime
 // hides them itself (`glibc_stat_wrappers`).
 when ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00 && !ODIN_NO_CRT {
 	// `_STAT_VER` and `_MKNOD_VER` from glibc 2.32's bits/stat.h
-	when ODIN_ARCH == .amd64 {
-		STAT_VER  :: 1
-		MKNOD_VER :: 0
-	} else when ODIN_ARCH == .i386 || ODIN_ARCH == .arm32 {
-		STAT_VER  :: 3
-		MKNOD_VER :: 1
-	} else {
-		STAT_VER  :: 0
-		MKNOD_VER :: 0
-	}
+	STAT_VER  :: 1 when ODIN_ARCH == .amd64 else 3 when size_of(rawptr) == 4 else 0
+	MKNOD_VER :: 1 when size_of(rawptr) == 4 else 0
+
+	// On a 64-bit target, glibc's `__xstat64` and the others are other names of the same functions, and musl
+	// (-chain-loader) has only the first names
+	SUFFIX64  :: "64" when size_of(rawptr) == 4 else ""
 
 	@(link_name="stat", linkage="weak", require)
 	glibc_stat :: proc "c" (path: cstring, buf: rawptr) -> i32 {
@@ -80,21 +76,14 @@ when ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < 2_33_00 && 
 		__fxstatat :: proc "c" (ver: i32, fd: i32, path: cstring, buf: rawptr, flag: i32) -> i32 ---
 		__xmknod   :: proc "c" (ver: i32, path: cstring, mode: u32, dev: ^u64) -> i32 ---
 		__xmknodat :: proc "c" (ver: i32, fd: i32, path: cstring, mode: u32, dev: ^u64) -> i32 ---
-	}
 
-	// On a 64-bit target, glibc's `__xstat64` and the others are other names of the same functions, and musl
-	// (-chain-loader) has only the first names
-	when size_of(rawptr) == 8 {
-		__xstat64    :: __xstat
-		__fxstat64   :: __fxstat
-		__lxstat64   :: __lxstat
-		__fxstatat64 :: __fxstatat
-	} else {
-		foreign {
-			__xstat64    :: proc "c" (ver: i32, path: cstring, buf: rawptr) -> i32 ---
-			__fxstat64   :: proc "c" (ver: i32, fd: i32, buf: rawptr) -> i32 ---
-			__lxstat64   :: proc "c" (ver: i32, path: cstring, buf: rawptr) -> i32 ---
-			__fxstatat64 :: proc "c" (ver: i32, fd: i32, path: cstring, buf: rawptr, flag: i32) -> i32 ---
-		}
+		@(link_name="__xstat" + SUFFIX64)
+		__xstat64    :: proc "c" (ver: i32, path: cstring, buf: rawptr) -> i32 ---
+		@(link_name="__fxstat" + SUFFIX64)
+		__fxstat64   :: proc "c" (ver: i32, fd: i32, buf: rawptr) -> i32 ---
+		@(link_name="__lxstat" + SUFFIX64)
+		__lxstat64   :: proc "c" (ver: i32, path: cstring, buf: rawptr) -> i32 ---
+		@(link_name="__fxstatat" + SUFFIX64)
+		__fxstatat64 :: proc "c" (ver: i32, fd: i32, path: cstring, buf: rawptr, flag: i32) -> i32 ---
 	}
 }

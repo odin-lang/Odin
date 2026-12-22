@@ -56,7 +56,7 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 		mktime       :: proc(timeptr: ^tm) -> time_t ---
 		@(link_name=LTIME)
 		time         :: proc(timer: ^time_t) -> time_t ---
-		@(link_name=LTIMESPEC_GET)
+		@(link_name=TIME64_PREFIX + "timespec_get" + TIME64_SUFFIX)
 		timespec_get :: proc(ts: ^timespec, base: int) -> int ---
 
 		// 7.27.3 Time conversion functions
@@ -71,29 +71,19 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 	}
 
 	when ODIN_OS == .NetBSD {
-		@(private) LDIFFTIME     :: "__difftime50"
-		@(private) LMKTIME       :: "__mktime50"
-		@(private) LTIME         :: "__time50"
-		@(private) LCTIME        :: "__ctime50"
-		@(private) LGMTIME       :: "__gmtime50"
-		@(private) LLOCALTIME    :: "__localtime50"
-		@(private) LTIMESPEC_GET :: "timespec_get"
-	} else when GLIBC_TIME64 {
-		@(private) LDIFFTIME     :: "__difftime64"
-		@(private) LMKTIME       :: "__mktime64"
-		@(private) LTIME         :: "__time64"
-		@(private) LCTIME        :: "__ctime64"
-		@(private) LGMTIME       :: "__gmtime64"
-		@(private) LLOCALTIME    :: "__localtime64"
-		@(private) LTIMESPEC_GET :: "__timespec_get64"
+		@(private) LDIFFTIME  :: "__difftime50"
+		@(private) LMKTIME    :: "__mktime50"
+		@(private) LTIME      :: "__time50"
+		@(private) LCTIME     :: "__ctime50"
+		@(private) LGMTIME    :: "__gmtime50"
+		@(private) LLOCALTIME :: "__localtime50"
 	} else {
-		@(private) LDIFFTIME     :: "difftime"
-		@(private) LMKTIME       :: "mktime"
-		@(private) LTIME         :: "time"
-		@(private) LCTIME        :: "ctime"
-		@(private) LGMTIME       :: "gmtime"
-		@(private) LLOCALTIME    :: "localtime"
-		@(private) LTIMESPEC_GET :: "timespec_get"
+		@(private) LDIFFTIME  :: TIME64_PREFIX + "difftime"  + TIME64_SUFFIX
+		@(private) LMKTIME    :: TIME64_PREFIX + "mktime"    + TIME64_SUFFIX
+		@(private) LTIME      :: TIME64_PREFIX + "time"      + TIME64_SUFFIX
+		@(private) LCTIME     :: TIME64_PREFIX + "ctime"     + TIME64_SUFFIX
+		@(private) LGMTIME    :: TIME64_PREFIX + "gmtime"    + TIME64_SUFFIX
+		@(private) LLOCALTIME :: TIME64_PREFIX + "localtime" + TIME64_SUFFIX
 	}
 
 	when ODIN_OS == .OpenBSD {
@@ -104,11 +94,7 @@ when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .Darwin || ODIN_OS =
 
 	TIME_UTC :: 1
 
-	when BIONIC_LP32 {
-		time_t :: distinct long
-	} else {
-		time_t :: distinct i64
-	}
+	time_t :: distinct (long when BIONIC_LP32 else i64)
 
 	when ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD {
 		clock_t :: distinct int32_t

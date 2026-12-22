@@ -44,7 +44,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getrlimit.html ]]
 	*/
-	@(link_name=LGETRLIMIT)
+	@(link_name="getrlimit" + TIME64_SUFFIX)
 	getrlimit :: proc(resource: Resource, rlp: ^rlimit) -> result ---
 
 	/*
@@ -52,7 +52,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getrlimit.html ]]
 	*/
-	@(link_name=LSETRLIMIT)
+	@(link_name="setrlimit" + TIME64_SUFFIX)
 	setrlimit :: proc(resource: Resource, rlp: ^rlimit) -> result ---
 
 	/*
@@ -93,17 +93,9 @@ Resource :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LGETRLIMIT :: "getrlimit"
-	@(private) LSETRLIMIT :: "setrlimit"
 	@(private) LGETRUSAGE :: "__getrusage50"
-} else when GLIBC_TIME64 {
-	@(private) LGETRLIMIT :: "getrlimit64"
-	@(private) LSETRLIMIT :: "setrlimit64"
-	@(private) LGETRUSAGE :: "__getrusage64"
 } else {
-	@(private) LGETRLIMIT :: "getrlimit"
-	@(private) LSETRLIMIT :: "setrlimit"
-	@(private) LGETRUSAGE :: "getrusage"
+	@(private) LGETRUSAGE :: TIME64_PREFIX + "getrusage" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {
@@ -112,11 +104,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 	PRIO_PGRP    :: 1
 	PRIO_USER    :: 2
 
-	when BIONIC_LP32 {
-		rlim_t :: distinct c.ulong
-	} else {
-		rlim_t :: distinct c.uint64_t
-	}
+	rlim_t :: distinct (c.ulong when BIONIC_LP32 else c.uint64_t)
 
 	when ODIN_OS == .Linux {
 		RLIM_INFINITY :: ~rlim_t(0)

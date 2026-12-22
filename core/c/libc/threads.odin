@@ -130,16 +130,6 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		}
 	}
 
-	when GLIBC_TIME64 {
-		@(private) LCND_TIMEDWAIT :: "__cnd_timedwait64"
-		@(private) LMTX_TIMEDLOCK :: "__mtx_timedlock64"
-		@(private) LTHRD_SLEEP    :: "__thrd_sleep64"
-	} else {
-		@(private) LCND_TIMEDWAIT :: "cnd_timedwait"
-		@(private) LMTX_TIMEDLOCK :: "mtx_timedlock"
-		@(private) LTHRD_SLEEP    :: "thrd_sleep"
-	}
-
 	@(default_calling_convention="c")
 	foreign libc {
 		// 7.26.2 Initialization functions
@@ -151,7 +141,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		cnd_destroy   :: proc(cond: ^cnd_t) ---
 		cnd_init      :: proc(cond: ^cnd_t) -> int ---
 		cnd_signal    :: proc(cond: ^cnd_t) -> int ---
-		@(link_name=LCND_TIMEDWAIT)
+		@(link_name=TIME64_PREFIX + "cnd_timedwait" + TIME64_SUFFIX)
 		cnd_timedwait :: proc(cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int ---
 		cnd_wait      :: proc(cond: ^cnd_t, mtx: ^mtx_t) -> int ---
 		
@@ -161,7 +151,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		@(synchronizes=.Acquire)
 		mtx_lock      :: proc(mtx: ^mtx_t) -> int ---
 		@(synchronizes=.Acquire)
-		@(link_name=LMTX_TIMEDLOCK)
+		@(link_name=TIME64_PREFIX + "mtx_timedlock" + TIME64_SUFFIX)
 		mtx_timedlock :: proc(mtx: ^mtx_t, ts: ^timespec) -> int ---
 		@(synchronizes=.Acquire)
 		mtx_trylock   :: proc(mtx: ^mtx_t) -> int ---
@@ -177,7 +167,7 @@ when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
 		thrd_exit     :: proc(res: int) -> ! ---
 		@(synchronizes=.Acquire)
 		thrd_join     :: proc(thr: thrd_t, res: ^int) -> int ---
-		@(link_name=LTHRD_SLEEP)
+		@(link_name=TIME64_PREFIX + "thrd_sleep" + TIME64_SUFFIX)
 		thrd_sleep    :: proc(duration, remaining: ^timespec) -> int ---
 		thrd_yield    :: proc() ---
 

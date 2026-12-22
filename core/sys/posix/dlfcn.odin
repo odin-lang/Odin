@@ -121,15 +121,9 @@ when ODIN_OS == .Darwin {
 
 } else when ODIN_OS == .Linux {
 
-	when BIONIC_LP32 {
-		RTLD_LAZY    :: 0x001
-		RTLD_NOW     :: 0x000
-		RTLD_GLOBAL  :: 0x002
-	} else {
-		RTLD_LAZY    :: 0x001
-		RTLD_NOW     :: 0x002
-		RTLD_GLOBAL  :: 0x100
-	}
+	RTLD_LAZY    :: 0x001
+	RTLD_NOW     :: 0x000 when BIONIC_LP32 else 0x002
+	RTLD_GLOBAL  :: 0x002 when BIONIC_LP32 else 0x100
 
 	_RTLD_LOCAL  :: 0
 	RTLD_LOCAL   :: RTLD_Flags{}

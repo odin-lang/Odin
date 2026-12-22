@@ -126,7 +126,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/futimens.html ]]
 	*/
-	@(link_name=LFUTIMENS)
+	@(link_name=TIME64_PREFIX + "futimens" + TIME64_SUFFIX)
 	futimens :: proc(fd: FD, times: ^[2]timespec) -> result ---
 
 	/*
@@ -136,7 +136,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/futimens.html ]]
 	*/
-	@(link_name=LUTIMENSAT)
+	@(link_name=TIME64_PREFIX + "utimensat" + TIME64_SUFFIX)
 	utimensat :: proc(fd: FD, path: cstring, times: ^[2]timespec, flag: AT_Flags) -> result ---
 
 	/*
@@ -275,16 +275,8 @@ USE_XSTAT  :: USE_XMKNOD && !GLIBC_TIME64
 
 when USE_XMKNOD {
 	// _STAT_VER and _MKNOD_VER from glibc 2.32's bits/stat.h
-	when ODIN_ARCH == .amd64 {
-		@(private="file") _STAT_VER  :: 1
-		@(private="file") _MKNOD_VER :: 0
-	} else when ODIN_ARCH == .i386 || ODIN_ARCH == .arm32 {
-		@(private="file") _STAT_VER  :: 3
-		@(private="file") _MKNOD_VER :: 1
-	} else {
-		@(private="file") _STAT_VER  :: 0
-		@(private="file") _MKNOD_VER :: 0
-	}
+	@(private="file") _STAT_VER  :: 1 when ODIN_ARCH == .amd64 else 0
+	@(private="file") _MKNOD_VER :: 1 when GLIBC_TIME64 else 0
 
 	mknod :: proc "c" (path: cstring, mode: mode_t, dev: dev_t) -> result {
 		dev := dev
@@ -330,29 +322,23 @@ when USE_XSTAT {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LSTAT      :: "__stat50"
-	@(private) LFSTAT     :: "__fstat50"
-	@(private) LLSTAT     :: "__lstat50"
-	@(private) LFSTATAT   :: "fstatat"
-	@(private) LMKNOD     :: "__mknod50"
-	@(private) LFUTIMENS  :: "futimens"
-	@(private) LUTIMENSAT :: "utimensat"
+	@(private) LSTAT    :: "__stat50"
+	@(private) LFSTAT   :: "__fstat50"
+	@(private) LLSTAT   :: "__lstat50"
+	@(private) LFSTATAT :: "fstatat"
+	@(private) LMKNOD   :: "__mknod50"
 } else when GLIBC_TIME64 {
-	@(private) LSTAT      :: "__stat64_time64"
-	@(private) LFSTAT     :: "__fstat64_time64"
-	@(private) LLSTAT     :: "__lstat64_time64"
-	@(private) LFSTATAT   :: "__fstatat64_time64"
-	@(private) LMKNOD     :: "mknod"
-	@(private) LFUTIMENS  :: "__futimens64"
-	@(private) LUTIMENSAT :: "__utimensat64"
+	@(private) LSTAT    :: "__stat64_time64"
+	@(private) LFSTAT   :: "__fstat64_time64"
+	@(private) LLSTAT   :: "__lstat64_time64"
+	@(private) LFSTATAT :: "__fstatat64_time64"
+	@(private) LMKNOD   :: "mknod"
 } else {
-	@(private) LSTAT      :: "stat"    + INODE_SUFFIX
-	@(private) LFSTAT     :: "fstat"   + INODE_SUFFIX
-	@(private) LLSTAT     :: "lstat"   + INODE_SUFFIX
-	@(private) LFSTATAT   :: "fstatat" + INODE_SUFFIX
-	@(private) LMKNOD     :: "mknod"
-	@(private) LFUTIMENS  :: "futimens"
-	@(private) LUTIMENSAT :: "utimensat"
+	@(private) LSTAT    :: "stat"    + INODE_SUFFIX
+	@(private) LFSTAT   :: "fstat"   + INODE_SUFFIX
+	@(private) LLSTAT   :: "lstat"   + INODE_SUFFIX
+	@(private) LFSTATAT :: "fstatat" + INODE_SUFFIX
+	@(private) LMKNOD   :: "mknod"
 }
 
 when ODIN_OS == .Darwin {
@@ -514,17 +500,10 @@ when ODIN_OS == .Darwin {
 
 } else when ODIN_OS == .Linux {
 
-	when BIONIC_LP32 {
-		dev_t     :: distinct u32
-		_mode_t   :: distinct c.ushort
-		blkcnt_t  :: distinct c.ulong
-		ino_t     :: distinct c.ulong
-	} else {
-		dev_t     :: distinct u64
-		_mode_t   :: distinct c.uint
-		blkcnt_t  :: distinct i64
-		ino_t     :: distinct u64
-	}
+	dev_t     :: distinct (u32      when BIONIC_LP32 else u64)
+	_mode_t   :: distinct (c.ushort when BIONIC_LP32 else c.uint)
+	blkcnt_t  :: distinct (c.ulong  when BIONIC_LP32 else i64)
+	ino_t     :: distinct (c.ulong  when BIONIC_LP32 else u64)
 
 	when ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 {
 		nlink_t   :: distinct c.uint

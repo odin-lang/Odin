@@ -226,32 +226,12 @@ when ODIN_OS == .Darwin {
 
 when ODIN_OS == .NetBSD {
 	@(private) LRENAME  :: "__posix_rename"
-	@(private) LTMPFILE :: "tmpfile"
-	@(private) LFOPEN   :: "fopen"
-	@(private) LFREOPEN :: "freopen"
 	@(private) LFGETPOS :: "__fgetpos50"
 	@(private) LFSETPOS :: "__fsetpos50"
-} else when GLIBC_TIME64 {
-	@(private) LRENAME  :: "rename"
-	@(private) LTMPFILE :: "tmpfile64"
-	@(private) LFOPEN   :: "fopen64"
-	@(private) LFREOPEN :: "freopen64"
-	@(private) LFGETPOS :: "fgetpos64"
-	@(private) LFSETPOS :: "fsetpos64"
-} else when BIONIC_LP32 {
-	@(private) LRENAME  :: "rename"
-	@(private) LTMPFILE :: "tmpfile"
-	@(private) LFOPEN   :: "fopen"
-	@(private) LFREOPEN :: "freopen"
-	@(private) LFGETPOS :: "fgetpos64"
-	@(private) LFSETPOS :: "fsetpos64"
 } else {
 	@(private) LRENAME  :: "rename"
-	@(private) LTMPFILE :: "tmpfile"
-	@(private) LFOPEN   :: "fopen"
-	@(private) LFREOPEN :: "freopen"
-	@(private) LFGETPOS :: "fgetpos"
-	@(private) LFSETPOS :: "fsetpos"
+	@(private) LFGETPOS :: "fgetpos" + OFF64_SUFFIX
+	@(private) LFSETPOS :: "fsetpos" + OFF64_SUFFIX
 }
 
 @(default_calling_convention="c")
@@ -260,16 +240,16 @@ foreign libc {
 	remove    :: proc(filename: cstring) -> int ---
 	@(link_name=LRENAME)
 	rename    :: proc(old, new: cstring) -> int ---
-	@(link_name=LTMPFILE)
+	@(link_name="tmpfile" + TIME64_SUFFIX)
 	tmpfile   :: proc() -> ^FILE ---
 	tmpnam    :: proc(s: [^]char) -> [^]char ---
 
 	// 7.21.5 File access functions
 	fclose    :: proc(stream: ^FILE) -> int ---
 	fflush    :: proc(stream: ^FILE) -> int ---
-	@(link_name=LFOPEN)
+	@(link_name="fopen" + TIME64_SUFFIX)
 	fopen     :: proc(filename, mode: cstring) -> ^FILE ---
-	@(link_name=LFREOPEN)
+	@(link_name="freopen" + TIME64_SUFFIX)
 	freopen   :: proc(filename, mode: cstring, stream: ^FILE) -> ^FILE ---
 	setbuf    :: proc(stream: ^FILE, buf: [^]char) ---
 	setvbuf   :: proc(stream: ^FILE, buf: [^]char, mode: int, size: size_t) -> int ---

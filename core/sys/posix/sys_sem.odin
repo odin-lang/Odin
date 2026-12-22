@@ -66,10 +66,8 @@ semun :: struct #raw_union {
 
 when ODIN_OS == .NetBSD {
 	@(private) LSEMCTL :: "__semctl50"
-} else when GLIBC_TIME64 {
-	@(private) LSEMCTL :: "__semctl64"
 } else {
-	@(private) LSEMCTL :: "semctl"
+	@(private) LSEMCTL :: TIME64_PREFIX + "semctl" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD {

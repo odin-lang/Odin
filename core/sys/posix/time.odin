@@ -169,23 +169,14 @@ when ODIN_OS == .NetBSD {
 	@(private) LCLOCKSETTIME :: "__clock_settime50"
 	@(private) LNANOSLEEP    :: "__nanosleep50"
 	@(private) LTIMEZONE     :: "__timezone13"
-} else when GLIBC_TIME64 {
-	@(private) LCTIMER       :: "__ctime64_r"
-	@(private) LGMTIMER      :: "__gmtime64_r"
-	@(private) LLOCALTIMER   :: "__localtime64_r"
-	@(private) LCLOCKGETRES  :: "__clock_getres64"
-	@(private) LCLOCKGETTIME :: "__clock_gettime64"
-	@(private) LCLOCKSETTIME :: "__clock_settime64"
-	@(private) LNANOSLEEP    :: "__nanosleep64"
-	@(private) LTIMEZONE     :: "timezone"
 } else {
-	@(private) LCTIMER       :: "ctime_r"
-	@(private) LGMTIMER      :: "gmtime_r"
-	@(private) LLOCALTIMER   :: "localtime_r"
-	@(private) LCLOCKGETRES  :: "clock_getres"
-	@(private) LCLOCKGETTIME :: "clock_gettime"
-	@(private) LCLOCKSETTIME :: "clock_settime"
-	@(private) LNANOSLEEP    :: "nanosleep"
+	@(private) LCTIMER       :: TIME64_PREFIX + "ctime"         + TIME64_SUFFIX + "_r"
+	@(private) LGMTIMER      :: TIME64_PREFIX + "gmtime"        + TIME64_SUFFIX + "_r"
+	@(private) LLOCALTIMER   :: TIME64_PREFIX + "localtime"     + TIME64_SUFFIX + "_r"
+	@(private) LCLOCKGETRES  :: TIME64_PREFIX + "clock_getres"  + TIME64_SUFFIX
+	@(private) LCLOCKGETTIME :: TIME64_PREFIX + "clock_gettime" + TIME64_SUFFIX
+	@(private) LCLOCKSETTIME :: TIME64_PREFIX + "clock_settime" + TIME64_SUFFIX
+	@(private) LNANOSLEEP    :: TIME64_PREFIX + "nanosleep"     + TIME64_SUFFIX
 	@(private) LTIMEZONE     :: "timezone"
 }
 

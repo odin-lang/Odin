@@ -19,7 +19,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mmap.html ]]
 	*/
-	@(link_name=LMMAP)
+	@(link_name="mmap" + OFF64_SUFFIX)
 	mmap :: proc(
 		addr:  rawptr,
 		len:   c.size_t,
@@ -167,13 +167,8 @@ MAdvice :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LMMAP  :: "mmap"
 	@(private) LMSYNC :: "__msync13"
-} else when GLIBC_TIME64 || BIONIC_LP32 {
-	@(private) LMMAP  :: "mmap64"
-	@(private) LMSYNC :: "msync"
 } else {
-	@(private) LMMAP  :: "mmap"
 	@(private) LMSYNC :: "msync"
 }
 

@@ -91,7 +91,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getsockopt.html ]]
 	*/
-	@(link_name=LGETSOCKOPT)
+	@(link_name=TIME64_PREFIX + "getsockopt" + TIME64_SUFFIX)
 	getsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -108,7 +108,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/setsockopt.html ]]
 	*/
-	@(link_name=LSETSOCKOPT)
+	@(link_name=TIME64_PREFIX + "setsockopt" + TIME64_SUFFIX)
 	setsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -164,7 +164,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/recvmsg.html ]]
 	*/
-	@(link_name=LRECVMSG)
+	@(link_name=TIME64_PREFIX + "recvmsg" + TIME64_SUFFIX)
 	recvmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -183,7 +183,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sendmsg.html ]]
 	*/
-	@(link_name=LSENDMSG)
+	@(link_name=TIME64_PREFIX + "sendmsg" + TIME64_SUFFIX)
 	sendmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -327,23 +327,9 @@ Sock_Option :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LSOCKET     :: "__socket30"
-	@(private) LGETSOCKOPT :: "getsockopt"
-	@(private) LSETSOCKOPT :: "setsockopt"
-	@(private) LRECVMSG    :: "recvmsg"
-	@(private) LSENDMSG    :: "sendmsg"
-} else when GLIBC_TIME64 {
-	@(private) LSOCKET     :: "socket"
-	@(private) LGETSOCKOPT :: "__getsockopt64"
-	@(private) LSETSOCKOPT :: "__setsockopt64"
-	@(private) LRECVMSG    :: "__recvmsg64"
-	@(private) LSENDMSG    :: "__sendmsg64"
+	@(private) LSOCKET :: "__socket30"
 } else {
-	@(private) LSOCKET     :: "socket"
-	@(private) LGETSOCKOPT :: "getsockopt"
-	@(private) LSETSOCKOPT :: "setsockopt"
-	@(private) LRECVMSG    :: "recvmsg"
-	@(private) LSENDMSG    :: "sendmsg"
+	@(private) LSOCKET :: "socket"
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {

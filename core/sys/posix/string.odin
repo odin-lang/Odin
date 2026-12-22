@@ -36,8 +36,5 @@ foreign lib {
 
 // glibc's `strerror_r` is the GNU one: it returns the message, and may not write it to the buffer. glibc and musl
 // both export the XSI one as `__xpg_strerror_r`. Bionic's `strerror_r` is already the XSI one.
-when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-	@(private) LSTRERROR_R :: "__xpg_strerror_r"
-} else {
-	@(private) LSTRERROR_R :: "strerror_r"
-}
+@(private)
+LSTRERROR_R :: "__xpg_strerror_r" when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android else "strerror_r"

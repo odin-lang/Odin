@@ -366,7 +366,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/truncate.html ]]
 	*/
-	@(link_name=LTRUNCATE)
+	@(link_name="truncate" + OFF64_SUFFIX)
 	truncate :: proc(path: cstring, length: off_t) -> result ---
 
 	/*
@@ -374,7 +374,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/ftruncate.html ]]
 	*/
-	@(link_name=LFTRUNCATE)
+	@(link_name="ftruncate" + OFF64_SUFFIX)
 	ftruncate :: proc(fildes: FD, length: off_t) -> result ---
 
 	/*
@@ -644,7 +644,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/lockf.html ]]
 	*/
-	@(link_name=LLOCKF)
+	@(link_name="lockf" + OFF64_SUFFIX)
 	lockf :: proc(fildes: FD, function: Lock_Function, size: off_t) -> result ---
 
 	/*
@@ -658,7 +658,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/lseek.html ]]
 	*/
-	@(link_name=LLSEEK)
+	@(link_name="lseek" + OFF64_SUFFIX)
 	lseek :: proc(fildes: FD, offset: off_t, whence: Whence) -> off_t ---
 
 	/*
@@ -745,7 +745,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/pread.html ]]
 	*/
-	@(link_name=LPREAD)
+	@(link_name="pread" + OFF64_SUFFIX)
 	pread :: proc(fd: FD, buf: [^]byte, nbyte: c.size_t, offset: off_t) -> c.ssize_t ---
 
 	/*
@@ -762,7 +762,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/write.html ]]
 	*/
-	@(link_name=LPWRITE)
+	@(link_name="pwrite" + OFF64_SUFFIX)
 	pwrite :: proc(fd: FD, buf: [^]byte, buflen: c.size_t, offset: off_t) -> c.ssize_t ---
 
 	/*
@@ -1077,44 +1077,19 @@ Lock_Function :: enum c.int {
 }
 
 when ODIN_OS == .NetBSD {
-	@(private) LCHOWN     :: "__posix_chown"
-	@(private) LFCHOWN    :: "__posix_fchown"
-	@(private) LFTRUNCATE :: "ftruncate"
-	@(private) LLCHOWN    :: "__posix_lchown"
-	@(private) LLOCKF     :: "lockf"
-	@(private) LLSEEK     :: "lseek"
-	@(private) LPREAD     :: "pread"
-	@(private) LPWRITE    :: "pwrite"
-	@(private) LTRUNCATE  :: "truncate"
-} else when GLIBC_TIME64 || BIONIC_LP32 {
-	@(private) LCHOWN     :: "chown"
-	@(private) LFCHOWN    :: "fchown"
-	@(private) LFTRUNCATE :: "ftruncate64"
-	@(private) LLCHOWN    :: "lchown"
-	@(private) LLOCKF     :: "lockf64"
-	@(private) LLSEEK     :: "lseek64"
-	@(private) LPREAD     :: "pread64"
-	@(private) LPWRITE    :: "pwrite64"
-	@(private) LTRUNCATE  :: "truncate64"
+	@(private) LCHOWN  :: "__posix_chown"
+	@(private) LFCHOWN :: "__posix_fchown"
+	@(private) LLCHOWN :: "__posix_lchown"
 } else {
-	@(private) LCHOWN     :: "chown"
-	@(private) LFCHOWN    :: "fchown"
-	@(private) LFTRUNCATE :: "ftruncate"
-	@(private) LLCHOWN    :: "lchown"
-	@(private) LLOCKF     :: "lockf"
-	@(private) LLSEEK     :: "lseek"
-	@(private) LPREAD     :: "pread"
-	@(private) LPWRITE    :: "pwrite"
-	@(private) LTRUNCATE  :: "truncate"
+	@(private) LCHOWN  :: "chown"
+	@(private) LFCHOWN :: "fchown"
+	@(private) LLCHOWN :: "lchown"
 }
 
 // glibc's `getopt` is the GNU one, which reorders `argv` to put the options before the operands. glibc and musl both
 // export the POSIX one as `__posix_getopt`. Bionic's `getopt` is already the POSIX one.
-when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
-	@(private) LGETOPT :: "__posix_getopt"
-} else {
-	@(private) LGETOPT :: "getopt"
-}
+@(private)
+LGETOPT :: "__posix_getopt" when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android else "getopt"
 
 when ODIN_OS == .Darwin {
 

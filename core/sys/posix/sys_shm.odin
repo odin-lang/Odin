@@ -55,10 +55,8 @@ SHM_Flags :: bit_set[SHM_Flag_Bits; c.int]
 
 when ODIN_OS == .NetBSD {
 	@(private) LSHMCTL :: "__shmctl50"
-} else when GLIBC_TIME64 {
-	@(private) LSHMCTL :: "__shmctl64"
 } else {
-	@(private) LSHMCTL :: "shmctl"
+	@(private) LSHMCTL :: TIME64_PREFIX + "shmctl" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin {
@@ -149,33 +147,18 @@ when ODIN_OS == .Darwin {
 
 	shmatt_t :: distinct c.ulong
 
-	when BIONIC_LP32 {
-		// The kernel keeps a high word beside each 32-bit time.
-		shmid_ds :: struct {
-			shm_perm:         ipc_perm, /* [PSX] operation permission structure */
-			shm_segsz:        c.size_t, /* [PSX] size of segment in bytes */
-			shm_atime:        time_t,   /* [PSX] time of last shmat() */
-			__shm_atime_high: c.ulong,
-			shm_dtime:        time_t,   /* [PSX] time of last shmdt() */
-			__shm_dtime_high: c.ulong,
-			shm_ctime:        time_t,   /* [PSX] time of last change by shmctl() */
-			__shm_ctime_high: c.ulong,
-			shm_cpid:         pid_t,    /* [PSX] process ID of creator */
-			shm_lpid:         pid_t,    /* [PSX] process ID of last shared memory operation */
-			shm_nattch:       shmatt_t, /* [PSX] number of current attaches */
-			_:                [2]c.ulong,
-		}
-	} else {
-		shmid_ds :: struct {
-			shm_perm:        ipc_perm, /* [PSX] operation permission structure */
-			shm_segsz:       c.size_t, /* [PSX] size of segment in bytes */
-			shm_atime:       time_t,   /* [PSX] time of last shmat() */
-			shm_dtime:       time_t,   /* [PSX] time of last shmdt() */
-			shm_ctime:       time_t,   /* [PSX] time of last change by shmctl() */
-			shm_cpid:        pid_t,    /* [PSX] process ID of creator */
-			shm_lpid:        pid_t,    /* [PSX] process ID of last shared memory operation */
-			shm_nattch:      shmatt_t, /* [PSX] number of current attaches */
-			_:               [2]c.ulong,
-		}
+	shmid_ds :: struct {
+		shm_perm:        ipc_perm, /* [PSX] operation permission structure */
+		shm_segsz:       c.size_t, /* [PSX] size of segment in bytes */
+		shm_atime:       time_t,   /* [PSX] time of last shmat() */
+		_:               [TIME_HIGH_WORDS]c.ulong,
+		shm_dtime:       time_t,   /* [PSX] time of last shmdt() */
+		_:               [TIME_HIGH_WORDS]c.ulong,
+		shm_ctime:       time_t,   /* [PSX] time of last change by shmctl() */
+		_:               [TIME_HIGH_WORDS]c.ulong,
+		shm_cpid:        pid_t,    /* [PSX] process ID of creator */
+		shm_lpid:        pid_t,    /* [PSX] process ID of last shared memory operation */
+		shm_nattch:      shmatt_t, /* [PSX] number of current attaches */
+		_:               [2]c.ulong,
 	}
 }

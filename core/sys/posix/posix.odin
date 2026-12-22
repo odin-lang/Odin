@@ -75,14 +75,20 @@ when ODIN_OS == .Darwin && ODIN_ARCH == .amd64 {
 	INODE_SUFFIX :: ""
 }
 
-// glibc on 32-bit Linux, as C gets it with `_TIME_BITS=64`: 64-bit `off_t`, `ino_t`, and `time_t`,
-// under names such as `lseek64`, `__stat64_time64`, and `__clock_gettime64`.
+// glibc on 32-bit Linux, as C gets it with `_TIME_BITS=64`: 64-bit `off_t`, `ino_t`, and `time_t`.
 // The time functions need glibc 2.34.
 @(private)
 GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
 
-// Bionic on 32-bit Android, as C gets it with `_FILE_OFFSET_BITS=64`: 64-bit `off_t` under names such as
-// `lseek64`, but 32-bit `time_t`, `dev_t`, `ino_t`, and `rlim_t`, and a 16-bit `mode_t`.
+// Bionic on 32-bit Android, as C gets it with `_FILE_OFFSET_BITS=64`: 64-bit `off_t`,
+// but 32-bit `time_t`, `dev_t`, `ino_t`, and `rlim_t`, and a 16-bit `mode_t`.
 @(private)
 BIONIC_LP32 :: ODIN_PLATFORM_SUBTARGET == .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
 
+// Those have functions of their own: `lseek64` on both, but `open64` and `__select64` only on glibc
+@(private) OFF64_SUFFIX  :: "64" when GLIBC_TIME64 || BIONIC_LP32 else ""
+@(private) TIME64_SUFFIX :: "64" when GLIBC_TIME64 else ""
+@(private) TIME64_PREFIX :: "__" when GLIBC_TIME64 else ""
+
+// The kernel keeps a high word beside each 32-bit time of `msqid_ds` and `shmid_ds`
+@(private) TIME_HIGH_WORDS :: 1 when BIONIC_LP32 else 0
