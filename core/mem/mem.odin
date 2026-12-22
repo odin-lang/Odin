@@ -288,9 +288,10 @@ check_zero_ptr :: proc(ptr: rawptr, len: int) -> bool {
 	case 8: return intrinsics.unaligned_load((^u64)(ptr)) == 0
 	}
 	start := uintptr(ptr)
-	start_aligned := align_forward_uintptr(start, align_of(uintptr))
 	end := start + uintptr(len)
-	end_aligned := align_backward_uintptr(end, align_of(uintptr))
+	// A short range may not contain an aligned address, so keep both within `start..=end`
+	start_aligned := min(align_forward_uintptr(start, align_of(uintptr)), end)
+	end_aligned := max(align_backward_uintptr(end, align_of(uintptr)), start_aligned)
 	for b in start..<start_aligned {
 		if (^byte)(b)^ != 0 {
 			return false
