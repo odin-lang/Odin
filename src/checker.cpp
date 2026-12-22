@@ -4911,7 +4911,7 @@ gb_internal DECL_ATTRIBUTE_PROC(var_decl_attribute) {
 			return true;
 		}
 		i64 align = exact_value_to_i64(ev);
-		if (ev.value_integer.used > 1 ||
+		if (mp_count_bits(&ev.value_integer) > 63 ||
 		    align < 1 ||
 		    align > (1ll<<31) ||
 		    !gb_is_power_of_two(cast(isize)align)) {

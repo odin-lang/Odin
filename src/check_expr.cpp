@@ -6112,7 +6112,7 @@ gb_internal bool check_index_value(CheckerContext *c, Operand *indexable_operand
 
 			} else { // NOTE(bill): Do array bound checking
 				i64 v = -1;
-				if (i.used <= 1) {
+				if (mp_count_bits(&i) <= 63) {
 					v = big_int_to_i64(&i);
 				}
 				if (value) *value = v;
