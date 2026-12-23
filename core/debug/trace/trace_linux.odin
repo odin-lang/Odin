@@ -27,11 +27,18 @@ _capture :: #force_no_inline proc(buf: Capture, skip: int) -> (n: int) {
 
 	#assert(intrinsics.type_base_type(intrinsics.type_elem_type(Capture)) == rawptr)
 	// In order to omit `skip` frames, we alloca a temp buffer with `skip` extra slots.
-	bigger_buf := ([^]Capture_Entry)(intrinsics.alloca((skip + len(buf)) * size_of(Capture_Entry), align_of(Capture_Entry)))[:len(buf)+2]
+	bigger_buf := ([^]Capture_Entry)(intrinsics.alloca((skip + len(buf)) * size_of(Capture_Entry), align_of(Capture_Entry)))[:len(buf)+skip]
 	_n         := int(backtrace(([^]rawptr)(raw_data(bigger_buf)), i32(len(bigger_buf))))
 	if _n > skip {
-		copy(buf, bigger_buf[skip:])
-		return _n-skip
+		n = copy(buf, bigger_buf[skip:_n])
+		for &frame in buf[:n] {
+			// NOTE: Return address is one after the call instruction so subtract a byte to
+			// end up back inside the call instruction.
+			if addr := uintptr(frame); addr > 0 {
+				frame = Capture_Entry(addr - 1)
+			}
+		}
+		return n
 	}
 
 	return 0

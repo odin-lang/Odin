@@ -36,6 +36,11 @@ _capture :: #force_no_inline proc(buf: Capture, skip: int) -> (n: int) {
 	pc: uintptr
 	for ; unw_step(&cursor) > 0 && n < len(buf); n += 1 {
 		if ret = unw_get_reg(&cursor, .IP, &pc); ret != 0 { return }
+		// NOTE: Return address is one after the call instruction so subtract a byte to
+		// end up back inside the call instruction.
+		if pc > 0 {
+			pc -= 1
+		}
 		buf[n] = Capture_Entry(pc)
 	}
 
