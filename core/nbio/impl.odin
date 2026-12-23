@@ -127,12 +127,27 @@ _tick :: proc(l: ^Event_Loop, timeout: time.Duration, loc := #caller_location) -
 }
 
 _num_waiting :: #force_inline proc(l: ^Event_Loop) -> int {
-	return pool.num_outstanding(&l.operation_pool) + sync.atomic_load_explicit(&l.external_work, .Acquire)
+	return sync.atomic_load_explicit(&l.active_ops, .Acquire) + sync.atomic_load_explicit(&l.external_work, .Acquire)
+}
+
+_activate_op :: #force_inline proc(op: ^Operation) {
+	op._state = .Active
+	sync.atomic_add_explicit(&op.l.active_ops, 1, .Relaxed)
+}
+
+_pool_put :: #force_inline proc(op: ^Operation) {
+	_bufs_delete_op(op)
+	pool.put(&op.l.operation_pool, op)
 }
 
 recycle :: #force_inline proc(op: ^Operation) {
+	if op._state == .Active {
+		prev := sync.atomic_sub_explicit(&op.l.active_ops, 1, .Release)
+		assert(prev > 0)
+	}
+	op._state = .Finished
 	if !op.detached {
-		pool.put(&op.l.operation_pool, op)
+		_pool_put(op)
 	}
 }
 
@@ -185,7 +200,6 @@ _finish_op :: proc(op: ^Operation) {
 		}
 		op.cb(op)
 	}
-	_bufs_delete_op(op)
 	recycle(op)
 }
 

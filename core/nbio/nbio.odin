@@ -45,6 +45,7 @@ Event_Loop :: struct {
 
 	timers:         Timers,
 	operation_pool: pool.Pool(Operation),
+	active_ops:     int,
 	external_work:  int,
 }
 
@@ -54,11 +55,17 @@ Handle :: _Handle
 MAX_USER_ARGUMENTS :: #config(NBIO_MAX_USER_ARGUMENTS, 4)
 #assert(MAX_USER_ARGUMENTS >= 4)
 
+_Operation_State :: enum u8 {
+	Prepared,
+	Active,
+	Finished,
+}
+
 Operation :: struct {
 	cb:              Callback,
 	user_data:       [MAX_USER_ARGUMENTS + 1]rawptr,
 	detached:        bool,
-	_submitted:      bool `fmt:"-"`,
+	_state:          _Operation_State `fmt:"-"`,
 	canceled:        bool,
 	type:            Operation_Type,
 	using specifics: Specifics,
@@ -281,7 +288,11 @@ remove :: proc(target: ^Operation) {
 		panic("nbio.remove called on different thread")
 	}
 
-	if target._submitted {
+	if target._state == .Finished {
+		return
+	}
+
+	if target._state == .Active {
 		#partial switch target.type {
 		case .Send, .Recv, .Read, .Write:
 			panic("nbio.remove cannot be used on submitted send/recv/read/write operations (the kernel may still access caller buffers); use nbio.cancel instead")
@@ -327,17 +338,19 @@ cancel :: proc(target: ^Operation) {
 		panic("nbio.cancel called on different thread")
 	}
 
-	if target.canceled {
+	if target.canceled || target._state == .Finished {
 		return
 	}
 
-	was_submitted := target._submitted
-	target._submitted = true
+	was_submitted := target._state == .Active
 	target.canceled = true
 
-	if !was_submitted && target.cb == nil {
-		_finish_op(target)
-		return
+	if !was_submitted {
+		if target.cb == nil {
+			_finish_op(target)
+			return
+		}
+		_activate_op(target)
 	}
 
 	_cancel(target, was_submitted)
@@ -515,8 +528,10 @@ read_entire_file :: proc(path: string, user_data: rawptr, cb: Read_Entire_File_C
 /*
 Detach an operation from the package's lifetime management.
 
-By default the operation's lifetime is managed by the package and freed after a callback is called.
-Calling this function detaches the operation from this lifetime.
+By default the operation's lifetime (including any internal buffer copies for `send`/`recv`)
+is managed by the package and freed after its callback is called.
+Calling this function detaches the operation from this lifetime so it remains valid after completion.
+Once completed, a detached operation no longer counts toward `num_waiting` or keeps `tick`/`run` alive.
 You are expected to call `reattach` to give the package back this operation.
 */
 detach :: proc(op: ^Operation) {
@@ -524,10 +539,13 @@ detach :: proc(op: ^Operation) {
 }
 
 /*
-Reattach an operation to the package's lifetime management.
+Reattach an operation to the package's lifetime management, releasing any internal buffer copies
+and returning it to the operation pool.
 */
 reattach :: proc(op: ^Operation) {
-	pool.put(&op.l.operation_pool, op)
+	assert(op != nil)
+	assert(op._state != .Active, "nbio.reattach cannot be called on an in-progress operation")
+	_pool_put(op)
 }
 
 /*
@@ -537,8 +555,9 @@ If the operation is attached to another thread's event loop, it is queued to be 
 optionally waking that loop up (from a blocking `tick`) with `trigger_wake_up`.
 */
 exec :: proc(op: ^Operation, trigger_wake_up := true) {
-	op._submitted = true
+	assert(op._state == .Prepared, "nbio.exec called on an already submitted or completed operation")
 	if op.l == &_tls_event_loop {
+		_activate_op(op)
 		_exec(op)
 	} else {
 		// Capture the loop pointer before the enqueue publishes `op`: the
@@ -546,6 +565,8 @@ exec :: proc(op: ^Operation, trigger_wake_up := true) {
 		// operation pool before `op.l` is re-read below, and `l` is in a
 		// raw union with the pool's free-list link.
 		l := op.l
+		op._state = .Active
+		sync.atomic_add_explicit(&l.active_ops, 1, .Release)
 		for !mpsc_enqueue(&l.queue, op, reserve = 4) {
 			warn("operation queue on event loop filled up")
 			wake_up(l)
@@ -570,10 +591,12 @@ exec_urgent :: proc "contextless" (op: ^Operation, trigger_wake_up := true) -> (
 	// Capture the loop pointer before the enqueue publishes `op`: the target loop can complete
 	// the operation and return it to the operation pool before `op.l` is re-read below.
 	l := op.l
-	op._submitted = true
+	op._state = .Active
+	intrinsics.atomic_add_explicit(&l.active_ops, 1, .Release)
 	ok = mpsc_enqueue(&l.queue, op)
 	if !ok {
-		op._submitted = false
+		intrinsics.atomic_sub_explicit(&l.active_ops, 1, .Relaxed)
+		op._state = .Prepared
 	} else if trigger_wake_up {
 		_wake_up(l)
 	}

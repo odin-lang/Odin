@@ -1,5 +1,6 @@
 package tests_nbio
 
+import "core:container/pool"
 import "core:log"
 import "core:nbio"
 import "core:net"
@@ -438,19 +439,25 @@ detach_and_reattach :: proc(t: ^testing.T) {
 	if event_loop_guard(t) {
 		testing.set_fail_timeout(t, time.Minute)
 
+		l := nbio.current_thread_event_loop()
 		called := false
 		op := nbio.next_tick_poly(&called, proc(_: ^nbio.Operation, called: ^bool) {
 			called^ = true
 		})
 		nbio.detach(op)
-
-		// Loop ticks once for the detached op, then must be reattached manually.
-		ev(t, nbio.tick(0), nil)
-		e(t, called)
 		ev(t, nbio.num_waiting(), 1)
+
+		// Loop ticks once for the detached op; once completed, it no longer keeps the loop waiting,
+		// but remains checked out of the pool until reattached manually.
+		ev(t, nbio.tick(), nil)
+		e(t, called)
+		ev(t, nbio.num_waiting(), 0)
+		ev(t, pool.num_outstanding(&l.operation_pool), 1)
+		ev(t, nbio.tick(), nil)
 
 		nbio.reattach(op)
 		ev(t, nbio.num_waiting(), 0)
+		ev(t, pool.num_outstanding(&l.operation_pool), 0)
 	}
 }
 
