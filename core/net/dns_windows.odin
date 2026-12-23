@@ -30,7 +30,7 @@ import "core:sync"
 import win "core:sys/windows"
 
 /*
-	Replaces environment placeholders in `dns_configuration`. Only necessary on Windows.
+	Replaces environment placeholders in `dns_configuration`.
 	Is automatically called, once, by `get_dns_records_*`.
 */
 @(private)

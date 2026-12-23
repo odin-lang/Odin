@@ -52,6 +52,20 @@ load_system_roots :: proc() {
 		for dir in SYSTEM_ROOT_DIRS {
 			append_dir(dir, allocator)
 		}
+
+		// Android could be `when` gated with a subtarget check, Termux currently can't.
+		// But if nothing is loaded here, we can try to load the Android paths.
+		// We do not add them to SYSTEM_ROOT_DIRS because a regular Linux distribution should not
+		// load these directories (a regular user may have access to and can create these dirs)
+		// and thus inject a certificate.
+		if system_store.roots == nil {
+			ANDROID_14_ROOT_DIR  :: "/apex/com.android.conscrypt/cacerts"
+			append_dir(ANDROID_14_ROOT_DIR, allocator)
+			if system_store.roots == nil {
+				ANDROID_OLD_ROOT_DIR :: "/system/etc/security/cacerts"
+				append_dir(ANDROID_OLD_ROOT_DIR, allocator)
+			}
+		}
 	}
 }
 

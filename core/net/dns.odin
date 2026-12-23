@@ -48,7 +48,7 @@ when ODIN_OS == .Windows {
 }
 
 init_dns_configuration :: proc() {
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .Linux {
 		_init_dns_configuration()
 	}
 }
