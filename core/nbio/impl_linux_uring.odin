@@ -992,6 +992,7 @@ sendfile_exec :: proc(op: ^Operation, splice := true) {
 		}
 
 		splice_op := _prep(op.l, proc(_: ^Operation) { debug("sendfile splice helper callback") }, ._Splice)
+		_activate_op(splice_op)
 		splice_op._splice.sendfile = op
 		splice_op._splice.file     = op.sendfile.file
 		splice_op._splice.pipe     = rw[1]
