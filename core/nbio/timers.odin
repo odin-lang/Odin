@@ -15,6 +15,9 @@ Timer_Entry :: struct {
 	op:      ^Operation,
 }
 
+// The rest waits for the next tick, so what the callbacks queue goes out before all of them have run.
+MAX_TIMERS_PER_TICK :: 64
+
 Timers :: struct {
 	entries: [dynamic]Timer_Entry,
 }

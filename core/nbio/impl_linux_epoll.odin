@@ -649,7 +649,8 @@ run_ready_list :: proc(l: ^Event_Loop, fd: linux.Fd, is_write: bool) {
 }
 
 check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
-	for op in timers_pop_expired(l) {
+	for expired < MAX_TIMERS_PER_TICK {
+		op := timers_pop_expired(l) or_break
 		expired += 1
 		if op.type != .Timeout {
 			if op._impl.epoll.flags & {.In_Readers, .In_Writers, .In_Both} != {} {

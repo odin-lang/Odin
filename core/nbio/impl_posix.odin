@@ -258,7 +258,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	}
 
 	check_timeouts :: proc(l: ^Event_Loop) -> (expired: int) {
-		for op in timers_pop_expired(l) {
+		for expired < MAX_TIMERS_PER_TICK {
+			op := timers_pop_expired(l) or_break
 			expired += 1
 			if op.type == .Timeout {
 				handle_completed(op)
