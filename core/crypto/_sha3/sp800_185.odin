@@ -20,8 +20,8 @@ init_cshake :: proc "contextless" (ctx: ^Context, n, s: []byte, sec_strength: in
 
 final_cshake :: proc "contextless" (ctx: ^Context, dst: []byte, finalize_clone: bool = false) {
 	ctx := ctx
+	tmp_ctx: Context = ---
 	if finalize_clone {
-		tmp_ctx: Context
 		clone(&tmp_ctx, ctx)
 		ctx = &tmp_ctx
 	}

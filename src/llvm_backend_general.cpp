@@ -4918,8 +4918,7 @@ gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block
 //    (TODO: this can be handled in lb_const_value)
 //
 // opt in with the -lifetime-markers compiler flag;
-// code that uses an address of a local past the local's scope should NOT use the flag;
-// (this is not hypothetical, core:crypto does it in a few places)
+// code that uses an address of a local past the local's scope should NOT use the flag
 gb_internal bool lb_lifetime_markers_enabled(void) {
 	if (!build_context.lifetime_markers) {
 		return false;

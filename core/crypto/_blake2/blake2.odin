@@ -186,8 +186,8 @@ final :: proc "contextless" (ctx: ^$T, hash: []byte, finalize_clone: bool = fals
 	ensure_contextless(ctx.is_initialized)
 
 	ctx := ctx
+	tmp_ctx: T = ---
 	if finalize_clone {
-		tmp_ctx: T
 		clone(&tmp_ctx, ctx)
 		ctx = &tmp_ctx
 	}

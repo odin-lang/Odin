@@ -100,8 +100,8 @@ final :: proc(ctx: ^Context, hash: []byte, finalize_clone: bool = false) {
 	ensure(len(hash) >= DIGEST_SIZE, "crypto/sha1: invalid destination digest size")
 
 	ctx := ctx
+	tmp_ctx: Context = ---
 	if finalize_clone {
-		tmp_ctx: Context
 		clone(&tmp_ctx, ctx)
 		ctx = &tmp_ctx
 	}

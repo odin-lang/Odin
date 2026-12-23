@@ -324,8 +324,8 @@ ge_double :: proc "contextless" (ge, a: ^Group_Element, scratch: ^Double_Scratch
 	// Z3 = F*G
 
 	sanitize, scratch := scratch == nil, scratch
+	tmp: Double_Scratch = ---
 	if sanitize {
-		tmp: Double_Scratch = ---
 		scratch = &tmp
 	}
 

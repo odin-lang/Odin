@@ -161,8 +161,8 @@ final :: proc "contextless" (ctx: ^Context, hash: []byte, finalize_clone: bool =
 	ensure_contextless(len(hash) >= ctx.mdlen, "crypto/sha3: invalid destination digest size")
 
 	ctx := ctx
+	tmp_ctx: Context = ---
 	if finalize_clone {
-		tmp_ctx: Context
 		clone(&tmp_ctx, ctx)
 		ctx = &tmp_ctx
 	}
