@@ -35,8 +35,8 @@ init :: proc(ctx: ^Context, key, iv: []byte, impl := DEFAULT_IMPLEMENTATION) {
 	init_impl(ctx, impl)
 
 	is_xchacha := len(iv) == XIV_SIZE
+	sub_iv: [IV_SIZE]byte
 	if is_xchacha {
-		sub_iv: [IV_SIZE]byte
 		sub_key := ctx._state._buffer[:KEY_SIZE]
 		hchacha20(sub_key, k, n, ctx._impl)
 		k = sub_key

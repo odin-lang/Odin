@@ -3380,7 +3380,7 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		if (print_flag("-lifetime-markers")) {
 			print_usage_line(2, "Emits lifetime markers for named locals, so that locals from");
 			print_usage_line(2, "non-overlapping scopes may reuse stack.");
-			print_usage_line(2, "Requires '-o:size' or above; no effect with '-sanitize:address'.");
+			print_usage_line(2, "Requires '-o:size' or above. No effect with '-sanitize:address' on LLVM < 21.");
 			print_usage_line(2, "Warning: this applies to every package in the build; using the address");
 			print_usage_line(2, "of a local after the local's declaring scope ended can miscompile.");
 		}

@@ -179,6 +179,7 @@ ghash :: proc "contextless" (dst, key, data: []byte) #no_bounds_check {
 	}
 
 	// Process 1 block at a time
+	tmp: [_aes.GHASH_BLOCK_SIZE]byte
 	for l > 0 {
 		src: []byte = ---
 		if l >= _aes.GHASH_BLOCK_SIZE {
@@ -186,7 +187,6 @@ ghash :: proc "contextless" (dst, key, data: []byte) #no_bounds_check {
 			buf = buf[_aes.GHASH_BLOCK_SIZE:]
 			l -= _aes.GHASH_BLOCK_SIZE
 		} else {
-			tmp: [_aes.GHASH_BLOCK_SIZE]byte
 			copy(tmp[:], buf)
 			src = tmp[:]
 			l = 0
