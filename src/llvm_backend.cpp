@@ -4095,7 +4095,8 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		LLVMInitializeNativeTarget();
 	}
 
-	char const *target_triple = alloc_cstring(permanent_allocator(), build_context.metrics.target_triplet);
+	char *target_triple = LLVMNormalizeTargetTriple(cast(char const *)build_context.metrics.target_triplet.text);
+	defer (LLVMDisposeMessage(target_triple));
 	for (auto const &entry : gen->modules) {
 		LLVMSetTarget(entry.value->mod, target_triple);
 	}
