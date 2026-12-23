@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:strconv"
 import "core:strings"
 import "core:sys/linux"
+import "core:sys/posix"
 
 @(private)
 _os_version :: proc (allocator: runtime.Allocator, loc := #caller_location) -> (res: OS_Version, ok: bool) {
@@ -13,11 +14,14 @@ _os_version :: proc (allocator: runtime.Allocator, loc := #caller_location) -> (
 	b := strings.builder_make_none(allocator = allocator, loc = loc)
 
 	when ODIN_PLATFORM_SUBTARGET == .Android {
+		_ :: posix
+
 		// Android has no `/etc/os-release`. It reports its version in system properties.
 		res.platform = .Android
 		res.os = _android_version(&b)
 	} else {
 		// Try to parse `/etc/os-release` for `PRETTY_NAME="Ubuntu 20.04.3 LTS`
+		has_os_release: bool
 		pretty_parse: {
 			fd, errno := linux.open("/etc/os-release", {})
 			if errno != .NONE {
@@ -26,6 +30,8 @@ _os_version :: proc (allocator: runtime.Allocator, loc := #caller_location) -> (
 			}
 
 			defer linux.close(fd)
+
+			has_os_release = true
 
 			os_release_buf: [2048]u8
 			n, read_errno := linux.read(fd, os_release_buf[:])
@@ -55,6 +61,21 @@ _os_version :: proc (allocator: runtime.Allocator, loc := #caller_location) -> (
 				if len(post) > 0 {
 					pre, _, _ := strings.partition(post, ` `)
 					res.os = _parse_version(pre)
+				}
+			}
+		}
+
+		if !has_os_release {
+			when !ODIN_NO_CRT {
+				termux_version := posix.getenv("TERMUX_VERSION")
+				if termux_version != nil {
+					res.platform = .Android
+					res.os = _parse_version(string(termux_version))
+
+					strings.builder_reset(&b)
+					strings.write_string(&b, "Android (Termux ")
+					strings.write_string(&b, string(termux_version))
+					strings.write_string(&b, ")")
 				}
 			}
 		}

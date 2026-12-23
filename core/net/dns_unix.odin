@@ -18,7 +18,51 @@ package net
 		Jeroen van Rijn: Cross platform unification, code style, documentation
 		Feoramund:       FreeBSD platform code
 */
+import "core:os"
 import "core:strings"
+import "core:sync"
+
+/*
+	Replaces environment placeholders in `dns_configuration`.
+	Is automatically called, once, by `get_dns_records_*`.
+*/
+@(private)
+_init_dns_configuration :: proc() {
+	sync.once_do(&dns_config_initialized, proc() {
+		if os.exists(dns_configuration.resolv_conf) {
+			return
+		}
+
+		// Termux has the environment variable PREFIX which points to the "root" directory to use.
+		// Resolve "$PREFIX/etc/resolv.conf" and "$PREFIX/etc/hosts".
+
+		prefix, prefix_err := os.lookup_env_buf(dns_configuration.resolv_conf_buf[:], "PREFIX")
+		if prefix_err != nil {
+			return
+		}
+		copy(dns_configuration.hosts_file_buf[:], dns_configuration.resolv_conf_buf[:])
+
+		resolv_conf: {
+			n := copy(dns_configuration.resolv_conf_buf[len(prefix):], dns_configuration.resolv_conf)
+			if n != len(dns_configuration.resolv_conf) {
+				dns_configuration.resolv_conf_buf = 0
+				break resolv_conf
+			}
+
+			dns_configuration.resolv_conf = string(dns_configuration.resolv_conf_buf[:len(prefix)+n])
+		}
+
+		hosts_file: {
+			n := copy(dns_configuration.hosts_file_buf[len(prefix):], dns_configuration.hosts_file)
+			if n != len(dns_configuration.hosts_file) {
+				dns_configuration.hosts_file_buf = 0
+				break hosts_file
+			}
+
+			dns_configuration.hosts_file = string(dns_configuration.hosts_file_buf[:len(prefix)+n])
+		}
+	})
+}
 
 @(private)
 _get_dns_records_os :: proc(hostname: string, type: DNS_Record_Type, allocator := context.allocator) -> (records: []DNS_Record, err: DNS_Error) {

@@ -311,15 +311,21 @@ foreign lib {
 	/*
 	Atomically set the calling thread's cancelability and return the previous value.
 
+	NOTE: not available on bionic (Android/termux) so linkage weak and guarded by nil check at usage sites.
+
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_setcancelstate.html ]]
 	*/
+	@(linkage="weak")
 	pthread_setcancelstate :: proc(state: Cancel_State, oldstate: ^Cancel_State) -> Errno ---
 
 	/*
 	Atomically set the calling thread's cancel type and return the previous value.
 
+	NOTE: not available on bionic (Android/termux) so linkage weak and guarded by nil check at usage sites.
+
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_setcancelstate.html ]]
 	*/
+	@(linkage="weak")
 	pthread_setcanceltype :: proc(type: Cancel_Type, oldtype: ^Cancel_Type) -> Errno ---
 
 
