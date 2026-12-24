@@ -528,17 +528,7 @@ _write_entry :: proc(sw: ^Writer, fi: archive.File_Info, data: Entry_Data, optio
 @(private)
 _entry_name :: proc(sw: ^Writer, path: string) -> (err: Error) {
 	clear(&sw.name)
-	name := path
-	when ODIN_OS == .Windows {
-		if len(name) >= 2 && name[1] == ':' {
-			name = name[2:]
-		}
-	} else when ODIN_OS == .UEFI {
-		if i := strings.index_byte(name, ':'); i >= 0 {
-			name = name[i + 1:]
-		}
-	}
-	append(&sw.name, name) or_return
+	append(&sw.name, archive._strip_volume(path)) or_return
 	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		for &c in sw.name {
 			if c == '\\' {

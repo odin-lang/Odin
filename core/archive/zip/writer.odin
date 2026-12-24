@@ -450,17 +450,7 @@ _prepare :: proc(zw: ^Writer, p: ^Pending_Entry, fi: archive.File_Info, data: En
 @(private)
 _entry_name :: proc(zw: ^Writer, path: string, directory: bool) -> (err: Error) {
 	clear(&zw.name)
-	name := path
-	when ODIN_OS == .Windows {
-		if len(name) >= 2 && name[1] == ':' {
-			name = name[2:]
-		}
-	} else when ODIN_OS == .UEFI {
-		if i := strings.index_byte(name, ':'); i >= 0 {
-			name = name[i + 1:]
-		}
-	}
-	append(&zw.name, name) or_return
+	append(&zw.name, archive._strip_volume(path)) or_return
 	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		for &c in zw.name {
 			if c == '\\' {
