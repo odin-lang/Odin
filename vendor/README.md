@@ -50,9 +50,9 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [sdl3/net](https://pkg.odin-lang.org/vendor/sdl3/net/) | SDL3 networking | 3.2.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl3/ttf](https://pkg.odin-lang.org/vendor/sdl3/ttf/) | SDL3 TrueType font rendering | 3.2.2 | zlib[^sdl3-ttf] | https://github.com/libsdl-org/SDL_ttf |
 | [stb/easy_font](https://pkg.odin-lang.org/vendor/stb/easy_font/) | Quick bitmap font for debug text | Port | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/image](https://pkg.odin-lang.org/vendor/stb/image/) | Image loading, writing and resizing | stb_image 2.34, stb_image_write 1.19, stb_image_resize2 2.51 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/image](https://pkg.odin-lang.org/vendor/stb/image/) | Image loading, writing and resizing | stb_image 2.34, stb_image_write 1.19, stb_image_resize2 2.52 | Public domain or MIT | https://github.com/nothings/stb |
 | [stb/rect_pack](https://pkg.odin-lang.org/vendor/stb/rect_pack/) | 2D rectangle packing | 1.02 | Public domain or MIT | https://github.com/nothings/stb |
-| [stb/sprintf](https://pkg.odin-lang.org/vendor/stb/sprintf/) | Fast snprintf replacement | 1.10 | Public domain or MIT | https://github.com/nothings/stb |
+| [stb/sprintf](https://pkg.odin-lang.org/vendor/stb/sprintf/) | Fast snprintf replacement | 2.00 | Public domain or MIT | https://github.com/nothings/stb_sprintf |
 | [stb/truetype](https://pkg.odin-lang.org/vendor/stb/truetype/) | TrueType font parsing and rasterizing | 1.28 | Public domain or MIT | https://github.com/nothings/stb |
 | [stb/vorbis](https://pkg.odin-lang.org/vendor/stb/vorbis/) | Ogg Vorbis decoder | 1.25 | Public domain or MIT | https://github.com/nothings/stb |
 | [vulkan](https://pkg.odin-lang.org/vendor/vulkan/) | Vulkan graphics and compute API | Headers 1.4.354 | Apache-2.0 | https://github.com/KhronosGroup/Vulkan-Headers |

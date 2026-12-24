@@ -1,5 +1,6 @@
 package test_vendor_stb
 
+import "core:c"
 import "core:testing"
 import stbi  "vendor:stb/image"
 import stbrp "vendor:stb/rect_pack"
@@ -12,8 +13,19 @@ import stbv  "vendor:stb/vorbis"
 @(test)
 test_sprintf :: proc(t: ^testing.T) {
 	buf: [64]u8
-	n := stbpf.snprintf(raw_data(buf[:]), i32(len(buf)), "%d-%s-%.2f", i32(42), cstring("odin"), f64(1.5))
+	n := stbpf.snprintf(raw_data(buf[:]), c.size_t(len(buf)), "%d-%s-%.2f", i32(42), cstring("odin"), f64(1.5))
 	testing.expect_value(t, string(buf[:n]), "42-odin-1.50")
+
+	short: [8]u8
+	n = stbpf.snprintf(raw_data(short[:]), c.size_t(len(short)), "%s", cstring("truncated text"))
+	testing.expect_value(t, n, 14)
+	testing.expect_value(t, string(cstring(raw_data(short[:]))), "truncat")
+	testing.expect_value(t, stbpf.snprintf(nil, 0, "%s", cstring("truncated text")), 14)
+
+	stbpf.set_separators('.', ',')
+	n = stbpf.snprintf(raw_data(buf[:]), c.size_t(len(buf)), "%'d %.2f", i32(1234567), f64(1.5))
+	stbpf.set_separators(',', '.')
+	testing.expect_value(t, string(buf[:n]), "1.234.567 1,50")
 }
 
 @(test)
