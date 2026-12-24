@@ -2,6 +2,8 @@
 
 package rexcode_ir
 
+import "base:runtime"
+
 // =============================================================================
 // REFERENCES  (the IR analog of isa.labels)
 // =============================================================================
@@ -78,18 +80,19 @@ symbol_table_destroy :: #force_inline proc(st: ^Symbol_Table) {
 }
 
 // Bind a name to an id (e.g. when a definition is emitted).
-symbol_define :: #force_inline proc(st: ^Symbol_Table, name: string, id: Id) {
-	st.names[name] = id
+symbol_define :: #force_inline proc(st: ^Symbol_Table, name: string, id: Id) -> (err: runtime.Allocator_Error) {
+	_, err = map_insert(&st.names, name, id)
+	return
 }
 
 // Reserve a name for a forward reference; resolve later with symbol_define.
 @(require_results)
-symbol_reserve :: #force_inline proc(st: ^Symbol_Table, name: string) -> Id {
+symbol_reserve :: #force_inline proc(st: ^Symbol_Table, name: string) -> (id: Id, err: runtime.Allocator_Error) #optional_allocator_error {
 	if existing, ok := st.names[name]; ok {
-		return existing
+		return existing, nil
 	}
-	st.names[name] = ID_NONE
-	return ID_NONE
+	_, err = map_insert(&st.names, name, ID_NONE)
+	return ID_NONE, err
 }
 
 @(require_results)

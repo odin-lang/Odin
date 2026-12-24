@@ -122,6 +122,39 @@ register_user_formatter :: proc(id: typeid, formatter: User_Formatter) -> Regist
 	_user_formatters[id] = formatter
 	return .None
 }
+// A strings.Builder writer that remembers a failed write, so the allocating procedures can report it instead of returning a cut string.
+@(private)
+Checked_Builder :: struct {
+	sb:     strings.Builder,
+	failed: bool,
+}
+
+@(private)
+checked_builder_proc :: proc(stream_data: rawptr, mode: io.Stream_Mode, p: []byte, offset: i64, whence: io.Seek_From) -> (n: i64, err: io.Error) {
+	c := (^Checked_Builder)(stream_data)
+	w := strings.to_writer(&c.sb)
+	n, err = w.procedure(w.data, mode, p, offset, whence)
+	if mode == .Write && (err != nil || n < i64(len(p))) {
+		c.failed = true
+	}
+	return
+}
+
+@(private)
+checked_builder_writer :: proc(c: ^Checked_Builder, allocator: runtime.Allocator) -> io.Writer {
+	strings.builder_init(&c.sb, allocator)
+	return {procedure = checked_builder_proc, data = c}
+}
+
+@(private)
+checked_builder_result :: proc(c: ^Checked_Builder) -> (res: string, err: runtime.Allocator_Error) {
+	if c.failed {
+		strings.builder_destroy(&c.sb)
+		return "", .Out_Of_Memory
+	}
+	return strings.to_string(c.sb), nil
+}
+
 // Creates a formatted string
 //
 // *Allocates Using Provided Allocator*
@@ -131,13 +164,13 @@ register_user_formatter :: proc(id: typeid, formatter: User_Formatter) -> Regist
 // - sep: An optional separator string (default is a single space).
 // - allocator: (default: context.allocator)
 //
-// Returns: A formatted string.
+// Returns: A formatted string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-aprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> string {
-	str: strings.Builder
-	strings.builder_init(&str, allocator)
-	return sbprint(&str, ..args, sep=sep)
+aprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	c: Checked_Builder
+	wprint(checked_builder_writer(&c, allocator), ..args, sep=sep, flush=true)
+	return checked_builder_result(&c)
 }
 // Creates a formatted string with a newline character at the end
 //
@@ -148,13 +181,13 @@ aprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> strin
 // - sep: An optional separator string (default is a single space).
 // - allocator: (default: context.allocator)
 //
-// Returns: A formatted string with a newline character at the end.
+// Returns: A formatted string with a newline character at the end. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-aprintln :: proc(args: ..any, sep := " ", allocator := context.allocator) -> string {
-	str: strings.Builder
-	strings.builder_init(&str, allocator)
-	return sbprintln(&str, ..args, sep=sep)
+aprintln :: proc(args: ..any, sep := " ", allocator := context.allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	c: Checked_Builder
+	wprintln(checked_builder_writer(&c, allocator), ..args, sep=sep, flush=true)
+	return checked_builder_result(&c)
 }
 // Creates a formatted string using a format string and arguments
 //
@@ -166,13 +199,13 @@ aprintln :: proc(args: ..any, sep := " ", allocator := context.allocator) -> str
 // - allocator: (default: context.allocator)
 // - newline: Whether the string should end with a newline. (See `aprintfln`.)
 //
-// Returns: A formatted string. The returned string must be freed accordingly.
+// Returns: A formatted string. The returned string must be freed accordingly. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-aprintf :: proc(fmt: string, args: ..any, allocator := context.allocator, newline := false) -> string {
-	str: strings.Builder
-	strings.builder_init(&str, allocator)
-	return sbprintf(&str, fmt, ..args, newline=newline)
+aprintf :: proc(fmt: string, args: ..any, allocator := context.allocator, newline := false) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	c: Checked_Builder
+	wprintf(checked_builder_writer(&c, allocator), fmt, ..args, flush=true, newline=newline)
+	return checked_builder_result(&c)
 }
 // Creates a formatted string using a format string and arguments, followed by a newline.
 //
@@ -183,10 +216,10 @@ aprintf :: proc(fmt: string, args: ..any, allocator := context.allocator, newlin
 // - args: A variadic list of arguments to be formatted.
 // - allocator: (default: context.allocator)
 //
-// Returns: A formatted string. The returned string must be freed accordingly.
+// Returns: A formatted string. The returned string must be freed accordingly. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-aprintfln :: proc(fmt: string, args: ..any, allocator := context.allocator) -> string {
+aprintfln :: proc(fmt: string, args: ..any, allocator := context.allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return aprintf(fmt, ..args, allocator=allocator, newline=true)
 }
 // Creates a formatted string
@@ -197,13 +230,11 @@ aprintfln :: proc(fmt: string, args: ..any, allocator := context.allocator) -> s
 // - args: A variadic list of arguments to be formatted.
 // - sep: An optional separator string (default is a single space).
 //
-// Returns: A formatted string.
+// Returns: A formatted string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-tprint :: proc(args: ..any, sep := " ") -> string {
-	str: strings.Builder
-	strings.builder_init(&str, context.temp_allocator)
-	return sbprint(&str, ..args, sep=sep)
+tprint :: proc(args: ..any, sep := " ") -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	return aprint(..args, sep=sep, allocator=context.temp_allocator)
 }
 // Creates a formatted string with a newline character at the end
 //
@@ -213,13 +244,11 @@ tprint :: proc(args: ..any, sep := " ") -> string {
 // - args: A variadic list of arguments to be formatted.
 // - sep: An optional separator string (default is a single space).
 //
-// Returns: A formatted string with a newline character at the end.
+// Returns: A formatted string with a newline character at the end. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-tprintln :: proc(args: ..any, sep := " ") -> string {
-	str: strings.Builder
-	strings.builder_init(&str, context.temp_allocator)
-	return sbprintln(&str, ..args, sep=sep)
+tprintln :: proc(args: ..any, sep := " ") -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	return aprintln(..args, sep=sep, allocator=context.temp_allocator)
 }
 // Creates a formatted string using a format string and arguments
 //
@@ -230,13 +259,11 @@ tprintln :: proc(args: ..any, sep := " ") -> string {
 // - args: A variadic list of arguments to be formatted.
 // - newline: Whether the string should end with a newline. (See `tprintfln`.)
 //
-// Returns: A formatted string.
+// Returns: A formatted string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-tprintf :: proc(fmt: string, args: ..any, newline := false) -> string {
-	str: strings.Builder
-	strings.builder_init(&str, context.temp_allocator)
-	return sbprintf(&str, fmt, ..args, newline=newline)
+tprintf :: proc(fmt: string, args: ..any, newline := false) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	return aprintf(fmt, ..args, allocator=context.temp_allocator, newline=newline)
 }
 // Creates a formatted string using a format string and arguments, followed by a newline.
 //
@@ -246,10 +273,10 @@ tprintf :: proc(fmt: string, args: ..any, newline := false) -> string {
 // - fmt: A format string with placeholders for the provided arguments.
 // - args: A variadic list of arguments to be formatted.
 //
-// Returns: A formatted string.
+// Returns: A formatted string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-tprintfln :: proc(fmt: string, args: ..any) -> string {
+tprintfln :: proc(fmt: string, args: ..any) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return tprintf(fmt, ..args, newline=true)
 }
 // Creates a formatted string using a supplied buffer as the backing array. Writes into the buffer.
@@ -378,16 +405,16 @@ panicf :: proc(fmt: string, args: ..any, loc := #caller_location) -> ! {
 // - sep: An optional separator string (default is a single space).
 // - allocator: (default: context.allocator)
 //
-// Returns: A formatted C string.
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-caprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> cstring {
-	str: strings.Builder
-	strings.builder_init(&str, allocator)
-	sbprint(&str, ..args, sep=sep)
-	strings.write_byte(&str, 0)
-	s := strings.to_string(str)
-	return cstring(raw_data(s))
+caprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
+	c: Checked_Builder
+	w := checked_builder_writer(&c, allocator)
+	wprint(w, ..args, sep=sep, flush=true)
+	io.write_byte(w, 0)
+	s := checked_builder_result(&c) or_return
+	return cstring(raw_data(s)), nil
 }
 
 // Creates a formatted C string
@@ -400,16 +427,16 @@ caprint :: proc(args: ..any, sep := " ", allocator := context.allocator) -> cstr
 // - allocator: (default: context.allocator)
 // - newline: Whether the string should end with a newline. (See `caprintfln`.)
 //
-// Returns: A formatted C string
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-caprintf :: proc(format: string, args: ..any, allocator := context.allocator, newline := false) -> cstring {
-	str: strings.Builder
-	strings.builder_init(&str, allocator)
-	sbprintf(&str, format, ..args, newline=newline)
-	strings.write_byte(&str, 0)
-	s := strings.to_string(str)
-	return cstring(raw_data(s))
+caprintf :: proc(format: string, args: ..any, allocator := context.allocator, newline := false) -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
+	c: Checked_Builder
+	w := checked_builder_writer(&c, allocator)
+	wprintf(w, format, ..args, flush=true, newline=newline)
+	io.write_byte(w, 0)
+	s := checked_builder_result(&c) or_return
+	return cstring(raw_data(s)), nil
 }
 // Creates a formatted C string, followed by a newline.
 //
@@ -420,10 +447,10 @@ caprintf :: proc(format: string, args: ..any, allocator := context.allocator, ne
 // - args: A variadic list of arguments to be formatted
 // - allocator: (default: context.allocator)
 //
-// Returns: A formatted C string
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-caprintfln :: proc(format: string, args: ..any, allocator := context.allocator) -> cstring {
+caprintfln :: proc(format: string, args: ..any, allocator := context.allocator) -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
 	return caprintf(format, ..args, allocator=allocator, newline=true)
 }
 // Creates a formatted C string
@@ -434,10 +461,10 @@ caprintfln :: proc(format: string, args: ..any, allocator := context.allocator) 
 // - args: A variadic list of arguments to be formatted.
 // - sep: An optional separator string (default is a single space).
 //
-// Returns: A formatted C string.
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-ctprint :: proc(args: ..any, sep := " ") -> cstring {
+ctprint :: proc(args: ..any, sep := " ") -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
 	return caprint(args=args, sep=sep, allocator=context.temp_allocator)
 }
 // Creates a formatted C string
@@ -449,10 +476,10 @@ ctprint :: proc(args: ..any, sep := " ") -> cstring {
 // - args: A variadic list of arguments to be formatted
 // - newline: Whether the string should end with a newline. (See `ctprintfln`.)
 //
-// Returns: A formatted C string
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-ctprintf :: proc(format: string, args: ..any, newline := false) -> cstring {
+ctprintf :: proc(format: string, args: ..any, newline := false) -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
 	return caprintf(format=format, args=args, allocator=context.temp_allocator, newline=newline)
 }
 // Creates a formatted C string, followed by a newline.
@@ -463,10 +490,10 @@ ctprintf :: proc(format: string, args: ..any, newline := false) -> cstring {
 // - format: A format string with placeholders for the provided arguments
 // - args: A variadic list of arguments to be formatted
 //
-// Returns: A formatted C string
+// Returns: A formatted C string. `.Out_Of_Memory` if an allocation failed.
 //
 @(require_results)
-ctprintfln :: proc(format: string, args: ..any) -> cstring {
+ctprintfln :: proc(format: string, args: ..any) -> (res: cstring, err: runtime.Allocator_Error) #optional_allocator_error {
 	return caprintf(format=format, args=args, allocator=context.temp_allocator, newline=true)
 }
 // Formats using the default print settings and writes to the given strings.Builder

@@ -1,42 +1,11 @@
 package test_core_text_regex
 
-import "base:runtime"
 import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:text/regex"
 import "core:text/regex/parser"
 import "core:time"
-
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
 
 @test
 test_tokenizer_error_inside_scan_terminates :: proc(t: ^testing.T) {
@@ -98,8 +67,8 @@ test_preallocate_capture_oom :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		capture := regex.preallocate_capture(failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		capture := regex.preallocate_capture(mem.failing_allocator(&fa))
 		testing.expectf(t, len(capture.groups) == 0 && len(capture.pos) == 0, "k=%d: partial capture", k)
 		regex.destroy(capture, mem.tracking_allocator(&track))
 		testing.expectf(t, len(track.allocation_map) == 0, "k=%d: %d leaked", k, len(track.allocation_map))

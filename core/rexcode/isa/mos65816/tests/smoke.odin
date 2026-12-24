@@ -281,4 +281,6 @@ main :: proc() {
 	fmt.println()
 	fmt.printfln("==> mos65816: %d passed, %d failed", passes, failures)
 	if failures > 0 { os.exit(1) }
+
+	run_oom_tests()
 }

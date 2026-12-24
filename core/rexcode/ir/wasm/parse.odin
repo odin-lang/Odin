@@ -68,19 +68,21 @@ decode :: proc(
 	}
 
 	byte_count = u32(len(data))
-	ok = u32(len(errors)) == errors_start
+	ok = u32(len(errors)) == errors_start // a body error that could not be stored is an OUT_OF_MEMORY error above
 	return
 }
 
 @(private, require_results)
 parse_error_code :: proc "contextless" (err: Reader_Error) -> Error_Code {
-	#partial switch e in err {
+	switch e in err {
 	case Parse_Error:
 		if e == .TRUNCATED {
 			return .BUFFER_TOO_SHORT
 		}
+	case runtime.Allocator_Error:
+		return .OUT_OF_MEMORY
 	}
-	return .MALFORMED_MODULE   // allocation failure / anything else
+	return .MALFORMED_MODULE
 }
 
 // =============================================================================
@@ -136,12 +138,19 @@ parse_container :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocat
 		}
 		at = r.off
 		append(&secs, sec) or_return
+		m.sections = secs[:] // kept current so the caller frees it on any error
 		r.off = content + size
 	}
-	m.sections = secs[:]
 
 	// Pass 2: parse the structured sections.
 	p: Sections
+	defer {
+		delete(p.func_typeidx, allocator)
+		for cb in p.codes {
+			delete(cb.locals, allocator)
+		}
+		delete(p.codes, allocator)
+	}
 	for sec in m.sections {
 		s := section_reader(data, sec)
 		if e := parse_section(m, &s, sec, &p, allocator); e != nil {
@@ -482,7 +491,10 @@ skip_const_expr :: proc(r: ^Reader, allocator: runtime.Allocator) -> Reader_Erro
 		if r.off >= u32(len(r.data)) {
 			return .TRUNCATED
 		}
-		op, next, ok := decode_one(r.data, nil, r.off, allocator)
+		op, next, err, ok := _decode_one(r.data, nil, r.off, allocator)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return .BAD_OPCODE
 		}
@@ -935,8 +947,11 @@ build_functions :: proc(
 	total := num_imports + len(func_typeidx)
 	if total == 0 { return nil }
 
+	// Stored up front, so the caller's cleanup reaches them on an error below.
 	funcs  := make([]Function,      total, allocator) or_return
+	m.base.functions = funcs
 	locals := make([][]Value_Type,  total, allocator) or_return
+	m.function_locals = locals
 
 	// CODE-section file offset, to rebase its relocations to body-relative.
 	code_off: u32 = 0
@@ -959,7 +974,7 @@ build_functions :: proc(
 	// Defined functions: decode each body into a single ir.Block.
 	for tidx, i in func_typeidx {
 		fi := num_imports + i
-		f := Function{signature = Type_Ref(tidx)}
+		funcs[fi] = Function{signature = Type_Ref(tidx)}
 
 		if i < len(codes) {
 			cb := codes[i]
@@ -976,25 +991,31 @@ build_functions :: proc(
 			}
 			locals[fi] = flat
 
+			blocks := make([]Block, 1, allocator) or_return
+			funcs[fi].blocks = blocks
+			funcs[fi].id = Id(fi)
+
 			// Decode the body, threading the (rebased) CODE relocations.
 			body := m.data[cb.body_offset:][:cb.body_size]
 			body_rel := cb.body_offset - code_off
-			body_relocs := relocs_for_body(code_relocs, body_rel, cb.body_size, allocator)
+			body_relocs := relocs_for_body(code_relocs, body_rel, cb.body_size, allocator) or_return
 
 			errors_before := len(errors)
-			ops, _, _ := decode_ops(body, body_relocs, errors, allocator)
+			ops, _, body_ok, err := _decode_ops(body, body_relocs, errors, allocator)
+			delete(body_relocs, allocator)
+			blocks[0] = Block{id = ID_NONE, ops = ops}
+			err or_return
 			for &e in errors[errors_before:] {
 				e.location += cb.body_offset
 			}
-			if !body_well_nested(ops, allocator) {
+			nested := body_well_nested(ops, allocator) or_return
+			if !nested {
 				append(errors, Error{location = cb.body_offset, code = .MALFORMED_MODULE})
 			}
-			blocks := make([]Block, 1, allocator) or_return
-			blocks[0] = Block{id = ID_NONE, ops = ops}
-			f.blocks = blocks
-			f.id = Id(fi)
+			if (!body_ok || !nested) && len(errors) == errors_before {
+				return .Out_Of_Memory // the body was rejected, but the error saying why could not be stored
+			}
 		}
-		funcs[fi] = f
 	}
 
 	// Names from the export section (kept if the name section overrides later).
@@ -1003,39 +1024,32 @@ build_functions :: proc(
 			funcs[e.index].name = e.name
 		}
 	}
-
-	m.base.functions   = funcs
-	m.function_locals  = locals
 	return nil
 }
 
 @(private, require_results)
-body_well_nested :: proc(ops: []Operation, allocator: runtime.Allocator) -> bool {
+body_well_nested :: proc(ops: []Operation, allocator: runtime.Allocator) -> (nested: bool, err: runtime.Allocator_Error) {
 	open_ifs := make([dynamic]bool, allocator)
 	defer delete(open_ifs)
 	for op, i in ops {
 		#partial switch Opcode(op.opcode) {
 		case .BLOCK, .LOOP, .TRY_TABLE:
-			if _, err := append(&open_ifs, false); err != nil {
-				return false
-			}
+			append(&open_ifs, false) or_return
 		case .IF:
-			if _, err := append(&open_ifs, true); err != nil {
-				return false
-			}
+			append(&open_ifs, true) or_return
 		case .ELSE:
 			if len(open_ifs) == 0 || !open_ifs[len(open_ifs) - 1] {
-				return false
+				return false, nil
 			}
 			open_ifs[len(open_ifs) - 1] = false
 		case .END:
 			if len(open_ifs) == 0 {
-				return i == len(ops) - 1
+				return i == len(ops) - 1, nil
 			}
 			pop(&open_ifs)
 		}
 	}
-	return false
+	return false, nil
 }
 
 @(private, require_results)
@@ -1058,8 +1072,8 @@ functions_use_data_index :: proc "contextless" (functions: []Function) -> bool {
 // matches them). Returns nil when there are none (the common, linked-module
 // case), so no allocation happens.
 @(private, require_results)
-relocs_for_body :: proc(all: []Relocation, body_off_in_sec, size: u32, allocator: runtime.Allocator) -> []Relocation {
-	if len(all) == 0 { return nil }
+relocs_for_body :: proc(all: []Relocation, body_off_in_sec, size: u32, allocator: runtime.Allocator) -> ([]Relocation, runtime.Allocator_Error) {
+	if len(all) == 0 { return nil, nil }
 	lo := body_off_in_sec
 	hi := body_off_in_sec + size
 	out: [dynamic]Relocation
@@ -1068,10 +1082,13 @@ relocs_for_body :: proc(all: []Relocation, body_off_in_sec, size: u32, allocator
 		if rr.offset >= lo && rr.offset < hi {
 			r2 := rr
 			r2.offset = rr.offset - lo
-			append(&out, r2)
+			if _, err := append(&out, r2); err != nil {
+				delete(out)
+				return nil, err
+			}
 		}
 	}
-	return out[:]
+	return out[:], nil
 }
 
 // =============================================================================

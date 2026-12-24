@@ -179,7 +179,12 @@ print/println/aprint/tprint/bprint/fprint/wprint(+ln)(
 ```
 
 **Buffer-sizing helpers (identical names across arches).** `encode`/`decode`
-allocate nothing — the caller owns every buffer. These let the caller pre-size
+allocate no buffer of their own beyond scratch — the caller owns every output
+buffer. The scratch: `decode` keeps its branch targets and two label-inference
+maps on `context.allocator`, x86 `encode` its pending relocations and
+instruction offsets on `context.allocator`, ARM32, RISC-V, PowerPC, PowerPC VLE,
+MOS 6502 and 65816 `encode` their instruction offsets on `context.temp_allocator`. A failed allocation, scratch or output, is
+reported as `OUT_OF_MEMORY` with `ok = false`. These let the caller pre-size
 them so the hot path never reallocates, either as a plain size (caller manages
 its own memory) or by growing the caller's own dynamic arrays directly. They
 never allocate a fresh buffer; they only grow the caller's arrays, and Odin's

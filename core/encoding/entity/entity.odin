@@ -44,6 +44,7 @@ Error :: enum u8 {
 	Invalid_Entity_Encoding,
 	Unknown_Entity,
 	Buffer_Too_Small,
+	Allocation_Failed,
 }
 
 Percent_Error :: union #shared_nil {
@@ -88,7 +89,10 @@ decode_xml :: proc(input: string, options := XML_Decode_Options{}, allocator := 
 	builder := strings.builder_make(allocator)
 	defer strings.builder_destroy(&builder)
 	decoded, err = decode_xml_sb(&builder, input, options, allocator)
-	decoded = strings.clone(decoded, allocator)
+	clone_err: runtime.Allocator_Error
+	if decoded, clone_err = strings.clone(decoded, allocator); clone_err != nil {
+		err = .Allocation_Failed
+	}
 	return
 }
 
@@ -104,6 +108,9 @@ decode_xml_sb :: proc(builder: ^strings.Builder, input: string, options := XML_D
 
 	sink := Sink{sb = builder}
 	err, _ = decode(input, options, &sink)
+	if err == .None && sink.alloc_err != nil {
+		err = .Allocation_Failed
+	}
 	return transmute(string)builder.buf[string_start_in_builder:], err
 }
 
@@ -201,6 +208,7 @@ xml_decode_entity :: proc(entity: string) -> (decoded: [2]rune, rune_count: int,
 
 // escape_html escapes special characters like '&' to become '&amp;'.
 // It escapes only 5 different characters: & ' < > and "
+// If the allocation fails, it returns `"", false` for a non-empty `s`, which is otherwise impossible.
 @(require_results)
 escape_html :: proc(s: string, allocator := context.allocator, loc := #caller_location) -> (output: string, was_allocation: bool) {
 	/*

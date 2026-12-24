@@ -11,7 +11,6 @@ package text_table
 
 import "core:io"
 import "core:fmt"
-import "core:log"
 import "core:mem"
 import "core:mem/virtual"
 import "core:unicode/utf8"
@@ -49,6 +48,11 @@ Table :: struct {
 	// The following are computed on build()
 	colw: [dynamic]int, // Width of each column (excluding padding and borders)
 	tblw: int,          // Width of entire table (including padding, excluding borders)
+}
+
+Error :: union #shared_nil {
+	io.Error,
+	runtime.Allocator_Error,
 }
 
 Decorations :: struct {
@@ -104,15 +108,15 @@ padding :: proc(tbl: ^Table, lpad, rpad: int) {
 	tbl.rpad = rpad
 }
 
-get_cell :: proc(tbl: ^Table, row, col: int, loc := #caller_location) -> ^Cell {
+get_cell :: proc(tbl: ^Table, row, col: int, loc := #caller_location) -> (cell: ^Cell, err: runtime.Allocator_Error) #optional_allocator_error {
 	assert(col >= 0 && col < tbl.nr_cols, "cell column out of range", loc)
 	assert(row >= 0 && row < tbl.nr_rows, "cell row out of range", loc)
-	resize(&tbl.cells, tbl.nr_cols * tbl.nr_rows)
-	return &tbl.cells[row*tbl.nr_cols + col]
+	resize(&tbl.cells, tbl.nr_cols * tbl.nr_rows) or_return
+	return &tbl.cells[row*tbl.nr_cols + col], nil
 }
 
 @private
-to_string :: #force_inline proc(tbl: ^Table, value: any, loc := #caller_location) -> (result: string) {
+to_string :: #force_inline proc(tbl: ^Table, value: any, loc := #caller_location) -> (result: string, err: runtime.Allocator_Error) {
 	switch val in value {
 	case nil:
 		result = ""
@@ -121,37 +125,37 @@ to_string :: #force_inline proc(tbl: ^Table, value: any, loc := #caller_location
 	case cstring:
 		result = cast(string)val
 	case:
-		result = format(tbl, "%v", val)
-		if result == "" {
-			log.error("text/table.format() resulted in empty string (arena out of memory?)", location = loc)
-		}
+		result, err = format(tbl, "%v", val)
 	}
 	return
 }
 
-set_cell_value :: proc(tbl: ^Table, row, col: int, value: any, loc := #caller_location) {
-	cell := get_cell(tbl, row, col, loc)
-	cell.text = to_string(tbl, value, loc)
+set_cell_value :: proc(tbl: ^Table, row, col: int, value: any, loc := #caller_location) -> (err: runtime.Allocator_Error) {
+	cell := get_cell(tbl, row, col, loc) or_return
+	cell.text = to_string(tbl, value, loc) or_return
+	return
 }
 
-set_cell_alignment :: proc(tbl: ^Table, row, col: int, alignment: Cell_Alignment, loc := #caller_location) {
-	cell := get_cell(tbl, row, col, loc)
+set_cell_alignment :: proc(tbl: ^Table, row, col: int, alignment: Cell_Alignment, loc := #caller_location) -> (err: runtime.Allocator_Error) {
+	cell := get_cell(tbl, row, col, loc) or_return
 	cell.alignment = alignment
+	return
 }
 
-set_cell_value_and_alignment :: proc(tbl: ^Table, row, col: int, value: any, alignment: Cell_Alignment, loc := #caller_location) {
-	cell := get_cell(tbl, row, col, loc)
-	cell.text = to_string(tbl, value, loc)
+set_cell_value_and_alignment :: proc(tbl: ^Table, row, col: int, value: any, alignment: Cell_Alignment, loc := #caller_location) -> (err: runtime.Allocator_Error) {
+	cell := get_cell(tbl, row, col, loc) or_return
+	cell.text = to_string(tbl, value, loc) or_return
 	cell.alignment = alignment
+	return
 }
 
-format :: proc(tbl: ^Table, _fmt: string, args: ..any) -> string {
+format :: proc(tbl: ^Table, _fmt: string, args: ..any) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	context.allocator = tbl.format_allocator
 	return fmt.aprintf(_fmt, ..args)
 }
 
 header :: header_of_values
-header_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) {
+header_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if (tbl.has_header_row && tbl.nr_rows != 1) || (!tbl.has_header_row && tbl.nr_rows != 0) {
 		panic("Cannot add headers after rows have been added", loc)
 	}
@@ -164,12 +168,13 @@ header_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) {
 	col := tbl.nr_cols
 	tbl.nr_cols += len(values)
 	for val in values {
-		set_cell_value(tbl, header_row(tbl), col, val, loc)
+		set_cell_value(tbl, header_row(tbl), col, val, loc) or_return
 		col += 1
 	}
+	return
 }
 
-aligned_header_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values: ..any, loc := #caller_location) {
+aligned_header_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values: ..any, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if (tbl.has_header_row && tbl.nr_rows != 1) || (!tbl.has_header_row && tbl.nr_rows != 0) {
 		panic("Cannot add headers after rows have been added", loc)
 	}
@@ -182,12 +187,13 @@ aligned_header_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values:
 	col := tbl.nr_cols
 	tbl.nr_cols += len(values)
 	for val in values {
-		set_cell_value_and_alignment(tbl, header_row(tbl), col, val, alignment, loc)
+		set_cell_value_and_alignment(tbl, header_row(tbl), col, val, alignment, loc) or_return
 		col += 1
 	}
+	return
 }
 
-header_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, loc := #caller_location) {
+header_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if (tbl.has_header_row && tbl.nr_rows != 1) || (!tbl.has_header_row && tbl.nr_rows != 0) {
 		panic("Cannot add headers after rows have been added", loc)
 	}
@@ -200,13 +206,14 @@ header_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, l
 	col := tbl.nr_cols
 	tbl.nr_cols += len(aligned_values)
 	for av in aligned_values {
-		set_cell_value_and_alignment(tbl, header_row(tbl), col, av.value, av.alignment, loc)
+		set_cell_value_and_alignment(tbl, header_row(tbl), col, av.value, av.alignment, loc) or_return
 		col += 1
 	}
+	return
 }
 
 row :: row_of_values
-row_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) {
+row_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if tbl.nr_cols == 0 {
 		if len(values) == 0 {
 			panic("Cannot create empty row unless the number of columns is known in advance")
@@ -219,11 +226,12 @@ row_of_values :: proc(tbl: ^Table, values: ..any, loc := #caller_location) {
 
 	for col in 0..<tbl.nr_cols {
 		val := values[col] if col < len(values) else nil
-		set_cell_value(tbl, last_row(tbl), col, val, loc)
+		set_cell_value(tbl, last_row(tbl), col, val, loc) or_return
 	}
+	return
 }
 
-aligned_row_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values: ..any, loc := #caller_location) {
+aligned_row_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values: ..any, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if tbl.nr_cols == 0 {
 		if len(values) == 0 {
 			panic("Cannot create empty row unless the number of columns is known in advance")
@@ -236,11 +244,12 @@ aligned_row_of_values :: proc(tbl: ^Table, alignment: Cell_Alignment, values: ..
 
 	for col in 0..<tbl.nr_cols {
 		val := values[col] if col < len(values) else nil
-		set_cell_value_and_alignment(tbl, last_row(tbl), col, val, alignment, loc)
+		set_cell_value_and_alignment(tbl, last_row(tbl), col, val, alignment, loc) or_return
 	}
+	return
 }
 
-row_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, loc := #caller_location) {
+row_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	if tbl.nr_cols == 0 {
 		if len(aligned_values) == 0 {
 			panic("Cannot create empty row unless the number of columns is known in advance")
@@ -255,11 +264,12 @@ row_of_aligned_values :: proc(tbl: ^Table, aligned_values: []Aligned_Value, loc 
 		if col < len(aligned_values) {
 			val := aligned_values[col].value
 			alignment := aligned_values[col].alignment
-			set_cell_value_and_alignment(tbl, last_row(tbl), col, val, alignment, loc)
+			set_cell_value_and_alignment(tbl, last_row(tbl), col, val, alignment, loc) or_return
 		} else {
-			set_cell_value_and_alignment(tbl, last_row(tbl), col, "", .Left, loc)
+			set_cell_value_and_alignment(tbl, last_row(tbl), col, "", .Left, loc) or_return
 		}
 	}
+	return
 }
 
 // TODO: This should work correctly when #3262 is fixed.
@@ -281,8 +291,8 @@ first_row :: proc(tbl: ^Table) -> int {
 	return header_row(tbl)+1 if tbl.has_header_row else 0
 }
 
-build :: proc(tbl: ^Table, width_proc: Width_Proc) {
-	resize(&tbl.colw, tbl.nr_cols)
+build :: proc(tbl: ^Table, width_proc: Width_Proc) -> (err: runtime.Allocator_Error) {
+	resize(&tbl.colw, tbl.nr_cols) or_return
 	mem.zero_slice(tbl.colw[:])
 
 	for row in 0..<tbl.nr_rows {
@@ -310,12 +320,12 @@ build :: proc(tbl: ^Table, width_proc: Width_Proc) {
 	return
 }
 
-write_html_table :: proc(w: io.Writer, tbl: ^Table) {
-	io.write_string(w, "<table>\n")
+write_html_table :: proc(w: io.Writer, tbl: ^Table) -> (err: Error) {
+	io.write_string(w, "<table>\n") or_return
 	if tbl.caption != "" {
-		io.write_string(w, "\t<caption>")
-		io.write_string(w, tbl.caption)
-		io.write_string(w, "</caption>\n")
+		io.write_string(w, "\t<caption>") or_return
+		io.write_string(w, tbl.caption) or_return
+		io.write_string(w, "</caption>\n") or_return
 	}
 
 	align_attribute :: proc(cell: ^Cell) -> string {
@@ -328,169 +338,176 @@ write_html_table :: proc(w: io.Writer, tbl: ^Table) {
 	}
 
 	if tbl.has_header_row {
-		io.write_string(w, "\t<thead>\n")
-		io.write_string(w, "\t\t<tr>\n")
+		io.write_string(w, "\t<thead>\n") or_return
+		io.write_string(w, "\t\t<tr>\n") or_return
 		for col in 0..<tbl.nr_cols {
-			cell := get_cell(tbl, header_row(tbl), col)
-			io.write_string(w, "\t\t\t<th")
-			io.write_string(w, align_attribute(cell))
-			io.write_string(w, ">")
-			io.write_string(w, cell.text)
-			io.write_string(w, "</th>\n")
+			cell := get_cell(tbl, header_row(tbl), col) or_return
+			io.write_string(w, "\t\t\t<th") or_return
+			io.write_string(w, align_attribute(cell)) or_return
+			io.write_string(w, ">") or_return
+			io.write_string(w, cell.text) or_return
+			io.write_string(w, "</th>\n") or_return
 		}
-		io.write_string(w, "\t\t</tr>\n")
-		io.write_string(w, "\t</thead>\n")
+		io.write_string(w, "\t\t</tr>\n") or_return
+		io.write_string(w, "\t</thead>\n") or_return
 	}
 
-	io.write_string(w, "\t<tbody>\n")
+	io.write_string(w, "\t<tbody>\n") or_return
 	for row in 0..<tbl.nr_rows {
 		if tbl.has_header_row && row == header_row(tbl) {
 			continue
 		}
-		io.write_string(w, "\t\t<tr>\n")
+		io.write_string(w, "\t\t<tr>\n") or_return
 		for col in 0..<tbl.nr_cols {
-			cell := get_cell(tbl, row, col)
-			io.write_string(w, "\t\t\t<td")
-			io.write_string(w, align_attribute(cell))
-			io.write_string(w, ">")
-			io.write_string(w, cell.text)
-			io.write_string(w, "</td>\n")
+			cell := get_cell(tbl, row, col) or_return
+			io.write_string(w, "\t\t\t<td") or_return
+			io.write_string(w, align_attribute(cell)) or_return
+			io.write_string(w, ">") or_return
+			io.write_string(w, cell.text) or_return
+			io.write_string(w, "</td>\n") or_return
 		}
-		io.write_string(w, "\t\t</tr>\n")
+		io.write_string(w, "\t\t</tr>\n") or_return
 	}
-	io.write_string(w, "\t</tbody>\n")
+	io.write_string(w, "\t</tbody>\n") or_return
 
-	io.write_string(w, "</table>\n")
+	io.write_string(w, "</table>\n") or_return
+	return
 }
 
-write_plain_table :: proc(w: io.Writer, tbl: ^Table, width_proc: Width_Proc = unicode_width_proc) {
-	build(tbl, width_proc)
+write_plain_table :: proc(w: io.Writer, tbl: ^Table, width_proc: Width_Proc = unicode_width_proc) -> (err: Error) {
+	build(tbl, width_proc) or_return
 
-	write_caption_separator :: proc(w: io.Writer, tbl: ^Table) {
-		io.write_byte(w, '+')
-		write_byte_repeat(w, tbl.tblw + tbl.nr_cols - 1, '-')
-		io.write_byte(w, '+')
-		io.write_byte(w, '\n')
+	write_caption_separator :: proc(w: io.Writer, tbl: ^Table) -> (err: io.Error) {
+		io.write_byte(w, '+') or_return
+		write_byte_repeat(w, tbl.tblw + tbl.nr_cols - 1, '-') or_return
+		io.write_byte(w, '+') or_return
+		io.write_byte(w, '\n') or_return
+		return
 	}
 
-	write_table_separator :: proc(w: io.Writer, tbl: ^Table) {
+	write_table_separator :: proc(w: io.Writer, tbl: ^Table) -> (err: io.Error) {
 		for col in 0..<tbl.nr_cols {
 			if col == 0 {
-				io.write_byte(w, '+')
+				io.write_byte(w, '+') or_return
 			}
-			write_byte_repeat(w, tbl.colw[col] + tbl.lpad + tbl.rpad, '-')
-			io.write_byte(w, '+')
+			write_byte_repeat(w, tbl.colw[col] + tbl.lpad + tbl.rpad, '-') or_return
+			io.write_byte(w, '+') or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
+		return
 	}
 
 	if tbl.caption != "" {
-		write_caption_separator(w, tbl)
-		io.write_byte(w, '|')
+		write_caption_separator(w, tbl) or_return
+		io.write_byte(w, '|') or_return
 		write_text_align(w, tbl.caption, .Center,
-			tbl.lpad, tbl.rpad, tbl.tblw + tbl.nr_cols - 1 - width_proc(tbl.caption) - tbl.lpad - tbl.rpad)
-		io.write_byte(w, '|')
-		io.write_byte(w, '\n')
+			tbl.lpad, tbl.rpad, tbl.tblw + tbl.nr_cols - 1 - width_proc(tbl.caption) - tbl.lpad - tbl.rpad) or_return
+		io.write_byte(w, '|') or_return
+		io.write_byte(w, '\n') or_return
 	}
 
-	write_table_separator(w, tbl)
+	write_table_separator(w, tbl) or_return
 	for row in 0..<tbl.nr_rows {
 		for col in 0..<tbl.nr_cols {
 			if col == 0 {
-				io.write_byte(w, '|')
+				io.write_byte(w, '|') or_return
 			}
-			write_table_cell(w, tbl, row, col)
-			io.write_byte(w, '|')
+			write_table_cell(w, tbl, row, col) or_return
+			io.write_byte(w, '|') or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
 		if tbl.has_header_row && row == header_row(tbl) {
-			write_table_separator(w, tbl)
+			write_table_separator(w, tbl) or_return
 		}
 	}
-	write_table_separator(w, tbl)
+	write_table_separator(w, tbl) or_return
+	return
 }
 
-write_decorated_table :: proc(w: io.Writer, tbl: ^Table, decorations: Decorations, width_proc: Width_Proc = unicode_width_proc) {
-	draw_dividing_row :: proc(w: io.Writer, tbl: ^Table, left, horz, divider, right: string) {
-		io.write_string(w, left)
+write_decorated_table :: proc(w: io.Writer, tbl: ^Table, decorations: Decorations, width_proc: Width_Proc = unicode_width_proc) -> (err: Error) {
+	draw_dividing_row :: proc(w: io.Writer, tbl: ^Table, left, horz, divider, right: string) -> (err: io.Error) {
+		io.write_string(w, left) or_return
 		for col in 0..<tbl.nr_cols {
 			for _ in 0..<tbl.colw[col] + tbl.lpad + tbl.rpad {
-				io.write_string(w, horz)
+				io.write_string(w, horz) or_return
 			}
 			if col < tbl.nr_cols-1 {
-				io.write_string(w, divider)
+				io.write_string(w, divider) or_return
 			}
 		}
-		io.write_string(w, right)
-		io.write_byte(w, '\n')
+		io.write_string(w, right) or_return
+		io.write_byte(w, '\n') or_return
+		return
 	}
 
-	build(tbl, width_proc)
+	build(tbl, width_proc) or_return
 
 	// This determines whether or not to divide the top border.
 	top_divider := decorations.n if len(tbl.caption) == 0 else decorations.horz
 
 	// Draw the north border.
-	draw_dividing_row(w, tbl, decorations.nw, decorations.horz, top_divider, decorations.ne)
+	draw_dividing_row(w, tbl, decorations.nw, decorations.horz, top_divider, decorations.ne) or_return
 
 	if len(tbl.caption) != 0 {
 		// Draw the caption.
-		io.write_string(w, decorations.vert)
+		io.write_string(w, decorations.vert) or_return
 		write_text_align(w, tbl.caption, .Center,
-			tbl.lpad, tbl.rpad, tbl.tblw + tbl.nr_cols - 1 - width_proc(tbl.caption) - tbl.lpad - tbl.rpad)
-		io.write_string(w, decorations.vert)
-		io.write_byte(w, '\n')
+			tbl.lpad, tbl.rpad, tbl.tblw + tbl.nr_cols - 1 - width_proc(tbl.caption) - tbl.lpad - tbl.rpad) or_return
+		io.write_string(w, decorations.vert) or_return
+		io.write_byte(w, '\n') or_return
 
 		// Draw the divider between the caption and the table rows.
-		draw_dividing_row(w, tbl, decorations.w, decorations.horz, decorations.n, decorations.e)
+		draw_dividing_row(w, tbl, decorations.w, decorations.horz, decorations.n, decorations.e) or_return
 	}
 
 	// Draw the header.
 	start := 0
 	if tbl.has_header_row {
-		io.write_string(w, decorations.vert)
+		io.write_string(w, decorations.vert) or_return
 		row := header_row(tbl)
 		for col in 0..<tbl.nr_cols {
-			write_table_cell(w, tbl, row, col)
-			io.write_string(w, decorations.vert)
+			write_table_cell(w, tbl, row, col) or_return
+			io.write_string(w, decorations.vert) or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
 		start += row + 1
 
-		draw_dividing_row(w, tbl, decorations.w, decorations.horz, decorations.x, decorations.e)
+		draw_dividing_row(w, tbl, decorations.w, decorations.horz, decorations.x, decorations.e) or_return
 	}
 
 	// Draw the cells.
 	for row in start..<tbl.nr_rows {
 		for col in 0..<tbl.nr_cols {
 			if col == 0 {
-				io.write_string(w, decorations.vert)
+				io.write_string(w, decorations.vert) or_return
 			}
-			write_table_cell(w, tbl, row, col)
-			io.write_string(w, decorations.vert)
+			write_table_cell(w, tbl, row, col) or_return
+			io.write_string(w, decorations.vert) or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
 	}
 
 	// Draw the south border.
-	draw_dividing_row(w, tbl, decorations.sw, decorations.horz, decorations.s, decorations.se)
+	draw_dividing_row(w, tbl, decorations.sw, decorations.horz, decorations.s, decorations.se) or_return
+	return
 }
 
 // Renders table according to GitHub Flavored Markdown (GFM) specification
-write_markdown_table :: proc(w: io.Writer, tbl: ^Table, width_proc: Width_Proc = unicode_width_proc) {
+write_markdown_table :: proc(w: io.Writer, tbl: ^Table, width_proc: Width_Proc = unicode_width_proc) -> (err: Error) {
 	// NOTE(oskar): Captions or colspans are not supported by GFM as far as I can tell.
-	build(tbl, width_proc)
+	build(tbl, width_proc) or_return
 
-	write_row :: proc(w: io.Writer, tbl: ^Table, row: int, alignment: Cell_Alignment = .Left) {
+	write_row :: proc(w: io.Writer, tbl: ^Table, row: int, alignment: Cell_Alignment = .Left) -> (err: Error) {
 		for col in 0..<tbl.nr_cols {
-			cell := get_cell(tbl, row, col)
+			cell := get_cell(tbl, row, col) or_return
 			if col == 0 {
-				io.write_byte(w, '|')
+				io.write_byte(w, '|') or_return
 			}
-			write_text_align(w, cell.text, alignment, tbl.lpad, tbl.rpad, tbl.colw[col] - cell.width)
-			io.write_string(w, "|")
+			write_text_align(w, cell.text, alignment, tbl.lpad, tbl.rpad, tbl.colw[col] - cell.width) or_return
+			io.write_string(w, "|") or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
+		return
 	}
 
 	start := 0
@@ -498,62 +515,66 @@ write_markdown_table :: proc(w: io.Writer, tbl: ^Table, width_proc: Width_Proc =
 	if tbl.has_header_row {
 		row := header_row(tbl)
 
-		write_row(w, tbl, row, .Center)
+		write_row(w, tbl, row, .Center) or_return
 
 		for col in 0..<tbl.nr_cols {
-			cell := get_cell(tbl, row, col)
+			cell := get_cell(tbl, row, col) or_return
 			if col == 0 {
-				io.write_byte(w, '|')
+				io.write_byte(w, '|') or_return
 			}
 			divider_width := tbl.colw[col] + tbl.lpad + tbl.rpad - 1
 			switch cell.alignment {
 			case .Left:
-				io.write_byte(w, ':')
-				write_byte_repeat(w, max(1, divider_width), '-')
+				io.write_byte(w, ':') or_return
+				write_byte_repeat(w, max(1, divider_width), '-') or_return
 			case .Center:
-				io.write_byte(w, ':')
-				write_byte_repeat(w, max(1, divider_width - 1), '-')
-				io.write_byte(w, ':')
+				io.write_byte(w, ':') or_return
+				write_byte_repeat(w, max(1, divider_width - 1), '-') or_return
+				io.write_byte(w, ':') or_return
 			case .Right:
-				write_byte_repeat(w, max(1, divider_width), '-')
-				io.write_byte(w, ':')
+				write_byte_repeat(w, max(1, divider_width), '-') or_return
+				io.write_byte(w, ':') or_return
 			}
-			io.write_byte(w, '|')
+			io.write_byte(w, '|') or_return
 		}
-		io.write_byte(w, '\n')
+		io.write_byte(w, '\n') or_return
 
 		start += row + 1
 	}
 
 	for row in start..<tbl.nr_rows {
-		write_row(w, tbl, row)
+		write_row(w, tbl, row) or_return
 	}
+	return
 }
 
-write_byte_repeat :: proc(w: io.Writer, n: int, b: byte) {
+write_byte_repeat :: proc(w: io.Writer, n: int, b: byte) -> (err: io.Error) {
 	for _ in 0..<n {
-		io.write_byte(w, b)
+		io.write_byte(w, b) or_return
 	}
+	return
 }
 
-write_table_cell :: proc(w: io.Writer, tbl: ^Table, row, col: int) {
-	cell := get_cell(tbl, row, col)
-	write_text_align(w, cell.text, cell.alignment, tbl.lpad, tbl.rpad, tbl.colw[col] - cell.width)
+write_table_cell :: proc(w: io.Writer, tbl: ^Table, row, col: int) -> (err: Error) {
+	cell := get_cell(tbl, row, col) or_return
+	write_text_align(w, cell.text, cell.alignment, tbl.lpad, tbl.rpad, tbl.colw[col] - cell.width) or_return
+	return
 }
 
-write_text_align :: proc(w: io.Writer, text: string, alignment: Cell_Alignment, lpad, rpad, space: int) {
-	write_byte_repeat(w, lpad, ' ')
+write_text_align :: proc(w: io.Writer, text: string, alignment: Cell_Alignment, lpad, rpad, space: int) -> (err: io.Error) {
+	write_byte_repeat(w, lpad, ' ') or_return
 	switch alignment {
 	case .Left:
-		io.write_string(w, text)
-		write_byte_repeat(w, space, ' ')
+		io.write_string(w, text) or_return
+		write_byte_repeat(w, space, ' ') or_return
 	case .Center:
-		write_byte_repeat(w, space/2, ' ')
-		io.write_string(w, text)
-		write_byte_repeat(w, space/2 + space & 1, ' ')
+		write_byte_repeat(w, space/2, ' ') or_return
+		io.write_string(w, text) or_return
+		write_byte_repeat(w, space/2 + space & 1, ' ') or_return
 	case .Right:
-		write_byte_repeat(w, space, ' ')
-		io.write_string(w, text)
+		write_byte_repeat(w, space, ' ') or_return
+		io.write_string(w, text) or_return
 	}
-	write_byte_repeat(w, rpad, ' ')
+	write_byte_repeat(w, rpad, ' ') or_return
+	return
 }

@@ -2,6 +2,8 @@
 
 package rexcode_ir
 
+import "base:runtime"
+
 // =============================================================================
 // ERROR / RESULT TYPES (shared by every IR codec)
 // =============================================================================
@@ -30,6 +32,7 @@ Error_Code :: enum u8 {
 	DUPLICATE_DEFINITION, // an id/symbol defined twice
 	MALFORMED_MODULE,     // structural violation (block without terminator, ...)
 	UNSUPPORTED_FEATURE,  // a capability/extension the codec does not implement
+	OUT_OF_MEMORY,        // an allocation failed; the output is incomplete
 }
 
 // `location` is the operation index on encode, or the byte offset on decode --
@@ -40,3 +43,27 @@ Error :: struct #packed {
 	_:        [3]u8 `fmt:"-"`,
 }
 #assert(size_of(Error) == 8)
+
+// An allocator that remembers whether an allocation through it ran out of memory,
+// so a codec or printer that writes through many unchecked appends (a builder, a
+// scratch buffer) can still report OUT_OF_MEMORY instead of a cut-short result.
+// Keep it alive while anything allocated through it is still resized or freed.
+Checked_Allocator :: struct {
+	backing: runtime.Allocator,
+	failed:  bool,
+}
+
+@(require_results)
+checked_allocator :: proc(c: ^Checked_Allocator, backing: runtime.Allocator) -> runtime.Allocator {
+	c^ = {backing = backing}
+	return {procedure = checked_allocator_proc, data = c}
+}
+
+checked_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	c := (^Checked_Allocator)(data)
+	res, err := c.backing.procedure(c.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	if err == .Out_Of_Memory {
+		c.failed = true
+	}
+	return res, err
+}

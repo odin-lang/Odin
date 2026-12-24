@@ -30,12 +30,13 @@ MIN_READ_BUFFER_SIZE :: 16
 DEFAULT_MAX_CONSECUTIVE_EMPTY_READS :: 128
 
 // reader_init initializes using an `allocator`
-reader_init :: proc(b: ^Reader, rd: io.Reader, size: int = DEFAULT_BUF_SIZE, allocator := context.allocator, loc := #caller_location) {
+reader_init :: proc(b: ^Reader, rd: io.Reader, size: int = DEFAULT_BUF_SIZE, allocator := context.allocator, loc := #caller_location) -> (err: runtime.Allocator_Error) {
 	size := size
 	size = max(size, MIN_READ_BUFFER_SIZE)
 	reader_reset(b, rd)
 	b.buf_allocator = allocator
-	b.buf = make([]byte, size, allocator, loc)
+	b.buf, err = make([]byte, size, allocator, loc)
+	return
 }
 
 // reader_init initializes using a user provided bytes buffer `buf`
@@ -427,9 +428,13 @@ reader_read_bytes :: proc(b: ^Reader, delim: byte, allocator := context.allocato
 			break
 		}
 
-		append(&full, ..frag)
+		if _, alloc_err := append(&full, ..frag); alloc_err != nil {
+			return full[:], .Short_Buffer
+		}
 	}
-	append(&full, ..frag)
+	if _, alloc_err := append(&full, ..frag); alloc_err != nil {
+		err = .Short_Buffer
+	}
 	return full[:], err
 }
 

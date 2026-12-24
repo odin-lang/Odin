@@ -66,6 +66,7 @@ package tests_core
 @(require) import "text/match"
 @(require) import "text/regex"
 @(require) import "text/scanner"
+@(require) import "text/table"
 @(require) import "thread"
 @(require) import "time"
 @(require) import "unicode"

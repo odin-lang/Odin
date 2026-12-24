@@ -2,8 +2,10 @@
 
 package rexcode_spirv
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:rexcode/ir"
 import "core:strings"
 
 // =============================================================================
@@ -21,13 +23,17 @@ import "core:strings"
 // names are a later refinement).
 
 // print: disassemble `m` into the caller-owned builder `sb`.
-print :: proc(m: Module, sb: ^strings.Builder, options: ^Print_Options = nil) {
+// .Out_Of_Memory if its scratch on the temp allocator failed (the text is then
+// incomplete); like fmt.sbprint, a failed write to `sb` itself is not reported.
+print :: proc(m: Module, sb: ^strings.Builder, options: ^Print_Options = nil) -> (err: runtime.Allocator_Error) {
+	scratch: ir.Checked_Allocator
+	context.temp_allocator = ir.checked_allocator(&scratch, context.temp_allocator)
 	opts := DEFAULT_PRINT_OPTIONS
 	if options != nil { opts = options^ }
 	if opts.value_prefix == "" { opts.value_prefix = "%" }
 
 	// encode to an exactly-sized scratch buffer.
-	buf := make([]u8, encoded_size(m), context.temp_allocator)
+	buf := make([]u8, encoded_size(m), context.temp_allocator) or_return
 	relocs: [dynamic]Relocation
 	errors: [dynamic]Error
 	n, ok := encode(m, buf, &relocs, &errors)
@@ -50,6 +56,10 @@ print :: proc(m: Module, sb: ^strings.Builder, options: ^Print_Options = nil) {
 		fmt_inst(sb, opcode, words[wi + 1 : wi + count], &opts)
 		wi += count
 	}
+	if scratch.failed {
+		return .Out_Of_Memory
+	}
+	return
 }
 
 @(private="file")
