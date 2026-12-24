@@ -49,6 +49,7 @@ benchmark_crypto_rsa :: proc(t: ^testing.T) {
 bench_keygen_2048 :: proc(tbl: ^table.Table) {
 	if !crypto.HAS_RAND_BYTES {
 		log.warnf("rsa: keygen benchmarks skipped, no system entropy source")
+		return
 	}
 
 	priv_key: rsa.Private_Key
@@ -80,7 +81,7 @@ bench_pkcs1_2048 :: proc(tbl: ^table.Table) {
 	append_tbl(tbl, "PKCS1/2048/SHA256/sign", taken)
 
 	start = time.tick_now()
-	for _ in 0 ..< KEYGEN_ITERS {
+	for _ in 0 ..< SIGN_ITERS {
 		ok := rsa.verify_pkcs1(&priv_key._pub_key, .SHA256, msg_bytes, sig_bytes[:])
 		assert(ok, "verify should succeed")
 	}
@@ -107,7 +108,7 @@ bench_pss_2048 :: proc(tbl: ^table.Table) {
 	append_tbl(tbl, "PSS/2048/SHA256/sign", taken)
 
 	start = time.tick_now()
-	for _ in 0 ..< KEYGEN_ITERS {
+	for _ in 0 ..< SIGN_ITERS {
 		ok := rsa.verify_pss(&priv_key._pub_key, .SHA256, 32, msg_bytes, sig_bytes[:])
 		assert(ok, "verify should succeed")
 	}
@@ -131,7 +132,7 @@ bench_oaep_2048 :: proc(tbl: ^table.Table) {
 	buf: [32]byte
 
 	start := time.tick_now()
-	for _ in 0 ..< SIGN_ITERS {
+	for _ in 0 ..< ENCRYPT_ITERS {
 		ok := rsa.encrypt_oaep(&priv_key._pub_key, .SHA256, msg_bytes, ciphertext_bytes[:])
 		assert(ok, "encryption should succeed")
 	}
@@ -140,7 +141,7 @@ bench_oaep_2048 :: proc(tbl: ^table.Table) {
 	append_tbl(tbl, "OAEP/2048/SHA256/encrypt", taken)
 
 	start = time.tick_now()
-	for _ in 0 ..< KEYGEN_ITERS {
+	for _ in 0 ..< ENCRYPT_ITERS {
 		_, ok := rsa.decrypt_oaep(&priv_key, .SHA256, ciphertext_bytes[:], buf[:])
 		assert(ok, "decrypt should succeed")
 	}
