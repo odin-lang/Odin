@@ -200,6 +200,33 @@ f :: proc(#soa_split v: V) {}`,
 }
 
 @test
+test_parse_matrix_major_order :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+Row :: #row_major matrix[2, 3]f32
+Col :: #column_major matrix[4, 5]f64
+Plain :: matrix[6, 7]i32
+`,
+	}
+	p := parser.default_parser()
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+
+	row := file.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Matrix_Type)
+	col := file.decls[1].derived.(^ast.Value_Decl).values[0].derived.(^ast.Matrix_Type)
+	plain := file.decls[2].derived.(^ast.Value_Decl).values[0].derived.(^ast.Matrix_Type)
+	testing.expect_value(t, row.is_row_major, true)
+	testing.expect_value(t, col.is_row_major, false)
+	testing.expect_value(t, plain.is_row_major, false)
+}
+
+@test
 test_parse_base_core_vendor :: proc(t: ^testing.T) {
 	// Slim skips the whole tree: `test_parse_tree_constructs` reaches every parser and tokenizer line it does.
 	if SLIM_TESTS {
