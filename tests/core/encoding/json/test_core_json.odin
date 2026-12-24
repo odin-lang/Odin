@@ -1455,7 +1455,7 @@ mjson_newline_before_colon :: proc(t: ^testing.T) {
 
 	// Literal input from the issue, with SJSON.
 	{
-		v, e := json.parse(transmute([]u8)string("{\"r\"\n:5}"), spec = .SJSON, allocator = context.temp_allocator)
+		v, e := json.parse(transmute([]u8)string("{\"r\"\n:5}"), spec = .SJSON, parse_integers = true, allocator = context.temp_allocator)
 		testing.expectf(t, e == nil, "issue input: got %v", e)
 		if obj, ok := v.(json.Object); ok {
 			integer, is_integer := obj["r"].(json.Integer)
