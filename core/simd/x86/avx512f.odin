@@ -14859,6 +14859,98 @@ _mm_comi_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8, $SAE
 	return llvm_vcomisd(a, b, IMM8, SAE)
 }
 
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_ss_mask :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpss(a, b, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_ss_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpss(a, b, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_round_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_round_ss_mask :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpss(a, b, IMM8, max(u8), SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_round_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_round_ss_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpss(a, b, IMM8, mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_sd_mask :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpsd(a, b, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_sd_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpsd(a, b, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_round_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_round_sd_mask :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpsd(a, b, IMM8, max(u8), SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_round_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_round_sd_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpsd(a, b, IMM8, mask, SAE)
+}
+
 when ODIN_ARCH == .amd64 {
 	// Store 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from `a`
 	// into memory using a non-temporal memory hint. `mem_addr` must be aligned on a 64-byte boundary
@@ -15872,6 +15964,8 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.cvttsd2usi")                 llvm_vcvttsd2usi         :: proc(a: simd.f64x2, rounding: i32) -> u32 ---
 	@(link_name="llvm.x86.avx512.vcomi.ss")                   llvm_vcomiss             :: proc(a, b: simd.f32x4, imm8: i32, sae: i32) -> i32 ---
 	@(link_name="llvm.x86.avx512.vcomi.sd")                   llvm_vcomisd             :: proc(a, b: simd.f64x2, imm8: i32, sae: i32) -> i32 ---
+	@(link_name="llvm.x86.avx512.mask.cmp.ss")                llvm_vcmpss              :: proc(a, b: simd.f32x4, op: i32, m: u8, sae: i32) -> u8 ---
+	@(link_name="llvm.x86.avx512.mask.cmp.sd")                llvm_vcmpsd              :: proc(a, b: simd.f64x2, op: i32, m: u8, sae: i32) -> u8 ---
 }
 
 when ODIN_ARCH == .amd64 {
