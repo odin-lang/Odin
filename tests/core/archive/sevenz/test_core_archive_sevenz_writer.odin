@@ -378,6 +378,11 @@ test_write_names :: proc(t: ^testing.T) {
 		"bad\xff\xfename",
 		"escape-\uEF85.txt",
 		"lone-\xc3",
+		"ab:c.txt",
+		"a:c.txt",
+		"C:x.txt",
+		"dir/a:b.txt",
+		"log 12:30.txt",
 	}
 	m := Memory_File{seekable = true}
 	defer delete(m.data)
@@ -391,6 +396,8 @@ test_write_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, sevenz.write_entry(&sw, "/abs/./x//", []u8{1}), nil)
 	when ODIN_OS == .Windows {
 		testing.expect_value(t, sevenz.write_entry(&sw, "C:\\win\\path.txt", []u8{2}), nil)
+	} else when ODIN_OS == .UEFI {
+		testing.expect_value(t, sevenz.write_entry(&sw, "fs0:\\win\\path.txt", []u8{2}), nil)
 	}
 	testing.expect_value(t, sevenz.commit(&sw), nil)
 	sevenz.close(&sw)
@@ -406,7 +413,7 @@ test_write_names :: proc(t: ^testing.T) {
 	}
 	_, find_err := sevenz.find(&r, "abs/./x")
 	testing.expect(t, find_err == nil, "leading slash and trailing slashes dropped")
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
 		_, find_err = sevenz.find(&r, "win/path.txt")
 		testing.expect(t, find_err == nil, "drive and backslashes")
 	}

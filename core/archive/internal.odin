@@ -124,6 +124,24 @@ _entry_password :: proc(entry: Maybe(string), password: string, deterministic: b
 	return
 }
 
+_strip_volume :: proc(path: string) -> string {
+	when ODIN_OS == .Windows || ODIN_OS == .UEFI {
+		for c, i in transmute([]u8)path {
+			if c == ':' {
+				is_volume := i == 1 || (ODIN_OS == .UEFI && i > 0)
+				if is_volume && i + 1 < len(path) && _is_separator(path[i + 1], true) {
+					return path[i + 1:]
+				}
+				break
+			}
+			if _is_separator(c, true) {
+				break
+			}
+		}
+	}
+	return path
+}
+
 _dynamic_output_writer :: proc(d: ^_Dynamic_Output, output: ^[dynamic]u8) -> (w: io.Writer) {
 	d^ = {output = output}
 	clear(output)
