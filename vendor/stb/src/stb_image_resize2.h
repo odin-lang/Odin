@@ -1,4 +1,4 @@
-/* stb_image_resize2 - v2.51 - public domain image resizing
+/* stb_image_resize2 - v2.52 - public domain image resizing
 
    by Jeff Roberts (v2) and Jorge L Rodriguez
    http://github.com/nothings/stb
@@ -341,6 +341,9 @@
       Nathan Reed: warning fixes for 1.0
 
    REVISIONS
+      2.52 (2026-12-23) fixed a harmless thread data race warning in thread
+                          sanitizer, fixed a doc define error (thanks James 
+                          Dolan, Mercury233 and ElectLive).
       2.51 (2026-11-17) Visual C++ 6 compatibility. 
       2.50 (2026-10-07) Big performance release, especially for large and/or
                         threaded resizes! New stuff:
@@ -8192,7 +8195,9 @@ static stbir__horizontal_gather_channels_func ** stbir__horizontal_gather_period
 
 // debug overrides (the tests set these; they are statics, so per translation unit): 0 = off
 static int stbir__force_vertical_first = 0;    // 1 = horizontal first, 2 = vertical first (dotimings, refcheck -vfirst)
+#ifdef STBIR__REPORT_VERTICAL_FIRST            // written by every build, so only for a test that builds on one thread at a time
 static int stbir__chose_vertical_first = 0;    // (read only) what the cost model picked for the last build
+#endif
 static int stbir__split_mode = 0;              // 1 = row bands only, 2 = column groups only (refcheck_threads -row_split / -colsplit)
 static int stbir__split_force_cols = 0;        // force this many column groups, the bands are splits / this (refcheck_threads -grid)
 static int stbir__column_slices = 0;           // force this many column slices instead of the L2 fit (refcheck_time cfg N:)
@@ -8288,8 +8293,10 @@ static int stbir__should_do_vertical_first( int channel_index, int horizontal_fi
   vertical_first = stbir__products_le( vertical_taps * vertical_output, ( horizontal_input - horizontal_output ) * 1000,
                                        cost_ratio * ( horizontal_input + horizontal_output ), vertical_input - vertical_output );
 
-  // the test hook: report the choice, and let the tests force it
+  // the test hooks: report the choice (when a test asks for it), and let the tests force it
+  #ifdef STBIR__REPORT_VERTICAL_FIRST
   stbir__chose_vertical_first = vertical_first;
+  #endif
   if ( stbir__force_vertical_first )
     vertical_first = ( stbir__force_vertical_first == 2 ) ? 1 : 0;
 

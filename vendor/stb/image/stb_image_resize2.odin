@@ -120,20 +120,20 @@ datatype :: enum c.int {
 
 @(default_calling_convention="c", link_prefix="stbir_")
 foreign stbir {
-	resize_uint8_srgb   :: proc(input_pixels:  [^]u8, input_w,  input_h,  input_stride_in_bytes:  i64,
-	                            output_pixels: [^]u8, output_w, output_h, output_stride_in_bytes: i64,
+	resize_uint8_srgb   :: proc(input_pixels:  [^]u8, input_w,  input_h:  c.int, input_stride_in_bytes:  i64,
+	                            output_pixels: [^]u8, output_w, output_h: c.int, output_stride_in_bytes: i64,
 	                            pixel_type: pixel_layout) -> [^]u8 ---
 
-	resize_uint8_linear :: proc(input_pixels:  [^]u8, input_w,  input_h,  input_stride_in_bytes:  i64,
-	                            output_pixels: [^]u8, output_w, output_h, output_stride_in_bytes: i64,
+	resize_uint8_linear :: proc(input_pixels:  [^]u8, input_w,  input_h:  c.int, input_stride_in_bytes:  i64,
+	                            output_pixels: [^]u8, output_w, output_h: c.int, output_stride_in_bytes: i64,
 	                            pixel_type: pixel_layout) -> [^]u8 ---
 
-	resize_float_linear :: proc(input_pixels:  [^]f32, input_w,  input_h,  input_stride_in_bytes:  i64,
-	                            output_pixels: [^]f32, output_w, output_h, output_stride_in_bytes: i64,
+	resize_float_linear :: proc(input_pixels:  [^]f32, input_w,  input_h:  c.int, input_stride_in_bytes:  i64,
+	                            output_pixels: [^]f32, output_w, output_h: c.int, output_stride_in_bytes: i64,
 	                            pixel_type: pixel_layout) -> [^]f32 ---
 
-	resize :: proc(input_pixels:  rawptr, input_w,  input_h,  input_stride_in_bytes:  i64,
-	               output_pixels: rawptr, output_w, output_h, output_stride_in_bytes: i64,
+	resize :: proc(input_pixels:  rawptr, input_w,  input_h:  c.int, input_stride_in_bytes:  i64,
+	               output_pixels: rawptr, output_w, output_h: c.int, output_stride_in_bytes: i64,
 	               pixel_layout: pixel_layout, data_type: datatype,
 	               edge: edge, filter: filter) -> rawptr ---
 }
@@ -227,8 +227,8 @@ resizer :: struct {
 foreign stbir {
 	// You must ALWAYS call this on your `resizer` before any of the other calls. Strides may be 0.
 	resize_init :: proc(resize: ^resizer,
-	                    input_pixels:  rawptr, input_w,  input_h,  input_stride_in_bytes:  i64,
-	                    output_pixels: rawptr, output_w, output_h, output_stride_in_bytes: i64,
+	                    input_pixels:  rawptr, input_w,  input_h:  c.int, input_stride_in_bytes:  i64,
+	                    output_pixels: rawptr, output_w, output_h: c.int, output_stride_in_bytes: i64,
 	                    pixel_layout: pixel_layout, data_type: datatype) ---
 
 	// These can be changed at any time after `resize_init` at no cost.
