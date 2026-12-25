@@ -1041,6 +1041,10 @@ _response_allows_body :: proc(c: ^Connection) -> bool {
 
 @(private="file")
 _should_send_body :: proc(c: ^Connection) -> bool {
+	// After a 101 the bytes belong to the new protocol, not to an HTTP body.
+	if c.res.status == .Switching_Protocols {
+		return true
+	}
 	return wants_body(&c.ctx) && _response_allows_body(c)
 }
 

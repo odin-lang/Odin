@@ -1386,3 +1386,45 @@ test_announced_close_is_honored_after_body_read :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.count(resp, "HTTP/1.1 200 OK\r\n"), 1)
 	testing.expect(t, !strings.contains(resp, "second"), "request after an announced close must not be served")
 }
+
+@(test)
+test_send_after_upgrade :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 5 * time.Second)
+
+	handler :: proc(ctx: ^http.Ctx) {
+		ctx.res.status = .Switching_Protocols
+		http.set_header(ctx, .Connection, "upgrade")
+		http.set_header(ctx, .Upgrade, "test")
+		http.send_heading(ctx, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			http.send(ctx, {transmute([]byte)string("hello")}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+				http.connection_close(ctx)
+			})
+		})
+	}
+
+	ts: Test_Server
+	port, ok := start_test_server(t, &ts, {handlers = {handler}})
+	if !ok { return }
+	defer stop_test_server(t, &ts)
+
+	sock, derr := net.dial_tcp(net.Endpoint{net.IP4_Loopback, port})
+	if !testing.expect(t, derr == nil, "dial failed") { return }
+	defer net.close(sock)
+	_ = net.set_option(sock, .Receive_Timeout, 2 * time.Second)
+
+	req := "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: test\r\n\r\n"
+	_, send_err := test_send_tcp(sock, transmute([]byte)req)
+	testing.expect_value(t, send_err, nil)
+
+	buf: [512]byte
+	n := 0
+	for n < len(buf) {
+		rn, rerr := test_recv_tcp(sock, buf[n:])
+		if rn > 0 { n += rn }
+		if rerr != nil || rn == 0 { break }
+	}
+	resp := string(buf[:n])
+
+	testing.expect(t, strings.has_prefix(resp, "HTTP/1.1 101 Switching Protocols\r\n"), "expected 101 status line")
+	testing.expectf(t, strings.has_suffix(resp, "\r\n\r\nhello"), "expected the data sent after the upgrade, got %q", resp)
+}
