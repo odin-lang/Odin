@@ -137,6 +137,7 @@ package all
 @(require) import "core:mem/virtual"
 
 @(require) import "core:nbio"
+@(require) import "core:nbio/dns"
 
 @(require) import "core:odin/ast"
 @(require) import doc_format "core:odin/doc-format"

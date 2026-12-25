@@ -1,16 +1,9 @@
 #+build linux:android
 package net
 
+import "core:c"
 import "core:strings"
-
-foreign import libandroid "system:android"
-
-// <android/multinetwork.h>, API level 29.
-@(private="file", default_calling_convention="c")
-foreign libandroid {
-	android_res_nquery  :: proc(network: u64, dname: cstring, ns_class: i32, ns_type: i32, flags: u32) -> i32 ---
-	android_res_nresult :: proc(fd: i32, rcode: ^i32, answer: [^]u8, anslen: uint) -> i32 ---
-}
+import "core:sys/android"
 
 /*
 	Asks netd, Android's resolver, for the `type` records of `hostname`.
@@ -22,11 +15,10 @@ foreign libandroid {
 get_dns_records_from_netd :: proc(hostname: string, type: DNS_Record_Type, allocator := context.allocator) -> (records: []DNS_Record, err: DNS_Error) {
 	context.allocator = allocator
 
-	NETWORK_UNSPECIFIED :: 0
-	CLASS_IN            :: 1
+	CLASS_IN :: 1
 
 	name := strings.clone_to_cstring(hostname, context.temp_allocator)
-	fd := android_res_nquery(NETWORK_UNSPECIFIED, name, CLASS_IN, i32(type), 0)
+	fd := android.android_res_nquery(android.NETWORK_UNSPECIFIED, name, CLASS_IN, c.int(type), {})
 	if fd < 0 {
 		return nil, .Connection_Error
 	}
@@ -34,8 +26,8 @@ get_dns_records_from_netd :: proc(hostname: string, type: DNS_Record_Type, alloc
 	// `android_res_nresult` waits for the answer, and closes `fd`.
 	response := make([]u8, 65536)
 	defer delete(response)
-	rcode: i32
-	size := android_res_nresult(fd, &rcode, raw_data(response), len(response))
+	rcode: c.int
+	size := android.android_res_nresult(fd, &rcode, raw_data(response), len(response))
 	if size < 0 {
 		return nil, .Connection_Error
 	}

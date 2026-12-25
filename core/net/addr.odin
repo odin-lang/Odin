@@ -103,6 +103,10 @@ aton :: proc(address_and_maybe_port: string, family: Address_Family, allow_decim
 			i += 1
 		}
 
+		if allow_decimal_only && i != 4 {
+			return {}, false
+		}
+
 		// Distribute parts.
 		switch i {
 		case 1:

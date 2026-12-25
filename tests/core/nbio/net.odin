@@ -1084,6 +1084,12 @@ recv_timeout_and_early_disarm :: proc(t: ^testing.T) {
 
 @(test)
 send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		// Windows AFD dynamically buffers overlapped WSASend on loopback even after
+		// SO_SNDBUF/SO_RCVBUF are shrunk and synchronous send() returns WSAEWOULDBLOCK,
+		// so send backpressure timeouts cannot be forced reliably on loopback.
+		return
+	}
 	if event_loop_guard(t) {
 		testing.set_fail_timeout(t, time.Minute)
 
@@ -1092,6 +1098,8 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		defer delete(chunk)
 
 		sock, ep := open_next_available_local_port(t)
+		// Set Receive_Buffer_Size before accept so the initial TCP receive window stays small.
+		_ = net.set_option(sock, .Receive_Buffer_Size, 32 * 1024)
 
 		server_client: net.TCP_Socket
 		client_sock: net.TCP_Socket
@@ -1107,17 +1115,22 @@ send_timeout_and_remove_inflight :: proc(t: ^testing.T) {
 		e(t, server_client != 0)
 		e(t, client_sock != 0)
 
+		// Explicitly shrink both socket buffers so the 1 MiB send cannot drain into OS buffers
+		// before the 15 ms timeout.
+		_ = net.set_option(client_sock, .Send_Buffer_Size, 32 * 1024)
+		_ = net.set_option(server_client, .Receive_Buffer_Size, 32 * 1024)
 		net.set_blocking(client_sock, false)
-		// Saturate both client send buffer and server recv buffer (loopback drains asynchronously on macOS).
+		// Saturate both client send buffer and server recv buffer (loopback drains asynchronously).
+		fill := chunk[:32 * 1024]
 		for _ in 0 ..< 16 {
 			for _ in 0 ..< 1024 {
-				_, serr := net.send(client_sock, chunk)
+				_, serr := net.send(client_sock, fill)
 				if serr == .Would_Block {
 					break
 				}
 			}
 			time.sleep(2 * time.Millisecond)
-			if _, serr := net.send(client_sock, chunk); serr == .Would_Block {
+			if _, serr := net.send(client_sock, fill); serr == .Would_Block {
 				break
 			}
 		}
