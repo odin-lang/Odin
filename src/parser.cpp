@@ -3097,6 +3097,16 @@ gb_internal Ast *parse_asm_template(AstFile *f) {
 	return asm_template;
 }
 
+gb_internal void assign_tag(Ast **tag_ast_ptr, Ast *tag, String const &kind) {
+	GB_ASSERT(tag_ast_ptr != nullptr);
+	Ast *&tag_ast_ref = *tag_ast_ptr;
+	if (tag_ast_ref != nullptr) {
+		GB_ASSERT(tag_ast_ref->kind == Ast_BasicDirective);
+		GB_ASSERT(tag->kind == Ast_BasicDirective);
+		syntax_error(*tag_ast_ptr, "Only one tag directive is allowed per %.*s, got two: #%.*s and #%.*s", LIT(kind), LIT(tag->BasicDirective.name.string), LIT(tag_ast_ref->BasicDirective.name.string));
+	}
+	tag_ast_ref = tag;
+}
 
 gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 	Ast *operand = nullptr; // Operand
@@ -3169,7 +3179,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			Ast *original_type = parse_type(f);
 			Ast *type = unparen_expr(original_type);
 			switch (type->kind) {
-			case Ast_ArrayType: type->ArrayType.tag = tag; break;
+			case Ast_ArrayType: assign_tag(&type->ArrayType.tag, tag, str_lit("array type")); break;
 			default:
 				syntax_error(type, "Expected a fixed array type after #%.*s, got %.*s", LIT(name.string), LIT(ast_strings[type->kind]));
 				break;
@@ -3180,10 +3190,10 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			Ast *original_type = parse_type(f);
 			Ast *type = unparen_expr(original_type);
 			switch (type->kind) {
-			case Ast_ArrayType:                     type->ArrayType.tag        = tag; break;
-			case Ast_DynamicArrayType:              type->DynamicArrayType.tag = tag; break;
-			case Ast_PointerType:                   type->PointerType.tag      = tag; break;
-			case Ast_FixedCapacityDynamicArrayType: type->FixedCapacityDynamicArrayType.tag = tag; break;
+			case Ast_ArrayType:                     assign_tag(&type->ArrayType.tag, tag, str_lit("array type")); break;
+			case Ast_DynamicArrayType:              assign_tag(&type->DynamicArrayType.tag, tag, str_lit("dynamic array type")); break;
+			case Ast_PointerType:                   assign_tag(&type->PointerType.tag, tag, str_lit("pointer type")); break;
+			case Ast_FixedCapacityDynamicArrayType: assign_tag(&type->FixedCapacityDynamicArrayType.tag, tag, str_lit("fixed capacity dynamic array type")); break;
 			default:
 				syntax_error(type, "Expected an array or pointer type after #%.*s, got %.*s", LIT(name.string), LIT(ast_strings[type->kind]));
 				break;
@@ -3195,7 +3205,11 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			Ast *type = unparen_expr(original_type);
 			switch (type->kind) {
 			case Ast_MatrixType:
+				if (type->MatrixType.storage_format_token.kind != Token_Invalid) {
+					syntax_error(type, "Expected one storage format directive for the matrix type, got two: #%.*s and #%.*s", LIT(name.string), LIT(type->MatrixType.storage_format_token.string));
+				}
 				type->MatrixType.is_row_major = (name.string == "row_major");
+				type->MatrixType.storage_format_token = name;
 				break;
 			default:
 				syntax_error(type, "Expected a matrix type after #%.*s, got %.*s", LIT(name.string), LIT(ast_strings[type->kind]));
@@ -3212,7 +3226,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			}
 			switch (expr->kind) {
 			case Ast_CompoundLit:
-				expr->CompoundLit.tag = tag;
+				assign_tag(&expr->CompoundLit.tag, tag, str_lit("compound literal")); break;
 				break;
 			default:
 				syntax_error(expr, "Expected a compound literal after #%.*s, got %.*s", LIT(name.string), LIT(ast_strings[expr->kind]));
@@ -3224,7 +3238,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			Ast *original_type = parse_type(f);
 			Ast *type = unparen_expr(original_type);
 			switch (type->kind) {
-			case Ast_ArrayType: type->ArrayType.tag = tag; break;
+			case Ast_ArrayType: assign_tag(&type->ArrayType.tag, tag, str_lit("array type")); break;
 			default:
 				syntax_error(type, "Expected an enumerated array type after #%.*s, got %.*s", LIT(name.string), LIT(ast_strings[type->kind]));
 				break;

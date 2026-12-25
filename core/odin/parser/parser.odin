@@ -2520,6 +2520,15 @@ parse_inlining_or_tailing_operand :: proc(p: ^Parser, lhs: bool, tok: tokenizer.
 	return ast.new(ast.Bad_Expr, tok.pos, expr)
 }
 
+assign_tag :: proc(p: ^Parser, tag_ast_ptr: ^^ast.Expr, tag: ^ast.Expr, kind : string) {
+	assert(tag_ast_ptr != nil)
+	if tag_ast_ptr^ != nil {
+		prev_directive := tag_ast_ptr^.derived_expr.(^ast.Basic_Directive)
+		new_directive := tag.derived_expr.(^ast.Basic_Directive)
+	error(p, tag_ast_ptr^.pos, "Only one tag directive is allowed per %s, got two: #%s and #%s", kind, new_directive.name, prev_directive.name)
+	}
+}
+
 parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 	#partial switch p.curr_tok.kind {
 	case .Ident:
@@ -2616,10 +2625,10 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 			original_type := parse_type(p)
 			type := ast.unparen_expr(original_type)
 			#partial switch t in type.derived_expr {
-			case ^ast.Array_Type:         t.tag = bd
-			case ^ast.Dynamic_Array_Type: t.tag = bd
-			case ^ast.Pointer_Type:       t.tag = bd
-			case ^ast.Fixed_Capacity_Dynamic_Array_Type: t.tag = bd
+			case ^ast.Array_Type:         assign_tag(p, &t.tag, bd, "array type")
+			case ^ast.Dynamic_Array_Type: assign_tag(p, &t.tag, bd, "dynamic array typr")
+			case ^ast.Pointer_Type:       assign_tag(p, &t.tag, bd, "pointer type")
+			case ^ast.Fixed_Capacity_Dynamic_Array_Type: assign_tag(p, &t.tag, bd, "fixed capacity dynamic array type")
 			case:
 				error(p, original_type.pos, "expected an array or pointer type after #%s", name.text)
 			}
@@ -2632,7 +2641,7 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 			original_type := parse_type(p)
 			type := ast.unparen_expr(original_type)
 			#partial switch t in type.derived_expr {
-			case ^ast.Array_Type:         t.tag = bd
+			case ^ast.Array_Type:         assign_tag(p, &t.tag, bd, "array type")
 			case:
 				error(p, original_type.pos, "expected an array type after #%s", name.text)
 			}
@@ -2646,7 +2655,7 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 			expr := ast.unparen_expr(original_expr)
 			#partial switch t in expr.derived_expr {
 			case ^ast.Comp_Lit:
-				t.tag = tag
+				assign_tag(p, &t.tag, tag, "compound literal")
 			case ^ast.Array_Type:
 				t.tag = tag
 				error(p, tok.pos, "#%s has been replaced with #sparse for non-contiguous enumerated array types", name.text)
@@ -2664,7 +2673,7 @@ parse_operand :: proc(p: ^Parser, lhs: bool) -> ^ast.Expr {
 			type := ast.unparen_expr(original_type)
 			#partial switch t in type.derived_expr {
 			case ^ast.Array_Type:
-				t.tag = tag
+				assign_tag(p, &t.tag, tag, "array type")
 			case:
 				error(p, tok.pos, "expected an enumerated array type after #%s", name.text)
 
