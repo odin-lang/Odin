@@ -384,7 +384,7 @@ gb_internal bool check_custom_align(CheckerContext *ctx, Ast *node, i64 *align_,
 	if (is_type_untyped(type) || is_type_integer(type)) {
 		if (o.value.kind == ExactValue_Integer) {
 			BigInt v = o.value.value_integer;
-			if (v.used > 1) {
+			if (mp_count_bits(&v) > 63) {
 				gbAllocator a = heap_allocator();
 				String str = big_int_to_string(a, &v);
 				error(node, "#%s too large, %.*s", msg, LIT(str));
@@ -4548,9 +4548,8 @@ gb_internal i64 check_array_count(CheckerContext *ctx, Operand *o, Ast *e) {
 				gb_free(a, str.text);
 				return 0;
 			}
-			switch (count.used) {
-			case 0: return 0;
-			case 1: return big_int_to_u64(&count);
+			if (mp_count_bits(&count) <= 63) {
+				return cast(i64)big_int_to_u64(&count);
 			}
 			gbAllocator a = heap_allocator();
 			String str = big_int_to_string(a, &count);
@@ -5179,7 +5178,7 @@ gb_internal void check_array_type_internal(CheckerContext *ctx, Ast *e, Type **t
 			    bt->Enum.min_value != nullptr && bt->Enum.max_value != nullptr) {
 				ExactValue span = exact_value_sub(*bt->Enum.max_value, *bt->Enum.min_value);
 				ExactValue len  = exact_value_add(span, exact_value_i64(1));
-				if (len.kind == ExactValue_Integer && len.value_integer.used > 1) {
+				if (len.kind == ExactValue_Integer && mp_count_bits(&len.value_integer) > 63) {
 					gbAllocator a = heap_allocator();
 					String str = big_int_to_string(a, &len.value_integer);
 					error(e, "Enumerated array length too large, %.*s", LIT(str));
