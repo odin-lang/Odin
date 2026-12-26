@@ -181,6 +181,7 @@ struct lbModule {
 	isize metadata_kind_count;
 
 	struct lbModuleFingerprint *fingerprint;
+	bool cached; // its LLVM context is never created
 
 	LoadFileCache *   load_file;
 	gbString          load_symbol;
@@ -280,6 +281,10 @@ struct lbGenerator : LinkerData {
 	CheckerInfo *info;
 
 	PtrMap<void *, lbModule *>         modules; // key is `AstPackage *` (`void *` is used for future use)
+	PtrMap<void *, lbModule *>         module_lookup; // ownership includes cached modules
+	Array<lbModule *>                  all_modules;   // stable linker order
+	lbGenerator *                      previous;
+	bool                               retry;
 	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
 	PtrMap<AstFile *, lbModule *>      file_modules;
 	lbModule                           default_module;
@@ -726,6 +731,8 @@ gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block
 gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValueRef *values, isize value_count_);
 gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
+gb_internal bool lb_using_object_cache(void);
+gb_internal void lb_cache_reference(lbModule *m, lbModule *owner, String name);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 gb_internal void lb_set_separate_modules_visibility(LLVMValueRef value, Entity *e);
 

@@ -1250,6 +1250,8 @@ struct lbWriteScan {
 };
 
 struct lbReadOnlyCalls {
+	lbModule *                         caller;
+	PtrMap<u64, struct lbCachedCall>    calls;
 	lbGenerator *                       gen;
 	PtrMap<LLVMValueRef, lbProcedure *> definitions; // a called function's definition (null: none)
 	PtrMap<LLVMValueRef, lbWriteScan *> scans;       // the procedures scanned so far
@@ -1415,13 +1417,27 @@ gb_internal lbProcedure *lb_definition_of(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	return def;
 }
 
-gb_internal bool lb_is_read_only(lbReadOnlyCalls *r, LLVMValueRef fn) {
+gb_internal bool lb_cache_query(lbReadOnlyCalls *r, LLVMValueRef fn);
+
+gb_internal bool lb_is_read_only_from_ir(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	lbProcedure *def = lb_definition_of(r, fn);
 	if (def == nullptr) {
 		return false;
 	}
 	lbWriteScan **scan = map_get(&r->scans, def->value);
 	return scan != nullptr && !(*scan)->writes;
+}
+
+gb_internal bool lb_is_read_only(lbReadOnlyCalls *r, LLVMValueRef fn) {
+	if (build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+		return lb_cache_query(r, fn);
+	}
+	bool answer = lb_is_read_only_from_ir(r, fn);
+	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects && lb_cache_query(r, fn) != answer) {
+		gb_printf_err("Read-only call mismatch in '%.*s'\n", LIT(r->caller->file_stem));
+		r->gen->retry = true;
+	}
+	return answer;
 }
 
 gb_internal LLVMValueRef lb_call_given(LLVMValueRef temp) {
@@ -1594,9 +1610,62 @@ enum lbReadOnlyDecision {
 
 gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result);
 
+gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r);
+
+gb_internal void lb_apply_read_only_calls(lbGenerator *gen, lbReadOnlyCalls &r) {
+	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
+	for (auto const &entry : gen->modules) {
+		lbModule *m = entry.value;
+		r.caller = m;
+		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
+			bool read_only = true;
+			for (LLVMValueRef fn : sc.callees) {
+				read_only = read_only && lb_is_read_only(&r, fn);
+			}
+			lb_fp_read_only_decision(m, sc.placeholder, lbReadOnly_RangeSnapshot, read_only);
+			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
+			LLVMInstructionEraseFromParent(sc.placeholder);
+		}
+		array_free(&m->snapshot_calls);
+	}
+
+	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.
+	for (auto const &entry : gen->modules) {
+		lbModule *m = entry.value;
+		r.caller = m;
+		for (lbKeptCopy const &c : m->kept_copies) {
+			bool drop = false;
+			if (c.param) {
+				drop = lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)));
+			} else {
+				LLVMValueRef call = lb_call_given(c.temp);
+				drop = call != nullptr &&
+				       lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
+				       lb_nothing_writes_between(&r, c.copy, call);
+			}
+
+			lb_fp_read_only_decision(m, c.copy, c.param ? lbReadOnly_ParameterCopy : lbReadOnly_ArgumentCopy, drop);
+			if (drop) {
+				lb_drop_copy(c.copy, c.temp);
+			} else if (!c.param) {
+				array_add(&m->call_temps, c.temp);
+			}
+		}
+		array_free(&m->kept_copies);
+	}
+}
+
 gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
+	defer (map_destroy(&r.calls));
+	if (lb_using_object_cache()) {
+		lb_cache_analyze_calls(&r);
+		if (build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+			lb_apply_read_only_calls(gen, r);
+			return;
+		}
+	}
 
 	// NOTE(bill): Only what the kept copies' calls and the range loops' calls reach is scanned.
 	// The callees of a procedure that writes need no scan.
@@ -1677,44 +1746,7 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 		}
 	}
 
-	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
-			bool read_only = true;
-			for (LLVMValueRef fn : sc.callees) {
-				read_only = read_only && lb_is_read_only(&r, fn);
-			}
-			lb_fp_read_only_decision(m, sc.placeholder, lbReadOnly_RangeSnapshot, read_only);
-			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
-			LLVMInstructionEraseFromParent(sc.placeholder);
-		}
-		array_free(&m->snapshot_calls);
-	}
-
-	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (lbKeptCopy const &c : m->kept_copies) {
-			bool drop = false;
-			if (c.param) {
-				drop = lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)));
-			} else {
-				LLVMValueRef call = lb_call_given(c.temp);
-				drop = call != nullptr &&
-				       lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
-				       lb_nothing_writes_between(&r, c.copy, call);
-			}
-
-			lb_fp_read_only_decision(m, c.copy, c.param ? lbReadOnly_ParameterCopy : lbReadOnly_ArgumentCopy, drop);
-			if (drop) {
-				lb_drop_copy(c.copy, c.temp);
-			} else if (!c.param) {
-				array_add(&m->call_temps, c.temp);
-			}
-		}
-		array_free(&m->kept_copies);
-	}
+	lb_apply_read_only_calls(gen, r);
 
 	for (lbWriteScan *scan : scanned) {
 		array_free(&scan->callees);

@@ -5087,7 +5087,23 @@ int main(int arg_count, char const **arg_ptr) {
 			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->modules.count);
 		}
 		MAIN_TIME_SECTION_WITH_LEN(label_code_gen, gb_string_length(label_code_gen));
-		if (lb_generate_code(gen)) {
+		bool generated = lb_generate_code(gen);
+		if (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+			// A changed module invalidated a consumer during lowering. No objects
+			// have been emitted. Repeat with those consumers in the work list.
+			for (Entity *e : gen->info->entities) {
+				e->code_gen_module = nullptr;
+				e->code_gen_procedure = nullptr;
+			}
+			lbGenerator *previous = gen;
+			gen = permanent_alloc_item<lbGenerator>();
+			gen->previous = previous;
+			if (!lb_init_generator(gen, checker) || !lb_fingerprint_modules(gen, args)) {
+				return 1;
+			}
+			generated = lb_generate_code(gen);
+		}
+		if (generated) {
 			switch (build_context.build_mode) {
 			case BuildMode_Executable:
 			case BuildMode_StaticLibrary:

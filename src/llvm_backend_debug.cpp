@@ -72,6 +72,8 @@ gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
 }
 
 gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum);
+gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
+gb_internal void lb_cache_view(lbModule *m, String view);
 
 gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 	if (f == nullptr || m->debug_builder == nullptr) {
@@ -83,12 +85,18 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 		String path = path_prefix_map_apply(f->fullpath);
 		String checksum = {};
 	#if LLVM_VERSION_MAJOR >= 22
-		checksum = lb_debug_file_checksum(f);
-		res = LLVMDIBuilderCreateFileWithChecksum(m->debug_builder,
-			cast(char const *)path.text, path.len,
-			"", 0,
-			CSK_MD5, cast(char const *)checksum.text, checksum.len,
-			nullptr, 0);
+		// CodeView type-only objects have no line table. Their references to
+		// source files serve only as scopes and carry no source checksum.
+		if (m->fingerprint != nullptr && m->is_debug_types_module && build_context.metrics.os == TargetOs_windows) {
+			res = LLVMDIBuilderCreateFile(m->debug_builder, cast(char const *)path.text, path.len, "", 0);
+		} else {
+			checksum = lb_debug_file_checksum(f);
+			res = LLVMDIBuilderCreateFileWithChecksum(m->debug_builder,
+				cast(char const *)path.text, path.len,
+				"", 0,
+				CSK_MD5, cast(char const *)checksum.text, checksum.len,
+				nullptr, 0);
+		}
 	#else
 		res = LLVMDIBuilderCreateFile(m->debug_builder,
 			cast(char const *)path.text, path.len,
@@ -133,7 +141,9 @@ gb_internal void lb_add_raddbg_generated_view(lbModule *m, String const &type_na
 	s = gb_string_appendc(s, "\", expr: \"");
 	s = gb_string_append_length(s, expr, gb_string_length(expr));
 	s = gb_string_appendc(s, "\"}");
-	mpsc_enqueue(&m->gen->raddebug_generated_views, copy_string(permanent_allocator(), make_string(cast(u8 *)s, gb_string_length(s))));
+	String view = copy_string(permanent_allocator(), make_string(cast(u8 *)s, gb_string_length(s)));
+	lb_cache_view(m, view);
+	mpsc_enqueue(&m->gen->raddebug_generated_views, view);
 }
 
 
@@ -1512,7 +1522,10 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 			cast(char const *)identifier.text, cast(size_t)identifier.len
 		);
 		lb_set_llvm_metadata(m, type, forward_decl);
-		mpsc_enqueue(&owner->debug_homed_types, type);
+		lb_cache_debug_type(m, record_name, type);
+		if (!owner->cached) {
+			mpsc_enqueue(&owner->debug_homed_types, type);
+		}
 		return forward_decl;
 	}
 
@@ -1904,6 +1917,9 @@ gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *
 	lbModule *m = &gen->default_module;
 	if (USE_SEPARATE_MODULES) {
 		m = lb_module_of_entity(gen, e, m);
+	}
+	if (m->cached) {
+		return;
 	}
 	LLVMMetadataRef dtype = lb_debug_type(m, t);
 	LLVMMetadataRef expr  = LLVMDIBuilderCreateConstantValueExpression(m->debug_builder, v);

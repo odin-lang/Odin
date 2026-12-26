@@ -46,7 +46,6 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	Checker *c = m->checker;
 	m->info = &c->info;
 
-
 	String name = build_context.build_paths[BuildPath_Output].name;
 	gbString module_name = gb_string_make(heap_allocator(), "");
 	module_name = gb_string_append_length(module_name, name.text, name.len);
@@ -95,6 +94,13 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	}
 
 	m->module_name = module_name;
+	return 0;
+}
+
+gb_internal WORKER_TASK_PROC(lb_init_module_context) {
+	lbModule *m = cast(lbModule *)data;
+	Checker  *c = m->checker;
+	GB_ASSERT(!m->cached);
 	m->ctx = LLVMContextCreate();
 	lb_metadata_kind(m, ODIN_METADATA_IS_PACKED);
 	lb_metadata_kind(m, ODIN_METADATA_MIN_ALIGN);
@@ -432,8 +438,7 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 }
 
 gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
-	auto modules = lb_modules_in_order(gen, heap_allocator());
-	defer (array_free(&modules));
+	auto &modules = gen->all_modules;
 
 	StringSet taken = {};
 	string_set_init(&taken, modules.count);
@@ -656,12 +661,8 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 	thread_pool_wait();
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		LLVMContextRef ctx = LLVMGetModuleContext(m->mod);
-		map_set(&gen->modules_through_ctx, ctx, m);
-	}
-
+	gen->module_lookup = gen->modules;
+	gen->all_modules = lb_modules_in_order(gen, permanent_allocator());
 	lb_set_module_file_stems(gen);
 
 #if LLVM_VERSION_MAJOR >= 22
@@ -941,7 +942,7 @@ gb_internal lbModule *lb_module_of_expr(lbGenerator *gen, Ast *expr) {
 	lbModule **found = nullptr;
 	AstFile *file = expr->file();
 	if (file) {
-		found = map_get(&gen->modules, cast(void *)file);
+		found = map_get(&gen->module_lookup, cast(void *)file);
 		if (found) {
 			return *found;
 		}
@@ -951,7 +952,7 @@ gb_internal lbModule *lb_module_of_expr(lbGenerator *gen, Ast *expr) {
 		}
 
 		if (file->pkg) {
-			found = map_get(&gen->modules, cast(void *)file->pkg);
+			found = map_get(&gen->module_lookup, cast(void *)file->pkg);
 			if (found) {
 				return *found;
 			}
@@ -966,12 +967,12 @@ gb_internal lbModule *lb_module_of_entity_internal(lbGenerator *gen, Entity *e, 
 
 	if (e->kind == Entity_Procedure && e->decl_info) {
 	    	lbModule *mod = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);
-		if (mod) {
+		if (mod != nullptr && mod->gen == gen) {
 			return mod;
 		}
 	}
 	if (e->file) {
-		found = map_get(&gen->modules, cast(void *)e->file);
+		found = map_get(&gen->module_lookup, cast(void *)e->file);
 		if (found) {
 			GB_ASSERT(*found != nullptr);
 			return *found;
@@ -983,7 +984,7 @@ gb_internal lbModule *lb_module_of_entity_internal(lbGenerator *gen, Entity *e, 
 		}
 	}
 	if (e->pkg) {
-		found = map_get(&gen->modules, cast(void *)e->pkg);
+		found = map_get(&gen->module_lookup, cast(void *)e->pkg);
 		if (found) {
 			GB_ASSERT(*found != nullptr);
 			return *found;
@@ -4330,7 +4331,7 @@ gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
 		return nullptr;
 	}
 
-	lbModule **found = map_get(&m->gen->modules, cast(void *)str.text);
+	lbModule **found = map_get(&m->gen->module_lookup, cast(void *)str.text);
 	if (found == nullptr || (*found)->load_file == nullptr || (*found)->load_file->data.len != str.len) {
 		return nullptr;
 	}
@@ -4346,9 +4347,9 @@ gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
 
 // All consumers have finished. Only now is it safe to write into the owning LLVM context.
 gb_internal void lb_define_loads(lbGenerator *gen) {
-	for (auto const &entry : gen->modules) {
-		for (lbModule *owner : entry.value->load_dependencies) {
-			if (LLVMGetNamedGlobal(owner->mod, owner->load_symbol) != nullptr) {
+	for (lbModule *m : gen->all_modules) {
+		for (lbModule *owner : m->load_dependencies) {
+			if (owner->cached || LLVMGetNamedGlobal(owner->mod, owner->load_symbol) != nullptr) {
 				continue;
 			}
 
@@ -4595,6 +4596,9 @@ gb_internal lbValue lb_find_ident(lbProcedure *p, lbModule *m, Entity *e, Ast *e
 		if (other_module != m) {
 			String name = lb_get_entity_name(other_module, e);
 
+			if (lb_using_object_cache()) {
+				lb_cache_reference(m, other_module, name);
+			}
 			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
 
 			lbValue g = {};
@@ -4656,7 +4660,7 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 	if (!ignore_body) {
 		GB_ASSERT_MSG(!gen->modules_in_parallel, "missing procedure '%.*s' (%s)", LIT(e->token.string), token_pos_to_string(e->token.pos));
 		mpsc_enqueue(&m->procedures_to_generate, proc);
-	} else {
+	} else if (!other_module->cached) {
 		rw_mutex_shared_lock(&other_module->values_mutex);
 		auto *found = map_get(&other_module->values, e);
 		rw_mutex_shared_unlock(&other_module->values_mutex);
@@ -4747,7 +4751,7 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 		rw_mutex_shared_lock(&target_module->values_mutex);
 		lbValue *found = map_get(&target_module->values, e);
 		rw_mutex_shared_unlock(&target_module->values_mutex);
-		if (found == nullptr) {
+		if (found == nullptr && !target_module->cached) {
 			lbProcedure *tp = lb_create_procedure(target_module, e, false);
 			lb_set_anonymous_proc_linkage(target_module, tp);
 			mpsc_enqueue(&target_module->procedures_to_generate, tp);
@@ -4890,6 +4894,9 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 			LLVMSetLinkage(g.value, LLVMExternalLinkage);
 			lb_set_separate_modules_visibility(g.value, e);
 
+			if (lb_using_object_cache()) {
+				lb_cache_reference(m, other_module, name);
+			}
 			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
 
 			lb_apply_thread_local_model(g.value, e->Variable.thread_local_model);

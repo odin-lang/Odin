@@ -43,6 +43,8 @@ def compare(odin, root, *flags, generated=None, split=False):
     match = re.search(r"Object cache: (\d+) reused, (\d+) generated", msg)
     if not match or sum(map(int, match.groups())) != len(full) or ", 0 IR changes," not in msg:
         raise AssertionError(msg)
+    if generated == 0 and not re.search(r"LLVM modules: \d+ skipped, 0 generated", msg):
+        raise AssertionError(msg)
     if generated is not None and int(match[2]) != generated:
         raise AssertionError(msg)
     if f"0 reused, {len(full)} generated, {len(full)} verified," not in report:
@@ -58,7 +60,7 @@ def check_reset(odin, root):
     base = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}"]
     for flag in ("-internal-object-cache", "-internal-verify-object-cache"):
         subprocess.run([*base, flag], check=True)
-    if not (cache / "object-main.odinc").is_file():
+    if not (cache / "manifest.odinc").is_file():
         raise AssertionError("missing default object cache")
     subprocess.run([odin, "clear-cache", f"-out:{out}"], check=True)
     if cache.exists() or not (out / "main.obj").is_file():
@@ -125,6 +127,73 @@ main :: proc() {
         raise AssertionError("small load should be inline")
 
 
+def check_instances(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    lib.write_text("""package lib
+Box :: struct($T: typeid) {v: T}
+add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
+""")
+    main = src / "main.odin"
+    call = 'lib.add(lib.Box(i32){1}, 2)'
+    source = 'package main\nimport "lib"\nresult: int\nmain :: proc() {result = %s}\n'
+    main.write_text(source % call)
+    first = compare(odin, root)
+    main.write_text(source % (call + " + 1"))
+    compare(odin, root, generated=1)
+    main.write_text(source % (call + " + lib.add(lib.Box(i64){3}, 4)"))
+    added = compare(odin, root)
+    if not any(added.get(k) != first.get(k) for k in added.keys() | first.keys() if k != "main.obj"):
+        raise AssertionError("missing specialization")
+    main.write_text(source % call)
+    if compare(odin, root) != first:
+        raise AssertionError("stale specialization after removing its last caller")
+
+
+def check_link(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    main = src / "main.odin"
+    cache = root / "link-cache"
+    exe = root / "test.exe"
+    lib.write_text("""package lib
+initial :: proc "contextless" () -> int {return 41}
+state := initial()
+read :: proc "contextless" ($T: typeid) -> T {return T(state)}
+""")
+    main.write_text("""package main
+import "lib"
+result := lib.read(int) + 1
+main :: proc() {
+    assert(result == 42)
+}
+""")
+
+    def link(mode="object-cache"):
+        args = [odin, "build", src, f"-out:{exe}", f"-internal-{mode}:{cache}"]
+        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if p.returncode:
+            raise AssertionError(p.stdout)
+        subprocess.run([exe], check=True)
+        return p.stdout
+
+    link()
+    exe.unlink()
+    if not re.search(r"LLVM modules: [1-9]\d* skipped, 0 generated", link()):
+        raise AssertionError("warm link ran LLVM")
+    main.write_text(main.read_text().replace("42", "43").replace("+ 1", "+ 2"))
+    link()
+    link("verify-object-cache")
+    lib.write_text(lib.read_text().replace("41", "40"))
+    main.write_text(main.read_text().replace("43", "42"))
+    link()
+    link("verify-object-cache")
+    manifest = cache / "manifest.odinc"
+    manifest.write_bytes(manifest.read_bytes()[:-1])
+    if "Object cache: 0 reused," not in link():
+        raise AssertionError("accepted a truncated manifest")
+
+
 def main(odin):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -141,7 +210,7 @@ main :: proc() {
 """)
         check_reset(odin, root)
         original = compare(odin, root)
-        compare(odin, root, "-keep-temp-files", generated=0)
+        compare(odin, root, "-keep-temp-files", generated=len(original))
         lib.write_text(lib.read_text().replace("+ 2", "+ 3"))
         edit = compare(odin, root, generated=1)
         if edit["main.obj"] != original["main.obj"] or edit["lib.obj"] == original["lib.obj"]:
@@ -151,7 +220,8 @@ main :: proc() {
         if changed["main.obj"] == edit["main.obj"]:
             raise AssertionError("default argument change did not reach the caller")
 
-        entry = root / "cache" / "object-main.odinc"
+        entry = next(p for p in (root / "cache").glob("object-main-*.obj")
+                     if p.read_bytes() == changed["main.obj"])
         good = entry.read_bytes()
         bad = good[:-1] + bytes([good[-1] ^ 1])
         entry.write_bytes(bad)
@@ -231,7 +301,25 @@ main :: proc() {total = sum(items)}
         if first["main.obj"] != second["main.obj"] or second["main.obj"] == third["main.obj"]:
             raise AssertionError("range snapshot did not track the callee's writes")
 
+        # The intermediate procedure stays unchanged. Its effect on the
+        # caller depends on a third module that can change independently.
+        leaf = src / "leaf"
+        leaf.mkdir()
+        target = leaf / "leaf.odin"
+        target.write_text(lib.read_text().replace("package lib", "package leaf"))
+        lib.write_text("""package lib
+import "../leaf"
+read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
+""")
+        writing = compare(odin, root, "-o:size")
+        target.write_text(target.read_text().replace("count += 1; ", ""))
+        reading = compare(odin, root, "-o:size")
+        if writing["main.obj"] == reading["main.obj"]:
+            raise AssertionError("missed a transitive change in a callee's writes")
+
+        check_instances(odin, root)
         check_loads(odin, root)
+        check_link(odin, root)
 
 
 if __name__ == "__main__":

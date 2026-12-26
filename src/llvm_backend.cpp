@@ -201,7 +201,7 @@ gb_internal GB_COMPARE_PROC(foreign_library_cmp) {
 }
 
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name) {
-	if (other_module == nullptr) {
+	if (other_module == nullptr || other_module->cached) {
 		return;
 	}
 	char const *cname = alloc_cstring(permanent_allocator(), name);
@@ -2589,15 +2589,24 @@ gb_internal void lb_add_global_variable_to_initialize(lbModule *m, lbGlobalVaria
 		gbString name = gb_string_make(permanent_allocator(), LB_STARTUP_RUNTIME_PROC_NAME);
 		name = gb_string_append_fmt(name, "$%td", gen->global_init_procedures.count);
 
-		p = lb_create_startup_procedure(m, make_string_c(name));
-		array_init(&p->global_variables, heap_allocator());
-		p->generate_body = lb_global_init_procedure_generate_body;
-
-		string_map_set(&m->gen_procs, p->name, p);
-		mpsc_enqueue(&m->procedures_to_generate, p);
+		if (m->cached) {
+			// Startup still declares and calls this run in its original position.
+			p = permanent_alloc_item<lbProcedure>();
+			p->name = make_string_c(name);
+			p->module = m;
+			p->type = alloc_type_proc(nullptr, nullptr, 0, nullptr, 0, false, ProcCC_Odin);
+		} else {
+			p = lb_create_startup_procedure(m, make_string_c(name));
+			array_init(&p->global_variables, heap_allocator());
+			p->generate_body = lb_global_init_procedure_generate_body;
+			string_map_set(&m->gen_procs, p->name, p);
+			mpsc_enqueue(&m->procedures_to_generate, p);
+		}
 		array_add(&gen->global_init_procedures, p);
 	}
-	array_add(&p->global_variables, var);
+	if (!m->cached) {
+		array_add(&p->global_variables, var);
+	}
 }
 
 gb_internal lbProcedure *lb_create_startup_runtime(lbModule *main_module, lbProcedure *objc_names) { // Startup Runtime
@@ -2768,6 +2777,9 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 			m = lb_module_of_entity(gen, e, m);
 		}
 		GB_ASSERT(m != nullptr);
+		if (m->cached) {
+			continue;
+		}
 
 		if (e->kind == Entity_Procedure) {
 			if (e->Procedure.is_foreign && e->Procedure.is_objc_impl_or_import) {
@@ -3532,14 +3544,21 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 }
 
 gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (Entity *e : m->info->required_foreign_imports_through_force) {
-			lb_add_foreign_library_path(m, e);
-		}
-
-		if (lb_is_module_empty(m)) {
+	lbModule *m = &gen->default_module;
+	for (Entity *e : gen->info->required_foreign_imports_through_force) {
+		lb_add_foreign_library_path(m, e);
+	}
+	if (gen->modules.count == gen->all_modules.count) {
+		return;
+	}
+	for (Entity *e : gen->info->entities) {
+		if (e->min_dep_count.load(std::memory_order_relaxed) == 0) {
 			continue;
+		}
+		if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+			lb_add_foreign_library_path(m, e->Procedure.foreign_library);
+		} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+			lb_add_foreign_library_path(m, e->Variable.foreign_library);
 		}
 	}
 }
@@ -3653,19 +3672,18 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 }
 
 gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) {
-	// Record paths in linker order before scheduling workers by cost.
+	isize count = 0;
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	auto modules = lb_modules_in_order(gen, temporary_allocator());
 	for (lbModule *m : modules) {
 		if (!lb_is_module_empty(m)) {
 			m->object_path = lb_filepath_obj_for_module(m);
-			array_add(&gen->output_object_paths, m->object_path);
+			count++;
 		}
 	}
 
 	gbString label = gb_string_make(permanent_allocator(), "LLVM Object Generation");
-	isize    count = gen->output_object_paths.count;
 	if (count > 1) {
 		label = gb_string_append_fmt(label, " (%td used modules)", count);
 	}
@@ -3698,6 +3716,22 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 		}
 	}
 
+	// Link directly from the cache unless the user requested object output.
+	for (lbModule *m : gen->all_modules) {
+		if (m->object_path.len == 0) {
+			continue;
+		}
+		if (m->cached && !lb_object_is_intermediate()) {
+			TEMPORARY_ALLOCATOR_GUARD();
+			String object = cache_read_file(m->object_path);
+			m->object_path = lb_filepath_obj_for_module(m);
+			if (object.len == 0 || !file_write_parts(cast(char const *)m->object_path.text, &object, 1)) {
+				gb_printf_err("Cannot restore object '%.*s'\n", LIT(m->object_path));
+				return false;
+			}
+		}
+		array_add(&gen->output_object_paths, m->object_path);
+	}
 	return true;
 }
 
@@ -4141,13 +4175,18 @@ gb_internal void lb_verify_generated_procedures(lbGenerator *gen, bool do_thread
 }
 
 
-gb_internal bool lb_generate_code(lbGenerator *gen) {
-	TIME_SECTION("LLVM Initializtion");
-
-	isize thread_count = gb_max(build_context.thread_count, 1);
-	isize worker_count = thread_count-1;
-
-	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
+gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	for (auto const &entry : gen->modules) {
+		if (do_threading) {
+			thread_pool_add_task(lb_init_module_context, entry.value);
+		} else {
+			lb_init_module_context(entry.value);
+		}
+	}
+	thread_pool_wait();
+	for (auto const &entry : gen->modules) {
+		map_set(&gen->modules_through_ctx, entry.value->ctx, entry.value);
+	}
 
 	lbModule *default_module = &gen->default_module;
 	CheckerInfo *info = gen->info;
@@ -4231,33 +4270,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (code_mode == LLVMCodeModelDefault) {
 		debugf("LLVM code mode: LLVMCodeModelDefault\n");
 	}
-
-	String llvm_cpu = get_final_microarchitecture();
-	gen->target_cpu = copy_string(permanent_allocator(), llvm_cpu);
-	gen->tune_cpu = get_tune_microarchitecture();
-
-	gbString llvm_features = gb_string_make(temporary_allocator(), "");
-	String_Iterator it = {build_context.target_features_string, 0};
-	String str = {};
-	bool first = true;
-	while (string_split_iterator_next(&it, ',', &str)) {
-		if (!first) {
-			llvm_features = gb_string_appendc(llvm_features, ",");
-		}
-		first = false;
-
-		if (*str.text != '+' && *str.text != '-') {
-			llvm_features = gb_string_appendc(llvm_features, "+");
-		}
-
-		llvm_features = gb_string_append_length(llvm_features, str.text, str.len);
-	}
-	if (lb_x86_features_need_evex512(build_context.target_features_string)) {
-		llvm_features = gb_string_appendc(llvm_features, first ? "+evex512" : ",+evex512");
-	}
-	gen->target_features = copy_string(permanent_allocator(), make_string_c(llvm_features));
-
-	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
 
 	// GB_ASSERT_MSG(LLVMTargetHasAsmBackend(target));
 
@@ -4361,21 +4373,23 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			// at compile time without cheating in some way. This means to emulate an array of unions is to use
 			// a giant packed struct of "corrected" data types.
 
-			LLVMTypeRef internal_llvm_type = lb_type(m, t);
-
-			LLVMValueRef g = LLVMAddGlobal(m->mod, internal_llvm_type, LB_TYPE_INFO_DATA_NAME);
-			LLVMSetInitializer(g, LLVMConstNull(internal_llvm_type));
-			LLVMSetLinkage(g, USE_SEPARATE_MODULES ? LLVMExternalLinkage : LLVMInternalLinkage);
-			LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
-			LLVMSetGlobalConstant(g, true);
-
-			lbValue value = {};
-			value.value = g;
-			value.type = alloc_type_pointer(t);
-
 			lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
-			lb_set_separate_modules_visibility(g, lb_global_type_info_data_entity);
-			lb_add_entity(m, lb_global_type_info_data_entity, value);
+			if (!m->cached) {
+				LLVMTypeRef internal_llvm_type = lb_type(m, t);
+
+				LLVMValueRef g = LLVMAddGlobal(m->mod, internal_llvm_type, LB_TYPE_INFO_DATA_NAME);
+				LLVMSetInitializer(g, LLVMConstNull(internal_llvm_type));
+				LLVMSetLinkage(g, USE_SEPARATE_MODULES ? LLVMExternalLinkage : LLVMInternalLinkage);
+				LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
+				LLVMSetGlobalConstant(g, true);
+
+				lbValue value = {};
+				value.value = g;
+				value.type = alloc_type_pointer(t);
+
+				lb_set_separate_modules_visibility(g, lb_global_type_info_data_entity);
+				lb_add_entity(m, lb_global_type_info_data_entity, value);
+			}
 
 		}
 		{ // Type info member buffer
@@ -4463,6 +4477,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			};
 
 			for (lbModule *tm : gen->type_info_modules) {
+				if (tm->cached) {
+					continue;
+				}
 				MemberCounts const &c = counts[tm->type_info_part];
 				lbTypeInfoMembers *members = permanent_alloc_item<lbTypeInfoMembers>();
 				members->types       = global_type_info_make(tm, LB_TYPE_INFO_TYPES_NAME,       t_type_info_ptr, c.types);
@@ -4550,84 +4567,89 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 		lbGlobalVariable *var = permanent_alloc_item<lbGlobalVariable>();
 		var->decl = decl;
-		array_add(&m->global_variables, var);
+		if (!m->cached) {
+			array_add(&m->global_variables, var);
+		}
 
 		if (decl->init_expr != nullptr && !lb_global_variable_has_constant_init(e, decl)) {
 			lb_add_global_variable_to_initialize(m, var);
 		}
 	}
 
-	if (glibc_has_own_start()) {
-		gbString start = build_context.chain_loader ? chain_loader_start_asm() : glibc_start_asm();
-		LLVMAppendModuleInlineAsm(default_module->mod, start, gb_string_length(start));
-		gb_string_free(start);
-	}
+	if (!default_module->cached) {
+		if (glibc_has_own_start()) {
+			gbString start = build_context.chain_loader ? chain_loader_start_asm() : glibc_start_asm();
+			LLVMAppendModuleInlineAsm(default_module->mod, start, gb_string_length(start));
+			gb_string_free(start);
+		}
 
-	if (build_context.ODIN_DEBUG) {
-		// NOTE(bill): gdb runs the pretty printers of `base/runtime/odin_debugger.py` from the `.debug_gdb_scripts` section of an ELF binary,
-		// once the user trusts its directory; lldb reads no such section.
-		// The section is written in assembly, as a global cannot be made a section that is never loaded into memory,
-		// which is what keeps the linker from dropping it, and lets it merge the copies of several objects.
-		if (!string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) && build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
-			String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
-			gbFileContents fc = gb_file_read_contents(heap_allocator(), false, alloc_cstring(temporary_allocator(), path));
-			if (fc.data != nullptr) {
-				// an entry of kind 4 is the script's name, a newline, then its text
-				gbString s = gb_string_make(heap_allocator(), ".pushsection \".debug_gdb_scripts\", \"MS\", %progbits, 1\n.byte 4\n.ascii \"odin_debugger.py\\n\"\n.ascii \"");
-				defer (gb_string_free(s));
-				for (isize i = 0; i < fc.size; i++) {
-					u8 c = (cast(u8 *)fc.data)[i];
-					switch (c) {
-					case '\r': break;
-					case '\n': s = gb_string_appendc(s, "\\n\"\n.ascii \""); break;
-					case '\t': s = gb_string_appendc(s, "\\t");  break;
-					case '\\': s = gb_string_appendc(s, "\\\\"); break;
-					case '"':  s = gb_string_appendc(s, "\\\""); break;
-					default:
-						if (c < 0x20 || c >= 0x7f) {
-							s = gb_string_append_fmt(s, "\\%03o", c);
-						} else {
-							s = gb_string_append_length(s, &c, 1);
+		if (build_context.ODIN_DEBUG) {
+			// NOTE(bill): gdb runs the pretty printers of `base/runtime/odin_debugger.py` from the `.debug_gdb_scripts` section of an ELF binary,
+			// once the user trusts its directory; lldb reads no such section.
+			// The section is written in assembly, as a global cannot be made a section that is never loaded into memory,
+			// which is what keeps the linker from dropping it, and lets it merge the copies of several objects.
+			if (!string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) && build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
+				String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
+				gbFileContents fc = gb_file_read_contents(heap_allocator(), false, alloc_cstring(temporary_allocator(), path));
+				if (fc.data != nullptr) {
+					// an entry of kind 4 is the script's name, a newline, then its text
+					gbString s = gb_string_make(heap_allocator(), ".pushsection \".debug_gdb_scripts\", \"MS\", %progbits, 1\n.byte 4\n.ascii \"odin_debugger.py\\n\"\n.ascii \"");
+					defer (gb_string_free(s));
+					for (isize i = 0; i < fc.size; i++) {
+						u8 c = (cast(u8 *)fc.data)[i];
+						switch (c) {
+						case '\r': break;
+						case '\n': s = gb_string_appendc(s, "\\n\"\n.ascii \""); break;
+						case '\t': s = gb_string_appendc(s, "\\t");  break;
+						case '\\': s = gb_string_appendc(s, "\\\\"); break;
+						case '"':  s = gb_string_appendc(s, "\\\""); break;
+						default:
+							if (c < 0x20 || c >= 0x7f) {
+								s = gb_string_append_fmt(s, "\\%03o", c);
+							} else {
+								s = gb_string_append_length(s, &c, 1);
+							}
+							break;
 						}
-						break;
 					}
+					s = gb_string_appendc(s, "\"\n.byte 0\n.popsection\n");
+					gb_file_free_contents(&fc);
+					LLVMAppendModuleInlineAsm(default_module->mod, s, gb_string_length(s));
 				}
-				s = gb_string_appendc(s, "\"\n.byte 0\n.popsection\n");
-				gb_file_free_contents(&fc);
-				LLVMAppendModuleInlineAsm(default_module->mod, s, gb_string_length(s));
+			}
+
+			// Custom `.raddbg` section for its debugger
+			if (build_context.metrics.os == TargetOs_windows) {
+				lbModule *m = default_module;
+				LLVMModuleRef mod = m->mod;
+				LLVMContextRef ctx = m->ctx;
+
+				{
+					LLVMTypeRef type = LLVMArrayType(LLVMInt8TypeInContext(ctx), 1);
+					LLVMValueRef global = LLVMAddGlobal(mod, type, "raddbg_is_attached_byte_marker");
+					LLVMSetInitializer(global, LLVMConstNull(type));
+					LLVMSetSection(global, ".raddbg");
+				}
+
+				if (gen->info->entry_point) {
+					String mangled_name = lb_get_entity_name(m, gen->info->entry_point);
+					char const *str = alloc_cstring(temporary_allocator(), mangled_name);
+					lb_add_raddbg_string(m, "entry_point: \"", str, "\"");
+				}
 			}
 		}
 
-		// Custom `.raddbg` section for its debugger
-		if (build_context.metrics.os == TargetOs_windows) {
-			lbModule *m = default_module;
-			LLVMModuleRef mod = m->mod;
-			LLVMContextRef ctx = m->ctx;
+		TIME_SECTION("LLVM Runtime Objective-C Names Creation");
+		gen->objc_names = lb_create_objc_names(default_module);
 
-			{
-				LLVMTypeRef type = LLVMArrayType(LLVMInt8TypeInContext(ctx), 1);
-				LLVMValueRef global = LLVMAddGlobal(mod, type, "raddbg_is_attached_byte_marker");
-				LLVMSetInitializer(global, LLVMConstNull(type));
-				LLVMSetSection(global, ".raddbg");
-			}
+		TIME_SECTION("LLVM Runtime Startup Creation (Global Variables & @(init))");
+		gen->startup_runtime = lb_create_startup_runtime(default_module, gen->objc_names);
 
-			if (gen->info->entry_point) {
-				String mangled_name = lb_get_entity_name(m, gen->info->entry_point);
-				char const *str = alloc_cstring(temporary_allocator(), mangled_name);
-				lb_add_raddbg_string(m, "entry_point: \"", str, "\"");
-			}
-		}
+		TIME_SECTION("LLVM Runtime Cleanup Creation & @(fini)");
+		gen->cleanup_runtime = lb_create_cleanup_runtime(default_module);
+
+
 	}
-
-	TIME_SECTION("LLVM Runtime Objective-C Names Creation");
-	gen->objc_names = lb_create_objc_names(default_module);
-
-	TIME_SECTION("LLVM Runtime Startup Creation (Global Variables & @(init))");
-	gen->startup_runtime = lb_create_startup_runtime(default_module, gen->objc_names);
-
-	TIME_SECTION("LLVM Runtime Cleanup Creation & @(fini)");
-	gen->cleanup_runtime = lb_create_cleanup_runtime(default_module);
-
 
 	if (build_context.ODIN_DEBUG) {
 		for (auto const &entry : builtin_pkg->scope->elements) {
@@ -4649,7 +4671,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Procedure Generation");
 	lb_generate_procedures(gen, do_threading);
 
-	if (build_context.command_kind == Command_test && !already_has_entry_point) {
+	if (!default_module->cached && build_context.command_kind == Command_test && !already_has_entry_point) {
 		TIME_SECTION("LLVM main");
 		lb_create_main_procedure(default_module, gen->startup_runtime, gen->cleanup_runtime);
 	}
@@ -4669,7 +4691,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		lb_finalize_objc_names(gen, gen->objc_names);
 	}
 
-	if (gen->debug_types_modules.count != 0) {
+	if (gen->debug_types_modules.count != 0 && !gen->debug_types_modules[0]->cached) {
 		TIME_SECTION("LLVM Debug Types Modules");
 		lb_debug_generate_types_modules(gen, do_threading);
 	}
@@ -4679,7 +4701,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		lb_debug_info_complete_types_and_finalize(gen, do_threading);
 
 		// Custom `.raddbg` section for its debugger
-		if (build_context.metrics.os == TargetOs_windows) {
+		if (!default_module->cached && build_context.metrics.os == TargetOs_windows) {
 			lbModule *m = default_module;
 			LLVMModuleRef mod = m->mod;
 			LLVMContextRef ctx = m->ctx;
@@ -4793,7 +4815,19 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		if (lb_using_object_cache()) {
+			lb_cache_check_shared(gen);
+			if (gen->retry) {
+				return false;
+			}
+		}
 		lb_define_loads(gen);
+		for (auto const &entry : gen->modules) {
+			lbModule *m = entry.value;
+			for (lbModule *owner : m->load_dependencies) {
+				array_add(&m->fingerprint->current.deps[lbCache_Loads], cast(u64)owner->fingerprint->index);
+			}
+		}
 	}
 
 	if (do_threading) {
@@ -4809,8 +4843,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
-	TIME_SECTION("LLVM Add Foreign Library Paths");
-	lb_add_foreign_library_paths(gen);
 
 	TIME_SECTION("LLVM Verify Procedures");
 	lb_verify_generated_procedures(gen, do_threading);
@@ -4860,6 +4892,58 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
+
+	return true;
+}
+
+gb_internal bool lb_generate_code(lbGenerator *gen) {
+	TIME_SECTION("LLVM Initializtion");
+
+	isize thread_count = gb_max(build_context.thread_count, 1);
+	isize worker_count = thread_count-1;
+
+	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
+
+	String llvm_cpu = get_final_microarchitecture();
+	gen->target_cpu = copy_string(permanent_allocator(), llvm_cpu);
+	gen->tune_cpu = get_tune_microarchitecture();
+
+	gbString llvm_features = gb_string_make(temporary_allocator(), "");
+	String_Iterator it = {build_context.target_features_string, 0};
+	String str = {};
+	bool first = true;
+	while (string_split_iterator_next(&it, ',', &str)) {
+		if (!first) {
+			llvm_features = gb_string_appendc(llvm_features, ",");
+		}
+		first = false;
+
+		if (*str.text != '+' && *str.text != '-') {
+			llvm_features = gb_string_appendc(llvm_features, "+");
+		}
+
+		llvm_features = gb_string_append_length(llvm_features, str.text, str.len);
+	}
+	if (lb_x86_features_need_evex512(build_context.target_features_string)) {
+		llvm_features = gb_string_appendc(llvm_features, first ? "+evex512" : ",+evex512");
+	}
+	gen->target_features = copy_string(permanent_allocator(), make_string_c(llvm_features));
+
+	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
+
+	if (lb_using_object_cache()) {
+		TIME_SECTION("Object Cache Lookup");
+		lb_cache_plan(gen);
+		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->modules.count, cast(isize)gen->modules.count);
+	}
+	if (gen->modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
+		return false;
+	}
+	if (build_context.build_mode == BuildMode_LLVM_IR) {
+		return true;
+	}
+	TIME_SECTION("LLVM Add Foreign Library Paths");
+	lb_add_foreign_library_paths(gen);
 
 	////////////////////////////////////////////
 	if (build_context.ignore_llvm_build) {
