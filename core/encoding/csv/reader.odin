@@ -171,6 +171,10 @@ is_io_error :: proc(err: Error, io_err: io.Error) -> bool {
 @(require_results)
 read_all :: proc(r: ^Reader, allocator := context.allocator) -> ([][]string, Error) {
 	context.allocator = allocator
+	// Every record is kept, so their fields can't share the record buffer.
+	reuse_record_buffer := r.reuse_record_buffer
+	r.reuse_record_buffer = false
+	defer r.reuse_record_buffer = reuse_record_buffer
 	records: [dynamic][]string
 	for {
 		record, rerr := _read_record(r, nil, allocator)
