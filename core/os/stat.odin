@@ -119,8 +119,7 @@ modification_time :: proc(f: ^File) -> (time.Time, Error) {
 */
 @(require_results)
 modification_time_by_path :: proc(path: string) -> (time.Time, Error) {
-	temp_allocator := TEMP_ALLOCATOR_GUARD({})
-	fi, err := stat(path, temp_allocator)
+	fi, err := _stat_without_path(path)
 	return fi.modification_time, err
 }
 
