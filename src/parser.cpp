@@ -1974,6 +1974,10 @@ gb_internal Token expect_closing(AstFile *f, TokenKind kind, String const &conte
 	return expect_token(f, kind);
 }
 
+gb_internal bool on_same_logical_line(Token const &prev, Token const &curr) {
+	return prev.pos.line == curr.pos.line || (curr.flags & TokenFlag_LineContinuation);
+}
+
 gb_internal void assign_removal_flag_to_semicolon(AstFile *f) {
 	// NOTE(bill): this is used for rewriting files to strip unneeded semicolons
 	Token const *prev_token = &f->prev_token;
@@ -1983,9 +1987,7 @@ gb_internal void assign_removal_flag_to_semicolon(AstFile *f) {
 		return;
 	}
 	bool ok = false;
-	if (curr_token->pos.line > prev_token->pos.line) {
-		ok = true;
-	} else if (curr_token->pos.line == prev_token->pos.line) {
+	if (on_same_logical_line(*prev_token, *curr_token)) {
 		switch (curr_token->kind) {
 		case Token_CloseBrace:
 		case Token_CloseParen:
@@ -1993,6 +1995,8 @@ gb_internal void assign_removal_flag_to_semicolon(AstFile *f) {
 			ok = true;
 			break;
 		}
+	} else if (curr_token->pos.line > prev_token->pos.line) {
+		ok = true;
 	}
 	if (!ok) {
 		return;
@@ -2014,7 +2018,7 @@ gb_internal void expect_semicolon(AstFile *f) {
 	switch (f->curr_token.kind) {
 	case Token_CloseBrace:
 	case Token_CloseParen:
-		if (f->curr_token.pos.line == f->prev_token.pos.line) {
+		if (on_same_logical_line(f->prev_token, f->curr_token)) {
 			return;
 		}
 		break;
@@ -2034,7 +2038,7 @@ gb_internal void expect_semicolon(AstFile *f) {
 		return;
 	}
 
-	if (f->curr_token.pos.line == f->prev_token.pos.line) {
+	if (on_same_logical_line(prev_token, f->curr_token)) {
 		String p = token_to_string(f->curr_token);
 		syntax_error(token_pos_end(prev_token), "Expected ';', got %.*s", LIT(p));
 		fix_advance_to_next_stmt(f);
