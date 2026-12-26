@@ -924,31 +924,37 @@ gb_internal void check_scope_usage(Checker *c, Scope *scope, u64 vet_flags) {
 // The dependency sets answer reachability. Keep binding sites separately so swapping
 // two uses of the same pair of entities changes the fingerprint, not the live set.
 struct DeclFingerprint {
-	Array<Ast *> sites;
+	Array<Ast *>      sites;
 	Array<DeclInfo *> children;
-	bool has_snapshot_calls;
-	u64 hash;
+	bool              has_snapshot_calls;
+	bool              sealed;
+	u64               hash;
 };
 
 gb_internal DeclFingerprint *decl_fingerprint(DeclInfo *d) {
 	if (d->fingerprint == nullptr) {
 		d->fingerprint = permanent_alloc_item<DeclFingerprint>();
-		d->fingerprint->sites.allocator = heap_allocator();
+		d->fingerprint->sites.allocator    = heap_allocator();
 		d->fingerprint->children.allocator = heap_allocator();
 	}
+
 	return d->fingerprint;
 }
 
 gb_internal void record_fingerprint_site(CheckerContext *c, Ast *node) {
-	if (build_context.verify_fingerprints_dir.len == 0 || node == nullptr || c->decl == nullptr) {
+	if (build_context.fingerprint_mode == Fingerprint_Disabled ||
+	    node == nullptr || c->decl == nullptr) {
 		return;
 	}
+
 	// A signature probe can be replayed without visiting any of its expressions.
 	// Use the selected procedure's full, bound signature at the caller instead.
-	if (c->trial_entities != nullptr || is_error_muted() || c->no_polymorphic_errors ||
+	if (c->trial_entities != nullptr ||
+	    is_error_muted() || c->no_polymorphic_errors ||
 	    (c->poly_dep_capture != nullptr && c->poly_dep_capture->decl == c->decl)) {
 		return;
 	}
+
 	rw_mutex_lock(&c->decl->deps_mutex);
 	array_add(&decl_fingerprint(c->decl)->sites, node);
 	rw_mutex_unlock(&c->decl->deps_mutex);
@@ -2373,6 +2379,7 @@ gb_internal void add_entity_use(CheckerContext *c, Ast *identifier, Entity *enti
 	}
 	if (identifier != nullptr && identifier->kind == Ast_Ident) {
 		add_semantic_ident(c->info, identifier, entity, false);
+
 		// A default can pass the nil singleton's identifier, which points at
 		// its first use in any file. check_expr_base records actual nil sites.
 		if (entity->kind != Entity_Nil) {
@@ -8657,9 +8664,10 @@ gb_internal void check_parsed_files(Checker *c) {
 	}
 
 
-	if (build_context.verify_fingerprints_dir.len != 0 && !any_errors()) {
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !any_errors()) {
 		TIME_SECTION("Fingerprint declarations");
 		fingerprint_declarations(&c->info);
 	}
+
 	TIME_SECTION("type check finish");
 }

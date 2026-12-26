@@ -466,6 +466,13 @@ struct BuildCacheData {
 };
 
 
+enum FingerprintMode {
+	Fingerprint_Disabled,
+	Fingerprint_Diagnostics,
+	Fingerprint_ReuseObjects,
+	Fingerprint_VerifyObjects,
+};
+
 enum LTOKind : i32 {
 	LTO_None,
 	LTO_Thin,
@@ -647,8 +654,10 @@ struct BuildContext {
 	LTOKind lto_kind;
 	bool   module_per_file;
 	bool   cached;
-	String verify_fingerprints_dir; // internal diagnostic, never skips compilation
-	BuildCacheData build_cache_data;
+
+	String          fingerprint_dir; // diagnostics or local object cache
+	FingerprintMode fingerprint_mode;
+	BuildCacheData  build_cache_data;
 
 	bool internal_no_inline;
 	bool internal_by_reference;

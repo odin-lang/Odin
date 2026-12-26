@@ -110,6 +110,12 @@ gb_internal bool try_clear_cache(Array<String> const &args) {
 			gb_printf_err("Invalid -out path %.*s\n", LIT(out));
 			return false;
 		}
+
+		if (path_is_directory(spelled)) {
+			dir = spelled;
+			continue;
+		}
+
 		isize slash = spelled.len;
 		while (slash > 0 && spelled[slash-1] != '/') {
 			slash--;
@@ -205,16 +211,33 @@ gb_internal bool cache_copy_file(String from, String to) {
 #endif
 }
 
+gb_internal String cache_read_file(String path) {
+	gbFile f = {};
+	if (gb_file_open(&f, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
+		return {};
+	}
+	defer (gb_file_close(&f));
+
+	i64 size = gb_file_size(&f);
+	if (size <= 0 || size > I32_MAX) {
+		return {};
+	}
+
+	u8   *data = temporary_alloc_array<u8>(cast(isize)size);
+	isize n    = 0;
+	if (!gb_file_read_at_check(&f, data, cast(isize)size, 0, &n) || n != size) {
+		return {};
+	}
+
+	return make_string(data, n);
+}
+
 gb_internal bool cache_write_file(String path, void const *data, isize size) {
 	char const *cpath = alloc_cstring(temporary_allocator(), path);
 	gb_file_remove(cpath);
-	gbFile f = {};
-	if (gb_file_open_mode(&f, gbFileMode_Write, cpath) != gbFileError_None) {
-		return false;
-	}
-	bool ok = size == 0 || gb_file_write(&f, data, size);
-	gb_file_close(&f);
-	return ok;
+
+	String part = make_string(cast(u8 const *)data, size);
+	return file_write_parts(cpath, &part, 1);
 }
 
 struct CacheOutput {
@@ -412,27 +435,29 @@ gb_internal Array<String> cache_file_entries(Array<String> const &files) {
 	return entries;
 }
 
-gb_internal bool cache_arg_is_output_name(String arg) {
+gb_internal String cache_flag_name(String arg) {
 	isize i = 0;
 	while (i < arg.len && i < 2 && arg[i] == '-') {
 		i++;
 	}
 	if (i == 0) {
-		return false;
+		return {};
 	}
+
 	isize end = i;
 	while (end < arg.len && arg[end] != ':' && arg[end] != '=') {
 		end++;
 	}
-	String name = substring(arg, i, end);
-	return name == "out" || name == "pdb-name";
+
+	return substring(arg, i, end);
 }
 
 gb_internal Array<String> cache_gather_args(Array<String> const &args) {
 	bool names_in_output = build_context.ODIN_DEBUG && build_context.metrics.os == TargetOs_windows;
 	auto res = array_make<String>(heap_allocator(), 0, args.count);
 	for (String const &arg : args) {
-		if (names_in_output || !cache_arg_is_output_name(arg)) {
+		String name = cache_flag_name(arg);
+		if (names_in_output || (name != "out" && name != "pdb-name")) {
 			array_add(&res, arg);
 		}
 	}
@@ -474,6 +499,13 @@ gb_internal Array<String> cache_gather_envs() {
 	return envs;
 }
 
+gb_internal String cache_base_directory() {
+	String output = build_context.build_paths[BuildPath_Output].basename;
+	String dir    = concatenate_strings(permanent_allocator(), output, str_lit("/.odin-cache"));
+	(void)check_if_exists_directory_otherwise_create(dir);
+	return dir;
+}
+
 // returns false if different, true if it is the same
 gb_internal bool try_cached_build(Checker *c, Array<String> const &args) {
 	TEMPORARY_ALLOCATOR_GUARD();
@@ -495,9 +527,7 @@ gb_internal bool try_cached_build(Checker *c, Array<String> const &args) {
 		crc = crc64_with_seed(a.text, a.len, crc);
 	}
 
-	String base_cache_dir = build_context.build_paths[BuildPath_Output].basename;
-	base_cache_dir = concatenate_strings(permanent_allocator(), base_cache_dir, str_lit("/.odin-cache"));
-	(void)check_if_exists_directory_otherwise_create(base_cache_dir);
+	String base_cache_dir = cache_base_directory();
 
 	gbString crc_str = gb_string_make_reserve(permanent_allocator(), 16);
 	crc_str = gb_string_append_fmt(crc_str, "%016llx", crc);

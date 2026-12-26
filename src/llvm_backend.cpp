@@ -30,7 +30,7 @@
 #include "llvm_backend_stmt.cpp"
 #include "llvm_backend_proc.cpp"
 #include "llvm_backend_asm.cpp"
-#include "llvm_backend_fingerprint.cpp"
+#include "llvm_backend_cache.cpp"
 
 gb_internal String get_default_microarchitecture() {
 	String default_march = str_lit("generic");
@@ -2867,8 +2867,8 @@ gb_internal void lb_add_lto_target_attributes(lbModule *m) {
 	}
 }
 
-gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_machine, String filepath) {
-	char const *path = cast(char const *)filepath.text;
+gb_internal bool lb_write_lto_bitcode(lbModule *m) {
+	char const *path = cast(char const *)m->object_path.text;
 	lb_add_lto_target_attributes(m);
 	if (!lb_lto_bitcode_has_summary()) {
 		return LLVMWriteBitcodeToFile(m->mod, path) == 0;
@@ -2876,7 +2876,7 @@ gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_m
 
 	LLVMPassBuilderOptionsRef pb_options = LLVMCreatePassBuilderOptions();
 	defer (LLVMDisposePassBuilderOptions(pb_options));
-	LLVMErrorRef llvm_err = LLVMRunPasses(m->mod, "embed-bitcode<thinlto;emit-summary>", target_machine, pb_options);
+	LLVMErrorRef llvm_err = LLVMRunPasses(m->mod, "embed-bitcode<thinlto;emit-summary>", m->target_machine, pb_options);
 	if (llvm_err != nullptr) {
 		char *llvm_error = LLVMGetErrorMessage(llvm_err);
 		gb_printf_err("LLVM Error: %s\n", llvm_error);
@@ -2897,49 +2897,57 @@ gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_m
 	return gb_file_write(&f, data, cast(isize)size);
 }
 
-gb_internal bool lb_emit_to_file(lbModule *m, LLVMTargetMachineRef machine, String path, LLVMCodeGenFileType kind, char **error) {
-	// Emission can mutate the module. Keep pre-emission IR only for the lifetime
-	// of this worker's object and compare the exact file it just wrote.
-	char *ir = m->fingerprint != nullptr ? LLVMPrintModuleToString(m->mod) : nullptr;
-	bool failed = LLVMTargetMachineEmitToFile(machine, m->mod, cast(char *)path.text, kind, error);
-	if (ir != nullptr) {
-		if (!failed) {
-			m->fingerprint->result = lb_verify_object(m, path, ir);
-		}
-		LLVMDisposeMessage(ir);
-	} else if (m->fingerprint != nullptr) {
-		gb_printf_err("Cannot capture LLVM IR for '%.*s'\n", LIT(m->file_stem));
-		m->fingerprint->result = lbFingerprint_Error;
+gb_internal bool lb_emit_llvm_file(lbModule *m) {
+	LLVMCodeGenFileType kind = build_context.build_mode == BuildMode_Assembly ? LLVMAssemblyFile : LLVMObjectFile;
+
+	char *error = nullptr;
+	if (LLVMTargetMachineEmitToFile(m->target_machine, m->mod, cast(char *)m->object_path.text, kind, &error)) {
+		gb_printf_err("LLVM Error: %s\n", error);
+		LLVMDisposeMessage(error);
+		return false;
 	}
-	return failed;
+
+	return true;
 }
 
-struct lbLLVMEmitWorker {
-	LLVMTargetMachineRef target_machine;
-	LLVMCodeGenFileType code_gen_file_type;
-	String filepath_obj;
-	lbModule *m;
-};
+gb_internal bool lb_emit_to_file(lbModule *m) {
+	bool ok = false;
+	if (build_context.lto_kind != LTO_None) {
+		ok = lb_write_lto_bitcode(m);
+		if (!ok) {
+			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(m->object_path));
+		}
+	} else {
+		switch (build_context.fingerprint_mode) {
+		case Fingerprint_Disabled:
+			ok = lb_emit_llvm_file(m);
+			break;
+		case Fingerprint_Diagnostics:
+			ok = lb_emit_diagnostic_object(m);
+			break;
+		case Fingerprint_ReuseObjects:
+		case Fingerprint_VerifyObjects:
+			ok = lb_emit_cached_object(m);
+			break;
+		}
+	}
+
+	if (ok) {
+		debugf("Generated File: %.*s\n", LIT(m->object_path));
+	}
+
+	return ok;
+}
 
 gb_internal WORKER_TASK_PROC(lb_llvm_emit_worker_proc) {
 	GB_ASSERT(MULTITHREAD_OBJECT_GENERATION);
 
-	char *llvm_error = nullptr;
-
-	auto wd = cast(lbLLVMEmitWorker *)data;
-
-	if (build_context.lto_kind != LTO_None) {
-		if (!lb_write_lto_bitcode(wd->m, wd->target_machine, wd->filepath_obj)) {
-			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(wd->filepath_obj));
-			lb_record_worker_failure();
-			return 1;
-		}
-	} else if (lb_emit_to_file(wd->m, wd->target_machine, wd->filepath_obj, wd->code_gen_file_type, &llvm_error)) {
-		gb_printf_err("LLVM Error: %s\n", llvm_error);
+	lbModule *m = cast(lbModule *)data;
+	if (!lb_emit_to_file(m)) {
 		lb_record_worker_failure();
 		return 1;
 	}
-	debugf("Generated File: %.*s\n", LIT(wd->filepath_obj));
+
 	return 0;
 }
 
@@ -3638,72 +3646,53 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 }
 
 gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) {
-	LLVMCodeGenFileType code_gen_file_type = LLVMObjectFile;
-	if (build_context.build_mode == BuildMode_Assembly) {
-		code_gen_file_type = LLVMAssemblyFile;
+	// Record paths in linker order before scheduling workers by cost.
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	auto modules = lb_modules_in_order(gen, temporary_allocator());
+	for (lbModule *m : modules) {
+		if (!lb_is_module_empty(m)) {
+			m->object_path = lb_filepath_obj_for_module(m);
+			array_add(&gen->output_object_paths, m->object_path);
+		}
 	}
 
-	char *llvm_error = nullptr;
-	defer (LLVMDisposeMessage(llvm_error));
-
-	// NOTE(bill): the linker takes the objects in this order, and it decides the layout of the executable,
-	// so it is a total order of the modules and never the order of `gen->modules` (whose keys are addresses)
-	auto modules = lb_modules_in_order(gen, heap_allocator());
-	defer (array_free(&modules));
+	gbString label = gb_string_make(permanent_allocator(), "LLVM Object Generation");
+	isize    count = gen->output_object_paths.count;
+	if (count > 1) {
+		label = gb_string_append_fmt(label, " (%td used modules)", count);
+	}
+	TIME_SECTION_WITH_LEN(label, gb_string_length(label));
 
 	if (do_threading) {
-		for (lbModule *m : modules) {
-			if (lb_is_module_empty(m)) {
-				continue;
-			}
-			array_add(&gen->output_object_paths, lb_filepath_obj_for_module(m));
-		}
 		for (lbModule *m : lb_modules_by_cost(gen)) {
-			if (lb_is_module_empty(m)) {
-				continue;
+			if (m->object_path.len != 0) {
+				thread_pool_add_task(lb_llvm_emit_worker_proc, m);
 			}
-			auto *wd = permanent_alloc_item<lbLLVMEmitWorker>();
-			wd->target_machine = m->target_machine;
-			wd->code_gen_file_type = code_gen_file_type;
-			wd->filepath_obj = lb_filepath_obj_for_module(m);
-			wd->m = m;
-			thread_pool_add_task(lb_llvm_emit_worker_proc, wd);
 		}
 
 		thread_pool_wait(&global_thread_pool);
 		lb_exit_if_worker_failed();
 	} else {
 		for (lbModule *m : modules) {
-			if (lb_is_module_empty(m)) {
+			if (m->object_path.len == 0) {
 				continue;
 			}
 
-			String filepath_obj = lb_filepath_obj_for_module(m);
-			array_add(&gen->output_object_paths, filepath_obj);
-
-			String short_name = remove_directory_from_path(filepath_obj);
+			String   short_name   = remove_directory_from_path(m->object_path);
 			gbString section_name = gb_string_make(permanent_allocator(), "LLVM Generate Object: ");
 			section_name = gb_string_append_length(section_name, short_name.text, short_name.len);
-
 			TIME_SECTION_WITH_LEN(section_name, gb_string_length(section_name));
 
-			if (build_context.lto_kind != LTO_None) {
-				if (!lb_write_lto_bitcode(m, m->target_machine, filepath_obj)) {
-					gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(filepath_obj));
-					exit_with_errors();
-					return false;
-				}
-			} else if (lb_emit_to_file(m, m->target_machine, filepath_obj, code_gen_file_type, &llvm_error)) {
-				gb_printf_err("LLVM Error: %s\n", llvm_error);
+			if (!lb_emit_to_file(m)) {
 				exit_with_errors();
 				return false;
 			}
-			debugf("Generated File: %.*s\n", LIT(filepath_obj));
 		}
 	}
+
 	return true;
 }
-
 
 
 gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *startup_runtime, lbProcedure *cleanup_runtime) {
@@ -4892,19 +4881,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 
 	////////////////////////////////////////////
-	for (auto const &entry: gen->modules) {
-		lbModule *m = entry.value;
-		if (!lb_is_module_empty(m)) {
-			gen->used_module_count += 1;
-		}
-	}
-
-	gbString label_object_generation = gb_string_make(heap_allocator(), "LLVM Object Generation");
-	if (gen->used_module_count > 1) {
-		label_object_generation = gb_string_append_fmt(label_object_generation, " (%td used modules)", gen->used_module_count);
-	}
-	TIME_SECTION_WITH_LEN(label_object_generation, gb_string_length(label_object_generation));
-	
 	if (build_context.ignore_llvm_build) {
 		gb_printf_err("LLVM object generation has been ignored!\n");
 		return false;
@@ -4912,7 +4888,8 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (!lb_llvm_object_generation(gen, do_threading)) {
 		return false;
 	}
-	if (build_context.verify_fingerprints_dir.len != 0 && !lb_report_fingerprints(gen)) {
+
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_report_fingerprints(gen)) {
 		return false;
 	}
 

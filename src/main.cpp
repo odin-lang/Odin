@@ -584,6 +584,8 @@ enum BuildFlagKind {
 	BuildFlag_InternalModulePerFile,
 	BuildFlag_InternalCached,
 	BuildFlag_InternalVerifyFingerprints,
+	BuildFlag_InternalObjectCache,
+	BuildFlag_InternalVerifyObjectCache,
 	BuildFlag_InternalNoInline,
 	BuildFlag_InternalByReference,
 	BuildFlag_InternalWeakMonomorphization,
@@ -622,6 +624,7 @@ enum BuildFlagParamKind {
 	BuildFlagParam_Integer,
 	BuildFlagParam_Float,
 	BuildFlagParam_String,
+	BuildFlagParam_OptionalString,
 
 	BuildFlagParam_COUNT,
 };
@@ -791,7 +794,9 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_InternalIgnoreLLVMBuild, str_lit("internal-ignore-llvm-build"),BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalIgnorePanic,     str_lit("internal-ignore-panic"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalModulePerFile,   str_lit("internal-module-per-file"),  BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String, Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalObjectCache,        str_lit("internal-object-cache"),        BuildFlagParam_OptionalString, Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalVerifyObjectCache,  str_lit("internal-verify-object-cache"), BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalCached,          str_lit("internal-cached"),           BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
@@ -888,7 +893,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							gb_printf_err("Flag '%.*s' was not expecting a parameter '%.*s'\n", LIT(name), LIT(param));
 							bad_flags = true;
 						}
-					} else if (param.len == 0) {
+					} else if (param.len == 0 && bf.param_kind != BuildFlagParam_OptionalString) {
 						gb_printf_err("Flag missing for '%.*s'\n", LIT(name));
 						bad_flags = true;
 					} else {
@@ -916,6 +921,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 						case BuildFlagParam_Float: {
 							value = exact_value_float_from_string(param);
 						} break;
+						case BuildFlagParam_OptionalString:
 						case BuildFlagParam_String: {
 							value = exact_value_string(param);
 							if (value.kind == ExactValue_String) {
@@ -958,6 +964,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 								ok = false;
 							}
 							break;
+						case BuildFlagParam_OptionalString:
 						case BuildFlagParam_String:
 							if (value.kind != ExactValue_String) {
 								gb_printf_err("%.*s expected a string, got %.*s\n", LIT(name), LIT(param));
@@ -1948,7 +1955,23 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							build_context.use_separate_modules = true;
 							break;
 						case BuildFlag_InternalVerifyFingerprints:
-							build_context.verify_fingerprints_dir = value.value_string;
+						case BuildFlag_InternalObjectCache:
+						case BuildFlag_InternalVerifyObjectCache:
+							if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+								gb_printf_err("Choose only one fingerprint or object cache mode\n");
+								bad_flags = true;
+								break;
+							}
+
+							if (bf.kind == BuildFlag_InternalObjectCache) {
+								build_context.fingerprint_mode = Fingerprint_ReuseObjects;
+							} else if (bf.kind == BuildFlag_InternalVerifyObjectCache) {
+								build_context.fingerprint_mode = Fingerprint_VerifyObjects;
+							} else {
+								build_context.fingerprint_mode = Fingerprint_Diagnostics;
+							}
+
+							build_context.fingerprint_dir      = value.value_string;
 							build_context.use_separate_modules = true;
 							break;
 						case BuildFlag_InternalCached:
@@ -2233,11 +2256,14 @@ gb_internal bool parse_build_flags(Array<String> args) {
 		bad_flags = true;
 	}
 
-	if (build_context.verify_fingerprints_dir.len != 0) {
-		if (build_context.cached || build_context.use_single_module || build_context.ignore_llvm_build ||
-		    build_context.lto_kind != LTO_None || build_context.build_mode == BuildMode_LLVM_IR ||
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		if (build_context.cached ||
+		    build_context.use_single_module ||
+		    build_context.ignore_llvm_build ||
+		    build_context.lto_kind != LTO_None ||
+		    build_context.build_mode == BuildMode_LLVM_IR ||
 		    build_context.build_mode == BuildMode_Assembly) {
-			gb_printf_err("-internal-verify-fingerprints requires a full separate-module build producing native objects without LTO\n");
+			gb_printf_err("Fingerprinting and object caching require separate native objects without LTO or -internal-cached\n");
 			bad_flags = true;
 		}
 	}
@@ -4714,8 +4740,8 @@ int main(int arg_count, char const **arg_ptr) {
 	}
 
 	init_build_context(selected_target_metrics ? selected_target_metrics->metrics : nullptr, selected_subtarget);
-	if (build_context.verify_fingerprints_dir.len != 0 && !build_context.use_separate_modules) {
-		gb_printf_err("-internal-verify-fingerprints requires a target that supports separate modules\n");
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !build_context.use_separate_modules) {
+		gb_printf_err("Fingerprinting and object caching require a target that supports separate modules\n");
 		return 1;
 	}
 	// if (build_context.word_size == 4 && build_context.metrics.os != TargetOs_js) {
@@ -5049,7 +5075,7 @@ int main(int arg_count, char const **arg_ptr) {
 			return 1;
 		}
 
-		if (build_context.verify_fingerprints_dir.len != 0) {
+		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
 			MAIN_TIME_SECTION("Fingerprint modules");
 			if (!lb_fingerprint_modules(gen, args)) {
 				return 1;
@@ -5086,7 +5112,7 @@ int main(int arg_count, char const **arg_ptr) {
 				}
 				break;
 			}
-		} else if (build_context.verify_fingerprints_dir.len != 0) {
+		} else if (build_context.fingerprint_mode != Fingerprint_Disabled) {
 			return 1;
 		}
 	}

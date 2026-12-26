@@ -930,6 +930,73 @@ gb_internal char **command_line_to_spawn_argv(const char *cmd_line, int *_argc) 
 #include "json.cpp"
 #include "path.cpp"
 
+gb_internal bool file_write_parts(char const *path, String const *parts, isize count) {
+	gbFile f = {};
+	if (gb_file_open_mode(&f, gbFileMode_Write, path) != gbFileError_None) {
+		return false;
+	}
+	defer (gb_file_close(&f));
+
+	isize offset = 0;
+	for (isize i = 0; i < count; i++) {
+		String part = parts[i];
+		if (part.len == 0) {
+			continue;
+		}
+
+		isize n = 0;
+		if (!gb_file_write_at_check(&f, part.text, part.len, offset, &n) || n != part.len) {
+			return false;
+		}
+		offset += n;
+	}
+
+	return true;
+}
+
+// Write beside the destination so a single rename publishes all parts together.
+gb_internal bool file_write_atomic(String path, String const *parts, isize count) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+#if defined(GB_SYSTEM_WINDOWS)
+	u32 pid = GetCurrentProcessId();
+#else
+	u32 pid = cast(u32)getpid();
+#endif
+
+	gbString name = gb_string_make_length(temporary_allocator(), path.text, path.len);
+	name = gb_string_append_fmt(name, ".%u.%u.tmp", pid, thread_current_id());
+
+	if (file_write_parts(name, parts, count)) {
+#if defined(GB_SYSTEM_WINDOWS)
+		String16 from = string_to_win32_path(temporary_allocator(), make_string_c(name));
+		String16 to   = string_to_win32_path(temporary_allocator(), path);
+
+		// Windows can deny replacement while a reader has the old
+		// entry open, even when the handle allows sharing for deletion.
+		for (int attempt = 0; /**/; attempt++) {
+			if (MoveFileExW(cast(wchar_t *)from.text, cast(wchar_t *)to.text, MOVEFILE_REPLACE_EXISTING)) {
+				return true;
+			}
+
+			DWORD err = GetLastError();
+			if (attempt == 3 || (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)) {
+				break;
+			}
+
+			Sleep(1);
+		}
+#else
+		if (rename(name, alloc_cstring(temporary_allocator(), path)) == 0) {
+			return true;
+		}
+#endif
+	}
+
+	gb_file_remove(name);
+	return false;
+}
+
 struct LoadedFile {
 	void *handle;
 	

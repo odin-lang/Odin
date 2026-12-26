@@ -174,12 +174,14 @@ struct lbModule {
 	AstPackage * pkg;  // possibly associated
 	AstFile *    file; // possibly associated
 	char const * module_name;
-	String       file_stem; 
+	String       file_stem;
+	String       object_path; // empty for modules with no output
 
 	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
 
 	struct lbModuleFingerprint *fingerprint;
+
 	i64 estimated_cost;
 	i32 split_part;
 	bool is_debug_types_module;
@@ -284,8 +286,6 @@ struct lbGenerator : LinkerData {
 	// NOTE: with separate modules, each record type's debug info is defined once in one of these, picked by its canonical name,
 	// and every other module only forward declares it
 	Array<lbModule *> debug_types_modules;
-
-	isize used_module_count;
 
 	bool modules_in_parallel;
 
@@ -767,6 +767,7 @@ gb_internal LLVMTypeRef OdinLLVMGetVectorElementType(LLVMTypeRef type);
 
 gb_internal bool lb_global_variable_has_constant_init(Entity *e, DeclInfo *decl);
 gb_internal String lb_filepath_ll_for_module(lbModule *m);
+gb_internal bool lb_emit_llvm_file(lbModule *m);
 gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator);
 
 gb_internal LLVMTypeRef lb_type_internal_for_procedures_raw(lbModule *m, Type *type);
