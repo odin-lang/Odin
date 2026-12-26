@@ -67,6 +67,7 @@ gb_global Timings global_timings = {0};
 
 #include "parser.cpp"
 #include "checker.cpp"
+#include "fingerprint.cpp"
 #include "docs.cpp"
 #include "semantics_writer.cpp"
 
@@ -582,6 +583,7 @@ enum BuildFlagKind {
 	BuildFlag_InternalIgnorePanic,
 	BuildFlag_InternalModulePerFile,
 	BuildFlag_InternalCached,
+	BuildFlag_InternalVerifyFingerprints,
 	BuildFlag_InternalNoInline,
 	BuildFlag_InternalByReference,
 	BuildFlag_InternalWeakMonomorphization,
@@ -789,6 +791,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_InternalIgnoreLLVMBuild, str_lit("internal-ignore-llvm-build"),BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalIgnorePanic,     str_lit("internal-ignore-panic"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalModulePerFile,   str_lit("internal-module-per-file"),  BuildFlagParam_None,    Command_all);
+	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalCached,          str_lit("internal-cached"),           BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
@@ -1944,6 +1947,10 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							build_context.module_per_file = true;
 							build_context.use_separate_modules = true;
 							break;
+						case BuildFlag_InternalVerifyFingerprints:
+							build_context.verify_fingerprints_dir = value.value_string;
+							build_context.use_separate_modules = true;
+							break;
 						case BuildFlag_InternalCached:
 							build_context.cached = true;
 							build_context.use_separate_modules = true;
@@ -2224,6 +2231,15 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	if ((build_context.command_kind & (Command_doc | Command_test)) == 0 && build_context.test_all_packages) {
 		gb_printf_err("`-test-all-packages` can only be used with `odin build -build-mode:test`, `odin test`, or `odin doc`.\n");
 		bad_flags = true;
+	}
+
+	if (build_context.verify_fingerprints_dir.len != 0) {
+		if (build_context.cached || build_context.use_single_module || build_context.ignore_llvm_build ||
+		    build_context.lto_kind != LTO_None || build_context.build_mode == BuildMode_LLVM_IR ||
+		    build_context.build_mode == BuildMode_Assembly) {
+			gb_printf_err("-internal-verify-fingerprints requires a full separate-module build producing native objects without LTO\n");
+			bad_flags = true;
+		}
 	}
 
 	if (build_context.did_you_mean_limit == 0) build_context.did_you_mean_limit = DEFAULT_DID_YOU_MEAN_LIMIT;
@@ -4698,6 +4714,10 @@ int main(int arg_count, char const **arg_ptr) {
 	}
 
 	init_build_context(selected_target_metrics ? selected_target_metrics->metrics : nullptr, selected_subtarget);
+	if (build_context.verify_fingerprints_dir.len != 0 && !build_context.use_separate_modules) {
+		gb_printf_err("-internal-verify-fingerprints requires a target that supports separate modules\n");
+		return 1;
+	}
 	// if (build_context.word_size == 4 && build_context.metrics.os != TargetOs_js) {
 	// 	print_usage_line(0, "%.*s 32-bit is not yet supported for this platform", LIT(args[0]));
 	// 	return 1;
@@ -5029,6 +5049,13 @@ int main(int arg_count, char const **arg_ptr) {
 			return 1;
 		}
 
+		if (build_context.verify_fingerprints_dir.len != 0) {
+			MAIN_TIME_SECTION("Fingerprint modules");
+			if (!lb_fingerprint_modules(gen, args)) {
+				return 1;
+			}
+		}
+
 		gbString label_code_gen = gb_string_make(heap_allocator(), "LLVM API Code Gen");
 		if (gen->modules.count > 1) {
 			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->modules.count);
@@ -5059,6 +5086,8 @@ int main(int arg_count, char const **arg_ptr) {
 				}
 				break;
 			}
+		} else if (build_context.verify_fingerprints_dir.len != 0) {
+			return 1;
 		}
 	}
 

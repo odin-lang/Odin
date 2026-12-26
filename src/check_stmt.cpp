@@ -3251,6 +3251,7 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 		} else {
 			check_range_stmt(ctx, node, mod_flags);
 		}
+		record_fingerprint_site(ctx, node);
 	case_end;
 
 	case_ast_node(ss, SwitchStmt, node);

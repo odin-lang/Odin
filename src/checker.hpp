@@ -267,6 +267,7 @@ struct DeclInfo {
 
 	RwMutex          deps_mutex;
 	PtrSet<Entity *> deps;
+	struct DeclFingerprint *fingerprint; // optional, protected by deps_mutex while checking
 
 	RwMutex type_info_deps_mutex;
 	TypeSet type_info_deps;

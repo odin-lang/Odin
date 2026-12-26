@@ -14614,6 +14614,7 @@ gb_internal ExprKind check_expr_base(CheckerContext *c, Operand *o, Ast *node, T
 	check_rtti_type_disallowed(node, o->type, "An expression is using a type, %s, which has been disallowed");
 
 	add_type_and_value(c, node, o->mode, o->type, o->value);
+	record_fingerprint_site(c, node);
 	return kind;
 }
 

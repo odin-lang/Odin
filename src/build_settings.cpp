@@ -647,6 +647,7 @@ struct BuildContext {
 	LTOKind lto_kind;
 	bool   module_per_file;
 	bool   cached;
+	String verify_fingerprints_dir; // internal diagnostic, never skips compilation
 	BuildCacheData build_cache_data;
 
 	bool internal_no_inline;

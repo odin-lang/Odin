@@ -2513,6 +2513,9 @@ gb_internal void add_deps_from_child_to_parent(DeclInfo *decl) {
 		rw_mutex_shared_lock(&decl->deps_mutex);
 		rw_mutex_lock(&p->deps_mutex);
 
+		if (build_context.verify_fingerprints_dir.len != 0 && p == decl->parent) {
+			array_add(&decl_fingerprint(p)->children, decl);
+		}
 		FOR_PTR_SET(e, decl->deps) {
 			ptr_set_add(&p->deps, e);
 		}

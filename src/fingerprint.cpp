@@ -1,0 +1,529 @@
+// Diagnostic only. Checking records sites next to DeclInfo::deps. Seal them once
+// untyped expressions, deferred targets, escape analysis and RTTI indices are final.
+// No AST walk, and no dependence on allocation, worker or set iteration order.
+struct Fingerprint {
+	TypeidHashContext ctx;
+};
+
+gb_internal Fingerprint fp_init() {
+	Fingerprint h = {};
+	typeid_hash_context_init(&h.ctx);
+	return h;
+}
+
+gb_internal void fp_add(Fingerprint *h, u64 n) {
+	typeid_hash_context_update(&h->ctx, &n, sizeof(n));
+}
+
+gb_internal void fp_bytes(Fingerprint *h, void const *p, isize n) {
+	fp_add(h, n);
+	if (n != 0) {
+		typeid_hash_context_update(&h->ctx, p, n);
+	}
+}
+
+gb_internal void fp_add(Fingerprint *h, String s) {
+	fp_bytes(h, s.text, s.len);
+}
+
+gb_internal u64 fp_finish(Fingerprint *h) {
+	return typeid_hash_context_fini(&h->ctx);
+}
+
+gb_internal void fp_unordered(Fingerprint *h, Array<u64> &items) {
+	array_sort(items, [](void const *a, void const *b) -> int {
+		return u64_cmp(*cast(u64 const *)a, *cast(u64 const *)b);
+	});
+	// A use can be reported by both the expression and binding paths.
+	isize count = 0;
+	for_array(i, items) {
+		if (i == 0 || items[i] != items[i-1]) {
+			fp_add(h, items[i]);
+			count++;
+		}
+	}
+	fp_add(h, count);
+}
+
+struct FingerprintContext {
+	CheckerInfo *info;
+	PtrMap<Type *, u64> layouts;
+	PtrMap<Entity *, u64> interfaces;
+	PtrMap<Ast *, u64> compounds;
+};
+
+gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
+	if (pos.file_id != 0) {
+		fp_add(h, get_file_path_string(pos.file_id));
+	}
+	fp_add(h, pos.offset);
+	fp_add(h, pos.line);
+	fp_add(h, pos.column);
+}
+
+gb_internal void fp_source(Fingerprint *h, Ast *node) {
+	if (node == nullptr || node->file_id == 0) {
+		return;
+	}
+	Token first = ast_token(node);
+	Token last = ast_end_token(node);
+	fp_position(h, first.pos);
+	if (first.pos.file_id == 0 || first.pos.file_id != last.pos.file_id) {
+		return;
+	}
+	AstFile *file = thread_safe_get_ast_file_from_id(first.pos.file_id);
+	isize end = last.pos.offset + last.string.len;
+	if (file != nullptr && first.pos.offset >= 0 && end >= first.pos.offset && end <= file->tokenizer.end-file->tokenizer.start) {
+		fp_bytes(h, file->tokenizer.start + first.pos.offset, end-first.pos.offset);
+	}
+}
+
+gb_internal u64 fp_type_id(Type *t) {
+	if (t == nullptr || t->kind == Type_Invalid) {
+		return 0;
+	}
+	return type_hash_canonical_type(t);
+}
+
+gb_internal void fp_name(Fingerprint *h, Entity *e) {
+	if (e == nullptr) {
+		return;
+	}
+	fp_add(h, e->kind);
+	if (e->pkg != nullptr) {
+		fp_add(h, e->pkg->fullpath);
+		fp_add(h, e->pkg->name);
+	}
+	fp_add(h, e->token.string);
+	if (e->kind == Entity_Procedure && e->decl_info != nullptr && e->decl_info->proc != nullptr) {
+		fp_add(h, fp_type_id(proc_entity_full_type(e)));
+		fp_add(h, e->Procedure.link_name);
+	}
+	if ((e->scope != nullptr && (e->scope->flags & (ScopeFlag_File|ScopeFlag_Pkg)) == 0) ||
+	    (e->flags & EntityFlag_NotExported) != 0) {
+		fp_position(h, e->token.pos);
+	}
+}
+
+gb_internal void fp_integer(Fingerprint *h, BigInt const &n) {
+	fp_add(h, n.sign);
+	fp_bytes(h, n.dp, n.used * sizeof(*n.dp));
+}
+
+// hash_exact_value deliberately uses pointer identity for several of these.
+gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue const &v) {
+	fp_add(h, v.kind);
+	fp_add(h, fp_type_id(v.variant_type));
+	switch (v.kind) {
+	case ExactValue_Invalid: break;
+	case ExactValue_Bool:    fp_add(h, v.value_bool); break;
+	case ExactValue_String:  fp_add(h, v.value_string); break;
+	case ExactValue_String16: fp_bytes(h, v.value_string16.text, v.value_string16.len * sizeof(u16)); break;
+	case ExactValue_Integer: fp_integer(h, v.value_integer); break;
+	case ExactValue_Float:   fp_bytes(h, &v.value_float, sizeof(v.value_float)); break;
+	case ExactValue_Pointer: fp_add(h, v.value_pointer); break;
+	case ExactValue_Typeid:  fp_add(h, fp_type_id(v.value_typeid)); break;
+	case ExactValue_Rational:
+		fp_integer(h, v.value_rational->num);
+		fp_integer(h, v.value_rational->den);
+		break;
+	case ExactValue_Complex:
+		fp_value(c, h, v.value_complex->real);
+		fp_value(c, h, v.value_complex->imag);
+		break;
+	case ExactValue_Quaternion:
+		fp_value(c, h, v.value_quaternion->real);
+		fp_value(c, h, v.value_quaternion->imag);
+		fp_value(c, h, v.value_quaternion->jmag);
+		fp_value(c, h, v.value_quaternion->kmag);
+		break;
+	case ExactValue_Procedure:
+		if (v.value_procedure != nullptr) {
+			Entity *e = strip_entity_wrapping(v.value_procedure);
+			if (e != nullptr) {
+				fp_name(h, e);
+			} else {
+				fp_source(h, v.value_procedure);
+			}
+		}
+		break;
+	case ExactValue_AsmTemplate: fp_source(h, v.value_asm_template); break;
+	case ExactValue_Compound: {
+		// A compound ExactValue stores its resolved elements on the literal.
+		// Its source can stay the same while an imported element changes.
+		Ast *lit = v.value_compound;
+		if (lit == nullptr) {
+			break;
+		}
+		u64 *found = map_get(&c->compounds, lit);
+		if (found != nullptr) {
+			fp_add(h, *found);
+			break;
+		}
+		Fingerprint value = fp_init();
+		fp_source(&value, lit);
+		fp_add(&value, fp_type_id(lit->tav.type));
+		for (Ast *elem : lit->CompoundLit.elems) {
+			if (elem->kind == Ast_FieldValue) {
+				Ast *field = elem->FieldValue.field;
+				if (is_ast_range(field)) {
+					fp_value(c, &value, field->BinaryExpr.left->tav.value());
+					fp_value(c, &value, field->BinaryExpr.right->tav.value());
+				} else {
+					fp_value(c, &value, field->tav.value());
+				}
+			}
+			fp_value(c, &value, compound_lit_elem_value(elem));
+		}
+		u64 result = fp_finish(&value);
+		map_set(&c->compounds, lit, result);
+		fp_add(h, result);
+	} break;
+	case ExactValue_Variant: {
+		Ast *expr = v.value_variant;
+		fp_source(h, expr);
+		if (expr != nullptr && expr->tav.mode == Addressing_Constant) {
+			ExactValue inner = expr->tav.value();
+			if (inner.kind != ExactValue_Variant || inner.value_variant != expr) {
+				fp_value(c, h, inner);
+			}
+		}
+	} break;
+	}
+}
+
+// The canonical base includes field order, tags, packing, union variants etc.
+// Follow embedded types since their canonical names alone do not describe layout.
+// A pointer breaks recursion. Selecting/dereferencing it records the actual use.
+gb_internal u64 fp_layout(FingerprintContext *c, Type *t) {
+	if (t == nullptr || t->kind == Type_Invalid) {
+		return 0;
+	}
+	u64 *found = map_get(&c->layouts, t);
+	if (found != nullptr) {
+		return *found;
+	}
+	Type *b = base_type(t);
+	if (b == nullptr || b->kind == Type_Invalid || is_type_polymorphic(t)) {
+		return 0;
+	}
+	Fingerprint h = fp_init();
+	fp_add(&h, fp_type_id(t));
+	fp_add(&h, fp_type_id(b));
+	switch (b->kind) {
+	case Type_Struct:
+		for (Entity *field : b->Struct.fields) {
+			fp_add(&h, fp_layout(c, field->type));
+		}
+		break;
+	case Type_Union:
+		for (Type *variant : b->Union.variants) {
+			fp_add(&h, fp_layout(c, variant));
+		}
+		break;
+	case Type_Tuple:
+		for (Entity *v : b->Tuple.variables) {
+			fp_add(&h, fp_layout(c, v->type));
+		}
+		break;
+	case Type_Enum: fp_add(&h, fp_layout(c, b->Enum.base_type)); break;
+	case Type_Array: fp_add(&h, fp_layout(c, b->Array.elem)); break;
+	case Type_EnumeratedArray:
+		fp_add(&h, fp_layout(c, b->EnumeratedArray.index));
+		fp_add(&h, fp_layout(c, b->EnumeratedArray.elem));
+		break;
+	case Type_FixedCapacityDynamicArray: fp_add(&h, fp_layout(c, b->FixedCapacityDynamicArray.elem)); break;
+	case Type_BitField:
+		fp_add(&h, fp_layout(c, b->BitField.backing_type));
+		for (Entity *field : b->BitField.fields) {
+			fp_add(&h, fp_layout(c, field->type));
+		}
+		break;
+	case Type_BitSet:
+		fp_add(&h, fp_layout(c, b->BitSet.elem));
+		fp_add(&h, fp_layout(c, b->BitSet.underlying));
+		break;
+	case Type_SimdVector: fp_add(&h, fp_layout(c, b->SimdVector.elem)); break;
+	case Type_Matrix: fp_add(&h, fp_layout(c, b->Matrix.elem)); break;
+	}
+	u64 result = fp_finish(&h);
+	map_set(&c->layouts, t, result);
+	return result;
+}
+
+gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
+	Type *b = base_type(t);
+	if (b == nullptr || b->kind != Type_Proc) {
+		return;
+	}
+	auto &p = b->Proc;
+	fp_add(h, p.calling_convention);
+	fp_add(h, p.enable_target_feature);
+	fp_add(h, p.return_by_pointer);
+	fp_add(h, p.optional_ok);
+	fp_add(h, p.diverging);
+	Type *tuples[] = {p.params, p.results};
+	for (Type *tuple : tuples) {
+		if (tuple == nullptr) {
+			continue;
+		}
+		for (Entity *v : tuple->Tuple.variables) {
+			fp_add(h, v->kind);
+			fp_add(h, fp_layout(c, v->type));
+			fp_add(h, v->flags & (EntityFlag_ByPtr|EntityFlag_NoAlias|EntityFlag_NoCapture|EntityFlag_CVarArg|EntityFlag_Ellipsis));
+			if (v->kind == Entity_Constant) {
+				fp_value(c, h, v->Constant.value);
+			} else if (v->kind == Entity_Variable) {
+				auto &pv = v->Variable.param_value;
+				fp_add(h, pv.kind);
+				if (pv.kind == ParameterValue_Constant) {
+					fp_value(c, h, pv.value);
+				}
+				if (pv.proc_entity != nullptr) {
+					fp_name(h, pv.proc_entity);
+				}
+				fp_source(h, pv.original_ast_expr);
+			}
+		}
+	}
+}
+
+gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
+	if (e == nullptr) {
+		return 0;
+	}
+	u64 *found = map_get(&c->interfaces, e);
+	if (found != nullptr) {
+		return *found;
+	}
+	Fingerprint h = fp_init();
+	fp_name(&h, e);
+	fp_add(&h, e->flags & (EntityFlag_Disabled|EntityFlag_Cold|EntityFlag_Require|EntityFlag_ByPtr|
+	                  EntityFlag_CustomLinkage_Internal|EntityFlag_CustomLinkage_Strong|
+	                  EntityFlag_CustomLinkage_Weak|EntityFlag_CustomLinkage_LinkOnce));
+	fp_add(&h, fp_layout(c, e->type));
+	switch (e->kind) {
+	case Entity_Procedure: {
+		auto &p = e->Procedure;
+		fp_add(&h, p.is_foreign);
+		fp_add(&h, p.is_export);
+		fp_add(&h, p.tags);
+		fp_add(&h, p.link_section);
+		fp_add(&h, p.fast_math_flags);
+		fp_add(&h, p.optimization_mode);
+		fp_add(&h, p.deferred_procedure.kind);
+		fp_name(&h, p.deferred_procedure.entity);
+		if (e->decl_info != nullptr && e->decl_info->proc != nullptr) {
+			fp_signature(c, &h, proc_entity_full_type(e));
+		}
+	} break;
+	case Entity_Variable:
+		fp_add(&h, e->Variable.link_name);
+		fp_add(&h, e->Variable.thread_local_model);
+		fp_add(&h, e->Variable.link_section);
+		fp_add(&h, e->Variable.custom_align);
+		fp_add(&h, e->Variable.is_foreign);
+		fp_add(&h, e->Variable.is_export);
+		fp_add(&h, e->Variable.is_rodata);
+		if ((e->flags & EntityFlag_Field) != 0) {
+			fp_add(&h, e->Variable.field_index);
+		}
+		break;
+	case Entity_Constant: fp_value(c, &h, e->Constant.value); break;
+	case Entity_AsmTemplate:
+		if (e->decl_info != nullptr) {
+			fp_source(&h, e->decl_info->init_expr);
+		}
+		break;
+	}
+	u64 result = fp_finish(&h);
+	map_set(&c->interfaces, e, result);
+	return result;
+}
+
+gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type) {
+	fp_add(h, fp_layout(c, type));
+	Type *b = base_type(type);
+	if (b == nullptr) {
+		return;
+	}
+	switch (b->kind) {
+	case Type_Map:
+		fp_add(h, fp_layout(c, b->Map.key));
+		fp_add(h, fp_layout(c, b->Map.value));
+		break;
+	case Type_Slice: fp_add(h, fp_layout(c, b->Slice.elem)); break;
+	case Type_DynamicArray: fp_add(h, fp_layout(c, b->DynamicArray.elem)); break;
+	}
+}
+
+gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
+	Fingerprint h = fp_init();
+	fp_add(&h, node->kind);
+	fp_position(&h, ast_token(node).pos);
+	fp_add(&h, node->state_flags);
+	fp_add(&h, node->viral_state_flags.load());
+	fp_add(&h, node->tav.mode);
+	fp_site_type(c, &h, node->tav.type);
+	fp_value(c, &h, node->tav.value());
+	switch (node->kind) {
+	case Ast_Ident:
+		fp_add(&h, fp_interface(c, node->Ident.entity));
+		break;
+	case Ast_SelectorExpr: {
+		auto &s = node->SelectorExpr;
+		fp_add(&h, s.swizzle_count);
+		fp_add(&h, s.swizzle_indices);
+		fp_add(&h, s.is_bit_field);
+		fp_add(&h, s.is_soa_column);
+		fp_add(&h, s.is_soa_split_view);
+		if (s.expr != nullptr && s.expr->tav.type != nullptr) {
+			fp_add(&h, fp_layout(c, type_deref(s.expr->tav.type)));
+		}
+	} break;
+	case Ast_CallExpr: {
+		auto &call = node->CallExpr;
+		Entity *callee = entity_of_node(call.proc);
+		fp_add(&h, fp_interface(c, callee));
+		fp_add(&h, fp_interface(c, call.entity_procedure_of));
+		fp_add(&h, call.optional_ok_one);
+		fp_add(&h, call.inlining);
+		fp_add(&h, call.tailing);
+		Type *t = call.proc->tav.type;
+		fp_add(&h, fp_layout(c, t));
+		if (callee == nullptr || callee->kind != Entity_Procedure) {
+			fp_signature(c, &h, t);
+		}
+		if (callee != nullptr && callee->kind == Entity_Builtin && callee->Builtin.id == BuiltinProc_type_info_of &&
+		    call.args.count > 0 && call.args[0]->tav.mode == Addressing_Type) {
+			fp_add(&h, type_info_index(c->info, default_type(call.args[0]->tav.type), false));
+		}
+		LoadDirectoryCache **dir = map_get(&c->info->load_directory_map, node);
+		if (dir != nullptr) {
+			for (LoadFileCache *file : (*dir)->files) {
+				fp_add(&h, file->path);
+				fp_add(&h, file->data);
+			}
+		}
+	} break;
+	case Ast_RangeStmt: {
+		auto &rs = node->RangeStmt;
+		Type *t = base_type(rs.expr->tav.type);
+		if (t != nullptr && t->kind == Type_Enum) {
+			fp_add(&h, type_info_index(c->info, t, false));
+		}
+		AstRangeSnapshot *s = rs.snapshot;
+		if (s != nullptr) {
+			fp_add(&h, s->writes_elems);
+			for (i32 column : s->columns) {
+				fp_add(&h, column);
+			}
+			for (Entity *e : s->calls) {
+				fp_add(&h, fp_interface(c, e));
+			}
+			for (Entity *e : s->outer) {
+				fp_add(&h, fp_interface(c, e));
+			}
+			for (Ast *read : s->bound_reads) {
+				fp_position(&h, ast_token(read).pos);
+			}
+			for (auto const &target : s->targets) {
+				fp_position(&h, ast_token(target.base).pos);
+				for (Ast *use : target.uses) {
+					fp_position(&h, ast_token(use).pos);
+				}
+			}
+		}
+	} break;
+	}
+	return fp_finish(&h);
+}
+
+gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
+	DeclFingerprint *fp = decl_fingerprint(d);
+	if (fp->hash != 0) {
+		return fp->hash;
+	}
+
+	Fingerprint h = fp_init();
+	Entity *e = d->entity;
+	fp_add(&h, fp_interface(c, e));
+	Ast *node = d->decl_node;
+	if (node == nullptr) {
+		node = d->proc_lit != nullptr ? d->proc_lit : d->init_expr;
+	}
+	fp_source(&h, node);
+	for (Ast *attr : d->attributes) {
+		fp_source(&h, attr);
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	isize capacity = gb_max(fp->sites.count, fp->children.count);
+	capacity = gb_max(capacity, cast(isize)d->deps.count);
+	capacity = gb_max(capacity, cast(isize)d->type_info_deps.count);
+	auto facts = array_make<u64>(temporary_allocator(), 0, capacity);
+	for (Ast *site : fp->sites) {
+		array_add(&facts, fp_site(c, site));
+		if (site->kind == Ast_RangeStmt && site->RangeStmt.snapshot != nullptr &&
+		    site->RangeStmt.snapshot->calls.count > 0) {
+			fp->has_snapshot_calls = true;
+		}
+	}
+	fp_unordered(&h, facts);
+	array_free(&fp->sites);
+
+	// Follow ordinary dependencies only as far as their interfaces. The existing
+	// polymorphic lookup hit path replays these two sets, including runtime helpers.
+	facts.count = 0;
+	FOR_PTR_SET(dep, d->deps) {
+		array_add(&facts, fp_interface(c, dep));
+	}
+	fp_unordered(&h, facts);
+	facts.count = 0;
+	for (TypeInfoPair const &tt : d->type_info_deps) {
+		array_add(&facts, fp_layout(c, tt.type));
+	}
+	fp_unordered(&h, facts);
+	facts.count = 0;
+	for (DeclInfo *child : fp->children) {
+		array_add(&facts, fp_declaration(c, child));
+		fp->has_snapshot_calls |= child->fingerprint->has_snapshot_calls;
+	}
+	fp_unordered(&h, facts);
+	array_free(&fp->children);
+	fp->hash = fp_finish(&h);
+	return fp->hash;
+}
+
+gb_internal bool fp_is_live_declaration(Entity *e) {
+	if (e->decl_info == nullptr      ||
+	    e->min_dep_count.load() == 0 ||
+	    e->scope == nullptr) {
+		return false;
+	}
+	if (e->kind != Entity_Procedure &&
+	    e->kind != Entity_Variable  &&
+	    e->kind != Entity_TypeName) {
+		return false;
+	}
+	if ((e->scope->flags & ScopeFlag_File) != 0) {
+		return true;
+	}
+	return e->kind == Entity_Procedure && (e->flags & EntityFlag_PolyConstArg) != 0;
+}
+
+gb_internal void fingerprint_declarations(CheckerInfo *info) {
+	FingerprintContext c = {};
+	c.info = info;
+	map_init(&c.layouts);
+	map_init(&c.interfaces);
+	map_init(&c.compounds);
+	for (Entity *e : info->entities) {
+		if (fp_is_live_declaration(e)) {
+			fp_declaration(&c, e->decl_info);
+		}
+	}
+	map_destroy(&c.compounds);
+	map_destroy(&c.interfaces);
+	map_destroy(&c.layouts);
+}

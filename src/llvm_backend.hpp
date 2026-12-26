@@ -179,6 +179,7 @@ struct lbModule {
 	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
 
+	struct lbModuleFingerprint *fingerprint;
 	i64 estimated_cost;
 	i32 split_part;
 	bool is_debug_types_module;
@@ -764,6 +765,7 @@ gb_internal gb_inline i64 lb_max_zero_init_size(void) {
 gb_internal LLVMTypeRef OdinLLVMGetArrayElementType(LLVMTypeRef type);
 gb_internal LLVMTypeRef OdinLLVMGetVectorElementType(LLVMTypeRef type);
 
+gb_internal bool lb_global_variable_has_constant_init(Entity *e, DeclInfo *decl);
 gb_internal String lb_filepath_ll_for_module(lbModule *m);
 gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator);
 

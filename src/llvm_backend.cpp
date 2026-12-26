@@ -30,6 +30,7 @@
 #include "llvm_backend_stmt.cpp"
 #include "llvm_backend_proc.cpp"
 #include "llvm_backend_asm.cpp"
+#include "llvm_backend_fingerprint.cpp"
 
 gb_internal String get_default_microarchitecture() {
 	String default_march = str_lit("generic");
@@ -2896,6 +2897,23 @@ gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_m
 	return gb_file_write(&f, data, cast(isize)size);
 }
 
+gb_internal bool lb_emit_to_file(lbModule *m, LLVMTargetMachineRef machine, String path, LLVMCodeGenFileType kind, char **error) {
+	// Emission can mutate the module. Keep pre-emission IR only for the lifetime
+	// of this worker's object and compare the exact file it just wrote.
+	char *ir = m->fingerprint != nullptr ? LLVMPrintModuleToString(m->mod) : nullptr;
+	bool failed = LLVMTargetMachineEmitToFile(machine, m->mod, cast(char *)path.text, kind, error);
+	if (ir != nullptr) {
+		if (!failed) {
+			m->fingerprint->result = lb_verify_object(m, path, ir);
+		}
+		LLVMDisposeMessage(ir);
+	} else if (m->fingerprint != nullptr) {
+		gb_printf_err("Cannot capture LLVM IR for '%.*s'\n", LIT(m->file_stem));
+		m->fingerprint->result = lbFingerprint_Error;
+	}
+	return failed;
+}
+
 struct lbLLVMEmitWorker {
 	LLVMTargetMachineRef target_machine;
 	LLVMCodeGenFileType code_gen_file_type;
@@ -2916,7 +2934,7 @@ gb_internal WORKER_TASK_PROC(lb_llvm_emit_worker_proc) {
 			lb_record_worker_failure();
 			return 1;
 		}
-	} else if (LLVMTargetMachineEmitToFile(wd->target_machine, wd->m->mod, cast(char *)wd->filepath_obj.text, wd->code_gen_file_type, &llvm_error)) {
+	} else if (lb_emit_to_file(wd->m, wd->target_machine, wd->filepath_obj, wd->code_gen_file_type, &llvm_error)) {
 		gb_printf_err("LLVM Error: %s\n", llvm_error);
 		lb_record_worker_failure();
 		return 1;
@@ -3675,7 +3693,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 					exit_with_errors();
 					return false;
 				}
-			} else if (LLVMTargetMachineEmitToFile(m->target_machine, m->mod, cast(char *)filepath_obj.text, code_gen_file_type, &llvm_error)) {
+			} else if (lb_emit_to_file(m, m->target_machine, filepath_obj, code_gen_file_type, &llvm_error)) {
 				gb_printf_err("LLVM Error: %s\n", llvm_error);
 				exit_with_errors();
 				return false;
@@ -4892,6 +4910,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return false;
 	}
 	if (!lb_llvm_object_generation(gen, do_threading)) {
+		return false;
+	}
+	if (build_context.verify_fingerprints_dir.len != 0 && !lb_report_fingerprints(gen)) {
 		return false;
 	}
 
