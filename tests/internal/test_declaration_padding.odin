@@ -88,6 +88,18 @@ check_declarations :: #force_no_inline proc(t: ^testing.T, n: int) {
 	uninit.a = true
 	expect_zero_padding(t, &uninit, "---")
 
+	uninit_arr: [2]Padded = ---
+	uninit_arr[0].a = true
+	uninit_arr[1].a = true
+	expect_zero_padding(t, &uninit_arr[0], "--- array[0]")
+	expect_zero_padding(t, &uninit_arr[1], "--- array[1]")
+
+	uninit_arr_2d: [2][2]Small_Padded = ---
+	uninit_arr_2d[0][0].a = true
+	uninit_arr_2d[1][1].a = true
+	expect_zero_padding(t, &uninit_arr_2d[0][0], "--- array[0][0]")
+	expect_zero_padding(t, &uninit_arr_2d[1][1], "--- array[1][1]")
+
 	// The callee writes its result straight into the variable.
 	called := make_padded(n)
 	expect_zero_padding(t, &called, "call")
