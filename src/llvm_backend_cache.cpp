@@ -567,7 +567,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = fp_init();
-	fp_add(&h, str_lit("odin-modules-v2"));
+	fp_add(&h, str_lit("odin-modules-v3"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));

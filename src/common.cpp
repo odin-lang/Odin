@@ -429,6 +429,10 @@ gb_internal bool sub_overflow_u64(u64 x, u64 y, u64 *result) {
 gb_internal void mul_overflow_u64(u64 x, u64 y, u64 *lo, u64 *hi) {
 #if defined(GB_COMPILER_MSVC) && defined(GB_ARCH_64_BIT)
 	*lo = _umul128(x, y, hi);
+#elif defined(__SIZEOF_INT128__)
+	__uint128_t product = cast(__uint128_t)x * y;
+	*lo = cast(u64)product;
+	*hi = cast(u64)(product >> 64);
 #else
 	// URL(bill): https://stackoverflow.com/questions/25095741/how-can-i-multiply-64-bit-operands-and-get-128-bit-result-portably#25096197
 	u64 u1, v1, w1, t, w3, k;

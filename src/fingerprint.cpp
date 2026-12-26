@@ -1,22 +1,22 @@
+#include "wyhash.cpp"
+
 // Checking records sites next to DeclInfo::deps. Seal them once
 // untyped expressions, deferred targets, escape analysis and RTTI indices are final.
 // No AST walk, and no dependence on allocation, worker or set iteration order.
-typedef TypeidHashContext Fingerprint;
+typedef u64 Fingerprint;
 
 gb_internal Fingerprint fp_init() {
-	Fingerprint h = {};
-	typeid_hash_context_init(&h);
-	return h;
+	return 0;
 }
 
 gb_internal void fp_add(Fingerprint *h, u64 n) {
-	typeid_hash_context_update(h, &n, sizeof(n));
+	*h = wyhash(&n, sizeof(n), *h);
 }
 
 gb_internal void fp_bytes(Fingerprint *h, void const *p, isize n) {
 	fp_add(h, n);
 	if (n != 0) {
-		typeid_hash_context_update(h, p, n);
+		*h = wyhash(p, n, *h);
 	}
 }
 
@@ -25,7 +25,7 @@ gb_internal void fp_add(Fingerprint *h, String s) {
 }
 
 gb_internal u64 fp_finish(Fingerprint *h) {
-	return typeid_hash_context_fini(h);
+	return *h;
 }
 
 gb_internal void fp_sort_hashes(Array<u64> &items) {
