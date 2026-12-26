@@ -4569,6 +4569,16 @@ int main(int arg_count, char const **arg_ptr) {
 		setup_bedrock_mode();
 	}
 
+	// NOTE(bill): add 'vendor' and 'shared' collections if they are not already set
+	if (!find_library_collection_path(str_lit("vendor"), nullptr)) {
+		add_library_collection(str_lit("vendor"),
+			get_fullpath_relative(heap_allocator(), odin_root_dir(), str_lit("vendor"), nullptr));
+	}
+	if (!find_library_collection_path(str_lit("shared"), nullptr)) {
+		add_library_collection(str_lit("shared"),
+			get_fullpath_relative(heap_allocator(), odin_root_dir(), str_lit("shared"), nullptr));
+	}
+
 	if (init_filename.len > 0 && !build_context.show_help) {
 		// The command must be build, run, test, check, or another that takes a directory or filename.
 		if (!path_is_directory(init_filename)) {
@@ -4655,16 +4665,6 @@ int main(int arg_count, char const **arg_ptr) {
 
 	if (command == "bundle") {
 		return bundle(init_filename);
-	}
-
-	// NOTE(bill): add 'vendor' and 'shared' collections if they are not already set
-	if (!find_library_collection_path(str_lit("vendor"), nullptr)) {
-		add_library_collection(str_lit("vendor"),
-			get_fullpath_relative(heap_allocator(), odin_root_dir(), str_lit("vendor"), nullptr));
-	}
-	if (!find_library_collection_path(str_lit("shared"), nullptr)) {
-		add_library_collection(str_lit("shared"),
-			get_fullpath_relative(heap_allocator(), odin_root_dir(), str_lit("shared"), nullptr));
 	}
 
 	init_build_context(selected_target_metrics ? selected_target_metrics->metrics : nullptr, selected_subtarget);
