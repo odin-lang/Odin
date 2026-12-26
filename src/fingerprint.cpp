@@ -28,13 +28,15 @@ gb_internal u64 fp_finish(Fingerprint *h) {
 	return typeid_hash_context_fini(h);
 }
 
-// Fold a set into the fingerprint and reuse its storage for the next set.
-gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
+gb_internal void fp_sort_hashes(Array<u64> &items) {
 	array_sort(items, [](void const *a, void const *b) -> int {
 		return u64_cmp(*cast(u64 const *)a, *cast(u64 const *)b);
 	});
+}
 
-	// A use can be reported by both the expression and binding paths.
+gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
+	fp_sort_hashes(items);
+
 	isize count = 0;
 	for_array(i, items) {
 		if (i == 0 || items[i] != items[i-1]) {
@@ -99,6 +101,17 @@ gb_internal void fp_name(Fingerprint *h, Entity *e) {
 	}
 
 	fp_add(h, e->kind);
+
+	if (e->kind == Entity_Variable && (e->flags & EntityFlag_Field) != 0 &&
+	    e->scope != nullptr && e->scope->node != nullptr) {
+		Type *owner = e->scope->node->tav.type;
+		if (owner != nullptr && owner->kind == Type_Struct && owner->Struct.scope == e->scope && !is_type_polymorphic(owner)) {
+			fp_add(h, fp_type_id(owner));
+			fp_add(h, e->token.string);
+			return;
+		}
+	}
+
 	if (e->pkg != nullptr) {
 		fp_add(h, e->pkg->fullpath);
 		fp_add(h, e->pkg->name);
@@ -425,7 +438,7 @@ gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type)
 	}
 }
 
-gb_internal u64 fp_site(FingerprintContext *c, DeclFingerprint *fp, Ast *node) {
+gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 	Fingerprint h = fp_init();
 	fp_add(&h, node->kind);
 	fp_position(&h, ast_token(node).pos);
@@ -495,7 +508,6 @@ gb_internal u64 fp_site(FingerprintContext *c, DeclFingerprint *fp, Ast *node) {
 
 		AstRangeSnapshot *s = rs.snapshot;
 		if (s != nullptr) {
-			fp->has_snapshot_calls |= s->calls.count > 0;
 			fp_add(&h, s->writes_elems);
 			for (i32 column : s->columns) {
 				fp_add(&h, column);
@@ -559,7 +571,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	auto facts = array_make<u64>(temporary_allocator(), 0, capacity);
 	for (Ast *site : fp->sites) {
-		array_add(&facts, fp_site(c, fp, site));
+		array_add(&facts, fp_site(c, site));
 	}
 	fp_flush_set(&h, facts);
 	array_free(&fp->sites);
@@ -578,7 +590,6 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	for (DeclInfo *child : fp->children) {
 		array_add(&facts, fp_declaration(c, child));
-		fp->has_snapshot_calls |= child->fingerprint->has_snapshot_calls;
 	}
 	fp_flush_set(&h, facts);
 
@@ -628,6 +639,16 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 	isize const batch    = 32;
 	for (;;) {
 		isize start = work->next.fetch_add(batch, std::memory_order_relaxed);
+		// File-scope when conditions are checked on the package declaration.
+		// It has no entity in the ordinary declaration queue.
+		if (start == 0) {
+			for (auto const &entry : c.info->packages) {
+				DeclInfo *d = entry.value->decl_info;
+				if (d != nullptr && d->fingerprint != nullptr) {
+					fp_declaration(&c, d);
+				}
+			}
+		}
 		if (start >= entities.count) {
 			break;
 		}

@@ -14,18 +14,19 @@ enum lbFingerprintResult {
 };
 
 struct lbModuleFingerprint {
-	u64                 key;
-	gbString            manifest;
-	lbFingerprintResult result;
+	u64                                key;
+	Array<u64>                         debug_files;
+	PtrMap<LLVMValueRef, Fingerprint>  read_only_decisions;
+	gbString                           declarations;
+	lbFingerprintResult                result;
 };
 
 struct lbFingerprintInputs {
-	Fingerprint       ordered;
-	Array<String>     declarations;
-	Array<DeclInfo *> write_roots;
+	Fingerprint     ordered;
+	Array<Entity *> entities;
 };
 
-gb_internal u64 lb_fp_settings(Array<String> const &args) {
+gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
 	Fingerprint settings = fp_init();
 	fp_add(&settings, build_context.metrics.target_triplet);
 	fp_add(&settings, build_context.optimization_level);
@@ -33,10 +34,22 @@ gb_internal u64 lb_fp_settings(Array<String> const &args) {
 	fp_add(&settings, build_context.build_mode);
 	fp_add(&settings, LLVM_VERSION_MAJOR);
 
+	// #config sites and constant interfaces already fingerprint their resolved values.
+	// Only unowned uses have to invalidate every module.
+	auto config = array_make<u64>(temporary_allocator());
+	FOR_PTR_SET(name, info->global_config_deps) {
+		Fingerprint entry = fp_init();
+		fp_add(&entry, make_string_c(name));
+		fp_add(&entry, *map_get(&build_context.defined_values, name));
+		array_add(&config, fp_finish(&entry));
+	}
+	fp_flush_set(&settings, config);
+
 	for (String arg : args) {
-		// Vary these during verification without changing the expected output.
+		// Ignore diagnostic and scheduling flags as well as the defines handled above.
 		String name = cache_flag_name(arg);
-		if (name == "thread-count" ||
+		if (name == "define" ||
+		    name == "thread-count" ||
 		    name == "internal-shuffle-global-entities" ||
 		    name == "internal-verify-fingerprints" ||
 		    name == "internal-object-cache" ||
@@ -51,93 +64,170 @@ gb_internal u64 lb_fp_settings(Array<String> const &args) {
 	return fp_finish(&settings);
 }
 
-// lb_drop_copies_for_read_only_calls can inspect a callee's entire call graph.
-// Only declarations eligible for that optimization need the extra body edges.
-gb_internal bool lb_fp_may_copy(Entity *e) {
-	if (e->kind != Entity_Procedure || build_context.internal_by_reference) {
-		return false;
+gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result) {
+	if (m->fingerprint == nullptr) {
+		return;
 	}
 
-	Type *t = base_type(e->type);
-	if (t == nullptr              ||
-	    t->kind != Type_Proc      ||
-	    t->Proc.params == nullptr ||
-	    !is_calling_convention_odin(t->Proc.calling_convention)) {
-		return false;
+	LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(inst));
+	auto &decisions = m->fingerprint->read_only_decisions;
+	Fingerprint *h = map_get(&decisions, fn);
+	if (h == nullptr) {
+		size_t len = 0;
+		char const *name = LLVMGetValueName2(fn, &len);
+		map_set(&decisions, fn, fp_init());
+		h = map_get(&decisions, fn);
+		fp_bytes(h, name, len);
 	}
 
-	for (Entity *p : t->Proc.params->Tuple.variables) {
-		if (p->kind == Entity_Variable &&
-		    (p->flags & EntityFlag_ByPtr) == 0 &&
-		    type_size_of(p->type) > 16) {
-			return true;
-		}
-	}
-
-	return false;
+	fp_add(h, kind);
+	fp_add(h, result);
 }
 
-gb_internal bool lb_fp_needs_write_scan(Entity *e) {
-	DeclInfo *d = e->decl_info;
-	if (d->fingerprint->has_snapshot_calls || lb_fp_may_copy(e)) {
-		return true;
+gb_internal String lb_fp_checksum(AstFile *file) {
+#if LLVM_VERSION_MAJOR >= 22
+	if (build_context.ODIN_DEBUG && file != nullptr) {
+		return lb_debug_file_checksum(file);
 	}
-
-	FOR_PTR_SET(dep, d->deps) {
-		if (dep->min_dep_count.load() != 0 && lb_fp_may_copy(dep)) {
-			return true;
-		}
-	}
-
-	return false;
+#endif
+	return {};
 }
 
-gb_internal void lb_fp_write_dependencies(lbFingerprintInputs *inputs, PtrSet<DeclInfo *> *seen) {
+gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
+	Fingerprint source = fp_init();
+	fp_add(&source, path);
+	fp_add(&source, checksum);
+	array_add(&m->fingerprint->debug_files, fp_finish(&source));
+}
+
+gb_internal u64 lb_fp_module_key(lbModuleFingerprint *fp) {
+	if (fp->debug_files.count == 0 && fp->read_only_decisions.count == 0) {
+		return fp->key;
+	}
+
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	auto work = inputs->write_roots;
-	if (work.count != 0) {
-		ptr_set_clear(seen);
+	Fingerprint h = fp_init();
+	fp_add(&h, fp->key);
+
+	auto procedures = array_make<u64>(temporary_allocator(), 0, fp->read_only_decisions.count);
+	for (auto const &entry : fp->read_only_decisions) {
+		Fingerprint proc = entry.value;
+		array_add(&procedures, fp_finish(&proc));
 	}
+	fp_sort_hashes(procedures);
+	fp_bytes(&h, procedures.data, procedures.count * gb_size_of(u64));
 
-	auto bodies = array_make<u64>(temporary_allocator(), 0, work.count);
-	for_array(i, work) {
-		DeclInfo *d = work[i];
-		if (ptr_set_update(seen, d)) {
-			continue;
-		}
+	fp_sort_hashes(fp->debug_files);
+	fp_bytes(&h, fp->debug_files.data, fp->debug_files.count * gb_size_of(u64));
+	return fp_finish(&h);
+}
 
-		if (d->fingerprint != nullptr) {
-			array_add(&bodies, d->fingerprint->hash);
-		}
+gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
+	TEMPORARY_ALLOCATOR_GUARD();
 
-		FOR_PTR_SET(e, d->deps) {
-			if (e->kind == Entity_Procedure &&
-			    e->decl_info != nullptr &&
-			    e->min_dep_count.load() != 0 &&
-			    !e->Procedure.is_foreign) {
-				array_add(&work, e->decl_info);
+	lbModule *m = part->m;
+	Fingerprint h = fp_init();
+	fp_add(&h, m->fingerprint->key);
+
+	PtrMap<Type *, u64> layouts = {};
+	map_init(&layouts);
+	defer (map_destroy(&layouts));
+
+	for (lbDebugNamedType const &type : part->homed) {
+		fp_add(&h, type.name);
+		fp_add(&h, fp_layout(&layouts, type.type));
+		if (type.type == t_typeid) {
+			for (TypeInfoPair const &tt : m->info->type_info_types_hash_map) {
+				fp_add(&h, tt.hash);
 			}
 		}
 	}
 
-	fp_flush_set(&inputs->ordered, bodies);
+	m->fingerprint->key = fp_finish(&h);
 }
 
-gb_internal String lb_fp_declaration_line(Entity *e) {
-	String source   = e->file != nullptr ? e->file->fullpath : String{};
-	String checksum = {};
-#if LLVM_VERSION_MAJOR >= 22
-	if (build_context.ODIN_DEBUG && e->file != nullptr) {
-		checksum = lb_debug_file_checksum(e->file);
-	}
-#endif
+struct lbFingerprintWork {
+	Array<lbModule *>                       modules;
+	PtrMap<lbModule *, lbFingerprintInputs> inputs;
+	std::atomic<isize>                      next;
+};
 
-	gbString line = gb_string_make_reserve(temporary_allocator(), 20 + e->token.string.len + source.len + checksum.len);
-	line = gb_string_append_fmt(line, "%016llx\t%.*s\t%.*s\t%.*s\n",
-	                            cast(unsigned long long)e->decl_info->fingerprint->hash,
-	                            LIT(e->token.string), LIT(source), LIT(checksum));
-	return make_string_c(line);
+gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
+	auto *work = cast(lbFingerprintWork *)data;
+
+	for (;;) {
+		isize i = work->next.fetch_add(1, std::memory_order_relaxed);
+		if (i >= work->modules.count) {
+			break;
+		}
+
+		TEMPORARY_ALLOCATOR_GUARD();
+
+		lbModule *m = work->modules[i];
+		lbFingerprintInputs *input = map_get(&work->inputs, m);
+		Fingerprint *h = &input->ordered;
+		if (m->is_debug_types_module) {
+			m->fingerprint->key = fp_finish(h);
+			continue;
+		}
+
+		if (build_context.ODIN_DEBUG) {
+			AstFile *file = lb_debug_compile_unit_file(m);
+			if (file != nullptr) {
+				fp_add(h, file->fullpath);
+				fp_add(h, lb_fp_checksum(file));
+			}
+		}
+
+		auto facts = array_make<u64>(temporary_allocator(), 0, input->entities.count);
+		auto lines = array_make<String>(temporary_allocator());
+		for (Entity *e : input->entities) {
+			Fingerprint decl = fp_init();
+			if (e->kind == Entity_Constant) {
+				i64 value = 0;
+				Type *type = lb_debug_constant(e, &value);
+				if (type == nullptr) {
+					continue;
+				}
+
+				fp_name(&decl, e);
+				fp_add(&decl, fp_type_id(type));
+				fp_add(&decl, value);
+			} else {
+				fp_add(&decl, e->decl_info->fingerprint->hash);
+			}
+
+			String source   = e->file != nullptr ? e->file->fullpath : String{};
+			String checksum = lb_fp_checksum(e->file);
+			fp_add(&decl, e->token.string);
+			fp_add(&decl, source);
+			fp_add(&decl, checksum);
+
+			u64 hash = fp_finish(&decl);
+			array_add(&facts, hash);
+			if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+				gbString line = gb_string_make_reserve(temporary_allocator(), 20 + e->token.string.len + source.len + checksum.len);
+				line = gb_string_append_fmt(line, "%016llx\t%.*s\t%.*s\t%.*s\n",
+				                            cast(unsigned long long)hash, LIT(e->token.string), LIT(source), LIT(checksum));
+				array_add(&lines, make_string_c(line));
+			}
+		}
+
+		fp_sort_hashes(facts);
+		fp_bytes(h, facts.data, facts.count * gb_size_of(u64));
+		m->fingerprint->key = fp_finish(h);
+
+		if (lines.count != 0) {
+			array_sort(lines, string_cmp);
+			gbString s = gb_string_make(heap_allocator(), "");
+			for (String line : lines) {
+				s = gb_string_append_length(s, line.text, line.len);
+			}
+			m->fingerprint->declarations = s;
+		}
+	}
+	return 0;
 }
 
 gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &args) {
@@ -153,23 +243,30 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	auto modules = lb_modules_in_order(gen, temporary_allocator());
+	lbFingerprintWork work = {};
+	work.modules = lb_modules_in_order(gen, temporary_allocator());
 
-	PtrMap<lbModule *, lbFingerprintInputs> inputs = {};
+	auto &modules = work.modules;
+	auto &inputs  = work.inputs;
 	map_init(&inputs, modules.count);
 	defer (map_destroy(&inputs));
 
-	u64 config = lb_fp_settings(args);
+	u64 config = lb_fp_settings(gen->info, args);
 	for (lbModule *m : modules) {
 		lbFingerprintInputs input = {};
-		input.ordered                = fp_init();
-		input.declarations.allocator = temporary_allocator();
-		input.write_roots.allocator  = temporary_allocator();
+		input.ordered            = fp_init();
+		input.entities.allocator = temporary_allocator();
+		m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
+		m->fingerprint->debug_files.allocator = heap_allocator();
 
 		fp_add(&input.ordered, config);
 		fp_add(&input.ordered, m->file_stem);
 		if (m->pkg != nullptr) {
 			fp_add(&input.ordered, m->pkg->fullpath);
+			DeclInfo *d = m->pkg->decl_info;
+			if (d != nullptr && d->fingerprint != nullptr) {
+				fp_add(&input.ordered, d->fingerprint->hash);
+			}
 		}
 		if (m->file != nullptr) {
 			fp_add(&input.ordered, m->file->fullpath);
@@ -183,21 +280,29 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 	Entity      *table       = scope_lookup_current(info->runtime_package->scope, string_interner_insert(str_lit("type_table")));
 
 	for (Entity *e : info->entities) {
-		if (!fp_is_live_declaration(e)) {
+		bool debug_constant = build_context.ODIN_DEBUG &&
+		                      e->kind == Entity_Constant &&
+		                      (e->scope->flags & ScopeFlag_File) != 0;
+		if (!debug_constant && !fp_is_live_declaration(e)) {
 			continue;
 		}
 
 		lbModule *m = e == table ? main_module : lb_module_of_entity(gen, e, main_module);
-		lbFingerprintInputs *input = map_get(&inputs, m);
+		array_add(&map_get(&inputs, m)->entities, e);
+	}
 
-		array_add(&input->declarations, lb_fp_declaration_line(e));
-		if (lb_fp_needs_write_scan(e)) {
-			array_add(&input->write_roots, e->decl_info);
+	if (build_context.ODIN_DEBUG) {
+		for (auto const &entry : builtin_pkg->scope->elements) {
+			Entity *e = entry.value;
+			if (e != nullptr && e->kind == Entity_Constant && (e->flags & EntityFlag_Used) != 0) {
+				lbModule *m = lb_module_of_entity(gen, e, main_module);
+				array_add(&map_get(&inputs, m)->entities, e);
+			}
 		}
 	}
 
-	// The existing backend numbers consecutive runs of dynamic initializers
-	// globally. Their order and names matter in both the owner and startup code.
+	// The existing backend numbers consecutive runs of dynamic initializers globally.
+	// Their order and names matter in both the owner and startup code.
 	Fingerprint *startup  = &map_get(&inputs, main_module)->ordered;
 	lbModule    *previous = nullptr;
 	isize        run      = 0;
@@ -237,8 +342,8 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		fp_name(startup, e);
 	}
 
-	// Include slot order, including holes. The table itself lives in the default
-	// module, whereas the records can be spread over several other modules.
+	// Include slot order, including holes.
+	// The table itself lives in the default module, whereas the records can be spread over several other modules.
 	PtrMap<Type *, u64> layouts = {};
 	map_init(&layouts);
 
@@ -258,46 +363,11 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 
 	map_destroy(&layouts);
 
-	// PtrSet grows in the permanent arena. Reuse its backing store across modules.
-	PtrSet<DeclInfo *> seen = {};
-	ptr_set_init(&seen);
-	defer (ptr_set_destroy(&seen));
-
-	Fingerprint debug = fp_init();
-	for (lbModule *m : modules) {
-		lbFingerprintInputs *input = map_get(&inputs, m);
-		lb_fp_write_dependencies(input, &seen);
-
-		array_sort(input->declarations, string_cmp);
-		for (String line : input->declarations) {
-			fp_add(&input->ordered, line);
-			fp_add(&debug, line);
-		}
+	TaskGroup group = {};
+	for (isize i = 0; i < global_thread_pool.threads.count; i++) {
+		thread_pool_add_task(&group, lb_fp_modules_worker, &work);
 	}
-
-	// Shared debug definitions can be requested by any live module.
-	u64 debug_inputs = fp_finish(&debug);
-	for (lbModule *m : modules) {
-		lbFingerprintInputs *input = map_get(&inputs, m);
-		if (m->is_debug_types_module) {
-			fp_add(&input->ordered, debug_inputs);
-		}
-
-		m->fingerprint      = permanent_alloc_item<lbModuleFingerprint>();
-		m->fingerprint->key = fp_finish(&input->ordered);
-
-		if (build_context.fingerprint_mode != Fingerprint_Diagnostics) {
-			continue;
-		}
-
-		gbString s = gb_string_make(heap_allocator(), "");
-		s = gb_string_append_fmt(s, "%016llx\t%.*s\n", cast(unsigned long long)m->fingerprint->key, LIT(m->file_stem));
-		for (String line : input->declarations) {
-			s = gb_string_append_length(s, line.text, line.len);
-		}
-
-		m->fingerprint->manifest = s;
-	}
+	thread_pool_wait(&group);
 
 	return true;
 }
@@ -321,7 +391,15 @@ gb_internal lbFingerprintResult lb_verify_object(lbModule *m, char const *module
 	String path = m->object_path;
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	gbString manifest = m->fingerprint->manifest;
+	lbModuleFingerprint *fp = m->fingerprint;
+	gbString manifest = gb_string_make(temporary_allocator(), "");
+	manifest = gb_string_append_fmt(manifest, "%016llx\t%.*s\t%016llx\n",
+	                                cast(unsigned long long)lb_fp_module_key(fp), LIT(m->file_stem),
+	                                cast(unsigned long long)fp->key);
+	if (fp->declarations != nullptr) {
+		manifest = gb_string_append_length(manifest, fp->declarations, gb_string_length(fp->declarations));
+	}
+
 	String   base     = concatenate3_strings(temporary_allocator(), build_context.fingerprint_dir,
 	                                         str_lit("/fp-"), m->file_stem);
 	lbFingerprintFiles files = lb_fp_files(base);
@@ -386,8 +464,8 @@ gb_internal bool lb_emit_diagnostic_object(lbModule *m) {
 	return true;
 }
 
-// One entry per module. The payload is the exact pre-emission bitcode followed
-// by the native object. Both are local to this toolchain and target.
+// One entry per module. The payload is the exact pre-emission bitcode followed by the native object.
+// Both are local to this toolchain and target.
 struct lbObjectHeader {
 	u64 key;
 	u64 bitcode_size;
@@ -413,7 +491,7 @@ gb_internal u64 lb_object_key(lbModule *m) {
 	fp_add(&h, m->gen->target_features);
 	fp_add(&h, get_reloc_mode());
 
-	fp_add(&h, m->fingerprint->key);
+	fp_add(&h, lb_fp_module_key(m->fingerprint));
 
 	return fp_finish(&h);
 }
@@ -530,8 +608,10 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	for (auto const &entry : gen->modules) {
 		lbModuleFingerprint *fp = entry.value->fingerprint;
 		counts[fp->result]++;
-		if (fp->manifest != nullptr) {
-			gb_string_free(fp->manifest);
+		array_free(&fp->debug_files);
+		map_destroy(&fp->read_only_decisions);
+		if (fp->declarations != nullptr) {
+			gb_string_free(fp->declarations);
 		}
 	}
 

@@ -1585,6 +1585,15 @@ gb_internal lbValue lb_address_of_load_to_read(lbProcedure *p, lbValue value) {
 	return lbValue{c.temp, ptr.type};
 }
 
+enum lbReadOnlyDecision {
+	lbReadOnly_RangeSnapshot,
+	lbReadOnly_ParameterCopy,
+	lbReadOnly_ArgumentCopy,
+	lbReadOnly_COUNT,
+};
+
+gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result);
+
 gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
@@ -1676,6 +1685,7 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 			for (LLVMValueRef fn : sc.callees) {
 				read_only = read_only && lb_is_read_only(&r, fn);
 			}
+			lb_fp_read_only_decision(m, sc.placeholder, lbReadOnly_RangeSnapshot, read_only);
 			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
 			LLVMInstructionEraseFromParent(sc.placeholder);
 		}
@@ -1686,20 +1696,22 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	for (auto const &entry : gen->modules) {
 		lbModule *m = entry.value;
 		for (lbKeptCopy const &c : m->kept_copies) {
+			bool drop = false;
 			if (c.param) {
-				if (lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)))) {
-					lb_drop_copy(c.copy, c.temp);
-				}
-				continue;
+				drop = lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)));
+			} else {
+				LLVMValueRef call = lb_call_given(c.temp);
+				drop = call != nullptr &&
+				       lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
+				       lb_nothing_writes_between(&r, c.copy, call);
 			}
-			LLVMValueRef call = lb_call_given(c.temp);
-			if (call != nullptr &&
-			    lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
-			    lb_nothing_writes_between(&r, c.copy, call)) {
+
+			lb_fp_read_only_decision(m, c.copy, c.param ? lbReadOnly_ParameterCopy : lbReadOnly_ArgumentCopy, drop);
+			if (drop) {
 				lb_drop_copy(c.copy, c.temp);
-				continue;
+			} else if (!c.param) {
+				array_add(&m->call_temps, c.temp);
 			}
-			array_add(&m->call_temps, c.temp);
 		}
 		array_free(&m->kept_copies);
 	}

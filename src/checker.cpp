@@ -926,7 +926,6 @@ gb_internal void check_scope_usage(Checker *c, Scope *scope, u64 vet_flags) {
 struct DeclFingerprint {
 	Array<Ast *>      sites;
 	Array<DeclInfo *> children;
-	bool              has_snapshot_calls;
 	bool              sealed;
 	u64               hash;
 };
@@ -941,22 +940,25 @@ gb_internal DeclFingerprint *decl_fingerprint(DeclInfo *d) {
 	return d->fingerprint;
 }
 
-gb_internal void record_fingerprint_site(CheckerContext *c, Ast *node) {
-	if (build_context.fingerprint_mode == Fingerprint_Disabled ||
-	    node == nullptr || c->decl == nullptr) {
-		return;
-	}
-
+gb_internal bool can_record_fingerprint_site(CheckerContext *c) {
 	// A signature probe can be replayed without visiting any of its expressions.
 	// Use the selected procedure's full, bound signature at the caller instead.
-	if (c->trial_entities != nullptr ||
-	    is_error_muted() || c->no_polymorphic_errors ||
-	    (c->poly_dep_capture != nullptr && c->poly_dep_capture->decl == c->decl)) {
+	return c->decl != nullptr &&
+	       c->trial_entities == nullptr &&
+	       !is_error_muted() && !c->no_polymorphic_errors &&
+	       (c->poly_dep_capture == nullptr || c->poly_dep_capture->decl != c->decl);
+}
+
+gb_internal void record_fingerprint_site(CheckerContext *c, Ast *node) {
+	if (build_context.fingerprint_mode == Fingerprint_Disabled || node == nullptr || !can_record_fingerprint_site(c)) {
 		return;
 	}
 
 	rw_mutex_lock(&c->decl->deps_mutex);
-	array_add(&decl_fingerprint(c->decl)->sites, node);
+	auto &sites = decl_fingerprint(c->decl)->sites;
+	if (sites.count == 0 || sites[sites.count-1] != node) {
+		array_add(&sites, node);
+	}
 	rw_mutex_unlock(&c->decl->deps_mutex);
 }
 
@@ -1787,6 +1789,7 @@ gb_internal void init_checker_info(CheckerInfo *i) {
 	array_init(&i->fini_procedures, a, 0, 0);
 	array_init(&i->required_foreign_imports_through_force, a, 0, 0);
 	array_init(&i->defineables, a);
+	ptr_set_init(&i->global_config_deps, 0);
 
 	map_init(&i->objc_msgSend_types);
 	mpsc_init(&i->objc_class_implementations, a);
@@ -1834,6 +1837,7 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	array_free(&i->variable_init_order);
 	array_free(&i->required_foreign_imports_through_force);
 	array_free(&i->defineables);
+	ptr_set_destroy(&i->global_config_deps);
 
 	array_free(&i->all_procedures);
 
@@ -7248,7 +7252,7 @@ gb_internal GlibcBinding glibc_binding_of(Entity *e, String *link_name) {
 	return GlibcBinding_Other;
 }
 
-// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error, 
+// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error,
 // as the program would not start on that glibc. Only what is in the minimum dependency set counts,
 // so the unused bindings of a package, such as most of `core:sys/posix`, stay silent.
 gb_internal void check_glibc_versions(Checker *c) {

@@ -39,7 +39,7 @@ def compare(odin, root, *flags, generated=None):
         names = full.keys() | cached.keys() | verified.keys()
         raise AssertionError([k for k in names if not full.get(k) == cached.get(k) == verified.get(k)])
     match = re.search(r"Object cache: (\d+) reused, (\d+) generated", msg)
-    if not match or sum(map(int, match.groups())) != len(full):
+    if not match or sum(map(int, match.groups())) != len(full) or ", 0 IR changes," not in msg:
         raise AssertionError(msg)
     if generated is not None and int(match[2]) != generated:
         raise AssertionError(msg)
@@ -107,12 +107,16 @@ main :: proc() {
         compare(odin, root, "-debug")
         compare(odin, root, "-debug", generated=0)
 
+        main_file = src / "main.odin"
+        main_file.write_text(main_file.read_text().replace("lib.answer()", "lib.answer() + 1"))
+        compare(odin, root, "-debug", generated=1)
+        main_file.write_text(main_file.read_text().replace("lib.answer() + 1", "lib.answer()"))
+
         lib.write_text("""package lib
 Box :: struct($T: typeid) {v: T}
 apply :: proc(x: Box($T), $n: int) -> int {return int(x.v) + n}
 N :: 42
 """)
-        main_file = src / "main.odin"
         expr = "lib.apply(lib.Box(int){v = 3}, lib.N) + int(type_info_of(lib.Box(int)).size)"
         main_file.write_text(main_file.read_text().replace("lib.answer()", expr))
         compare(odin, root)
@@ -121,14 +125,52 @@ N :: 42
         lib.write_text(lib.read_text().replace("v: T", "v: T, b: int"))
         compare(odin, root)
 
+        # A define can change both a nested layout and a polymorphic signature.
+        lib.write_text("""package lib
+Count :: #config(COUNT, 2)
+Box :: struct($T: typeid) {items: [Count]T}
+read :: proc(b: Box($T)) -> T {return b.items[Count-1]}
+""")
+        call = "lib.read(lib.Box(int){}) + size_of(lib.Box(int))"
+        main_file.write_text(main_file.read_text().replace(expr, call))
+        before = compare(odin, root, "-define:COUNT=2")
+        after = compare(odin, root, "-define:COUNT=3")
+        if before["main.obj"] == after["main.obj"]:
+            raise AssertionError("configured layout did not reach the caller")
+
         data = lib.parent / "input.txt"
         data.write_text("a")
         lib.write_text('package lib\nData :: #load("input.txt", string)\n')
-        main_file.write_text(main_file.read_text().replace(expr, "int(lib.Data[0])"))
+        main_file.write_text(main_file.read_text().replace(call, "int(lib.Data[0])"))
         first = compare(odin, root)
         data.write_text("b")
         if first["main.obj"] == compare(odin, root)["main.obj"]:
             raise AssertionError("embedded data change did not reach the caller")
+
+        # At -o:size the loop can snapshot the array header only for read-only calls.
+        lib.write_text("""package lib
+count: int
+read :: #force_no_inline proc(x: int) -> int {return x + 1}
+""")
+        main_file.write_text("""package main
+import "lib"
+items: [dynamic]int
+total: int
+sum :: #force_no_inline proc(xs: [dynamic]int) -> (n: int) {
+	for x in xs {
+		n += lib.read(x)
+	}
+	return
+}
+main :: proc() {total = sum(items)}
+""")
+        first = compare(odin, root, "-o:size")
+        lib.write_text(lib.read_text().replace("+ 1", "+ 2"))
+        second = compare(odin, root, "-o:size", generated=1)
+        lib.write_text(lib.read_text().replace("return x", "count += 1; return x"))
+        third = compare(odin, root, "-o:size", generated=2)
+        if first["main.obj"] != second["main.obj"] or second["main.obj"] == third["main.obj"]:
+            raise AssertionError("range snapshot did not track the callee's writes")
 
 
 if __name__ == "__main__":
