@@ -10,7 +10,10 @@ _posix_absolute_path :: proc(fd: posix.FD, name: string, allocator: runtime.Allo
 	F_GETPATH :: 50
 
 	buf: [posix.PATH_MAX]byte
-	if posix.fcntl(fd, posix.FCNTL_Cmd(F_GETPATH), &buf) != 0 {
+	if posix.fcntl(fd, posix.FCNTL_Cmd(F_GETPATH), &buf) != 0 || buf[0] == 0 {
+		if posix.fcntl(fd, .GETFD) != -1 {
+			return _posix_absolute_path_from_name(name, allocator)
+		}
 		err = _get_platform_error()
 		return
 	}
