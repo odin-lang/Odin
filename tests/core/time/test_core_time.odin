@@ -103,6 +103,14 @@ rfc3339_tests :: []RFC3339_Test{
 	// HH:MM format, and this timestamp uses the closest representable UTC offset.
 	{"1937-01-01 12:00:27.87+00:20", {-1041335972130000000}, false, 20,  28, false},
 	{"1937-01-01 12:00:27.87+00:20", {-1041337172130000000}, true,  0,   28, false},
+
+	// A fraction has one or more digits. Digits past nanoseconds are read and dropped.
+	{"1985-04-12T23:20:50.5Z",           {482196050500000000},  true,  0,    22, false},
+	{"1985-04-12T23:20:50.123456789Z",   {482196050123456789},  true,  0,    30, false},
+	{"1985-04-12T23:20:50.1234567891Z",  {482196050123456789},  true,  0,    31, false},
+	{"1985-04-12T23:20:50.123456+02:00", {482188850123456000},  true,  0,    32, false},
+	{"1985-04-12T23:20:50.Z",            {},                    true,  0,    0,  false},
+	{"1985-04-12T23:20:50.123",          {},                    true,  0,    0,  false},
 }
 
 ISO8601_Test :: struct{
@@ -224,6 +232,13 @@ test_print_rfc3339 :: proc(t: ^testing.T) {
 		testing.expectf(
 			t, printed_timestamp == test.printed,
 			"expected is %w, printed is %w", test.printed, printed_timestamp,
+		)
+
+		parsed, offset, consumed := time.rfc3339_to_time_and_offset(printed_timestamp)
+		testing.expectf(
+			t, parsed == timestamp && offset == test.utc_offset && consumed == len(printed_timestamp),
+			"%w read back as %v (nsec: %v), offset %v, %v bytes consumed",
+			printed_timestamp, parsed, parsed._nsec, offset, consumed,
 		)
 	}
 }
