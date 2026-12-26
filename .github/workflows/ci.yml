@@ -86,10 +86,10 @@ jobs:
         run: |
           sudo apt-get install libcurl4-openssl-dev libmbedtls-dev
 
-      - name: Install libcurl (macOS)
+      - name: Install libcurl and OpenSSL (macOS)
         if: matrix.os == 'macos-latest'
         run: |
-          brew install curl mbedtls
+          brew install curl mbedtls openssl
 
       # Need to save all downloaded apt packages in "$RUNNER_TEMP/apt-cache/" so that actions/checkout@v7 will pick them up
       - name: Save apt package archives
@@ -135,6 +135,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           ./odin test tests/core/nbio -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
+          ./odin test tests/core/nbio/tls -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
           ./odin test tests/core/http/server -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
       - name: Linux core:os tests without openat2
         if: runner.os == 'Linux'
@@ -514,6 +515,7 @@ jobs:
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          set LIB=C:\Program Files\OpenSSL\lib\VC\x64\MD;%LIB%
           copy vendor\lua\5.4\windows\*.dll .
           odin test tests/vendor -all-packages -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true %ODIN_ASAN%
       - name: Vendor Lua 5.5 tests
