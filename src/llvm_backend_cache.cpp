@@ -151,13 +151,9 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 	Fingerprint h = {};
 	fp_add(&h, m->fingerprint->current.key.hash);
 
-	PtrMap<Type *, u64> layouts = {};
-	map_init(&layouts);
-	defer (map_destroy(&layouts));
-
 	for (lbDebugNamedType const &type : part->homed) {
 		fp_add(&h, type.name);
-		fp_add(&h, fp_layout(&layouts, type.type));
+		fp_add(&h, fp_layout(type.type));
 		if (type.type == t_typeid) {
 			for (TypeInfoPair const &tt : m->info->type_info_types_hash_map) {
 				fp_add(&h, tt.hash);
@@ -371,9 +367,6 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 
 	// Include slot order, including holes.
 	// The table itself lives in the default module, whereas the records can be spread over several other modules.
-	PtrMap<Type *, u64> layouts = {};
-	map_init(&layouts);
-
 	for_array(i, info->type_info_types_hash_map) {
 		TypeInfoPair tt = info->type_info_types_hash_map[i];
 		fp_add(startup, tt.hash);
@@ -384,7 +377,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 
 			fp_add(part, i);
 			fp_add(part, tt.hash);
-			fp_add(part, fp_layout(&layouts, tt.type));
+			fp_add(part, fp_layout(tt.type));
 		}
 	}
 
@@ -394,7 +387,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 		auto records = array_make<u64>(temporary_allocator());
 		for (Entity *e : info->entities) {
 			if (e->kind == Entity_TypeName && fp_is_live_declaration(e)) {
-				array_add(&records, fp_layout(&layouts, e->type));
+				array_add(&records, fp_layout(e->type));
 			}
 		}
 		Fingerprint types = {};
@@ -403,7 +396,6 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			fp_add(&m->fingerprint->current.key, types.hash);
 		}
 	}
-	map_destroy(&layouts);
 
 	TaskGroup group = {};
 	for (isize i = 0; i < global_thread_pool.threads.count; i++) {

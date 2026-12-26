@@ -50,10 +50,8 @@ gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
 }
 
 struct FingerprintContext {
-	CheckerInfo *         info;
-	PtrMap<Type   *, u64> layouts;    // Type             -> hash of its identity  (base type and embedded layouts)
-	PtrMap<Entity *, u64> interfaces; // Entity           -> hash of its interface (excluding procedure bodies)
-	PtrMap<Ast    *, u64> compounds;  // Compound literal -> hash of its source    (type and resolved elements)
+	CheckerInfo *      info;
+	PtrMap<Ast *, u64> compounds; // Compound literal -> hash of its source (type and resolved elements)
 };
 
 gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
@@ -238,17 +236,20 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 	}
 }
 
+// After checking, workers can compute the same layout or interface independently.
+// Only the hash is shared. A zero hash just means we compute it again.
+
 // The canonical base includes field order, tags, packing, union variants etc.
 // Follow embedded types since their canonical names alone do not describe layout.
 // A pointer breaks recursion. Selecting/dereferencing it records the actual use.
-gb_internal u64 fp_layout(PtrMap<Type *, u64> *layouts, Type *t) {
+gb_internal u64 fp_layout(Type *t) {
 	if (t == nullptr || t->kind == Type_Invalid) {
 		return 0;
 	}
 
-	u64 *found = map_get(layouts, t);
-	if (found != nullptr) {
-		return *found;
+	u64 cached = t->layout_fingerprint.load(std::memory_order_relaxed);
+	if (cached != 0) {
+		return cached;
 	}
 
 	Type *b = base_type(t);
@@ -263,51 +264,51 @@ gb_internal u64 fp_layout(PtrMap<Type *, u64> *layouts, Type *t) {
 	switch (b->kind) {
 	case Type_Struct:
 		for (Entity *field : b->Struct.fields) {
-			fp_add(&h, fp_layout(layouts, field->type));
+			fp_add(&h, fp_layout(field->type));
 		}
 		break;
 	case Type_Union:
 		for (Type *variant : b->Union.variants) {
-			fp_add(&h, fp_layout(layouts, variant));
+			fp_add(&h, fp_layout(variant));
 		}
 		break;
 	case Type_Tuple:
 		for (Entity *v : b->Tuple.variables) {
-			fp_add(&h, fp_layout(layouts, v->type));
+			fp_add(&h, fp_layout(v->type));
 		}
 		break;
 	case Type_Enum:
-		fp_add(&h, fp_layout(layouts, b->Enum.base_type));
+		fp_add(&h, fp_layout(b->Enum.base_type));
 		break;
 	case Type_Array:
-		fp_add(&h, fp_layout(layouts, b->Array.elem));
+		fp_add(&h, fp_layout(b->Array.elem));
 		break;
 	case Type_EnumeratedArray:
-		fp_add(&h, fp_layout(layouts, b->EnumeratedArray.index));
-		fp_add(&h, fp_layout(layouts, b->EnumeratedArray.elem));
+		fp_add(&h, fp_layout(b->EnumeratedArray.index));
+		fp_add(&h, fp_layout(b->EnumeratedArray.elem));
 		break;
 	case Type_FixedCapacityDynamicArray:
-		fp_add(&h, fp_layout(layouts, b->FixedCapacityDynamicArray.elem));
+		fp_add(&h, fp_layout(b->FixedCapacityDynamicArray.elem));
 		break;
 	case Type_BitField:
-		fp_add(&h, fp_layout(layouts, b->BitField.backing_type));
+		fp_add(&h, fp_layout(b->BitField.backing_type));
 		for (Entity *field : b->BitField.fields) {
-			fp_add(&h, fp_layout(layouts, field->type));
+			fp_add(&h, fp_layout(field->type));
 		}
 		break;
 	case Type_BitSet:
-		fp_add(&h, fp_layout(layouts, b->BitSet.elem));
-		fp_add(&h, fp_layout(layouts, b->BitSet.underlying));
+		fp_add(&h, fp_layout(b->BitSet.elem));
+		fp_add(&h, fp_layout(b->BitSet.underlying));
 		break;
 	case Type_SimdVector:
-		fp_add(&h, fp_layout(layouts, b->SimdVector.elem));
+		fp_add(&h, fp_layout(b->SimdVector.elem));
 		break;
 	case Type_Matrix:
-		fp_add(&h, fp_layout(layouts, b->Matrix.elem));
+		fp_add(&h, fp_layout(b->Matrix.elem));
 		break;
 	}
 
-	map_set(layouts, t, h.hash);
+	t->layout_fingerprint.store(h.hash, std::memory_order_relaxed);
 	return h.hash;
 }
 
@@ -332,7 +333,7 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 
 		for (Entity *v : tuple->Tuple.variables) {
 			fp_add(h, v->kind);
-			fp_add(h, fp_layout(&c->layouts, v->type));
+			fp_add(h, fp_layout(v->type));
 			fp_add(h, v->flags & (EntityFlag_ByPtr|EntityFlag_NoAlias|EntityFlag_NoCapture|
 			                      EntityFlag_CVarArg|EntityFlag_Ellipsis));
 
@@ -357,9 +358,9 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		return 0;
 	}
 
-	u64 *found = map_get(&c->interfaces, e);
-	if (found != nullptr) {
-		return *found;
+	u64 cached = e->interface_fingerprint.load(std::memory_order_relaxed);
+	if (cached != 0) {
+		return cached;
 	}
 
 	Fingerprint h = {};
@@ -367,7 +368,7 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 	fp_add(&h, e->flags & (EntityFlag_Disabled|EntityFlag_Cold|EntityFlag_Require|EntityFlag_ByPtr|
 	                       EntityFlag_CustomLinkage_Internal|EntityFlag_CustomLinkage_Strong|
 	                       EntityFlag_CustomLinkage_Weak|EntityFlag_CustomLinkage_LinkOnce));
-	fp_add(&h, fp_layout(&c->layouts, e->type));
+	fp_add(&h, fp_layout(e->type));
 
 	switch (e->kind) {
 	case Entity_Procedure: {
@@ -409,12 +410,12 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		break;
 	}
 
-	map_set(&c->interfaces, e, h.hash);
+	e->interface_fingerprint.store(h.hash, std::memory_order_relaxed);
 	return h.hash;
 }
 
-gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type) {
-	fp_add(h, fp_layout(&c->layouts, type));
+gb_internal void fp_site_type(Fingerprint *h, Type *type) {
+	fp_add(h, fp_layout(type));
 
 	Type *b = base_type(type);
 	if (b == nullptr) {
@@ -423,14 +424,14 @@ gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type)
 
 	switch (b->kind) {
 	case Type_Map:
-		fp_add(h, fp_layout(&c->layouts, b->Map.key));
-		fp_add(h, fp_layout(&c->layouts, b->Map.value));
+		fp_add(h, fp_layout(b->Map.key));
+		fp_add(h, fp_layout(b->Map.value));
 		break;
 	case Type_Slice:
-		fp_add(h, fp_layout(&c->layouts, b->Slice.elem));
+		fp_add(h, fp_layout(b->Slice.elem));
 		break;
 	case Type_DynamicArray:
-		fp_add(h, fp_layout(&c->layouts, b->DynamicArray.elem));
+		fp_add(h, fp_layout(b->DynamicArray.elem));
 		break;
 	}
 }
@@ -444,7 +445,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 	fp_add(&h, node->viral_state_flags.load());
 	fp_add(&h, node->tav.mode);
 
-	fp_site_type(c, &h, node->tav.type);
+	fp_site_type(&h, node->tav.type);
 	fp_value(c, &h, node->tav.value());
 
 	switch (node->kind) {
@@ -460,7 +461,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 		fp_add(&h, s.is_soa_split_view);
 
 		if (s.expr != nullptr && s.expr->tav.type != nullptr) {
-			fp_add(&h, fp_layout(&c->layouts, type_deref(s.expr->tav.type)));
+			fp_add(&h, fp_layout(type_deref(s.expr->tav.type)));
 		}
 	} break;
 
@@ -475,7 +476,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 		fp_add(&h, call.tailing);
 
 		Type *t = call.proc->tav.type;
-		fp_add(&h, fp_layout(&c->layouts, t));
+		fp_add(&h, fp_layout(t));
 
 		if (callee == nullptr || callee->kind != Entity_Procedure) {
 			fp_signature(c, &h, t);
@@ -584,7 +585,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	fp_flush_set(&h, facts);
 
 	for (TypeInfoPair const &tt : d->type_info_deps) {
-		array_add(&facts, fp_layout(&c->layouts, tt.type));
+		array_add(&facts, fp_layout(tt.type));
 	}
 	fp_flush_set(&h, facts);
 
@@ -633,8 +634,6 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 
 	FingerprintContext c = {};
 	c.info = work->info;
-	map_init(&c.layouts);
-	map_init(&c.interfaces);
 	map_init(&c.compounds);
 
 	auto const &entities = c.info->entities;
@@ -665,8 +664,6 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 	}
 
 	map_destroy(&c.compounds);
-	map_destroy(&c.interfaces);
-	map_destroy(&c.layouts);
 
 	return 0;
 }

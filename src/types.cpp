@@ -367,6 +367,7 @@ struct Type {
 	std::atomic<i64>    cached_size;
 	std::atomic<i64>    cached_align;
 	std::atomic<u64>    canonical_hash;
+	std::atomic<u64>    layout_fingerprint;
 	std::atomic<Type *> cached_pointer;
 	union {
 #define TYPE_KIND(k, ...) GB_JOIN2(Type, k) k;

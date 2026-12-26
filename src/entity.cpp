@@ -252,6 +252,8 @@ struct Entity {
 	String      deprecated_message;
 	String      warning_message;
 
+	std::atomic<u64> interface_fingerprint;
+
 	// IMPORTANT NOTE(bill): This must be a discriminated union because of patching
 	// later entity kinds
 	union {
@@ -272,7 +274,6 @@ struct Entity {
 			Ast *init_expr; // only used for some variables within procedure bodies
 			i32  field_index;
 			i32  field_group_index;
-			u8   bit_field_bit_size;
 
 			ParameterValue param_value;
 
@@ -288,6 +289,7 @@ struct Entity {
 			i64        custom_align;
 			CommentGroup *docs;
 			CommentGroup *comment;
+			u8         bit_field_bit_size;
 			bool       is_foreign;
 			bool       is_export;
 			bool       is_global;
