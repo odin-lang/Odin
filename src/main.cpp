@@ -2606,18 +2606,16 @@ gb_internal void show_parse_timings(Parser *p, Timings *t) {
 		}
 	}
 
-	f64 cpu_freq = thread_cpu_time_freq();
-
 	isize tokens = p->total_token_count;
 	isize lines  = p->total_line_count;
 	isize total_file_size = 0;
 
 	f64 load_time          = 0;
-	f64 load_cpu_time      = 0;
+	u64 load_cpu_ticks     = 0;
 	f64 parse_time         = 0;
-	f64 parse_cpu_time     = 0;
+	u64 parse_cpu_ticks    = 0;
 	f64 setup_time         = 0;
-	f64 setup_cpu_time     = 0;
+	u64 setup_cpu_ticks    = 0;
 	f64 tokenize_time      = 0;
 	u64 tokenize_cpu_ticks = 0;
 
@@ -2626,14 +2624,12 @@ gb_internal void show_parse_timings(Parser *p, Timings *t) {
 		load_time       += file->time_to_load;
 		parse_time      += file->time_to_parse;
 		setup_time      += file->time_to_setup_decls;
-		load_cpu_time   += cast(f64)file->cpu_time_to_load/cpu_freq;
-		parse_cpu_time  += cast(f64)file->cpu_time_to_parse/cpu_freq;
-		setup_cpu_time  += cast(f64)file->cpu_time_to_setup_decls/cpu_freq;
+		load_cpu_ticks  += file->cpu_time_to_load;
+		parse_cpu_ticks += file->cpu_time_to_parse;
+		setup_cpu_ticks += file->cpu_time_to_setup_decls;
 
 		add_time_to_tokenize_only(file, &tokenize_time, &tokenize_cpu_ticks);
 	}
-
-	f64 tokenize_cpu_time = cast(f64)tokenize_cpu_ticks/cpu_freq;
 
 	f64 wall_time = 0;
 	for (TimeStamp const &s : t->sections) {
@@ -2644,14 +2640,25 @@ gb_internal void show_parse_timings(Parser *p, Timings *t) {
 	}
 
 	isize thread_count = gb_max(global_thread_pool.threads.count, 1);
-	f64 task_time     = load_time + parse_time + setup_time;
-	f64 task_cpu_time = load_cpu_time + parse_cpu_time + setup_cpu_time;
+	f64 task_time      = load_time + parse_time + setup_time;
+	u64 task_cpu_ticks = load_cpu_ticks + parse_cpu_ticks + setup_cpu_ticks;
 	f64 mib = cast(f64)total_file_size/(1024.0*1024.0);
 
-	auto const &row = [&](char const *label, f64 time, f64 cpu_time, bool rates) {
-		gb_printf_err("    %s - %9.3f ms  %9.3f ms", label, 1.0e3*time, 1.0e3*cpu_time);
-		if (rates) {
-			f64 lines_per_second = cast(f64)lines/cpu_time;
+	// A million ticks is a million cycles on Windows and a millisecond elsewhere.
+#if defined(GB_SYSTEM_WINDOWS)
+	bool const cpu_cycles = true;
+#else
+	bool const cpu_cycles = false;
+#endif
+	char const *cpu_unit  = cpu_cycles ? "Mcycles" : "ms";
+	char const *cost_unit = cpu_cycles ? "cycles"  : "us";
+	f64 const cost_scale  = cpu_cycles ? 1.0 : 1.0e-3;
+
+	auto const &row = [&](char const *label, f64 time, f64 ticks, bool rates) {
+		gb_printf_err("    %s - %9.3f ms  %9.3f %s", label, 1.0e3*time, 1.0e-6*ticks, cpu_unit);
+		f64 seconds = cpu_cycles ? time : 1.0e-9*ticks;
+		if (rates && seconds > 0 && tokens > 0 && lines > 0) {
+			f64 lines_per_second = cast(f64)lines/seconds;
 			char const *loc = "  LOC/s";
 			if (lines_per_second >= 1.0e6) {
 				lines_per_second /= 1.0e6;
@@ -2660,37 +2667,44 @@ gb_internal void show_parse_timings(Parser *p, Timings *t) {
 				lines_per_second /= 1.0e3;
 				loc = " kLOC/s";
 			}
-			gb_printf_err("  %7.3f us/token  %7.3f us/line  %8.2f MiB/s  %7.2f%s",
-			              1.0e6*cpu_time/cast(f64)tokens, 1.0e6*cpu_time/cast(f64)lines, mib/cpu_time, lines_per_second, loc);
+			gb_printf_err("  %7.3f %s/token  %7.3f %s/line  %8.2f MiB/s  %7.2f%s",
+			              cost_scale*ticks/cast(f64)tokens, cost_unit, cost_scale*ticks/cast(f64)lines, cost_unit,
+			              mib/seconds, lines_per_second, loc);
 		}
 		gb_printf_err("\n");
 	};
 
 	gb_printf_err("Parsing (%td files, %td lines, %td tokens, %.2f MiB, %td threads)\n", all_files.count, lines, tokens, mib, thread_count);
 	gb_printf_err("    parse files                      - %9.3f ms (wall time)\n", 1.0e3*wall_time);
-	gb_printf_err("                                         wall time   CPU time  (rates from the CPU time)\n");
-	row(          "file tasks                      ", task_time, task_cpu_time, false);
-	row(          "  loading files                 ", load_time, load_cpu_time, false);
-	row(          "  tokenizing and parsing        ", parse_time, parse_cpu_time, true);
-	row(          "  setting up decls and imports  ", setup_time, setup_cpu_time, false);
-	row(          "tokenizing alone, 1 thread      ", tokenize_time, tokenize_cpu_time, true);
+	if (cpu_cycles) {
+		gb_printf_err("                                         wall time    CPU cycles   (throughput from summed wall time)\n");
+	} else {
+		gb_printf_err("                                         wall time   CPU time  (rates from the CPU time)\n");
+	}
+	row(          "file tasks                      ", task_time, cast(f64)task_cpu_ticks, false);
+	row(          "  loading files                 ", load_time, cast(f64)load_cpu_ticks, false);
+	row(          "  tokenizing and parsing        ", parse_time, cast(f64)parse_cpu_ticks, true);
+	row(          "  setting up decls and imports  ", setup_time, cast(f64)setup_cpu_ticks, false);
+	row(          "tokenizing alone, 1 thread      ", tokenize_time, cast(f64)tokenize_cpu_ticks, true);
 	if (build_context.thread_count == 1) {
-		row(      "parsing alone (estimated)       ", parse_time-tokenize_time, parse_cpu_time-tokenize_cpu_time, true);
+		row(      "parsing alone (estimated)       ", parse_time-tokenize_time, cast(f64)parse_cpu_ticks-cast(f64)tokenize_cpu_ticks, true);
 	} else {
 		gb_printf_err("    parsing alone                    - estimated with -thread-count:1\n");
 	}
-	gb_printf_err("    the file tasks kept the threads %.0f%% busy and %.0f%% of their time was spent running\n",
-	              100.0*task_time/(wall_time*cast(f64)thread_count), 100.0*task_cpu_time/task_time);
-	gb_printf_err("\n");
+	gb_printf_err("    the file tasks kept the threads %.0f%% busy", 100.0*task_time/(wall_time*cast(f64)thread_count));
+	if (!cpu_cycles) {
+		gb_printf_err(" and %.0f%% of their time was spent running", 100.0e-9*cast(f64)task_cpu_ticks/task_time);
+	}
+	gb_printf_err("\n\n");
 
 	array_sort(all_files, file_cpu_time_to_parse_cmp);
-	gb_printf_err("Slowest files to tokenize and parse, by CPU time\n");
+	gb_printf_err("Slowest files to tokenize and parse, by CPU %s\n", cpu_cycles ? "cycles" : "time");
 	for (isize i = 0; i < gb_min(all_files.count, 8); i++) {
 		AstFile *file = all_files[i];
-		f64 cpu_time = cast(f64)file->cpu_time_to_parse/cpu_freq;
-		gb_printf_err("    %9.3f ms  %9.3f ms (wall)  %8td tokens  %7.3f us/token  %.*s\n",
-		              1.0e3*cpu_time, 1.0e3*file->time_to_parse, file->token_count,
-		              1.0e6*cpu_time/cast(f64)gb_max(file->token_count, 1), LIT(file->fullpath));
+		f64 ticks = cast(f64)file->cpu_time_to_parse;
+		gb_printf_err("    %9.3f %s  %9.3f ms (wall)  %8td tokens  %7.3f %s/token  %.*s\n",
+		              1.0e-6*ticks, cpu_unit, 1.0e3*file->time_to_parse, file->token_count,
+		              cost_scale*ticks/cast(f64)gb_max(file->token_count, 1), cost_unit, LIT(file->fullpath));
 	}
 	gb_printf_err("\n");
 }
