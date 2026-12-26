@@ -1,24 +1,22 @@
 // Diagnostic only. Checking records sites next to DeclInfo::deps. Seal them once
 // untyped expressions, deferred targets, escape analysis and RTTI indices are final.
 // No AST walk, and no dependence on allocation, worker or set iteration order.
-struct Fingerprint {
-	TypeidHashContext ctx;
-};
+typedef TypeidHashContext Fingerprint;
 
 gb_internal Fingerprint fp_init() {
 	Fingerprint h = {};
-	typeid_hash_context_init(&h.ctx);
+	typeid_hash_context_init(&h);
 	return h;
 }
 
 gb_internal void fp_add(Fingerprint *h, u64 n) {
-	typeid_hash_context_update(&h->ctx, &n, sizeof(n));
+	typeid_hash_context_update(h, &n, sizeof(n));
 }
 
 gb_internal void fp_bytes(Fingerprint *h, void const *p, isize n) {
 	fp_add(h, n);
 	if (n != 0) {
-		typeid_hash_context_update(&h->ctx, p, n);
+		typeid_hash_context_update(h, p, n);
 	}
 }
 
@@ -27,10 +25,11 @@ gb_internal void fp_add(Fingerprint *h, String s) {
 }
 
 gb_internal u64 fp_finish(Fingerprint *h) {
-	return typeid_hash_context_fini(&h->ctx);
+	return typeid_hash_context_fini(h);
 }
 
-gb_internal void fp_unordered(Fingerprint *h, Array<u64> &items) {
+// Fold a set into the fingerprint and reuse its storage for the next set.
+gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
 	array_sort(items, [](void const *a, void const *b) -> int {
 		return u64_cmp(*cast(u64 const *)a, *cast(u64 const *)b);
 	});
@@ -43,6 +42,7 @@ gb_internal void fp_unordered(Fingerprint *h, Array<u64> &items) {
 		}
 	}
 	fp_add(h, count);
+	items.count = 0;
 }
 
 struct FingerprintContext {
@@ -195,11 +195,11 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 // The canonical base includes field order, tags, packing, union variants etc.
 // Follow embedded types since their canonical names alone do not describe layout.
 // A pointer breaks recursion. Selecting/dereferencing it records the actual use.
-gb_internal u64 fp_layout(FingerprintContext *c, Type *t) {
+gb_internal u64 fp_layout(PtrMap<Type *, u64> *layouts, Type *t) {
 	if (t == nullptr || t->kind == Type_Invalid) {
 		return 0;
 	}
-	u64 *found = map_get(&c->layouts, t);
+	u64 *found = map_get(layouts, t);
 	if (found != nullptr) {
 		return *found;
 	}
@@ -213,41 +213,41 @@ gb_internal u64 fp_layout(FingerprintContext *c, Type *t) {
 	switch (b->kind) {
 	case Type_Struct:
 		for (Entity *field : b->Struct.fields) {
-			fp_add(&h, fp_layout(c, field->type));
+			fp_add(&h, fp_layout(layouts, field->type));
 		}
 		break;
 	case Type_Union:
 		for (Type *variant : b->Union.variants) {
-			fp_add(&h, fp_layout(c, variant));
+			fp_add(&h, fp_layout(layouts, variant));
 		}
 		break;
 	case Type_Tuple:
 		for (Entity *v : b->Tuple.variables) {
-			fp_add(&h, fp_layout(c, v->type));
+			fp_add(&h, fp_layout(layouts, v->type));
 		}
 		break;
-	case Type_Enum: fp_add(&h, fp_layout(c, b->Enum.base_type)); break;
-	case Type_Array: fp_add(&h, fp_layout(c, b->Array.elem)); break;
+	case Type_Enum: fp_add(&h, fp_layout(layouts, b->Enum.base_type)); break;
+	case Type_Array: fp_add(&h, fp_layout(layouts, b->Array.elem)); break;
 	case Type_EnumeratedArray:
-		fp_add(&h, fp_layout(c, b->EnumeratedArray.index));
-		fp_add(&h, fp_layout(c, b->EnumeratedArray.elem));
+		fp_add(&h, fp_layout(layouts, b->EnumeratedArray.index));
+		fp_add(&h, fp_layout(layouts, b->EnumeratedArray.elem));
 		break;
-	case Type_FixedCapacityDynamicArray: fp_add(&h, fp_layout(c, b->FixedCapacityDynamicArray.elem)); break;
+	case Type_FixedCapacityDynamicArray: fp_add(&h, fp_layout(layouts, b->FixedCapacityDynamicArray.elem)); break;
 	case Type_BitField:
-		fp_add(&h, fp_layout(c, b->BitField.backing_type));
+		fp_add(&h, fp_layout(layouts, b->BitField.backing_type));
 		for (Entity *field : b->BitField.fields) {
-			fp_add(&h, fp_layout(c, field->type));
+			fp_add(&h, fp_layout(layouts, field->type));
 		}
 		break;
 	case Type_BitSet:
-		fp_add(&h, fp_layout(c, b->BitSet.elem));
-		fp_add(&h, fp_layout(c, b->BitSet.underlying));
+		fp_add(&h, fp_layout(layouts, b->BitSet.elem));
+		fp_add(&h, fp_layout(layouts, b->BitSet.underlying));
 		break;
-	case Type_SimdVector: fp_add(&h, fp_layout(c, b->SimdVector.elem)); break;
-	case Type_Matrix: fp_add(&h, fp_layout(c, b->Matrix.elem)); break;
+	case Type_SimdVector: fp_add(&h, fp_layout(layouts, b->SimdVector.elem)); break;
+	case Type_Matrix: fp_add(&h, fp_layout(layouts, b->Matrix.elem)); break;
 	}
 	u64 result = fp_finish(&h);
-	map_set(&c->layouts, t, result);
+	map_set(layouts, t, result);
 	return result;
 }
 
@@ -269,7 +269,7 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 		}
 		for (Entity *v : tuple->Tuple.variables) {
 			fp_add(h, v->kind);
-			fp_add(h, fp_layout(c, v->type));
+			fp_add(h, fp_layout(&c->layouts, v->type));
 			fp_add(h, v->flags & (EntityFlag_ByPtr|EntityFlag_NoAlias|EntityFlag_NoCapture|EntityFlag_CVarArg|EntityFlag_Ellipsis));
 			if (v->kind == Entity_Constant) {
 				fp_value(c, h, v->Constant.value);
@@ -279,9 +279,7 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 				if (pv.kind == ParameterValue_Constant) {
 					fp_value(c, h, pv.value);
 				}
-				if (pv.proc_entity != nullptr) {
-					fp_name(h, pv.proc_entity);
-				}
+				fp_name(h, pv.proc_entity);
 				fp_source(h, pv.original_ast_expr);
 			}
 		}
@@ -301,7 +299,7 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 	fp_add(&h, e->flags & (EntityFlag_Disabled|EntityFlag_Cold|EntityFlag_Require|EntityFlag_ByPtr|
 	                  EntityFlag_CustomLinkage_Internal|EntityFlag_CustomLinkage_Strong|
 	                  EntityFlag_CustomLinkage_Weak|EntityFlag_CustomLinkage_LinkOnce));
-	fp_add(&h, fp_layout(c, e->type));
+	fp_add(&h, fp_layout(&c->layouts, e->type));
 	switch (e->kind) {
 	case Entity_Procedure: {
 		auto &p = e->Procedure;
@@ -342,22 +340,22 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 }
 
 gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type) {
-	fp_add(h, fp_layout(c, type));
+	fp_add(h, fp_layout(&c->layouts, type));
 	Type *b = base_type(type);
 	if (b == nullptr) {
 		return;
 	}
 	switch (b->kind) {
 	case Type_Map:
-		fp_add(h, fp_layout(c, b->Map.key));
-		fp_add(h, fp_layout(c, b->Map.value));
+		fp_add(h, fp_layout(&c->layouts, b->Map.key));
+		fp_add(h, fp_layout(&c->layouts, b->Map.value));
 		break;
-	case Type_Slice: fp_add(h, fp_layout(c, b->Slice.elem)); break;
-	case Type_DynamicArray: fp_add(h, fp_layout(c, b->DynamicArray.elem)); break;
+	case Type_Slice: fp_add(h, fp_layout(&c->layouts, b->Slice.elem)); break;
+	case Type_DynamicArray: fp_add(h, fp_layout(&c->layouts, b->DynamicArray.elem)); break;
 	}
 }
 
-gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
+gb_internal u64 fp_site(FingerprintContext *c, DeclFingerprint *fp, Ast *node) {
 	Fingerprint h = fp_init();
 	fp_add(&h, node->kind);
 	fp_position(&h, ast_token(node).pos);
@@ -378,7 +376,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 		fp_add(&h, s.is_soa_column);
 		fp_add(&h, s.is_soa_split_view);
 		if (s.expr != nullptr && s.expr->tav.type != nullptr) {
-			fp_add(&h, fp_layout(c, type_deref(s.expr->tav.type)));
+			fp_add(&h, fp_layout(&c->layouts, type_deref(s.expr->tav.type)));
 		}
 	} break;
 	case Ast_CallExpr: {
@@ -390,7 +388,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 		fp_add(&h, call.inlining);
 		fp_add(&h, call.tailing);
 		Type *t = call.proc->tav.type;
-		fp_add(&h, fp_layout(c, t));
+		fp_add(&h, fp_layout(&c->layouts, t));
 		if (callee == nullptr || callee->kind != Entity_Procedure) {
 			fp_signature(c, &h, t);
 		}
@@ -414,6 +412,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 		}
 		AstRangeSnapshot *s = rs.snapshot;
 		if (s != nullptr) {
+			fp->has_snapshot_calls |= s->calls.count > 0;
 			fp_add(&h, s->writes_elems);
 			for (i32 column : s->columns) {
 				fp_add(&h, column);
@@ -463,33 +462,26 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	capacity = gb_max(capacity, cast(isize)d->type_info_deps.count);
 	auto facts = array_make<u64>(temporary_allocator(), 0, capacity);
 	for (Ast *site : fp->sites) {
-		array_add(&facts, fp_site(c, site));
-		if (site->kind == Ast_RangeStmt && site->RangeStmt.snapshot != nullptr &&
-		    site->RangeStmt.snapshot->calls.count > 0) {
-			fp->has_snapshot_calls = true;
-		}
+		array_add(&facts, fp_site(c, fp, site));
 	}
-	fp_unordered(&h, facts);
+	fp_flush_set(&h, facts);
 	array_free(&fp->sites);
 
 	// Follow ordinary dependencies only as far as their interfaces. The existing
 	// polymorphic lookup hit path replays these two sets, including runtime helpers.
-	facts.count = 0;
 	FOR_PTR_SET(dep, d->deps) {
 		array_add(&facts, fp_interface(c, dep));
 	}
-	fp_unordered(&h, facts);
-	facts.count = 0;
+	fp_flush_set(&h, facts);
 	for (TypeInfoPair const &tt : d->type_info_deps) {
-		array_add(&facts, fp_layout(c, tt.type));
+		array_add(&facts, fp_layout(&c->layouts, tt.type));
 	}
-	fp_unordered(&h, facts);
-	facts.count = 0;
+	fp_flush_set(&h, facts);
 	for (DeclInfo *child : fp->children) {
 		array_add(&facts, fp_declaration(c, child));
 		fp->has_snapshot_calls |= child->fingerprint->has_snapshot_calls;
 	}
-	fp_unordered(&h, facts);
+	fp_flush_set(&h, facts);
 	array_free(&fp->children);
 	fp->hash = fp_finish(&h);
 	return fp->hash;
