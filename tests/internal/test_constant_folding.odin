@@ -3,7 +3,7 @@ package test_internal
 import "core:testing"
 
 // Constant folding against the answer the backend produces. A folded constant that is merely
-// wrong still compiles, so a harness comparing accept/reject sees agreement 
+// wrong still compiles, so a harness comparing accept/reject sees agreement
 // Every case here pairs a constant with the same expression on variables for that reason.
 //
 // `a &~ b` is `a & ~b`. `big_int_and_not` had three independent faults: `0 &~ y` returned `y`,
@@ -244,4 +244,15 @@ abs_constant_folding_matches_runtime :: proc(t: ^testing.T) {
 	// the folded value still selects the right `when` arm
 	when abs(i32(-2147483647)) == 2147483647 { W :: 1 } else { W :: 0 }
 	testing.expect_value(t, W, 1)
+}
+
+@(test)
+unary_array_literals :: proc(t: ^testing.T) {
+	testing.expect(t, -[2]int{1, 0} == [2]int{-1, 0})
+	testing.expect(t, -[2]int{1, 0} != [2]int{1, 0})
+	testing.expect(t, +[2]int{1, 0} == [2]int{1, 0})
+	testing.expect(t, ~[2]u8{0, 0xff} == [2]u8{0xff, 0})
+
+	I :: enum {O, I}
+	testing.expect(t, -[I]int{.O = 1, .I = 0} == [I]int{.O = -1, .I = 0})
 }
