@@ -67,7 +67,7 @@ semun :: struct #raw_union {
 when ODIN_OS == .NetBSD {
 	@(private) LSEMCTL :: "__semctl50"
 } else {
-	@(private) LSEMCTL :: "semctl"
+	@(private) LSEMCTL :: TIME64_PREFIX + "semctl" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD {
@@ -141,7 +141,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 	SETVAL  :: 16
 	SETALL  :: 17
 
-	when ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 {
+	when ODIN_ARCH == .arm64 || ODIN_ARCH == .riscv64 || GLIBC_TIME64 {
 		semid_ds :: struct {
 			sem_perm:  ipc_perm,  // [PSX] operation permission structure
 			sem_otime: time_t,    // [PSX] last semop()

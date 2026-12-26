@@ -63,6 +63,7 @@ gb_global Timings global_timings = {0};
 #include "checker.hpp"
 
 #include "asm_tables.cpp"
+#include "glibc.cpp"
 
 #include "parser.cpp"
 #include "checker.cpp"
@@ -476,6 +477,7 @@ enum BuildFlagKind {
 	BuildFlag_NoDynamicLiterals,
 	BuildFlag_DynamicLiterals,
 	BuildFlag_NoCRT,
+	BuildFlag_ChainLoader,
 	BuildFlag_NoRPath,
 	BuildFlag_NoEntryPoint,
 	BuildFlag_NoEscapeAnalysis,
@@ -522,6 +524,7 @@ enum BuildFlagKind {
 	BuildFlag_TargetFeatures,
 	BuildFlag_StrictTargetFeatures,
 	BuildFlag_MinimumOSVersion,
+	BuildFlag_MinimumGlibcVersion,
 	BuildFlag_NoThreadLocal,
 
 	BuildFlag_RelocMode,
@@ -684,6 +687,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_NoDynamicLiterals,       str_lit("no-dynamic-literals"),       BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_DynamicLiterals,         str_lit("dynamic-literals"),          BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoCRT,                   str_lit("no-crt"),                    BuildFlagParam_None,    Command__does_build);
+	add_flag(&build_flags, BuildFlag_ChainLoader,             str_lit("chain-loader"),              BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoRPath,                 str_lit("no-rpath"),                  BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_NoEntryPoint,            str_lit("no-entry-point"),            BuildFlagParam_None,    Command__does_check &~ Command_test);
 	add_flag(&build_flags, BuildFlag_NoEscapeAnalysis,        str_lit("no-escape-analysis"),        BuildFlagParam_None,    Command__does_check);
@@ -730,6 +734,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 	add_flag(&build_flags, BuildFlag_TargetFeatures,          str_lit("target-features"),           BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_StrictTargetFeatures,    str_lit("strict-target-features"),    BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_MinimumOSVersion,        str_lit("minimum-os-version"),        BuildFlagParam_String,  Command__does_check | Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_MinimumGlibcVersion,     str_lit("minimum-glibc-version"),     BuildFlagParam_String,  Command__does_check);
 
 	add_flag(&build_flags, BuildFlag_RelocMode,               str_lit("reloc-mode"),                BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_StackProtector,          str_lit("stack-protector"),           BuildFlagParam_String,  Command__does_build);
@@ -1480,6 +1485,9 @@ gb_internal bool parse_build_flags(Array<String> args) {
 						case BuildFlag_NoCRT:
 							build_context.no_crt = true;
 							break;
+						case BuildFlag_ChainLoader:
+							build_context.chain_loader = true;
+							break;
 						case BuildFlag_NoRPath:
 							build_context.no_rpath = true;
 							break;
@@ -1641,6 +1649,11 @@ gb_internal bool parse_build_flags(Array<String> args) {
 							GB_ASSERT(value.kind == ExactValue_String);
 							build_context.minimum_os_version_string = value.value_string;
 							build_context.minimum_os_version_string_given = true;
+							break;
+						}
+						case BuildFlag_MinimumGlibcVersion: {
+							GB_ASSERT(value.kind == ExactValue_String);
+							build_context.minimum_glibc_version_string = value.value_string;
 							break;
 						}
 						case BuildFlag_RelocMode: {
@@ -1878,6 +1891,7 @@ gb_internal bool parse_build_flags(Array<String> args) {
 
 						case BuildFlag_PrintLinkerFlags:
 							build_context.print_linker_flags = true;
+							build_context.keep_object_files  = true;
 							break;
 
 						case BuildFlag_IntegerDivisionByZero:
@@ -3442,6 +3456,14 @@ gb_internal int print_show_help(String const arg0, String command, String option
 			print_usage_line(2, "Default: 11.0.0 for macOS, 17.4.0 for iOS, and 34 for Android (29 is the lowest).");
 			print_usage_line(2, "Only used when target is Darwin or subtarget is Android, if given, linking mismatched versions will emit a warning.");
 		}
+
+		if (print_flag("-minimum-glibc-version:<major>.<minor>")) {
+			print_usage_line(2, "Sets the oldest glibc a Linux build runs on, and so ODIN_MINIMUM_GLIBC_VERSION (2.17 is 21700).");
+			print_usage_line(2, "Default: the build host's glibc. The lowest is 2.17 (2.27 on riscv64).");
+			print_usage_line(2, "glibc references are pinned to versions at or below it, and an executable starts through Odin's own _start.");
+			print_usage_line(2, "A binding that needs a newer glibc is an error, and so is an output that needs one after linking.");
+			print_usage_line(2, "A shared library linked by path that needs one is a warning: it ships as its vendor built it.");
+		}
 	}
 
 	if (run_or_build) {
@@ -3456,6 +3478,13 @@ gb_internal int print_show_help(String const arg0, String command, String option
 
 		if (print_flag("-no-crt")) {
 			print_usage_line(2, "Disables automatic linking with the C Run Time.");
+		}
+
+		if (print_flag("-chain-loader")) {
+			print_usage_line(2, "Linux amd64 and arm64 executables only. Links the executable without a dynamic loader (no PT_INTERP).");
+			print_usage_line(2, "At startup it maps the system's own loader, glibc's or musl's, and enters it as the kernel would.");
+			print_usage_line(2, "It then binds its references to shared libraries: on glibc to the versions it was linked against, on musl by name.");
+			print_usage_line(2, "Combine it with -minimum-glibc-version to run on a glibc older than the build machine's.");
 		}
 	}
 
@@ -3563,7 +3592,8 @@ gb_internal int print_show_help(String const arg0, String command, String option
 
 	if (build) {
 		if (print_flag("-print-linker-flags")) {
-			print_usage_line(2, "Prints the all of the flags/arguments that will be passed to the linker.");
+			print_usage_line(2, "Prints all of the flags/arguments that will be passed to the linker.");
+			print_usage_line(2, "Keeps the files they name: the objects next to the output, and the others in the temporary directory it reports.");
 		}
 	}
 

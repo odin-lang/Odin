@@ -123,13 +123,15 @@ foreign lib {
 	*/
 	sigignore :: proc(sig: Signal) -> result ---
 
-	/*
-	Removes sig from the signal mask of the calling process and suspend the calling process until
-	a signal is received.
+	when !SIGPAUSE_IN_ODIN {
+		/*
+		Removes sig from the signal mask of the calling process and suspend the calling process until
+		a signal is received.
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html ]]
-	*/
-	sigpause :: proc(sig: Signal) -> result ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html ]]
+		*/
+		sigpause :: proc(sig: Signal) -> result ---
+	}
 
 	/*
 	Removes sig from the signal mask of the calling process.
@@ -195,6 +197,27 @@ foreign lib {
 	           const struct timespec *restrict);
 	int    sigwaitinfo(const sigset_t *restrict, siginfo_t *restrict);
 	*/
+}
+
+// glibc's `sigpause` takes a BSD signal mask, not a signal. Its XSI one, `__xpg_sigpause`, isn't in musl. This does
+// what both libcs' XSI versions do.
+@(private="file")
+SIGPAUSE_IN_ODIN :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android
+
+when SIGPAUSE_IN_ODIN {
+	/*
+	Removes sig from the signal mask of the calling process and suspend the calling process until
+	a signal is received.
+
+	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sighold.html ]]
+	*/
+	sigpause :: proc "c" (sig: Signal) -> result {
+		mask: sigset_t
+		if sigprocmask(.BLOCK, nil, &mask) != .OK || sigdelset(&mask, sig) != 0 {
+			return .FAIL
+		}
+		return sigsuspend(&mask)
+	}
 }
 
 sigval :: struct #raw_union {
@@ -1128,7 +1151,7 @@ when ODIN_OS == .Darwin {
 		__SI_PAD_SIZE :: (__SI_MAX_SIZE / size_of(c.int)) - 3
 	}
 
-	siginfo_t :: struct #align(8) {
+	siginfo_t :: struct {
 		si_signo:  Signal, /* [PSX] signal number */
 		si_errno:  Errno,  /* [PSX] errno value associated with this signal */
 		si_code: struct #raw_union { /* [PSX] specific more detailed codes per signal */

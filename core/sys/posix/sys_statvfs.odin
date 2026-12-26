@@ -42,8 +42,8 @@ when ODIN_OS == .NetBSD {
 	@(private) LFSTATVFS :: "__fstatvfs90"
 	@(private) LSTATVFS  :: "__statvfs90"
 } else {
-	@(private) LFSTATVFS :: "fstatvfs"
-	@(private) LSTATVFS  :: "statvfs"
+	@(private) LFSTATVFS :: "fstatvfs" + TIME64_SUFFIX
+	@(private) LSTATVFS  :: "statvfs"  + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .OpenBSD {
@@ -133,23 +133,41 @@ when ODIN_OS == .Darwin || ODIN_OS == .OpenBSD {
 
 } else when ODIN_OS == .Linux {
 
-	fsblkcnt_t :: distinct c.uint64_t
+	when BIONIC_LP32 {
+		fsblkcnt_t :: distinct c.ulong
 
-	statvfs_t :: struct {
-		f_bsize:    c.ulong,    /* [PSX] file system block size */
-		f_frsize:   c.ulong,    /* [PSX] fundamental file system block size */
-		f_blocks:   fsblkcnt_t, /* [PSX] total number of blocks on file system in units of f_frsize */
-		f_bfree:    fsblkcnt_t, /* [PSX] total number of free blocks */
-		f_bavail:   fsblkcnt_t, /* [PSX] number of free blocks available to non-privileged process */
-		f_files:    fsblkcnt_t, /* [PSX] total number of file serial numbers */
-		f_ffree:    fsblkcnt_t, /* [PSX] total number of free file serial numbers */
-		f_favail:   fsblkcnt_t, /* [PSX] number of file serial numbers available to non-privileged process */
-		f_fsid:     c.ulong,    /* [PSX] file system ID */
-		_:          [2*size_of(c.int)-size_of(c.long)]byte,
-		f_flag:     VFS_Flags,  /* [PSX] bit mask of f_flag values */
-		f_namemax:  c.ulong,    /* [PSX] maximum filename length */
-		f_type:     c.uint,
-		__reserved: [5]c.int,
+		statvfs_t :: struct {
+			f_bsize:   c.ulong,    /* [PSX] file system block size */
+			f_frsize:  c.ulong,    /* [PSX] fundamental file system block size */
+			f_blocks:  fsblkcnt_t, /* [PSX] total number of blocks on file system in units of f_frsize */
+			f_bfree:   fsblkcnt_t, /* [PSX] total number of free blocks */
+			f_bavail:  fsblkcnt_t, /* [PSX] number of free blocks available to non-privileged process */
+			f_files:   fsblkcnt_t, /* [PSX] total number of file serial numbers */
+			f_ffree:   fsblkcnt_t, /* [PSX] total number of free file serial numbers */
+			f_favail:  fsblkcnt_t, /* [PSX] number of file serial numbers available to non-privileged process */
+			f_fsid:    c.ulong,    /* [PSX] file system ID */
+			f_flag:    VFS_Flags,  /* [PSX] bit mask of f_flag values */
+			f_namemax: c.ulong,    /* [PSX] maximum filename length */
+		}
+	} else {
+		fsblkcnt_t :: distinct c.uint64_t
+
+		statvfs_t :: struct {
+			f_bsize:    c.ulong,    /* [PSX] file system block size */
+			f_frsize:   c.ulong,    /* [PSX] fundamental file system block size */
+			f_blocks:   fsblkcnt_t, /* [PSX] total number of blocks on file system in units of f_frsize */
+			f_bfree:    fsblkcnt_t, /* [PSX] total number of free blocks */
+			f_bavail:   fsblkcnt_t, /* [PSX] number of free blocks available to non-privileged process */
+			f_files:    fsblkcnt_t, /* [PSX] total number of file serial numbers */
+			f_ffree:    fsblkcnt_t, /* [PSX] total number of free file serial numbers */
+			f_favail:   fsblkcnt_t, /* [PSX] number of file serial numbers available to non-privileged process */
+			f_fsid:     c.ulong,    /* [PSX] file system ID */
+			_:          [2*size_of(c.int)-size_of(c.long)]byte,
+			f_flag:     VFS_Flags,  /* [PSX] bit mask of f_flag values */
+			f_namemax:  c.ulong,    /* [PSX] maximum filename length */
+			f_type:     c.uint,
+			__reserved: [5]c.int,
+		}
 	}
 
 	ST_RDONLY :: 0x00000001

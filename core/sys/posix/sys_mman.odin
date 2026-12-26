@@ -19,6 +19,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mmap.html ]]
 	*/
+	@(link_name="mmap" + OFF64_SUFFIX)
 	mmap :: proc(
 		addr:  rawptr,
 		len:   c.size_t,

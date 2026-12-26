@@ -45,7 +45,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/nftw.html ]]
 	*/
-	@(link_name="nftw" + INODE_SUFFIX)
+	@(link_name="__nftw64_time64" when GLIBC_TIME64 else "nftw" + INODE_SUFFIX)
 	nftw :: proc(
 		path:     cstring,
 		fn:       proc "c" (path: cstring, stat: ^stat_t, type: c.int, ftw: ^FTW) -> c.int,

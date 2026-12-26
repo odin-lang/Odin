@@ -17,6 +17,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/creat.html ]]
 	*/
+	@(link_name="creat" + TIME64_SUFFIX)
 	creat :: proc(path: cstring, mode: mode_t) -> FD ---
 
 	/*
@@ -59,6 +60,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
+	@(link_name="open" + TIME64_SUFFIX)
 	open :: proc(path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 
 	/*
@@ -70,6 +72,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html ]]
 	*/
+	@(link_name="openat" + TIME64_SUFFIX)
 	openat :: proc(fd: FD, path: cstring, flags: O_Flags, #c_vararg mode: ..mode_t) -> FD ---
 }
 
@@ -419,14 +422,17 @@ when ODIN_OS == .Darwin {
 	F_SETFD  :: 2
 	F_GETFL  :: 3
 	F_SETFL  :: 4
-	F_GETLK  :: 5
-	F_SETLK  :: 6
-	F_SETLKW :: 7
 	F_SETOWN :: 8
 	F_GETOWN :: 9
 	F_RDLCK  :: 0
 	F_UNLCK  :: 2
 	F_WRLCK  :: 1
+
+	// `F_GETLK64` and its kin, for a 64-bit `off_t`. `fcntl` keeps its name: every glibc passes them to the kernel as
+	// they are, and `__fcntl_time64`, which glibc's headers make it, is `fcntl64` under another name and needs glibc 2.34
+	F_GETLK  :: 12 when GLIBC_TIME64 || BIONIC_LP32 else 5
+	F_SETLK  :: 13 when GLIBC_TIME64 || BIONIC_LP32 else 6
+	F_SETLKW :: 14 when GLIBC_TIME64 || BIONIC_LP32 else 7
 
 	F_DUPFD_CLOEXEC :: 1030
 

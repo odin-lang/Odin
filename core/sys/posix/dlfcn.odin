@@ -77,7 +77,9 @@ foreign lib {
 
 RTLD_Flag_Bits :: enum c.int {
 	LAZY   = log2(RTLD_LAZY),
-	NOW    = log2(RTLD_NOW),
+	// Bionic's 32-bit RTLD_NOW is 0, and no bit can stand for it.
+	// Android binds every symbol at load anyway: RTLD_LAZY does the same there.
+	NOW    = log2(RTLD_NOW) when RTLD_NOW != 0 else log2(RTLD_LAZY),
 	GLOBAL = log2(RTLD_GLOBAL),
 
  	// NOTE: use with `posix.RTLD_LOCAL + { .OTHER_FLAG, .OTHER_FLAG }`, unfortunately can't be in
@@ -120,8 +122,8 @@ when ODIN_OS == .Darwin {
 } else when ODIN_OS == .Linux {
 
 	RTLD_LAZY    :: 0x001
-	RTLD_NOW     :: 0x002
-	RTLD_GLOBAL  :: 0x100
+	RTLD_NOW     :: 0x000 when BIONIC_LP32 else 0x002
+	RTLD_GLOBAL  :: 0x002 when BIONIC_LP32 else 0x100
 
 	_RTLD_LOCAL  :: 0
 	RTLD_LOCAL   :: RTLD_Flags{}

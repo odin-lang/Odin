@@ -70,6 +70,9 @@ Glob_Result :: enum c.int {
 when ODIN_OS == .NetBSD {
 	@(private) LGLOB     :: "__glob30"
 	@(private) LGLOBFREE :: "__globfree30"
+} else when GLIBC_TIME64 {
+	@(private) LGLOB     :: "__glob64_time64"
+	@(private) LGLOBFREE :: "__globfree64_time64"
 } else {
 	@(private) LGLOB     :: "glob" + INODE_SUFFIX
 	@(private) LGLOBFREE :: "globfree"

@@ -61,13 +61,18 @@ when ODIN_OS == .Windows {
 
 // GLIBC and MUSL compatible.
 when ODIN_OS == .Linux {
-	fpos_t        :: struct #raw_union { _: [16]char, _: longlong, _: double, }
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		fpos_t    :: distinct i64 // bionic's `off64_t`
+	} else {
+		fpos_t    :: struct #raw_union { _: [16]char, _: longlong, _: double, }
+	}
 
 	_IOFBF        :: 0
 	_IOLBF        :: 1
 	_IONBF        :: 2
 
-	BUFSIZ        :: 1024
+	// glibc's `setbuf` uses this much of the buffer, musl's 1024 of it
+	BUFSIZ        :: 1024 when ODIN_PLATFORM_SUBTARGET == .Android else 8192
 
 	EOF           :: int(-1)
 
@@ -225,8 +230,8 @@ when ODIN_OS == .NetBSD {
 	@(private) LFSETPOS :: "__fsetpos50"
 } else {
 	@(private) LRENAME  :: "rename"
-	@(private) LFGETPOS :: "fgetpos"
-	@(private) LFSETPOS :: "fsetpos"
+	@(private) LFGETPOS :: "fgetpos" + OFF64_SUFFIX
+	@(private) LFSETPOS :: "fsetpos" + OFF64_SUFFIX
 }
 
 @(default_calling_convention="c")
@@ -235,13 +240,16 @@ foreign libc {
 	remove    :: proc(filename: cstring) -> int ---
 	@(link_name=LRENAME)
 	rename    :: proc(old, new: cstring) -> int ---
+	@(link_name="tmpfile" + TIME64_SUFFIX)
 	tmpfile   :: proc() -> ^FILE ---
 	tmpnam    :: proc(s: [^]char) -> [^]char ---
 
 	// 7.21.5 File access functions
 	fclose    :: proc(stream: ^FILE) -> int ---
 	fflush    :: proc(stream: ^FILE) -> int ---
+	@(link_name="fopen" + TIME64_SUFFIX)
 	fopen     :: proc(filename, mode: cstring) -> ^FILE ---
+	@(link_name="freopen" + TIME64_SUFFIX)
 	freopen   :: proc(filename, mode: cstring, stream: ^FILE) -> ^FILE ---
 	setbuf    :: proc(stream: ^FILE, buf: [^]char) ---
 	setvbuf   :: proc(stream: ^FILE, buf: [^]char, mode: int, size: size_t) -> int ---

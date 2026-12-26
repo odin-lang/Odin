@@ -48,6 +48,10 @@ sigjmp_buf :: distinct jmp_buf
 when ODIN_OS == .NetBSD {
 	@(private) LSIGSETJMP  :: "__sigsetjmp14"
 	@(private) LSIGLONGJMP :: "__siglongjmp14"
+} else when ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android {
+	// glibc's `sigsetjmp` is a macro over `__sigsetjmp`, the only one of the two that libc.so.6 exports.
+	@(private) LSIGSETJMP  :: "__sigsetjmp"
+	@(private) LSIGLONGJMP :: "siglongjmp"
 } else {
 	@(private) LSIGSETJMP  :: "sigsetjmp"
 	@(private) LSIGLONGJMP :: "siglongjmp"

@@ -169,7 +169,9 @@ MATH_ERREXCEPT   :: 2
 
 math_errhandling :: 2 // Windows, Linux, macOS all use this mode.
 
-when ODIN_PLATFORM_SUBTARGET == .Android {
+// What `ilogb` returns: -INT_MAX and INT_MAX from bionic, and from glibc on arm64; INT_MIN for both from glibc on
+// amd64, and from musl
+when ODIN_PLATFORM_SUBTARGET == .Android || (ODIN_OS == .Linux && ODIN_ARCH == .arm64) {
 	FP_ILOGBNAN  :: int((~uint(0)) >> 1)
 	FP_ILOGB0    :: -FP_ILOGBNAN
 } else {

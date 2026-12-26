@@ -16,7 +16,7 @@ gb_global Array<String> build_temp_files;
 
 gb_internal void build_temp_cleanup(void) {
 	mutex_lock(&build_temp_mutex);
-	if (build_context.keep_temp_files) {
+	if (build_context.keep_temp_files || build_context.print_linker_flags) {
 		gb_printf_err("Temporary files kept in %.*s\n", LIT(build_temp_dir_path));
 		mutex_unlock(&build_temp_mutex);
 		return;
@@ -404,6 +404,19 @@ gb_internal bool linker_section_name(BuildContext *bc, String *name) {
 	return false;
 }
 
+// NOTE(bill): Odin gives clang no `-target` on Linux and it links against whichever libc its toolchain has
+gb_internal bool clang_links_for_musl(BuildContext *bc, String *triple) {
+	String clang = quote_arg(temporary_allocator(), link_tool_path(bc, LinkTool_clang));
+	gbString output = gb_string_make(heap_allocator(), "");
+	defer (gb_string_free(output));
+	char const *cmd = alloc_cstring(temporary_allocator(), concatenate_strings(temporary_allocator(), clang, str_lit(" -dumpmachine")));
+	if (!system_exec_command_line_app_output(cmd, &output) || !string_contains_string(make_string_c(output), str_lit("musl"))) {
+		return false;
+	}
+	*triple = copy_string(temporary_allocator(), string_trim_whitespace(make_string_c(output)));
+	return true;
+}
+
 gb_internal bool link_tools_check(BuildContext *bc) {
 	if ((bc->command_kind & Command__does_build) == 0 || bc->print_linker_flags) {
 		return true;
@@ -470,8 +483,17 @@ gb_internal bool link_tools_check(BuildContext *bc) {
 	}
 
 	bool ok = true;
+	bool links_with_clang = false;
 	for (isize i = 0; i < count; i++) {
 		ok &= link_tool_require(bc, needed[i]);
+		links_with_clang |= needed[i] == LinkTool_clang;
+	}
+
+	// NOTE(bill): musl has no symbol versions to pin
+	String triple = {};
+	if (ok && links_with_clang && bc->minimum_glibc_version != 0 && clang_links_for_musl(bc, &triple)) {
+		gb_printf_err("-minimum-glibc-version needs a glibc toolchain, but clang links for %.*s, which uses musl\n", LIT(triple));
+		return false;
 	}
 	return ok;
 }
@@ -816,7 +838,7 @@ try_cross_linking:;
 							String filename = filename_without_directory(asm_file);
 							gbString obj_name = gb_string_make(temporary_allocator(), "");
 							obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-							
+
 							// NOTE(bill): numbered in the (sorted) order of the foreign libraries and not by an address, as the path is recorded in the PDB
 							obj_name = gb_string_append_fmt(obj_name, "-%td.obj", asm_files.entries.count);
 							String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
@@ -888,7 +910,7 @@ try_cross_linking:;
 				} else {
 					link_settings = gb_string_append_fmt(link_settings, " /defaultlib:libcmt");
 				}
-				
+
 				// radlink writes 0 (as '/RAD_TIME_STAMP:0'), lld-link and link.exe write a hash of the image.
 				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
 			}
@@ -1087,6 +1109,9 @@ try_cross_linking:;
 			gbString lib_str = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(lib_str));
 
+			Array<String> shared_libraries = array_make<String>(heap_allocator());
+			defer (array_free(&shared_libraries));
+
 			StringSet asm_files = {};
 			string_set_init(&asm_files, 64);
 			defer (string_set_destroy(&asm_files));
@@ -1137,7 +1162,7 @@ try_cross_linking:;
 						String filename = filename_without_directory(asm_file);
 						gbString obj_name = gb_string_make(temporary_allocator(), "");
 						obj_name = gb_string_append_length(obj_name, filename.text, filename.len);
-						
+
 						// NOTE(bill): Numbered in the (sorted) order of the foreign libraries and not by an address
 						obj_name = gb_string_append_fmt(obj_name, "-%td.o", asm_files.entries.count);
 						String obj_file = build_temp_file(make_string(cast(u8 *)obj_name, gb_string_length(obj_name)));
@@ -1314,6 +1339,7 @@ try_cross_linking:;
 								lib_str = gb_string_appendc(lib_str, " -l:");
 								lib_str = append_quoted(lib_str, name);
 								lib_str = gb_string_appendc(lib_str, " ");
+								array_add(&shared_libraries, lib);
 							} else if (is_static || is_shared) {
 								lib_str = gb_string_appendc(lib_str, " -l:");
 								lib_str = append_quoted(lib_str, lib);
@@ -1530,6 +1556,36 @@ try_cross_linking:;
 			} else if (build_context.metrics.os == TargetOs_linux) {
 				// required for RELRO
 				platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,now -Wl,-z,relro ");
+
+				if (glibc_has_own_start()) {
+					// NOTE(bill): Odin's own `_start` replaces the host's `Scrt1.o`, see glibc.cpp
+					link_settings = gb_string_appendc(link_settings, "-nostartfiles ");
+				}
+
+				if (glibc_version_is_given()) {
+					// NOTE(bill): the link sees glibc through stub libraries for the floor, see glibc.cpp. The host's other
+					// shared libraries can need newer glibc versions than the stubs have, which is for the system that runs the program
+					String stubs = glibc_write_stub_libraries();
+					if (stubs.len == 0) {
+						return 1;
+					}
+					platform_lib_str = gb_string_appendc(platform_lib_str, "-L");
+					platform_lib_str = append_quoted(platform_lib_str, stubs);
+					platform_lib_str = gb_string_appendc(platform_lib_str, " -Wl,--allow-shlib-undefined ");
+
+					if (build_context.minimum_glibc_version < 23600) {
+						// NOTE(bill): packed relative relocations need `GLIBC_ABI_DT_RELR`, which is glibc 2.36's
+						platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,-z,nopack-relative-relocs ");
+					}
+				}
+
+				if (build_context.chain_loader) {
+					// NOTE(bill): no PT_INTERP: the kernel starts the executable at the compiler's own `_start`,
+					// which maps the system's dynamic loader itself (base/runtime/entry_chain_loader_linux.odin).
+					// The shared libraries are linked as usual, which leaves dynamic relocations for the runtime to resolve,
+					// apart from copy relocations, which the loader applies
+					platform_lib_str = gb_string_appendc(platform_lib_str, "-Wl,--no-dynamic-linker ");
+				}
 			}
 
 			if (is_android) {
@@ -1646,7 +1702,33 @@ try_cross_linking:;
 			}
 
 			if (result) {
+				// NOTE(bill): on i386 and arm32, `core:sys/posix` and `core:c/libc` link glibc's names for its 64-bit time
+				// functions, such as `__stat64_time64`, which musl names differently
+				String triple = {};
+				if (build_context.metrics.os == TargetOs_linux && !is_android &&
+				    (build_context.metrics.arch == TargetArch_i386 || build_context.metrics.arch == TargetArch_arm32) &&
+				    clang_links_for_musl(&build_context, &triple)) {
+					gb_printf_err("32-bit musl is not supported: clang links for %.*s, but core:sys/posix and core:c/libc link glibc's 64-bit time functions\n", LIT(triple));
+				}
 				return result;
+			}
+
+			if (glibc_version_is_given() && !build_context.print_linker_flags) {
+				// NOTE(bill): the floor cannot change a shared library that ships with the program, but its vendor's glibc can be too new for it
+				if (!global_ignore_warnings()) {
+					bool libraries_ok = true;
+					for (String lib : shared_libraries) {
+						libraries_ok = glibc_check_versions(lib, true) && libraries_ok;
+					}
+					if (!libraries_ok && global_warnings_as_errors()) {
+						return 1;
+					}
+				}
+				// NOTE(bill): the pins only cover what Odin references
+				// this also sees C code in archives and the toolchain's own libraries
+				if (!glibc_check_versions(output_filename, false)) {
+					return 1;
+				}
 			}
 
 			if (is_osx && build_context.ODIN_DEBUG) {

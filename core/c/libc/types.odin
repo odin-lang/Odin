@@ -4,6 +4,20 @@ import "core:c"
 
 #assert(!ODIN_NO_CRT, `"core:c/libc" cannot be imported when '-no-crt' is used`)
 
+// glibc on 32-bit Linux, as C gets it with `_TIME_BITS=64`: 64-bit `off_t` and `time_t`.
+// The time functions need glibc 2.34.
+@(private)
+GLIBC_TIME64 :: ODIN_OS == .Linux && ODIN_PLATFORM_SUBTARGET != .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+
+// Bionic on 32-bit Android, as C gets it with `_FILE_OFFSET_BITS=64`: 64-bit `off_t`, but 32-bit `time_t`.
+@(private)
+BIONIC_LP32 :: ODIN_PLATFORM_SUBTARGET == .Android && (ODIN_ARCH == .i386 || ODIN_ARCH == .arm32)
+
+// Those have functions of their own: `fgetpos64` on both, but `fopen64` and `__time64` only on glibc
+@(private) OFF64_SUFFIX  :: "64" when GLIBC_TIME64 || BIONIC_LP32 else ""
+@(private) TIME64_SUFFIX :: "64" when GLIBC_TIME64 else ""
+@(private) TIME64_PREFIX :: "__" when GLIBC_TIME64 else ""
+
 char           :: c.char // assuming -funsigned-char
 
 schar          :: c.schar

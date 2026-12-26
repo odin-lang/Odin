@@ -1,4 +1,5 @@
 *.odin linguist-language=Odin
+src/glibc_abi_tables.cpp linguist-generated
 * text=auto
 # These files must always have *nix line-endings
 Makefile text eol=lf

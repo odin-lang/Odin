@@ -22,7 +22,7 @@ foreign lib {
 when ODIN_OS == .NetBSD {
 	@(private) LUTIME :: "__utime50"
 } else {
-	@(private) LUTIME :: "utime"
+	@(private) LUTIME :: TIME64_PREFIX + "utime" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {

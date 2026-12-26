@@ -61,10 +61,10 @@ when ODIN_OS == .NetBSD {
 	@(private) LGETTIMEOFDAY :: "__gettimeofday50"
 	@(private) LUTIMES       :: "__utimes50"
 } else {
-	@(private) LGETITIMER    :: "getitimer"
-	@(private) LSETITIMER    :: "setitimer"
-	@(private) LGETTIMEOFDAY :: "gettimeofday"
-	@(private) LUTIMES       :: "utimes"
+	@(private) LGETITIMER    :: TIME64_PREFIX + "getitimer"    + TIME64_SUFFIX
+	@(private) LSETITIMER    :: TIME64_PREFIX + "setitimer"    + TIME64_SUFFIX
+	@(private) LGETTIMEOFDAY :: TIME64_PREFIX + "gettimeofday" + TIME64_SUFFIX
+	@(private) LUTIMES       :: TIME64_PREFIX + "utimes"       + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS == .Linux {

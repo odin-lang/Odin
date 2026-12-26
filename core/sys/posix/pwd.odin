@@ -166,14 +166,29 @@ when ODIN_OS == .Darwin || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD {
 
 } else when ODIN_OS == .Linux {
 
-	passwd :: struct {
-		pw_name:   cstring, /* [PSX] user name */
-		pw_passwd: cstring, /* encrypted password */
-		pw_uid:    uid_t,   /* [PSX] user uid */
-		pw_gid:    gid_t,   /* [PSX] user gid */
-		pw_gecos:  cstring, /* Real name.  */
-		pw_dir:    cstring, /* Home directory.  */
-		pw_shell:  cstring, /* Shell program.  */
+	when BIONIC_LP32 {
+		// No room for `pw_gecos`: bionic's header makes it another name for `pw_passwd`.
+		passwd :: struct {
+			pw_name:   cstring, /* [PSX] user name */
+			using _: struct #raw_union {
+				pw_passwd: cstring, /* encrypted password */
+				pw_gecos:  cstring, /* Real name.  */
+			},
+			pw_uid:    uid_t,   /* [PSX] user uid */
+			pw_gid:    gid_t,   /* [PSX] user gid */
+			pw_dir:    cstring, /* Home directory.  */
+			pw_shell:  cstring, /* Shell program.  */
+		}
+	} else {
+		passwd :: struct {
+			pw_name:   cstring, /* [PSX] user name */
+			pw_passwd: cstring, /* encrypted password */
+			pw_uid:    uid_t,   /* [PSX] user uid */
+			pw_gid:    gid_t,   /* [PSX] user gid */
+			pw_gecos:  cstring, /* Real name.  */
+			pw_dir:    cstring, /* Home directory.  */
+			pw_shell:  cstring, /* Shell program.  */
+		}
 	}
 
 }

@@ -5945,9 +5945,10 @@ typedef struct {
 
 gb_internal isize gb__print_string(char *text, isize max_len, gbprivFmtInfo *info, char const *str) {
 	// TODO(bill): Get precision and width to work correctly. How does it actually work?!
-	// TODO(bill): This looks very buggy indeed.
-	isize res = 0, len;
+	isize res = 0, len, padding = 0, i;
 	isize remaining = max_len;
+	char pad = ' ';
+	b32 left_justify = info && (info->flags & gbFmt_Minus);
 
 	if (info && info->precision >= 0) {
 		len = gb_strnlen(str, info->precision);
@@ -5955,39 +5956,33 @@ gb_internal isize gb__print_string(char *text, isize max_len, gbprivFmtInfo *inf
 		len = gb_strlen(str);
 	}
 
-	if (info && (info->width == 0 || info->flags & gbFmt_Minus)) {
-		if (info->precision > 0) {
-			len = info->precision < len ? info->precision : len;
+	if (info && info->width > len) {
+		padding = info->width - len;
+		if ((info->flags & gbFmt_Zero) && !left_justify) {
+			pad = '0'; // NOTE(bill): as in C, `-` overrides `0`, and the padding after the text is spaces
 		}
-
-		res += gb_strlcpy(text, str, gb_min(len, remaining));
-
-		if (info->width > res) {
-			isize padding = info->width - len;
-			char pad = (info->flags & gbFmt_Zero) ? '0' : ' ';
-			while (padding --> 0 && remaining --> 0) {
-				*text++ = pad, res++;
-			}
-		}
-	} else {
-		if (info && (info->width > res)) {
-			isize padding = info->width - len;
-			char pad = (info->flags & gbFmt_Zero) ? '0' : ' ';
-			while (padding --> 0 && remaining --> 0) {
-				*text++ = pad, res++;
-			}
-		}
-
-		res += gb_strlcpy(text, str, gb_min(len, remaining));
 	}
 
-
-	if (info) {
-		if (info->flags & gbFmt_Upper) {
-			gb_str_to_upper(text);
-		} else if (info->flags & gbFmt_Lower) {
-			gb_str_to_lower(text);
+	if (!left_justify) {
+		for (; padding > 0 && remaining > 0; padding--, remaining--) {
+			*text++ = pad, res++;
 		}
+	}
+
+	len = gb_strlcpy(text, str, gb_min(len, remaining));
+	if (info) {
+		for (i = 0; i < len; i++) {
+			if (info->flags & gbFmt_Upper) {
+				text[i] = gb_char_to_upper(text[i]);
+			} else if (info->flags & gbFmt_Lower) {
+				text[i] = gb_char_to_lower(text[i]);
+			}
+		}
+	}
+	text += len, res += len, remaining -= len;
+
+	for (; padding > 0 && remaining > 0; padding--, remaining--) {
+		*text++ = pad, res++;
 	}
 
 	return res;

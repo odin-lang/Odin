@@ -85,6 +85,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/fseeko.html ]]
 	*/
+	@(link_name="fseeko" + OFF64_SUFFIX)
 	fseeko :: proc(stream: ^FILE, offset: off_t, whence: Whence) -> result ---
 
 	/*
@@ -94,6 +95,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/ftello.html ]]
 	*/
+	@(link_name="ftello" + OFF64_SUFFIX)
 	ftello :: proc(^FILE) -> off_t ---
 
 	/*

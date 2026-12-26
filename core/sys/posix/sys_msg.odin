@@ -55,7 +55,7 @@ foreign lib {
 when ODIN_OS == .NetBSD {
 	@(private) LMSGCTL :: "__msgctl50"
 } else {
-	@(private) LMSGCTL :: "msgctl"
+	@(private) LMSGCTL :: TIME64_PREFIX + "msgctl" + TIME64_SUFFIX
 }
 
 when ODIN_OS == .Darwin {
@@ -161,8 +161,11 @@ when ODIN_OS == .Darwin {
 	msqid_ds :: struct {
 		msg_perm:    ipc_perm,  /* [PSX] operation permission structure */
 		msg_stime:   time_t,    /* [PSX] time of last msgsnd() */
+		_:           [TIME_HIGH_WORDS]c.ulong,
 		msg_rtime:   time_t,    /* [PSX] time of last msgrcv() */
+		_:           [TIME_HIGH_WORDS]c.ulong,
 		msg_ctime:   time_t,    /* [PSX] time of last change */
+		_:           [TIME_HIGH_WORDS]c.ulong,
 		msg_cbytes:  c.ulong,
 		msg_qnum:    msgqnum_t, /* [PSX] number of messages currently on queue */
 		msg_qbytes:  msglen_t,  /* [PSX] maximum number of bytes allowed on queue */

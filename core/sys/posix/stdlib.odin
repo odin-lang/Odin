@@ -257,6 +257,7 @@ foreign lib {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/mkdtemp.html ]]
 	*/
+	@(link_name="mkstemp" + TIME64_SUFFIX)
 	mkstemp :: proc(template: cstring) -> FD ---
 
 	/*
@@ -334,32 +335,38 @@ foreign lib {
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/realpath.html ]]
 	*/
 	realpath :: proc(file_name: cstring, resolved_name: [^]byte = nil) -> cstring ---
+}
 
-	/*
-	Provides access to an implementation-defined encoding algorithm.
-	The argument of setkey() is an array of length 64 bytes containing only the bytes with numerical
-	value of 0 and 1.
+// Not on Linux: glibc 2.28 stopped linking `encrypt` and `setkey` into new binaries, libxcrypt keeps them only for old
+// ones, and bionic never had them.
+when ODIN_OS != .Linux {
+	foreign lib {
+		/*
+		Provides access to an implementation-defined encoding algorithm.
+		The argument of setkey() is an array of length 64 bytes containing only the bytes with numerical
+		value of 0 and 1.
 
-	If this string is divided into groups of 8, the low-order bit in each group is ignored; this gives a 56-bit key which is used by the algorithm.
-	This is the key that shall be used with the algorithm to encode a string block passed to encrypt().
+		If this string is divided into groups of 8, the low-order bit in each group is ignored; this gives a 56-bit key which is used by the algorithm.
+		This is the key that shall be used with the algorithm to encode a string block passed to encrypt().
 
-	The setkey() function shall not change the setting of errno if successful.
-	An application wishing to check for error situations should set errno to 0 before calling setkey().
-	If errno is non-zero on return, an error has occurred.
+		The setkey() function shall not change the setting of errno if successful.
+		An application wishing to check for error situations should set errno to 0 before calling setkey().
+		If errno is non-zero on return, an error has occurred.
 
-	Example:
-		key: [64]byte
-		// set key bytes...
+		Example:
+			key: [64]byte
+			// set key bytes...
 
-		posix.set_errno(.NONE)
-		posix.setkey(raw_data(key))
-		if errno := posix.errno(); errno != .NONE {
-			fmt.panicf("setkey failure: %s", posix.strerror(errno))
-		}
+			posix.set_errno(.NONE)
+			posix.setkey(raw_data(key))
+			if errno := posix.errno(); errno != .NONE {
+				fmt.panicf("setkey failure: %s", posix.strerror(errno))
+			}
 
-	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/setkey.html ]]
-	*/
-	setkey :: proc(key: [^]byte) ---
+		[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/setkey.html ]]
+		*/
+		setkey :: proc(key: [^]byte) ---
+	}
 }
 
 when ODIN_OS == .NetBSD {

@@ -91,6 +91,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/getsockopt.html ]]
 	*/
+	@(link_name=TIME64_PREFIX + "getsockopt" + TIME64_SUFFIX)
 	getsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -107,6 +108,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/setsockopt.html ]]
 	*/
+	@(link_name=TIME64_PREFIX + "setsockopt" + TIME64_SUFFIX)
 	setsockopt :: proc(
 		socket:       FD,
 		level:        c.int,
@@ -162,6 +164,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/recvmsg.html ]]
 	*/
+	@(link_name=TIME64_PREFIX + "recvmsg" + TIME64_SUFFIX)
 	recvmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -180,6 +183,7 @@ foreign libc {
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/sendmsg.html ]]
 	*/
+	@(link_name=TIME64_PREFIX + "sendmsg" + TIME64_SUFFIX)
 	sendmsg :: proc(socket: FD, message: ^msghdr, flags: Msg_Flags) -> c.ssize_t ---
 
 	/*
@@ -362,7 +366,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		@(private)
 		_SS_SIZE :: 128
 		@(private)
-		_SS_PADSIZE :: _SS_SIZE - size_of(c.uint16_t) - size_of(c.uint64_t)
+		_SS_PADSIZE :: _SS_SIZE - size_of(c.uint16_t) - size_of(c.ulong)
 	} else {
 		@(private)
 		_SS_MAXSIZE   :: 128
@@ -378,7 +382,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		sockaddr_storage :: struct {
 			ss_family:    sa_family_t,          /* [PSX] address family */
 			__ss_padding: [_SS_PADSIZE]c.char,
-			__ss_align:   c.uint64_t,           /* force structure storage alignment */
+			__ss_align:   c.ulong,              /* force structure storage alignment */
 		}
 
 		msghdr :: struct {
@@ -487,8 +491,9 @@ when ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .NetBSD || ODIN_OS 
 		SO_TYPE       :: 3
 		SO_LINGER     :: 13
 
-		// Bionic keeps the old values: the new ones need Linux 5.1, and Android still runs older kernels.
-		when ODIN_PLATFORM_SUBTARGET == .Android {
+		// The new values need Linux 5.1. Bionic keeps the old ones, as Android still runs older kernels, and so do glibc
+		// and musl on 64-bit targets, where the old ones take the same 64-bit `timeval`.
+		when ODIN_PLATFORM_SUBTARGET == .Android || size_of(rawptr) == 8 {
 			SO_RCVTIMEO :: 20
 			SO_SNDTIMEO :: 21
 		} else {

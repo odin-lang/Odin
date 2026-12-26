@@ -82,16 +82,6 @@ when ODIN_OS == .Windows {
 
 // GLIBC and MUSL compatible constants and types.
 when ODIN_OS == .Linux {
-	when ODIN_PLATFORM_SUBTARGET == .Android {
-		// Bionic keeps pthreads in libc.
-		foreign import libc "system:c"
-	} else {
-		foreign import libc {
-			"system:c",
-			"system:pthread",
-		}
-	}
-
 	thrd_success        :: 0
 	thrd_busy           :: 1
 	thrd_error          :: 2
@@ -118,8 +108,26 @@ when ODIN_OS == .Linux {
 		cnd_t           :: struct { _: [12 when size_of(rawptr) == 8 else 1]i32, }
 		mtx_t           :: struct { _: [10 when size_of(rawptr) == 8 else 1]i32, }
 	} else {
-		cnd_t           :: struct #raw_union { _: [12]int, _: [12 * size_of(int) / size_of(rawptr)]rawptr, }
-		mtx_t           :: struct #raw_union { _: [10 when size_of(long) == 8 else 6]int, _: [5 when size_of(long) == 8 else 6]rawptr, }
+		cnd_t           :: struct #raw_union { _: [12]int, _: [12 * size_of(int) / size_of(rawptr)]rawptr, _: longlong, }
+		// glibc's on arm64 is 48 bytes, musl's 40
+		mtx_t           :: struct #raw_union { _: [12 when ODIN_ARCH == .arm64 else 10 when size_of(long) == 8 else 6]int, _: [5 when size_of(long) == 8 else 6]rawptr, }
+	}
+}
+
+// glibc has C11 threads since 2.28, and on 32-bit those of its 64-bit time since 2.34. Below that floor,
+// threads_pthread_linux.odin implements them over pthreads.
+@(private)
+C11_THREADS_OVER_PTHREADS :: ODIN_MINIMUM_GLIBC_VERSION != 0 && ODIN_MINIMUM_GLIBC_VERSION < (2_34_00 when GLIBC_TIME64 else 2_28_00)
+
+when ODIN_OS == .Linux && !C11_THREADS_OVER_PTHREADS {
+	when ODIN_PLATFORM_SUBTARGET == .Android {
+		// Bionic keeps pthreads in libc.
+		foreign import libc "system:c"
+	} else {
+		foreign import libc {
+			"system:c",
+			"system:pthread",
+		}
 	}
 
 	@(default_calling_convention="c")
@@ -133,6 +141,7 @@ when ODIN_OS == .Linux {
 		cnd_destroy   :: proc(cond: ^cnd_t) ---
 		cnd_init      :: proc(cond: ^cnd_t) -> int ---
 		cnd_signal    :: proc(cond: ^cnd_t) -> int ---
+		@(link_name=TIME64_PREFIX + "cnd_timedwait" + TIME64_SUFFIX)
 		cnd_timedwait :: proc(cond: ^cnd_t, mtx: ^mtx_t, ts: ^timespec) -> int ---
 		cnd_wait      :: proc(cond: ^cnd_t, mtx: ^mtx_t) -> int ---
 		
@@ -142,6 +151,7 @@ when ODIN_OS == .Linux {
 		@(synchronizes=.Acquire)
 		mtx_lock      :: proc(mtx: ^mtx_t) -> int ---
 		@(synchronizes=.Acquire)
+		@(link_name=TIME64_PREFIX + "mtx_timedlock" + TIME64_SUFFIX)
 		mtx_timedlock :: proc(mtx: ^mtx_t, ts: ^timespec) -> int ---
 		@(synchronizes=.Acquire)
 		mtx_trylock   :: proc(mtx: ^mtx_t) -> int ---
@@ -157,6 +167,7 @@ when ODIN_OS == .Linux {
 		thrd_exit     :: proc(res: int) -> ! ---
 		@(synchronizes=.Acquire)
 		thrd_join     :: proc(thr: thrd_t, res: ^int) -> int ---
+		@(link_name=TIME64_PREFIX + "thrd_sleep" + TIME64_SUFFIX)
 		thrd_sleep    :: proc(duration, remaining: ^timespec) -> int ---
 		thrd_yield    :: proc() ---
 

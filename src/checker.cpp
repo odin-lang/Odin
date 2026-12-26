@@ -1516,6 +1516,9 @@ gb_internal void init_universal(void) {
 		add_global_constant("ODIN_MINIMUM_OS_VERSION", t_untyped_integer, exact_value_i64(minimum_os_version));
 	}
 
+	// NOTE(bill): -minimum-glibc-version, encoded like ODIN_MINIMUM_OS_VERSION, so 2.17 is 21700, and 0 when not given
+	add_global_constant("ODIN_MINIMUM_GLIBC_VERSION", t_untyped_integer, exact_value_i64(build_context.minimum_glibc_version));
+
 	add_global_bool_constant("ODIN_DEBUG",                      bc->ODIN_DEBUG);
 	add_global_bool_constant("ODIN_DISABLE_ASSERT",             bc->ODIN_DISABLE_ASSERT);
 	add_global_bool_constant("ODIN_DEFAULT_TO_NIL_ALLOCATOR",   bc->ODIN_DEFAULT_TO_NIL_ALLOCATOR);
@@ -1523,6 +1526,7 @@ gb_internal void init_universal(void) {
 	add_global_bool_constant("ODIN_NO_TYPE_ASSERT",             build_context.no_type_assert);
 	add_global_bool_constant("ODIN_DEFAULT_TO_PANIC_ALLOCATOR", bc->ODIN_DEFAULT_TO_PANIC_ALLOCATOR);
 	add_global_bool_constant("ODIN_NO_CRT",                     bc->no_crt);
+	add_global_bool_constant("ODIN_CHAIN_LOADER",               bc->chain_loader);
 	add_global_bool_constant("ODIN_USE_SEPARATE_MODULES",       bc->use_separate_modules);
 	add_global_bool_constant("ODIN_TEST",                       bc->command_kind == Command_test);
 	add_global_bool_constant("ODIN_NO_ENTRY_POINT",             bc->no_entry_point);
@@ -7166,6 +7170,60 @@ GB_STATIC_ASSERT(sizeof(isize) == sizeof(void *));
 
 gb_internal bool consume_proc_info(Checker *c, ProcInfo *pi, UntypedExprInfoMap *untyped);
 
+enum GlibcBinding : u8 {
+	GlibcBinding_None,  // no foreign procedure or variable
+	GlibcBinding_Glibc, // bound to one of glibc's libraries, or to none and so resolved against libc
+	GlibcBinding_Other, // bound to a library that is not glibc
+};
+
+// What a foreign procedure or variable binds, and its link name
+gb_internal GlibcBinding glibc_binding_of(Entity *e, String *link_name) {
+	Entity *library = nullptr;
+	if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+		library    = e->Procedure.foreign_library;
+		*link_name = e->Procedure.link_name;
+	} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+		library    = e->Variable.foreign_library;
+		*link_name = e->Variable.link_name;
+	} else {
+		return GlibcBinding_None;
+	}
+	if (link_name->len == 0) {
+		*link_name = e->token.string;
+	}
+	if (library == nullptr) {
+		return GlibcBinding_Glibc;
+	}
+	for (String const &path : library->LibraryName.paths) {
+		if (glibc_is_library(path)) {
+			return GlibcBinding_Glibc;
+		}
+	}
+	return GlibcBinding_Other;
+}
+
+// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error, 
+// as the program would not start on that glibc. Only what is in the minimum dependency set counts,
+// so the unused bindings of a package, such as most of `core:sys/posix`, stay silent.
+gb_internal void check_glibc_versions(Checker *c) {
+	for (Entity *e : c->info.entities) {
+		String name = {};
+		if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || glibc_binding_of(e, &name) != GlibcBinding_Glibc) {
+			continue;
+		}
+		Slice<GlibcSymbol> versions = glibc_symbol_versions(name);
+		if (versions.count == 0 || glibc_symbol_pin(versions) != nullptr) {
+			continue;
+		}
+		u32 since = U32_MAX;
+		for (GlibcSymbol const &s : versions) {
+			since = gb_min(since, s.since);
+		}
+		error(e->token, "'%.*s' needs glibc %.*s, newer than -minimum-glibc-version:%.*s",
+		      LIT(name), LIT(glibc_version_to_string(since)), LIT(build_context.minimum_glibc_version_string));
+	}
+}
+
 gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 	GB_ASSERT(c->procs_to_check.count == 0);
 	global_after_checking_procedure_bodies = true;
@@ -8349,6 +8407,11 @@ gb_internal void check_parsed_files(Checker *c) {
 
 	TIME_SECTION("check bodies have all been checked");
 	check_min_dep_bodies_were_checked(c);
+
+	if (glibc_version_is_given()) {
+		TIME_SECTION("check glibc versions");
+		check_glibc_versions(c);
+	}
 
 	// NOTE(laytan): has to be ran after generate_minimum_dependency_set,
 	// because that collects the test procedures.
