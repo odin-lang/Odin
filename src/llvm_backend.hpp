@@ -163,8 +163,6 @@ struct lbModule {
 	LLVMModuleRef mod;
 	LLVMContextRef ctx;
 
-	Checker *checker;
-
 	struct lbGenerator *gen;
 	LLVMTargetMachineRef target_machine;
 
@@ -185,7 +183,6 @@ struct lbModule {
 
 	LoadFileCache *   load_file;
 	gbString          load_symbol;
-	Array<lbModule *> load_dependencies;
 
 	i64 estimated_cost;
 	i32 split_part;
@@ -280,13 +277,15 @@ struct lbObjCGlobal {
 struct lbGenerator : LinkerData {
 	CheckerInfo *info;
 
-	PtrMap<void *, lbModule *>         modules; // key is `AstPackage *` (`void *` is used for future use)
-	PtrMap<void *, lbModule *>         module_lookup; // ownership includes cached modules
-	Array<lbModule *>                  all_modules;   // stable linker order
+	// Ownership and linker order survive filtering. LLVM only visits active_modules.
+	PtrMap<AstPackage *, lbModule *>   package_modules;
+	PtrMap<AstFile *, lbModule *>      file_modules;
+	PtrMap<u8 *, lbModule *>           load_modules;
+	Array<lbModule *>                  all_modules;
+	Array<lbModule *>                  active_modules;
 	lbGenerator *                      previous;
 	bool                               retry;
 	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
-	PtrMap<AstFile *, lbModule *>      file_modules;
 	lbModule                           default_module;
 	Array<lbModule *>                  type_info_modules; // the will be the default module or several as the type info is a lot of data
 
@@ -732,7 +731,8 @@ gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValue
 gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
 gb_internal bool lb_using_object_cache(void);
-gb_internal void lb_cache_reference(lbModule *m, lbModule *owner, String name);
+gb_internal void lb_fp_load(lbModule *m, lbModule *owner);
+gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 gb_internal void lb_set_separate_modules_visibility(LLVMValueRef value, Entity *e);
 
@@ -779,7 +779,7 @@ gb_internal LLVMTypeRef OdinLLVMGetVectorElementType(LLVMTypeRef type);
 gb_internal bool lb_global_variable_has_constant_init(Entity *e, DeclInfo *decl);
 gb_internal String lb_filepath_ll_for_module(lbModule *m);
 gb_internal bool lb_emit_llvm_file(lbModule *m);
-gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator);
+gb_internal int lb_module_cmp(lbModule *x, lbModule *y);
 
 gb_internal LLVMTypeRef lb_type_internal_for_procedures_raw(lbModule *m, Type *type);
 

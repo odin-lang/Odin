@@ -2774,7 +2774,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 
 		lbModule *m = &gen->default_module;
 		if (USE_SEPARATE_MODULES) {
-			m = lb_module_of_entity(gen, e, m);
+			m = lb_module_of_entity(gen, e);
 		}
 		GB_ASSERT(m != nullptr);
 		if (m->cached) {
@@ -2796,8 +2796,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 		}
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		array_sort(m->global_types_to_create, llvm_global_entity_cmp);
 		array_sort(m->global_procedures_to_create, llvm_global_entity_cmp);
 		m->estimated_cost = m->global_types_to_create.count + m->global_procedures_to_create.count;
@@ -2809,8 +2808,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 			thread_pool_add_task(lb_generate_procedures_and_types_per_module, m);
 		}
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_generate_procedures_and_types_per_module(m);
 		}
 
@@ -3037,8 +3035,7 @@ gb_internal WORKER_TASK_PROC(lb_llvm_function_pass_per_module) {
 
 
 void lb_remove_unused_functions_and_globals(lbGenerator *gen) {
-	for (auto &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		lb_run_remove_unused_function_pass(m);
 		lb_run_remove_unused_globals_pass(m);
 	}
@@ -3237,7 +3234,7 @@ gb_internal i32 lb_module_kind_order(lbModule *m) {
 	return 3;
 }
 
-// NOTE(bill): a total order of the modules which never looks at timing or an address (the keys of `gen->modules`).
+// NOTE(bill): a total order of the modules which never looks at timing or an address.
 gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 	if (x == y) {
 		return 0;
@@ -3281,22 +3278,8 @@ gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 	return cmp;
 }
 
-gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator) {
-	auto modules = array_make<lbModule *>(allocator, 0, gen->modules.count);
-	for (auto const &entry : gen->modules) {
-		array_add(&modules, entry.value);
-	}
-	array_sort(modules, [](void const *a, void const *b) -> int {
-		return lb_module_cmp(*cast(lbModule **)a, *cast(lbModule **)b);
-	});
-	return modules;
-}
-
 gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
-	auto modules = array_make<lbModule *>(temporary_allocator(), 0, gen->modules.count);
-	for (auto const &entry : gen->modules) {
-		array_add(&modules, entry.value);
-	}
+	auto modules = array_clone(temporary_allocator(), gen->active_modules);
 	array_sort(modules, [](void const *a, void const *b) -> int {
 		lbModule *x = *cast(lbModule **)a;
 		lbModule *y = *cast(lbModule **)b;
@@ -3342,8 +3325,7 @@ gb_internal WORKER_TASK_PROC(lb_generate_procedures_worker_proc) {
 
 gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 	if (do_threading) {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			m->estimated_cost = m->procedures_to_generate.count.load(std::memory_order_relaxed) + m->global_variables.count;
 		}
 		gen->default_module.estimated_cost = I64_MAX;
@@ -3356,8 +3338,7 @@ gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_generate_procedures_worker_proc(m);
 		}
 	}
@@ -3374,8 +3355,7 @@ gb_internal WORKER_TASK_PROC(lb_generate_queued_procedures_worker_proc) {
 }
 
 gb_internal void lb_generate_queued_procedures(lbGenerator *gen, bool do_threading) {
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		if (do_threading) {
 			thread_pool_add_task(lb_generate_queued_procedures_worker_proc, m);
 		} else {
@@ -3384,8 +3364,8 @@ gb_internal void lb_generate_queued_procedures(lbGenerator *gen, bool do_threadi
 	}
 	thread_pool_wait();
 
-	for (auto const &entry : gen->modules) {
-		GB_ASSERT(entry.value->procedures_to_generate.count == 0);
+	for (lbModule *m : gen->active_modules) {
+		GB_ASSERT(m->procedures_to_generate.count == 0);
 	}
 }
 
@@ -3415,8 +3395,7 @@ gb_internal void lb_llvm_function_passes(lbGenerator *gen, bool do_threading) {
 		}
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_llvm_function_pass_per_module(m);
 		}
 	}
@@ -3437,8 +3416,7 @@ gb_internal void lb_llvm_module_passes_and_verification(lbGenerator *gen, bool d
 		}
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			auto wd = permanent_alloc_item<lbLLVMModulePassWorkerData>();
 			wd->m = m;
 			wd->target_machine = m->target_machine;
@@ -3548,7 +3526,7 @@ gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
 	for (Entity *e : gen->info->required_foreign_imports_through_force) {
 		lb_add_foreign_library_path(m, e);
 	}
-	if (gen->modules.count == gen->all_modules.count) {
+	if (gen->active_modules.count == gen->all_modules.count) {
 		return;
 	}
 	for (Entity *e : gen->info->entities) {
@@ -3601,8 +3579,8 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 			exclude(name);
 		}
 	}
-	for (auto const &entry : gen->modules) {
-		LLVMModuleRef mod = entry.value->mod;
+	for (lbModule *m : gen->active_modules) {
+		LLVMModuleRef mod = m->mod;
 		for (LLVMValueRef v = LLVMGetFirstFunction(mod); v != nullptr; v = LLVMGetNextFunction(v)) {
 			if (!LLVMIsDeclaration(v)) {
 				exclude(value_name(v));
@@ -3624,8 +3602,7 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		if (lb_is_module_empty(m)) {
 			continue;
 		}
@@ -3675,7 +3652,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 	isize count = 0;
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	auto modules = lb_modules_in_order(gen, temporary_allocator());
+	auto const &modules = gen->active_modules;
 	for (lbModule *m : modules) {
 		if (!lb_is_module_empty(m)) {
 			m->object_path = lb_filepath_obj_for_module(m);
@@ -4176,16 +4153,16 @@ gb_internal void lb_verify_generated_procedures(lbGenerator *gen, bool do_thread
 
 
 gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
-	for (auto const &entry : gen->modules) {
+	for (lbModule *m : gen->active_modules) {
 		if (do_threading) {
-			thread_pool_add_task(lb_init_module_context, entry.value);
+			thread_pool_add_task(lb_init_module_context, m);
 		} else {
-			lb_init_module_context(entry.value);
+			lb_init_module_context(m);
 		}
 	}
 	thread_pool_wait();
-	for (auto const &entry : gen->modules) {
-		map_set(&gen->modules_through_ctx, entry.value->ctx, entry.value);
+	for (lbModule *m : gen->active_modules) {
+		map_set(&gen->modules_through_ctx, m->ctx, m);
 	}
 
 	lbModule *default_module = &gen->default_module;
@@ -4245,8 +4222,8 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	}
 
 	char const *target_triple = alloc_cstring(permanent_allocator(), build_context.metrics.target_triplet);
-	for (auto const &entry : gen->modules) {
-		LLVMSetTarget(entry.value->mod, target_triple);
+	for (lbModule *m : gen->active_modules) {
+		LLVMSetTarget(m->mod, target_triple);
 	}
 
 	LLVMTargetRef target = {};
@@ -4284,16 +4261,13 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	// NOTE(bill): Target Machine Creation
 	// NOTE(bill, 2021-05-04): Target machines must be unique to each module because they are not thread safe
-	auto target_machines = array_make<LLVMTargetMachineRef>(permanent_allocator(), 0, gen->modules.count);
-
-	for (auto const &entry : gen->modules) {
+	for (lbModule *m : gen->active_modules) {
 		LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
 			target, target_triple, (const char *)llvm_cpu.text,
 			llvm_features,
 			code_gen_level,
 			get_reloc_mode(),
 			code_mode);
-		lbModule *m = entry.value;
 		m->target_machine = target_machine;
 		LLVMTargetDataRef data_layout = LLVMCreateTargetDataLayout(target_machine);
 		char *layout_string = LLVMCopyStringRepOfTargetData(data_layout);
@@ -4316,12 +4290,9 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 			LLVMSetTargetMachineFastISel(m->target_machine, true);
 		}
 	#endif
-
-		array_add(&target_machines, target_machine);
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		if (m->debug_builder) { // Debug Info
 			TEMPORARY_ALLOCATOR_GUARD();
 
@@ -4559,7 +4530,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 		GB_ASSERT(e->kind == Entity_Variable);
 
-		lbModule *m = lb_module_of_entity(gen, e, default_module);
+		lbModule *m = lb_module_of_entity(gen, e);
 		if (e == type_table) {
 			m = default_module;
 		}
@@ -4661,7 +4632,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 	}
 
-	if (gen->modules.count <= 1) {
+	if (gen->active_modules.count <= 1) {
 		do_threading = false;
 	}
 
@@ -4815,25 +4786,18 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	}
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		lb_define_loads(gen);
 		if (lb_using_object_cache()) {
 			lb_cache_check_shared(gen);
 			if (gen->retry) {
 				return false;
 			}
 		}
-		lb_define_loads(gen);
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
-			for (lbModule *owner : m->load_dependencies) {
-				array_add(&m->fingerprint->current.deps[lbCache_Loads], cast(u64)owner->fingerprint->index);
-			}
-		}
 	}
 
 	if (do_threading) {
 		isize non_empty_module_count = 0;
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			if (!lb_is_module_empty(m)) {
 				non_empty_module_count += 1;
 			}
@@ -4842,7 +4806,6 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 			do_threading = false;
 		}
 	}
-
 
 	TIME_SECTION("LLVM Verify Procedures");
 	lb_verify_generated_procedures(gen, do_threading);
@@ -4875,8 +4838,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	    build_context.build_mode == BuildMode_LLVM_IR) {
 		TIME_SECTION("LLVM Print Module to File");
 
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			if (lb_is_module_empty(m)) {
 				continue;
 			}
@@ -4934,9 +4896,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (lb_using_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
-		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->modules.count, cast(isize)gen->modules.count);
+		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->active_modules.count, cast(isize)gen->active_modules.count);
 	}
-	if (gen->modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
+	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
 		return false;
 	}
 	if (build_context.build_mode == BuildMode_LLVM_IR) {

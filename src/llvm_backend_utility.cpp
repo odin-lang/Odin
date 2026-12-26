@@ -3451,8 +3451,7 @@ gb_internal void lb_do_para_poly_diagnostics(lbGenerator *gen) {
 	map_init(&procs);
 	defer (map_destroy(&procs));
 
-	for (auto &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		for (lbProcedure *p : m->generated_procedures) {
 			Entity *e = p->entity;
 			if (e == nullptr) {
@@ -3624,8 +3623,7 @@ gb_internal void lb_do_module_diagnostics(lbGenerator *gen) {
 	array_init(&modules, heap_allocator());
 	defer (array_free(&modules));
 
-	for (auto &em : gen->modules) {
-		lbModule *m = em.value;
+	for (lbModule *m : gen->active_modules) {
 
 		{
 			lbDiagModuleEntry entry = {};

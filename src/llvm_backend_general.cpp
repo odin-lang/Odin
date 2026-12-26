@@ -41,11 +41,7 @@ gb_internal void lb_llvm_diagnostic_handler(LLVMDiagnosticInfoRef di, void *) {
 	}
 }
 
-gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
-	lbModule *m = cast(lbModule *)data;
-	Checker *c = m->checker;
-	m->info = &c->info;
-
+gb_internal void lb_set_module_name(lbModule *m) {
 	String name = build_context.build_paths[BuildPath_Output].name;
 	gbString module_name = gb_string_make(heap_allocator(), "");
 	module_name = gb_string_append_length(module_name, name.text, name.len);
@@ -94,12 +90,10 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	}
 
 	m->module_name = module_name;
-	return 0;
 }
 
 gb_internal WORKER_TASK_PROC(lb_init_module_context) {
 	lbModule *m = cast(lbModule *)data;
-	Checker  *c = m->checker;
 	GB_ASSERT(!m->cached);
 	m->ctx = LLVMContextCreate();
 	lb_metadata_kind(m, ODIN_METADATA_IS_PACKED);
@@ -177,8 +171,8 @@ gb_internal WORKER_TASK_PROC(lb_init_module_context) {
 		array_init(&m->generated_procedures,   a, 0, 1<<10);
 	} else {
 		mpsc_init(&m->procedures_to_generate, a);
-		map_init(&m->procedure_values,               c->info.all_procedures.count*2);
-		array_init(&m->generated_procedures,   a, 0, c->info.all_procedures.count*2);
+		map_init(&m->procedure_values,               m->info->all_procedures.count*2);
+		array_init(&m->generated_procedures,   a, 0, m->info->all_procedures.count*2);
 	}
 
 
@@ -208,12 +202,24 @@ gb_internal WORKER_TASK_PROC(lb_init_module_context) {
 	return 0;
 }
 
-gb_internal void lb_init_module(lbModule *m, bool do_threading) {
-	if (do_threading) {
-		thread_pool_add_task(lb_init_module_worker_proc, m);
-	} else {
-		lb_init_module_worker_proc(m);
+gb_internal lbModule *lb_new_module(lbGenerator *gen) {
+	lbModule *m = permanent_alloc_item<lbModule>();
+	array_add(&gen->all_modules, m);
+	return m;
+}
+
+gb_internal lbModule *lb_new_source_module(lbGenerator *gen, AstPackage *pkg, AstFile *file) {
+	lbModule *m = lb_new_module(gen);
+	m->pkg = pkg;
+	m->file = file;
+	if (LLVM_WEAK_MONOMORPHIZATION) {
+		lbModule *pm = lb_new_module(gen);
+		pm->pkg = pkg;
+		pm->file = file;
+		pm->polymorphic_module = pm;
+		m->polymorphic_module = pm;
 	}
+	return m;
 }
 
 gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes) {
@@ -251,7 +257,7 @@ gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *,
 	return total;
 }
 
-gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, AstPackage *pkg, PtrMap<AstFile *, i64> *file_sizes, i64 share, bool do_threading) {
+gb_internal void lb_split_package_into_modules(lbGenerator *gen, AstPackage *pkg, PtrMap<AstFile *, i64> *file_sizes, i64 share) {
 	i64 pkg_size = 0;
 	for (AstFile *f : pkg->files) {
 		i64 *size = map_get(file_sizes, f);
@@ -277,25 +283,7 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, Ast
 	i64 group_size = 0;
 	for (AstFile *f : files) {
 		if (group == nullptr || group_size >= group_size_target) {
-			group = permanent_alloc_item<lbModule>();
-			group->file    = f;
-			group->pkg     = pkg;
-			group->gen     = gen;
-			group->checker = c;
-			map_set(&gen->modules, cast(void *)group, group);
-			lb_init_module(group, do_threading);
-
-			if (LLVM_WEAK_MONOMORPHIZATION) {
-				auto pm = permanent_alloc_item<lbModule>();
-				pm->file    = f;
-				pm->pkg     = pkg;
-				pm->gen     = gen;
-				pm->checker = c;
-				group->polymorphic_module = pm;
-				pm->polymorphic_module    = pm;
-				map_set(&gen->modules, cast(void *)pm, pm);
-				lb_init_module(pm, do_threading);
-			}
+			group = lb_new_source_module(gen, pkg, f);
 			group_size = 0;
 		}
 		map_set(&gen->file_modules, f, group);
@@ -304,15 +292,18 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, Ast
 	}
 }
 
-gb_internal lbModule *lb_module_of_file(lbGenerator *gen, AstFile *file) {
-	lbModule **found = map_get(&gen->modules, cast(void *)file);
-	if (found == nullptr) {
-		found = map_get(&gen->file_modules, file);
+gb_internal lbModule *lb_source_module(lbGenerator *gen, AstFile *file, AstPackage *pkg) {
+	if (file != nullptr) {
+		if (lbModule **m = map_get(&gen->file_modules, file)) {
+			return *m;
+		}
 	}
-	if (found == nullptr && file->pkg != nullptr) {
-		found = map_get(&gen->modules, cast(void *)file->pkg);
+	if (pkg != nullptr) {
+		if (lbModule **m = map_get(&gen->package_modules, pkg)) {
+			return *m;
+		}
 	}
-	return found ? *found : &gen->default_module;
+	return &gen->default_module;
 }
 
 gb_internal GB_COMPARE_PROC(llvm_global_entity_cmp);
@@ -322,14 +313,14 @@ struct lbInstanceSize {
 	i64     size;
 };
 
-gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, PtrMap<AstFile *, i64> *file_sizes, i64 share, bool do_threading) {
+gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFile *, i64> *file_sizes, i64 share) {
 	PtrMap<lbModule *, i64> module_sizes = {};
 	map_init(&module_sizes);
 	defer (map_destroy(&module_sizes));
 	for (auto const &entry : gen->info->packages) {
 		for (AstFile *f : entry.value->files) {
 			i64 *size = map_get(file_sizes, f);
-			lbModule *m = lb_module_of_file(gen, f);
+			lbModule *m = lb_source_module(gen, f, f->pkg);
 			i64 *total = map_get(&module_sizes, m);
 			if (total) {
 				*total += size ? *size : 0;
@@ -364,7 +355,7 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 		if (d == nullptr || d->proc_lit == nullptr || d->proc_lit->kind != Ast_ProcLit || d->proc_lit->ProcLit.body == nullptr) {
 			continue;
 		}
-		lbModule *m = lb_module_of_file(gen, e->file);
+		lbModule *m = lb_source_module(gen, e->file, e->file->pkg);
 		i64 *total = map_get(&module_sizes, m);
 		if (total == nullptr || *total <= share + share/2) {
 			continue;
@@ -411,14 +402,10 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 		parts[0] = m;
 		loads[0] = gb_max(total - instances_size, 0);
 		for (isize k = 1; k < part_count; k++) {
-			lbModule *pm = permanent_alloc_item<lbModule>();
+			lbModule *pm = lb_new_module(gen);
 			pm->file       = m->file;
 			pm->pkg        = m->pkg;
-			pm->gen        = gen;
-			pm->checker    = c;
 			pm->split_part = cast(i32)k;
-			map_set(&gen->modules, cast(void *)pm, pm);
-			lb_init_module(pm, do_threading);
 			parts[k] = pm;
 		}
 
@@ -439,6 +426,14 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 
 gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
 	auto &modules = gen->all_modules;
+	for (lbModule *m : modules) {
+		m->gen = gen;
+		m->info = gen->info;
+		lb_set_module_name(m);
+	}
+	array_sort(modules, [](void const *a, void const *b) -> int {
+		return lb_module_cmp(*cast(lbModule **)a, *cast(lbModule **)b);
+	});
 
 	StringSet taken = {};
 	string_set_init(&taken, modules.count);
@@ -482,16 +477,13 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		return false;
 	}
 
-	isize thread_count = gb_max(build_context.thread_count, 1);
-	isize worker_count = thread_count-1;
-	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
-
 	String init_fullpath = c->parser->init_fullpath;
 	linker_data_init(gen, &c->info, init_fullpath);
 
 	gen->info = &c->info;
 
-	map_init(&gen->modules, gen->info->packages.count*2);
+	gen->all_modules.allocator = permanent_allocator();
+	map_init(&gen->package_modules, gen->info->packages.count);
 	map_init(&gen->modules_through_ctx, gen->info->packages.count*2);
 	map_init(&gen->file_modules);
 	array_init(&gen->global_init_procedures, heap_allocator());
@@ -504,102 +496,25 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 		for (auto const &entry : gen->info->packages) {
 			AstPackage *pkg = entry.value;
-			auto m = permanent_alloc_item<lbModule>();
-			m->pkg = pkg;
-			m->gen = gen;
-			m->checker = c;
-			map_set(&gen->modules, cast(void *)pkg, m);
-			lb_init_module(m, do_threading);
-
-			if (LLVM_WEAK_MONOMORPHIZATION) {
-				auto pm = permanent_alloc_item<lbModule>();
-				pm->pkg = pkg;
-				pm->gen = gen;
-				pm->checker = c;
-				m->polymorphic_module  = pm;
-				pm->polymorphic_module = pm;
-
-				map_set(&gen->modules, cast(void *)pm, pm); // point to itself just add it to the list
-
-				lb_init_module(pm, do_threading);
-			}
-
-			bool allow_for_per_file = pkg->kind == Package_Runtime || module_per_file;
-			if (!allow_for_per_file) {
-				lb_split_package_into_modules(gen, c, pkg, &file_sizes, share, do_threading);
-			}
-
-			#if 0
-			if (!allow_for_per_file) {
-				if (pkg->files.count >= 20) {
-					isize proc_count = 0;
-					for (Entity *e : gen->info->entities) {
-						if (e->kind != Entity_Procedure) {
-							continue;
-						}
-						if (e->Procedure.is_foreign) {
-							continue;
-						}
-						if (e->pkg == pkg) {
-							proc_count += 1;
-						}
-					}
-
-					if (proc_count >= 300) {
-						allow_for_per_file = true;
-					}
-				}
-			}
-			#endif
-
-			if (!allow_for_per_file) {
+			map_set(&gen->package_modules, pkg, lb_new_source_module(gen, pkg, nullptr));
+			if (pkg->kind != Package_Runtime && !module_per_file) {
+				lb_split_package_into_modules(gen, pkg, &file_sizes, share);
 				continue;
 			}
-			// NOTE(bill): Probably per file is not a good idea, so leave this for later
 			for (AstFile *file : pkg->files) {
-				auto m  = permanent_alloc_item<lbModule>();
-				m->file = file;
-				m->pkg  = pkg;
-				m->gen  = gen;
-				m->checker = c;
-				map_set(&gen->modules, cast(void *)file, m);
-				lb_init_module(m, do_threading);
-
-
-				if (LLVM_WEAK_MONOMORPHIZATION) {
-					auto pm  = permanent_alloc_item<lbModule>();
-					pm->file = file;
-					pm->pkg  = pkg;
-					pm->gen  = gen;
-					pm->checker = c;
-					m->polymorphic_module  = pm;
-					pm->polymorphic_module = pm;
-
-					map_set(&gen->modules, cast(void *)pm, pm); // point to itself just add it to the list
-
-					lb_init_module(pm, do_threading);
-				}
+				map_set(&gen->file_modules, file, lb_new_source_module(gen, pkg, file));
 			}
 		}
 
 		if (!LLVM_WEAK_MONOMORPHIZATION) {
-			lb_split_instances_into_modules(gen, c, &file_sizes, share, do_threading);
+			lb_split_instances_into_modules(gen, &file_sizes, share);
+		} else {
+			gen->equal_module = lb_new_module(gen);
 		}
-
-		if (LLVM_WEAK_MONOMORPHIZATION) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			gen->equal_module = m;
-			m->gen            = gen;
-			m->checker        = c;
-			map_set(&gen->modules, cast(void *)m, m); // point to itself just add it to the list
-			lb_init_module(m, do_threading);
-		}
+		map_destroy(&file_sizes);
 	}
 
-	gen->default_module.gen = gen;
-	gen->default_module.checker = c;
-	map_set(&gen->modules, cast(void *)1, &gen->default_module);
-	lb_init_module(&gen->default_module, do_threading);
+	array_add(&gen->all_modules, &gen->default_module);
 
 	// NOTE(bill): with `-use-separate-modules`, the type info is made in modules of its own of about a thousand entries each
 	// as it is a lot of data for the default module to make and to emit on its own
@@ -612,12 +527,8 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		array_add(&gen->type_info_modules, &gen->default_module);
 	} else {
 		for (isize i = 0; i < type_info_part_count; i++) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			m->gen        = gen;
-			m->checker    = c;
+			lbModule *m = lb_new_module(gen);
 			m->split_part = cast(i32)(i+1);
-			map_set(&gen->modules, cast(void *)m, m);
-			lb_init_module(m, do_threading);
 			array_add(&gen->type_info_modules, m);
 		}
 	}
@@ -634,12 +545,9 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 				continue;
 			}
 
-			lbModule *m = permanent_alloc_item<lbModule>();
-			m->gen       = gen;
-			m->checker   = c;
+			lbModule *m = lb_new_module(gen);
 			m->load_file = file;
-			map_set(&gen->modules, cast(void *)file->data.text, m);
-			lb_init_module(m, do_threading);
+			map_set(&gen->load_modules, file->data.text, m);
 		}
 	}
 
@@ -647,23 +555,16 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 	if (build_context.ODIN_DEBUG && USE_SEPARATE_MODULES) {
 		isize const debug_types_module_count = 8;
 		for (isize i = 0; i < debug_types_module_count; i++) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			m->gen        = gen;
-			m->checker    = c;
+			lbModule *m = lb_new_module(gen);
 			m->split_part = cast(i32)(i+1);
 			m->is_debug_types_module = true;
 			mpsc_init(&m->debug_homed_types, heap_allocator());
-			map_set(&gen->modules, cast(void *)m, m);
-			lb_init_module(m, do_threading);
 			array_add(&gen->debug_types_modules, m);
 		}
 	}
 
-	thread_pool_wait();
-
-	gen->module_lookup = gen->modules;
-	gen->all_modules = lb_modules_in_order(gen, permanent_allocator());
 	lb_set_module_file_stems(gen);
+	gen->active_modules = gen->all_modules;
 
 #if LLVM_VERSION_MAJOR >= 22
 	if (build_context.ODIN_DEBUG) {
@@ -937,74 +838,17 @@ gb_internal bool lb_is_instr_terminating(LLVMValueRef instr) {
 	return false;
 }
 
-gb_internal lbModule *lb_module_of_expr(lbGenerator *gen, Ast *expr) {
-	GB_ASSERT(expr != nullptr);
-	lbModule **found = nullptr;
-	AstFile *file = expr->file();
-	if (file) {
-		found = map_get(&gen->module_lookup, cast(void *)file);
-		if (found) {
-			return *found;
-		}
-		found = map_get(&gen->file_modules, file);
-		if (found) {
-			return *found;
-		}
-
-		if (file->pkg) {
-			found = map_get(&gen->module_lookup, cast(void *)file->pkg);
-			if (found) {
-				return *found;
-			}
-		}
+gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e) {
+	lbModule *m = nullptr;
+	if (e->kind == Entity_Procedure && e->decl_info != nullptr) {
+		m = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);
 	}
-
-	return &gen->default_module;
-}
-
-gb_internal lbModule *lb_module_of_entity_internal(lbGenerator *gen, Entity *e, lbModule *curr_module) {
-	lbModule **found = nullptr;
-
-	if (e->kind == Entity_Procedure && e->decl_info) {
-	    	lbModule *mod = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);
-		if (mod != nullptr && mod->gen == gen) {
-			return mod;
-		}
+	// A retry may have repartitioned this procedure.
+	if (m == nullptr || m->gen != gen) {
+		m = lb_source_module(gen, e->file, e->pkg);
 	}
-	if (e->file) {
-		found = map_get(&gen->module_lookup, cast(void *)e->file);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
-		found = map_get(&gen->file_modules, e->file);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
-	}
-	if (e->pkg) {
-		found = map_get(&gen->module_lookup, cast(void *)e->pkg);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
-	}
-	return &gen->default_module;
-}
-
-
-gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e, lbModule *curr_module) {
-	GB_ASSERT(e != nullptr);
-	GB_ASSERT(curr_module != nullptr);
-	lbModule *m = lb_module_of_entity_internal(gen, e, curr_module);
-
-	if (USE_SEPARATE_MODULES) {
-		if (e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
-			if (m->polymorphic_module) {
-				return m->polymorphic_module;
-			}
-		}
+	if (m->polymorphic_module != nullptr && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
+		return m->polymorphic_module;
 	}
 	return m;
 }
@@ -4331,8 +4175,8 @@ gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
 		return nullptr;
 	}
 
-	lbModule **found = map_get(&m->gen->module_lookup, cast(void *)str.text);
-	if (found == nullptr || (*found)->load_file == nullptr || (*found)->load_file->data.len != str.len) {
+	lbModule **found = map_get(&m->gen->load_modules, str.text);
+	if (found == nullptr || (*found)->load_file->data.len != str.len) {
 		return nullptr;
 	}
 
@@ -4340,24 +4184,9 @@ gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
 	LLVMValueRef global = LLVMGetNamedGlobal(m->mod, owner->load_symbol);
 	if (global == nullptr) {
 		global = lb_add_load_global(m, owner);
-		array_add(&m->load_dependencies, owner);
+		lb_fp_load(m, owner);
 	}
 	return global;
-}
-
-// All consumers have finished. Only now is it safe to write into the owning LLVM context.
-gb_internal void lb_define_loads(lbGenerator *gen) {
-	for (lbModule *m : gen->all_modules) {
-		for (lbModule *owner : m->load_dependencies) {
-			if (owner->cached || LLVMGetNamedGlobal(owner->mod, owner->load_symbol) != nullptr) {
-				continue;
-			}
-
-			String bytes = owner->load_file->data;
-			LLVMValueRef data = LLVMConstStringInContext(owner->ctx, cast(char const *)bytes.text, cast(unsigned)bytes.len, false);
-			LLVMSetInitializer(lb_add_load_global(owner, owner), data);
-		}
-	}
 }
 
 gb_internal LLVMValueRef lb_find_or_add_entity_string_ptr(lbModule *m, String const &str, bool custom_link_section) {
@@ -4592,14 +4421,11 @@ gb_internal lbValue lb_find_ident(lbProcedure *p, lbModule *m, Entity *e, Ast *e
 		return lb_find_procedure_value_from_entity(m, e);
 	}
 	if (USE_SEPARATE_MODULES) {
-		lbModule *other_module = lb_module_of_entity(m->gen, e, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, e);
 		if (other_module != m) {
 			String name = lb_get_entity_name(other_module, e);
 
-			if (lb_using_object_cache()) {
-				lb_cache_reference(m, other_module, name);
-			}
-			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
+			lb_reference_global(m, other_module, e, name);
 
 			lbValue g = {};
 			g.value = LLVMAddGlobal(m->mod, lb_type(m, e->type), alloc_cstring(permanent_allocator(), name));
@@ -4642,7 +4468,7 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 
 	lbModule *other_module = m;
 	if (USE_SEPARATE_MODULES) {
-		other_module = lb_module_of_entity(gen, e, m);
+		other_module = lb_module_of_entity(gen, e);
 	}
 	bool ignore_body = other_module != m;
 
@@ -4709,7 +4535,8 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 
 	// NOTE(bill): another module may only be added to before the modules are generated in parallel
 	if (m == &gen->default_module && parent == nullptr && !gen->modules_in_parallel) {
-		target_module = lb_module_of_expr(gen, expr);
+		AstFile *file = expr->file();
+		target_module = lb_source_module(gen, file, file != nullptr ? file->pkg : nullptr);
 	}
 	GB_ASSERT(target_module != nullptr);
 
@@ -4870,7 +4697,7 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 	}
 
 	if (USE_SEPARATE_MODULES) {
-		lbModule *other_module = lb_module_of_entity(m->gen, e, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, e);
 
 		bool is_external = other_module != m;
 		if (!is_external) {
@@ -4894,10 +4721,7 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 			LLVMSetLinkage(g.value, LLVMExternalLinkage);
 			lb_set_separate_modules_visibility(g.value, e);
 
-			if (lb_using_object_cache()) {
-				lb_cache_reference(m, other_module, name);
-			}
-			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
+			lb_reference_global(m, other_module, e, name);
 
 			lb_apply_thread_local_model(g.value, e->Variable.thread_local_model);
 

@@ -263,7 +263,7 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 	String link_name = {};
 
 	if (ignore_body) {
-		lbModule *other_module = lb_module_of_entity(m->gen, entity, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, entity);
 		link_name = lb_get_entity_name(other_module, entity);
 	} else {
 		link_name = lb_get_entity_name(m, entity);
@@ -1247,10 +1247,11 @@ gb_internal void lb_drop_unneeded_copies(lbProcedure *p) {
 struct lbWriteScan {
 	bool                writes;  // it writes outside its own memory, or calls something unknown
 	Array<LLVMValueRef> callees; // it is read-only only if these are
+	Array<lbWriteScan *> callers;
 };
 
 struct lbReadOnlyCalls {
-	lbModule *                         caller;
+	lbModule *                          caller;
 	PtrMap<u64, struct lbCachedCall>    calls;
 	lbGenerator *                       gen;
 	PtrMap<LLVMValueRef, lbProcedure *> definitions; // a called function's definition (null: none)
@@ -1328,9 +1329,9 @@ gb_internal lbCallWrites lb_call_writes(LLVMValueRef call) {
 	return lbCallWrites_Callee;
 }
 
-gb_internal lbWriteScan *lb_scan_writes(lbProcedure *p) {
-	lbWriteScan *scan = permanent_alloc_item<lbWriteScan>();
-	array_init(&scan->callees, heap_allocator());
+gb_internal void lb_scan_writes(lbProcedure *p, lbWriteScan *scan) {
+	scan->writes = false;
+	scan->callees.count = 0;
 	for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(p->value); bb != nullptr && !scan->writes; bb = LLVMGetNextBasicBlock(bb)) {
 		for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i != nullptr && !scan->writes; i = LLVMGetNextInstruction(i)) {
 			switch (LLVMGetInstructionOpcode(i)) {
@@ -1352,7 +1353,6 @@ gb_internal lbWriteScan *lb_scan_writes(lbProcedure *p) {
 			}
 		}
 	}
-	return scan;
 }
 
 gb_internal lbProcedure *lb_procedure_with_body(lbModule *m, u32 hash, String const &name) {
@@ -1396,7 +1396,7 @@ gb_internal lbProcedure *lb_find_definition(lbGenerator *gen, LLVMValueRef fn) {
 		if (decl == nullptr || *decl == nullptr || (*decl)->entity == nullptr) {
 			return nullptr;
 		}
-		def = lb_procedure_with_body(lb_module_of_entity(gen, (*decl)->entity, *m), hash, name);
+		def = lb_procedure_with_body(lb_module_of_entity(gen, (*decl)->entity), hash, name);
 	}
 	if (def != nullptr && lb_may_be_replaced(def)) {
 		return nullptr;
@@ -1610,12 +1610,19 @@ enum lbReadOnlyDecision {
 
 gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result);
 
+gb_internal LLVMValueRef lb_kept_copy_callee(lbKeptCopy const &c) {
+	if (c.param) {
+		return LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy));
+	}
+	LLVMValueRef call = lb_call_given(c.temp);
+	return call != nullptr ? LLVMGetCalledValue(call) : nullptr;
+}
+
 gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r);
 
 gb_internal void lb_apply_read_only_calls(lbGenerator *gen, lbReadOnlyCalls &r) {
 	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		r.caller = m;
 		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
 			bool read_only = true;
@@ -1630,13 +1637,12 @@ gb_internal void lb_apply_read_only_calls(lbGenerator *gen, lbReadOnlyCalls &r) 
 	}
 
 	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		r.caller = m;
 		for (lbKeptCopy const &c : m->kept_copies) {
 			bool drop = false;
 			if (c.param) {
-				drop = lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)));
+				drop = lb_is_read_only(&r, lb_kept_copy_callee(c));
 			} else {
 				LLVMValueRef call = lb_call_given(c.temp);
 				drop = call != nullptr &&
@@ -1656,6 +1662,7 @@ gb_internal void lb_apply_read_only_calls(lbGenerator *gen, lbReadOnlyCalls &r) 
 }
 
 gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
+	TEMPORARY_ALLOCATOR_GUARD();
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
 	defer (map_destroy(&r.calls));
@@ -1669,21 +1676,14 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 
 	// NOTE(bill): Only what the kept copies' calls and the range loops' calls reach is scanned.
 	// The callees of a procedure that writes need no scan.
-	Array<lbProcedure *> work = {};
-	array_init(&work, heap_allocator());
-	for (auto const &entry : gen->modules) {
-		for (lbKeptCopy const &c : entry.value->kept_copies) {
-			LLVMValueRef fn = nullptr;
-			if (c.param) {
-				fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy));
-			} else if (LLVMValueRef call = lb_call_given(c.temp)) {
-				fn = LLVMGetCalledValue(call);
-			}
-			if (lbProcedure *def = lb_definition_of(&r, fn)) {
+	auto work = array_make<lbProcedure *>(temporary_allocator());
+	for (lbModule *m : gen->active_modules) {
+		for (lbKeptCopy const &c : m->kept_copies) {
+			if (lbProcedure *def = lb_definition_of(&r, lb_kept_copy_callee(c))) {
 				array_add(&work, def);
 			}
 		}
-		for (lbSnapshotCalls const &sc : entry.value->snapshot_calls) {
+		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
 			for (LLVMValueRef fn : sc.callees) {
 				lbProcedure *def = lb_definition_of(&r, fn);
 				if (def != nullptr) {
@@ -1693,16 +1693,16 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 		}
 	}
 
-	Array<lbWriteScan *> scanned = {};
-	array_init(&scanned, heap_allocator());
 	while (work.count > 0) {
 		lbProcedure *p = array_pop(&work);
 		if (map_get(&r.scans, p->value) != nullptr) {
 			continue;
 		}
-		lbWriteScan *scan = lb_scan_writes(p);
+		lbWriteScan *scan = temporary_alloc_item<lbWriteScan>();
+		scan->callees.allocator = temporary_allocator();
+		scan->callers.allocator = temporary_allocator();
+		lb_scan_writes(p, scan);
 		map_set(&r.scans, p->value, scan);
-		array_add(&scanned, scan);
 		for (isize i = 0; i < scan->callees.count && !scan->writes; i++) {
 			lbProcedure *def = lb_definition_of(&r, scan->callees[i]);
 			if (def == nullptr) {
@@ -1714,31 +1714,20 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	}
 
 	// NOTE(bill): A procedure writes when anything it calls writes.
-	PtrMap<lbWriteScan *, Array<lbWriteScan *>> callers = {};
-	Array<lbWriteScan *> writers = {};
-	array_init(&writers, heap_allocator());
-	for (lbWriteScan *scan : scanned) {
+	auto writers = array_make<lbWriteScan *>(temporary_allocator());
+	for (auto const &entry : r.scans) {
+		lbWriteScan *scan = entry.value;
 		if (scan->writes) {
 			array_add(&writers, scan);
 			continue;
 		}
 		for (LLVMValueRef callee : scan->callees) {
 			lbWriteScan *callee_scan = *map_get(&r.scans, lb_definition_of(&r, callee)->value);
-			Array<lbWriteScan *> *list = map_get(&callers, callee_scan);
-			if (list == nullptr) {
-				map_set(&callers, callee_scan, Array<lbWriteScan *>{});
-				list = map_get(&callers, callee_scan);
-				array_init(list, heap_allocator());
-			}
-			array_add(list, scan);
+			array_add(&callee_scan->callers, scan);
 		}
 	}
-	while (writers.count > 0) {
-		Array<lbWriteScan *> *list = map_get(&callers, array_pop(&writers));
-		if (list == nullptr) {
-			continue;
-		}
-		for (lbWriteScan *caller : *list) {
+	while (writers.count != 0) {
+		for (lbWriteScan *caller : array_pop(&writers)->callers) {
 			if (!caller->writes) {
 				caller->writes = true;
 				array_add(&writers, caller);
@@ -1748,16 +1737,6 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 
 	lb_apply_read_only_calls(gen, r);
 
-	for (lbWriteScan *scan : scanned) {
-		array_free(&scan->callees);
-	}
-	for (auto &entry : callers) {
-		array_free(&entry.value);
-	}
-	map_destroy(&callers);
-	array_free(&writers);
-	array_free(&scanned);
-	array_free(&work);
 	map_destroy(&r.scans);
 	map_destroy(&r.definitions);
 }
@@ -2094,8 +2073,7 @@ gb_internal void lb_place_copy_slots(Array<lbCopySlotRange> ranges) {
 gb_internal void lb_share_copy_slots(lbGenerator *gen) {
 	Array<lbCopySlotRange> ranges = {};
 	array_init(&ranges, heap_allocator());
-	for (auto const &entry : gen->modules) {
-		lbModule         *m      = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		LLVMTargetDataRef layout = LLVMGetModuleDataLayout(m->mod);
 		LLVMValueRef      mark   = LLVMMetadataAsValue(m->ctx, LLVMMDNodeInContext2(m->ctx, nullptr, 0));
 		unsigned          kind   = lb_metadata_kind(m, ODIN_METADATA_CALL_TEMP);

@@ -1916,7 +1916,7 @@ gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *
 
 	lbModule *m = &gen->default_module;
 	if (USE_SEPARATE_MODULES) {
-		m = lb_module_of_entity(gen, e, m);
+		m = lb_module_of_entity(gen, e);
 	}
 	if (m->cached) {
 		return;
@@ -2061,7 +2061,7 @@ gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 		LLVMDIBuilderCreateExpression(m->debug_builder, nullptr, 0), nullptr, ptr_bits
 	);
 	LLVMGlobalSetMetadata(global, 0, global_expr);
-	if (m->fingerprint != nullptr) {
+	if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
 		lb_fp_debug_types(part);
 	}
 	return 0;

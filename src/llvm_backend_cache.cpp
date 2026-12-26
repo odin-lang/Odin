@@ -33,12 +33,10 @@ struct lbCacheRecord {
 };
 
 struct lbModuleFingerprint {
-	u64                                key;
 	lbCacheRecord                      previous;
 	lbCacheRecord                      current;
 	isize                              index;
 	bool                               candidate;
-	bool                               load_used;
 	String                             path;
 	PtrMap<LLVMValueRef, Fingerprint>  read_only_decisions;
 	gbString                           declarations;
@@ -128,21 +126,28 @@ gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
 	array_add(&m->fingerprint->current.deps[lbCache_Files], lb_fp_debug_source(path, checksum));
 }
 
+gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
+	array_add(&m->fingerprint->current.deps[lbCache_Loads], cast(u64)owner->fingerprint->index);
+}
+
 gb_internal u64 lb_fp_module_key(lbModule *m) {
 	lbModuleFingerprint *fp = m->fingerprint;
-	if (fp->current.deps[lbCache_Files].count == 0 && fp->read_only_decisions.count == 0 && m->load_dependencies.count == 0) {
-		return fp->key;
+	auto &files = fp->current.deps[lbCache_Files];
+	auto &loads = fp->current.deps[lbCache_Loads];
+	if (files.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0) {
+		return fp->current.key;
 	}
 
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	Fingerprint h = fp_init();
-	fp_add(&h, fp->key);
+	fp_add(&h, fp->current.key);
 
 	// Changing the resolved path can change the reference even for identical bytes.
-	if (m->load_dependencies.count != 0) {
-		auto symbols = array_make<String>(temporary_allocator(), 0, m->load_dependencies.count);
-		for (lbModule *owner : m->load_dependencies) {
+	if (loads.count != 0) {
+		auto symbols = array_make<String>(temporary_allocator(), 0, loads.count);
+		for (u64 index : loads) {
+			lbModule *owner = m->gen->all_modules[cast(isize)index];
 			array_add(&symbols, make_string_c(owner->load_symbol));
 		}
 		array_sort(symbols, string_cmp);
@@ -160,8 +165,8 @@ gb_internal u64 lb_fp_module_key(lbModule *m) {
 	fp_sort_hashes(procedures);
 	fp_bytes(&h, procedures.data, procedures.count * gb_size_of(u64));
 
-	fp_sort_hashes(fp->current.deps[lbCache_Files]);
-	fp_bytes(&h, fp->current.deps[lbCache_Files].data, fp->current.deps[lbCache_Files].count * gb_size_of(u64));
+	fp_sort_hashes(files);
+	fp_bytes(&h, files.data, files.count * gb_size_of(u64));
 	return fp_finish(&h);
 }
 
@@ -170,7 +175,7 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 
 	lbModule *m = part->m;
 	Fingerprint h = fp_init();
-	fp_add(&h, m->fingerprint->key);
+	fp_add(&h, m->fingerprint->current.key);
 
 	PtrMap<Type *, u64> layouts = {};
 	map_init(&layouts);
@@ -186,13 +191,13 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 		}
 	}
 
-	m->fingerprint->key = fp_finish(&h);
+	m->fingerprint->current.key = fp_finish(&h);
 }
 
 struct lbFingerprintWork {
-	Array<lbModule *>                       modules;
-	PtrMap<lbModule *, lbFingerprintInputs> inputs;
-	std::atomic<isize>                      next;
+	Array<lbModule *>          modules;
+	Array<lbFingerprintInputs> inputs;
+	std::atomic<isize>         next;
 };
 
 gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
@@ -207,15 +212,15 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		TEMPORARY_ALLOCATOR_GUARD();
 
 		lbModule *m = work->modules[i];
-		lbFingerprintInputs *input = map_get(&work->inputs, m);
+		lbFingerprintInputs *input = &work->inputs[i];
 		Fingerprint *h = &input->ordered;
 		if (m->load_file != nullptr) {
 			fp_add(h, m->load_file->data);
-			m->fingerprint->key = fp_finish(h);
+			m->fingerprint->current.key = fp_finish(h);
 			continue;
 		}
 		if (m->is_debug_types_module) {
-			m->fingerprint->key = fp_finish(h);
+			m->fingerprint->current.key = fp_finish(h);
 			continue;
 		}
 
@@ -263,7 +268,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 
 		fp_sort_hashes(facts);
 		fp_bytes(h, facts.data, facts.count * gb_size_of(u64));
-		m->fingerprint->key = fp_finish(h);
+		m->fingerprint->current.key = fp_finish(h);
 
 		if (lines.count != 0) {
 			array_sort(lines, string_cmp);
@@ -295,19 +300,18 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 
 	auto &modules = work.modules;
 	auto &inputs  = work.inputs;
-	map_init(&inputs, modules.count);
-	defer (map_destroy(&inputs));
-
+	inputs = array_make<lbFingerprintInputs>(temporary_allocator(), modules.count);
 	u64 config = lb_fp_settings(gen->info, args);
-	for (lbModule *m : modules) {
-		lbFingerprintInputs input = {};
+	for_array(i, modules) {
+		lbModule *m = modules[i];
+		lbFingerprintInputs &input = inputs[i];
 		input.ordered            = fp_init();
 		input.entities.allocator = temporary_allocator();
 		m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
 		for (auto &list : m->fingerprint->current.deps) {
 			list.allocator = permanent_allocator();
 		}
-		m->load_dependencies.allocator = heap_allocator();
+		m->fingerprint->index = i;
 
 		fp_add(&input.ordered, config);
 		fp_add(&input.ordered, m->file_stem);
@@ -321,8 +325,6 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		if (m->file != nullptr) {
 			fp_add(&input.ordered, m->file->fullpath);
 		}
-
-		map_set(&inputs, m, input);
 	}
 
 	CheckerInfo *info        = gen->info;
@@ -337,23 +339,23 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 			continue;
 		}
 
-		lbModule *m = e == table ? main_module : lb_module_of_entity(gen, e, main_module);
-		array_add(&map_get(&inputs, m)->entities, e);
+		lbModule *m = e == table ? main_module : lb_module_of_entity(gen, e);
+		array_add(&inputs[m->fingerprint->index].entities, e);
 	}
 
 	if (build_context.ODIN_DEBUG) {
 		for (auto const &entry : builtin_pkg->scope->elements) {
 			Entity *e = entry.value;
 			if (e != nullptr && e->kind == Entity_Constant && (e->flags & EntityFlag_Used) != 0) {
-				lbModule *m = lb_module_of_entity(gen, e, main_module);
-				array_add(&map_get(&inputs, m)->entities, e);
+				lbModule *m = lb_module_of_entity(gen, e);
+				array_add(&inputs[m->fingerprint->index].entities, e);
 			}
 		}
 	}
 
 	// The existing backend numbers consecutive runs of dynamic initializers globally.
 	// Their order and names matter in both the owner and startup code.
-	Fingerprint *startup  = &map_get(&inputs, main_module)->ordered;
+	Fingerprint *startup  = &inputs[main_module->fingerprint->index].ordered;
 	lbModule    *previous = nullptr;
 	isize        run      = 0;
 
@@ -363,8 +365,8 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 			continue;
 		}
 
-		lbModule    *m     = e == table ? main_module : lb_module_of_entity(gen, e, main_module);
-		Fingerprint *owner = &map_get(&inputs, m)->ordered;
+		lbModule    *m     = e == table ? main_module : lb_module_of_entity(gen, e);
+		Fingerprint *owner = &inputs[m->fingerprint->index].ordered;
 
 		fp_name(owner, e);
 		if (d->init_expr != nullptr && !lb_global_variable_has_constant_init(e, d)) {
@@ -409,7 +411,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 
 		if (tt.type != nullptr && tt.type != t_invalid) {
 			lbModule    *m    = gen->type_info_modules[i % gen->type_info_modules.count];
-			Fingerprint *part = &map_get(&inputs, m)->ordered;
+			Fingerprint *part = &inputs[m->fingerprint->index].ordered;
 
 			fp_add(part, i);
 			fp_add(part, tt.hash);
@@ -430,7 +432,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		fp_flush_set(&types, records);
 		u64 hash = fp_finish(&types);
 		for (lbModule *m : gen->debug_types_modules) {
-			fp_add(&map_get(&inputs, m)->ordered, hash);
+			fp_add(&inputs[m->fingerprint->index].ordered, hash);
 		}
 	}
 	map_destroy(&layouts);
@@ -467,7 +469,7 @@ gb_internal lbFingerprintResult lb_verify_object(lbModule *m, char const *module
 	gbString manifest = gb_string_make(temporary_allocator(), "");
 	manifest = gb_string_append_fmt(manifest, "%016llx\t%.*s\t%016llx\n",
 	                                cast(unsigned long long)lb_fp_module_key(m), LIT(m->file_stem),
-	                                cast(unsigned long long)fp->key);
+	                                cast(unsigned long long)fp->current.key);
 	if (fp->declarations != nullptr) {
 		manifest = gb_string_append_length(manifest, fp->declarations, gb_string_length(fp->declarations));
 	}
@@ -538,9 +540,6 @@ gb_internal bool lb_emit_diagnostic_object(lbModule *m) {
 
 // A snapshot describes one complete build. Objects are immutable and may be
 // shared between snapshots. Publish the manifest last, after all workers finish.
-gb_internal bool lb_object_is_intermediate(void);
-gb_internal String lb_filepath_obj_for_module(lbModule *m);
-
 gb_internal bool lb_using_object_cache(void) {
 	return build_context.fingerprint_mode == Fingerprint_ReuseObjects ||
 	       build_context.fingerprint_mode == Fingerprint_VerifyObjects;
@@ -608,8 +607,8 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 		array_add(&words, r->object);
 		for (auto &list : r->deps) {
 			array_add(&words, cast(u64)list.count);
-			for (u64 word : list) {
-				array_add(&words, word);
+			if (list.count != 0) {
+				array_add_elems(&words, list.data, list.count);
 			}
 		}
 	}
@@ -701,7 +700,12 @@ gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type) {
 	}
 }
 
-gb_internal void lb_cache_invalidate(lbModule *m);
+gb_internal void lb_cache_invalidate(lbModule *m) {
+	if (m->cached) {
+		m->gen->retry = true;
+	}
+	m->fingerprint->candidate = false;
+}
 
 gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 	u64 hash = lb_cache_hash(name);
@@ -721,10 +725,13 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 	return false;
 }
 
-gb_internal void lb_cache_reference(lbModule *m, lbModule *owner, String name) {
-	auto &refs = m->fingerprint->current.deps[lbCache_References];
-	array_add(&refs, cast(u64)owner->fingerprint->index);
-	array_add(&refs, lb_cache_hash(name));
+gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
+	if (lb_using_object_cache()) {
+		auto &refs = m->fingerprint->current.deps[lbCache_References];
+		array_add(&refs, cast(u64)owner->fingerprint->index);
+		array_add(&refs, lb_cache_hash(name));
+	}
+	lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
 }
 
 // Corrections are applied after the passes. An unchanged caller still
@@ -759,13 +766,10 @@ gb_internal void lb_cache_linkage(lbGenerator *gen) {
 		if (m->cached) {
 			continue;
 		}
-		auto &linkage = fp->current.deps[lbCache_Linkage];
-		for (u64 name : names) {
-			array_add(&linkage, name);
-		}
 		if (n == 0) {
 			continue;
 		}
+		fp->current.deps[lbCache_Linkage] = array_clone(permanent_allocator(), names);
 		for (lbGlobalVariable *var : m->global_variables) {
 			Entity *e = var->decl->entity;
 			String name = lb_get_entity_name(m, e);
@@ -813,12 +817,6 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 
 // A cache hit contributes its dependencies even when no IR is built for it.
 gb_internal void lb_cache_plan(lbGenerator *gen) {
-	for_array(i, gen->all_modules) {
-		lbModuleFingerprint *fp = gen->all_modules[i]->fingerprint;
-		fp->index = i;
-		fp->current.key = fp->key;
-	}
-
 	if (!lb_cache_read(gen)) {
 		return;
 	}
@@ -872,13 +870,11 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		return;
 	}
 
-	gen->modules = {};
-	map_init(&gen->modules, gen->all_modules.count);
-	for (auto const &entry : gen->module_lookup) {
-		lbModule *m = entry.value;
+	gen->active_modules = array_make<lbModule *>(permanent_allocator(), 0, gen->all_modules.count);
+	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		if (!fp->candidate) {
-			map_set(&gen->modules, entry.key, m);
+			array_add(&gen->active_modules, m);
 			continue;
 		}
 
@@ -887,9 +883,6 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		m->object_path = fp->path;
 		if (m->object_path.len != 0) {
 			fp->result = lbFingerprint_Reused;
-		}
-		for (u64 i : fp->current.deps[lbCache_Loads]) {
-			array_add(&m->load_dependencies, gen->all_modules[cast(isize)i]);
 		}
 		auto &views = fp->current.deps[lbCache_Views];
 		for (isize i = 0; i < views.count; /**/) {
@@ -918,7 +911,7 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 		if (e == nullptr) {
 			return 0;
 		}
-		m = lb_module_of_entity(m->gen, e, m);
+		m = lb_module_of_entity(m->gen, e);
 	} else if ((*found)->value != fn) {
 		return 0;
 	}
@@ -931,6 +924,9 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 // Save direct effects, not the transitive answer. An edit can change
 // whether an unchanged intermediate function writes through another call.
 gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	lbWriteScan scan = {};
+	scan.callees.allocator = temporary_allocator();
 	lbModule *m = cast(lbModule *)data;
 	auto &deps = m->fingerprint->current.deps;
 	auto &calls = deps[lbCache_Calls];
@@ -943,24 +939,17 @@ gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
 		if (id == 0) {
 			continue;
 		}
-		lbWriteScan *scan = lb_scan_writes(p);
+		lb_scan_writes(p, &scan);
 		array_add(&calls, id);
-		array_add(&calls, scan->writes ? U64_MAX : cast(u64)scan->callees.count);
-		if (!scan->writes) {
-			for (LLVMValueRef fn : scan->callees) {
+		array_add(&calls, scan.writes ? U64_MAX : cast(u64)scan.callees.count);
+		if (!scan.writes) {
+			for (LLVMValueRef fn : scan.callees) {
 				array_add(&calls, lb_cache_call_id(m, fn));
 			}
 		}
-		array_free(&scan->callees);
 	}
 	for (lbKeptCopy const &c : m->kept_copies) {
-		LLVMValueRef fn = nullptr;
-		if (c.param) {
-			fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy));
-		} else if (LLVMValueRef call = lb_call_given(c.temp)) {
-			fn = LLVMGetCalledValue(call);
-		}
-		array_add(&deps[lbCache_Roots], lb_cache_call_id(m, fn));
+		array_add(&deps[lbCache_Roots], lb_cache_call_id(m, lb_kept_copy_callee(c)));
 	}
 	for (lbSnapshotCalls const &sc : m->snapshot_calls) {
 		for (LLVMValueRef fn : sc.callees) {
@@ -978,8 +967,13 @@ struct lbCachedCall {
 	bool                   writes;
 };
 
+gb_internal lbCachedCall *lb_cache_find_call(lbReadOnlyCalls *r, u64 id) {
+	// Zero represents an unknown callee and is not a valid map key.
+	return id != 0 ? map_get(&r->calls, id) : nullptr;
+}
+
 gb_internal bool lb_cache_read_only(lbReadOnlyCalls *r, u64 id) {
-	lbCachedCall *node = id != 0 ? map_get(&r->calls, id) : nullptr;
+	lbCachedCall *node = lb_cache_find_call(r, id);
 	return node != nullptr && node->reached && !node->writes;
 }
 
@@ -992,18 +986,10 @@ gb_internal bool lb_cache_query(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	return answer;
 }
 
-gb_internal void lb_cache_invalidate(lbModule *m) {
-	if (m->cached) {
-		m->gen->retry = true;
-	}
-	m->fingerprint->candidate = false;
-}
-
 gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
-	TEMPORARY_ALLOCATOR_GUARD();
 	lbGenerator *gen = r->gen;
-	for (auto const &entry : gen->modules) {
-		thread_pool_add_task(lb_cache_scan_calls, entry.value);
+	for (lbModule *m : gen->active_modules) {
+		thread_pool_add_task(lb_cache_scan_calls, m);
 	}
 	thread_pool_wait();
 
@@ -1025,22 +1011,22 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 			}
 			map_set(&r->calls, id, node);
 		}
-		for (u64 root : deps[lbCache_Roots]) {
-			array_add(&work, root);
+		auto &roots = deps[lbCache_Roots];
+		if (roots.count != 0) {
+			array_add_elems(&work, roots.data, roots.count);
 		}
 	}
 
 	// Match the reachability cut at unknown calls in the full LLVM analysis.
 	while (work.count != 0) {
-		u64 root = array_pop(&work);
-		lbCachedCall *node = root != 0 ? map_get(&r->calls, root) : nullptr;
+		lbCachedCall *node = lb_cache_find_call(r, array_pop(&work));
 		if (node == nullptr || node->reached) {
 			continue;
 		}
 		node->reached = true;
 		for (isize i = 0; i < node->count; i++) {
 			u64 id = node->callees[i];
-			lbCachedCall *callee = id != 0 ? map_get(&r->calls, id) : nullptr;
+			lbCachedCall *callee = lb_cache_find_call(r, id);
 			if (callee == nullptr) {
 				node->writes = true;
 				break;
@@ -1078,11 +1064,8 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	lb_cache_linkage(gen);
 	auto &debug = gen->debug_types_modules;
-	for (lbModule *m : gen->all_modules) {
+	for (lbModule *m : gen->active_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
-		if (m->cached) {
-			continue;
-		}
 		auto &types = fp->current.deps[lbCache_Types];
 		Fingerprint requests = fp_init();
 		fp_flush_set(&requests, types);
@@ -1096,17 +1079,32 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 			lb_cache_invalidate(&gen->default_module);
 		}
 	}
+}
+
+// Both cached and fresh consumers record the same owner index. Wait until
+// all requests are known before defining each live payload exactly once.
+gb_internal void lb_define_loads(lbGenerator *gen) {
+	if (gen->load_modules.count == 0) {
+		return;
+	}
+	TEMPORARY_ALLOCATOR_GUARD();
+	auto used = array_make<bool>(temporary_allocator(), gen->all_modules.count);
 	for (lbModule *m : gen->all_modules) {
-		for (lbModule *owner : m->load_dependencies) {
-			owner->fingerprint->load_used = true;
+		for (u64 index : m->fingerprint->current.deps[lbCache_Loads]) {
+			used[cast(isize)index] = true;
 		}
 	}
-	for (lbModule *m : gen->all_modules) {
-		if (m->load_file == nullptr || !m->fingerprint->candidate) {
-			continue;
-		}
-		if (m->fingerprint->load_used != (m->fingerprint->previous.object != 0)) {
+	for (auto const &entry : gen->load_modules) {
+		lbModule *m = entry.value;
+		lbModuleFingerprint *fp = m->fingerprint;
+		bool live = used[fp->index];
+		if (fp->candidate && live != (fp->previous.object != 0)) {
 			lb_cache_invalidate(m);
+		}
+		if (live && !m->cached) {
+			String bytes = m->load_file->data;
+			LLVMValueRef data = LLVMConstStringInContext(m->ctx, cast(char const *)bytes.text, cast(unsigned)bytes.len, false);
+			LLVMSetInitializer(lb_add_load_global(m, m), data);
 		}
 	}
 }
@@ -1153,7 +1151,6 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 			fp->result = lbFingerprint_Missed;
 		}
 		counts[fp->result]++;
-		array_free(&m->load_dependencies);
 		map_destroy(&fp->read_only_decisions);
 		if (fp->declarations != nullptr) {
 			gb_string_free(fp->declarations);
@@ -1174,5 +1171,5 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	if (counts[lbFingerprint_Error] != 0 || counts[lbFingerprint_Missed] != 0) {
 		return false;
 	}
-	return !lb_using_object_cache() || gen->modules.count == 0 || lb_cache_save(gen);
+	return !lb_using_object_cache() || gen->active_modules.count == 0 || lb_cache_save(gen);
 }

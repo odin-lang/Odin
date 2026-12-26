@@ -5083,8 +5083,8 @@ int main(int arg_count, char const **arg_ptr) {
 		}
 
 		gbString label_code_gen = gb_string_make(heap_allocator(), "LLVM API Code Gen");
-		if (gen->modules.count > 1) {
-			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->modules.count);
+		if (gen->all_modules.count > 1) {
+			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->all_modules.count);
 		}
 		MAIN_TIME_SECTION_WITH_LEN(label_code_gen, gb_string_length(label_code_gen));
 		bool generated = lb_generate_code(gen);

@@ -91,7 +91,8 @@ gb_internal String lb_get_const_string(lbModule *m, lbValue value) {
 	}
 	GB_ASSERT(LLVMIsAGlobalVariable(underlying_ptr));
 	if (LLVMIsDeclaration(underlying_ptr)) {
-		for (lbModule *owner : m->load_dependencies) {
+		for (auto const &entry : m->gen->load_modules) {
+			lbModule *owner = entry.value;
 			if (LLVMGetNamedGlobal(m->mod, owner->load_symbol) == underlying_ptr) {
 				return owner->load_file->data;
 			}
