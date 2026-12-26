@@ -4230,6 +4230,8 @@ parse_asm_operand :: proc(p: ^Parser, allow_memory_operand: bool) -> ^ast.Expr {
 				case "post": mem.kind = .Post
 				}
 			}
+		} else {
+			error(p, name.pos, "expected #pre, or #post, got '%s'", name.text)
 		}
 
 	case .Open_Bracket:

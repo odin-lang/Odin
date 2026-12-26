@@ -2650,6 +2650,8 @@ gb_internal Ast *parse_asm_operand(AstFile *f, bool allow_memory_operand) {
 						operand->AsmMemoryOperand.kind = AsmMemoryOperand_Post;
 					}
 				}
+			} else {
+				syntax_error(name, "Expected #pre, or #post, got '%.*s'", LIT(name.string));
 			}
 		}
 		break;
