@@ -82,6 +82,9 @@ gb_internal void lb_set_module_name(lbModule *m) {
 		m->load_symbol = gb_string_append_fmt(symbol, "%016llx", cast(unsigned long long)id);
 		module_name = gb_string_append_fmt(module_name, "$load$%016llx", cast(unsigned long long)id);
 	}
+	if (m == m->gen->volatile_module) {
+		module_name = gb_string_appendc(module_name, "$volatile");
+	}
 	if (m->is_debug_types_module) {
 		module_name = gb_string_appendc(module_name, "$debug_types");
 	}
@@ -516,6 +519,18 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 	array_add(&gen->all_modules, &gen->default_module);
 
+	// Only the object cache changes the partition. The debug constant and
+	// the code that embeds its value can be emitted in a single small object.
+	if (lb_using_object_cache()) {
+		for (auto const &entry : builtin_pkg->scope->elements) {
+			Entity *e = entry.value;
+			if (e != nullptr && is_volatile_constant(e) && (e->flags & EntityFlag_Used) != 0) {
+				gen->volatile_module = lb_new_module(gen);
+				break;
+			}
+		}
+	}
+
 	// NOTE(bill): with `-use-separate-modules`, the type info is made in modules of its own of about a thousand entries each
 	// as it is a lot of data for the default module to make and to emit on its own
 	array_init(&gen->type_info_modules, heap_allocator());
@@ -838,7 +853,23 @@ gb_internal bool lb_is_instr_terminating(LLVMValueRef instr) {
 	return false;
 }
 
+gb_internal bool lb_is_volatile_entity(Entity *e) {
+	if (e->kind == Entity_Constant) {
+		return is_volatile_constant(e);
+	}
+	if ((e->kind != Entity_Procedure && e->kind != Entity_Variable) || e->decl_info == nullptr) {
+		return false;
+	}
+	// Internal symbols and their users must stay in the same module.
+	DeclFingerprint *fp = e->decl_info->fingerprint;
+	return fp != nullptr && fp->uses_volatile_constant && !fp->uses_internal_linkage &&
+	       (e->flags & EntityFlag_CustomLinkage_Internal) == 0 && fp_is_live_declaration(e);
+}
+
 gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e) {
+	if (gen->volatile_module != nullptr && lb_is_volatile_entity(e)) {
+		return gen->volatile_module;
+	}
 	lbModule *m = nullptr;
 	if (e->kind == Entity_Procedure && e->decl_info != nullptr) {
 		m = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);

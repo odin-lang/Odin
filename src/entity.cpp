@@ -134,6 +134,7 @@ gb_internal gb_inline bool has_parameter_value(ParameterValue const &param_value
 
 enum EntityConstantFlags : u32 {
 	EntityConstantFlag_ImplicitEnumValue = 1<<0,
+	EntityConstantFlag_Volatile          = 1<<1,
 };
 
 enum ProcedureOptimizationMode : u8 {

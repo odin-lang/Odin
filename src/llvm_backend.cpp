@@ -2821,6 +2821,11 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p);
 
 
 gb_internal bool lb_is_module_empty(lbModule *m) {
+	// A timestamp used only in a file-scope when still has a debugger
+	// constant, even if this module has no globals or procedure bodies.
+	if (build_context.ODIN_DEBUG && m == m->gen->volatile_module) {
+		return false;
+	}
 	if (LLVMGetFirstFunction(m->mod) == nullptr &&
 	    LLVMGetFirstGlobal(m->mod) == nullptr) {
 		return true;

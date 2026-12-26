@@ -580,6 +580,9 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	// polymorphic lookup hit path replays these two sets, including runtime helpers.
 	FOR_PTR_SET(dep, d->deps) {
 		array_add(&facts, fp_interface(c, dep));
+		// Follow folded values, never the bodies of procedures called here.
+		fp->uses_volatile_constant |= is_volatile_constant(dep);
+		fp->uses_internal_linkage |= (dep->flags & EntityFlag_CustomLinkage_Internal) != 0;
 	}
 	fp_flush_set(&h, facts);
 
@@ -590,6 +593,8 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	for (DeclInfo *child : fp->children) {
 		array_add(&facts, fp_declaration(c, child));
+		fp->uses_volatile_constant |= child->fingerprint->uses_volatile_constant;
+		fp->uses_internal_linkage |= child->fingerprint->uses_internal_linkage;
 	}
 	fp_flush_set(&h, facts);
 

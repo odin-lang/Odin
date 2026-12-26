@@ -927,8 +927,14 @@ struct DeclFingerprint {
 	Array<Ast *>      sites;
 	Array<DeclInfo *> children;
 	bool              sealed;
+	bool              uses_volatile_constant;
+	bool              uses_internal_linkage;
 	u64               hash;
 };
+
+gb_internal bool is_volatile_constant(Entity *e) {
+	return e->kind == Entity_Constant && (e->Constant.flags & EntityConstantFlag_Volatile) != 0;
+}
 
 gb_internal DeclFingerprint *decl_fingerprint(DeclInfo *d) {
 	if (d->fingerprint == nullptr) {
@@ -1180,10 +1186,10 @@ gb_internal Entity *add_global_entity(Entity *entity, Scope *scope=builtin_pkg->
 	return entity;
 }
 
-gb_internal void add_global_constant(char const *name, Type *type, ExactValue value) {
+gb_internal Entity *add_global_constant(char const *name, Type *type, ExactValue value) {
 	Entity *entity = alloc_entity(Entity_Constant, nullptr, make_token_ident(name), type);
 	entity->Constant.value = value;
-	add_global_entity(entity);
+	return add_global_entity(entity);
 }
 
 
@@ -1577,7 +1583,8 @@ gb_internal void init_universal(void) {
 
 	add_global_bool_constant("ODIN_VALGRIND_SUPPORT",           bc->ODIN_VALGRIND_SUPPORT);
 
-	add_global_constant("ODIN_COMPILE_TIMESTAMP", t_untyped_integer, exact_value_i64(odin_compile_timestamp()));
+	Entity *timestamp = add_global_constant("ODIN_COMPILE_TIMESTAMP", t_untyped_integer, exact_value_i64(odin_compile_timestamp()));
+	timestamp->Constant.flags |= EntityConstantFlag_Volatile;
 
 	{
 		String version = {};

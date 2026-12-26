@@ -290,6 +290,7 @@ struct lbGenerator : LinkerData {
 	Array<lbModule *>                  type_info_modules; // the will be the default module or several as the type info is a lot of data
 
 	lbModule *equal_module;
+	lbModule *volatile_module;
 
 	// NOTE: with separate modules, each record type's debug info is defined once in one of these, picked by its canonical name,
 	// and every other module only forward declares it

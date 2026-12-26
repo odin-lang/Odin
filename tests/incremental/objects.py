@@ -194,6 +194,75 @@ main :: proc() {
         raise AssertionError("accepted a truncated manifest")
 
 
+def check_volatile(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    lib.write_text("""package lib
+Stamp :: ODIN_COMPILE_TIMESTAMP
+Next :: Stamp + 1
+state: i64 = Next
+stable :: #force_no_inline proc() -> i64 {return 1}
+read :: #force_no_inline proc($T: typeid) -> T {return T(Next) + T(stable())}
+""")
+    main = src / "main.odin"
+    main.write_text("""package main
+import "lib"
+direct :: #force_no_inline proc() -> i64 {return ODIN_COMPILE_TIMESTAMP}
+main :: proc() {
+    assert(direct() + 1 == lib.state)
+    assert(lib.read(i64) == lib.state + lib.stable())
+}
+""")
+    for flags in [(), ("-debug",), ("-o:size",)]:
+        full, _ = build(odin, root, "full", *flags)
+        if any("$volatile" in name for name in full):
+            raise AssertionError("volatile split without object caching")
+        first, _ = build(odin, root, "cache", *flags)
+        second, log = build(odin, root, "cache", *flags)
+        changed = {k for k in first.keys() | second.keys() if first.get(k) != second.get(k)}
+        if changed != {"builtin$volatile.obj"} or ", 1 generated," not in log:
+            raise AssertionError((changed, log))
+        if not re.search(r"LLVM modules: \d+ skipped, 1 generated", log):
+            raise AssertionError(log)
+        if "main.obj" not in second or "lib.obj" not in second:
+            raise AssertionError("stable code moved into the volatile module")
+        verified, report = build(odin, root, "verify", *flags)
+        if f"{len(second)-1} verified," not in report:
+            raise AssertionError(report)
+        for name in second.keys() - changed:
+            if verified[name] != second[name]:
+                raise AssertionError(name)
+
+    # Exercise global initializers, constant aliases and a polymorphic
+    # procedure across a warm relink. The caller must see the new timestamp.
+    main.write_text("""package main
+import "lib"
+import "core:fmt"
+main :: proc() {
+    assert(lib.read(i64) == lib.state + lib.stable())
+    fmt.println(lib.state)
+}
+""")
+    exe = root / "clock.exe"
+    stamps = []
+    for _ in range(2):
+        args = [odin, "build", src, f"-out:{exe}", f"-internal-object-cache:{root / 'clock-cache'}"]
+        log = subprocess.check_output(args, stderr=subprocess.STDOUT, text=True)
+        stamps.append(int(subprocess.check_output([exe], text=True)))
+    if stamps[0] == stamps[1] or ", 1 generated," not in log:
+        raise AssertionError((stamps, log))
+
+    # A file-scope condition may leave only a debug constant in this object.
+    main.write_text("""package main
+when ODIN_COMPILE_TIMESTAMP > 0 { main :: proc() {} }
+""")
+    regular, _ = build(odin, root, "full", "-debug")
+    cached, _ = build(odin, root, "cache", "-debug")
+    symbol = b"ODIN_COMPILE_TIMESTAMP"
+    if symbol in regular["builtin.obj"] and symbol not in cached.get("builtin$volatile.obj", b""):
+        raise AssertionError("lost the timestamp debug constant")
+
+
 def main(odin):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -320,6 +389,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_instances(odin, root)
         check_loads(odin, root)
         check_link(odin, root)
+        check_volatile(odin, root)
 
 
 if __name__ == "__main__":

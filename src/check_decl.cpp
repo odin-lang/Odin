@@ -1741,13 +1741,13 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 	// NOTE(harold): See export/linkage note above(where is_export is assigned) regarding Objective-C method implementations
 	bool is_foreign = e->Procedure.is_foreign;
 	bool is_export  = e->Procedure.is_export;
-	
+
 	if (ac.linkage.len != 0) {
 		     if (ac.linkage == "internal")  { e->flags |= EntityFlag_CustomLinkage_Internal; }
 		else if (ac.linkage == "strong")    { e->flags |= EntityFlag_CustomLinkage_Strong;   }
 		else if (ac.linkage == "weak")      { e->flags |= EntityFlag_CustomLinkage_Weak;     }
 		else if (ac.linkage == "link_once") { e->flags |= EntityFlag_CustomLinkage_LinkOnce; }
-		
+
 		if (is_foreign && (e->flags & EntityFlag_CustomLinkage_Internal)) {
 			error(e->token, "A foreign procedure may not have an \"internal\" linkage");
 		}
@@ -1892,7 +1892,7 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 			add_link_name_use(ctx->info, name, e, d, LinkNameUse_Procedure);
 		}
 	}
-	
+
 	if (e->Procedure.link_name.len > 0 ) {
 		e->flags |= EntityFlag_CustomLinkName;
 	}
@@ -1989,7 +1989,7 @@ gb_internal void check_global_variable_decl(CheckerContext *ctx, Entity *e, Ast 
 
 		add_link_name_use(ctx->info, name, e, decl, LinkNameUse_Variable);
 	}
-	
+
 	if (e->Variable.link_name.len > 0) {
 		e->flags |= EntityFlag_CustomLinkName;
 	}
@@ -2459,6 +2459,17 @@ gb_internal void check_entity_decl(CheckerContext *ctx, Entity *e, DeclInfo *d, 
 			break;
 		case Entity_Constant:
 			check_const_decl(&c, e, d->type_expr, d->init_expr, named_type);
+
+			if (build_context.fingerprint_mode != Fingerprint_Disabled && e->kind == Entity_Constant) {
+				rw_mutex_shared_lock(&d->deps_mutex);
+				defer (rw_mutex_shared_unlock(&d->deps_mutex));
+				FOR_PTR_SET(dep, d->deps) {
+					if (is_volatile_constant(dep)) {
+						e->Constant.flags |= EntityConstantFlag_Volatile;
+						break;
+					}
+				}
+			}
 			break;
 		case Entity_TypeName: {
 			check_type_decl(&c, e, d->init_expr, named_type);
