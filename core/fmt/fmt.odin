@@ -1655,9 +1655,16 @@ _fmt_float_as_hex :: proc(fi: ^Info, v: f64, bit_size: int, verb: rune, prefix_p
 	defer fi.width = prev_width
 	prev_width_set := fi.width_set
 	defer fi.width_set = prev_width_set
+	prev_minus := fi.minus
+	defer fi.minus = prev_minus
+	prev_space := fi.space
+	defer fi.space = prev_space
 
 	fi.hash = false
 	fi.zero = true
+	// '-' and ' ' would disable the zero fill
+	fi.minus = false
+	fi.space = false
 	// This must be disabled always because a prefix plus would need to
 	// be printed before the "0h".
 	fi.plus = false
@@ -2080,6 +2087,8 @@ fmt_bit_set :: proc(fi: ^Info, v: any, name: string = "", verb: rune = 'v') {
 			fi.width_set = true
 			fi.width = int(bit_size)
 			fi.zero = true
+			fi.minus = false
+			fi.space = false
 		}
 
 		switch bit_size {
