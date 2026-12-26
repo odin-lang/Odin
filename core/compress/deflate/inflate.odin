@@ -213,11 +213,16 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 			copied   := copy(p[n:], r.window[r.flushed:r.written])
 			r.flushed += copied
 			n         += copied
-		} else if r.done || r.err != nil {
+		} else if r.done || r.err != nil || r.decoder.paused {
 			break
 		} else {
 			r.err = inflate_stream_fill(r)
 		}
+	}
+	// With all output read, go on to the end of the part (or to more output), so that
+	// `reader_continue` can follow without another read
+	for r.decoder.pause && n > 0 && r.flushed == r.written && !r.decoder.paused && r.err == nil {
+		r.err = inflate_stream_fill(r)
 	}
 	if (n > 0 || (r.done && !was_done)) && r.err == nil {
 		if r.err = inflate_reader_progress(r); r.err != nil {
@@ -230,10 +235,64 @@ reader_read :: proc(r: ^Reader, p: []u8) -> (n: int, err: Error) {
 	if r.err != nil {
 		return 0, r.err
 	}
-	if len(p) > 0 && r.done {
+	if len(p) > 0 && (r.done || r.decoder.paused) {
 		return 0, io.Error.EOF
 	}
 	return 0, nil
+}
+
+/*
+Gives a raw Deflate `Reader` its next input, keeping the window so later input can refer back
+into earlier output
+
+For a stream that arrives in parts, each ending at a block boundary, such as the output of each
+`writer_flush`. Once this is called, input that ends at a block boundary makes `reader_read`
+return `.EOF` instead of `.Stream_Too_Short`; call this again to go on. A part that ends inside
+a block is still `.Stream_Too_Short`. A final block doesn't end the part: what follows it, from
+the next byte on, is decoded too, still with the earlier output as history.
+
+Example: WebSocket permessage-deflate (RFC 7692) with context takeover strips the `00 00 ff ff`
+that ends each flushed message; put it back before passing the message here. Directly after a
+final block it is ignored.
+
+Set the reader up with `reader_init` on a memory context (an empty slice is fine) as `.Raw` or
+`.Raw64`, without `expected_output_size`; `options.max_output_size` caps the total over all
+parts.
+
+Read each part to `.EOF`, or at least all of its output if it has any, before the next call.
+
+Inputs:
+- r: The reader
+- input: The next part; it must stay valid until it's read as above, it replaces the context's
+  input
+
+Returns:
+- err: `.Incompatible_Options` for a stream context, `.Zlib`, `.Gzip`, a declared output size, or
+  if the previous part isn't used up yet; the reader's earlier error, or `nil`
+*/
+reader_continue :: proc(r: ^Reader, input: []u8) -> (err: Error) {
+	if r.err != nil {
+		return r.err
+	}
+	if !compress.is_memory_context(r.z) || (r.format != .Raw && r.format != .Raw64) || r.declared >= 0 {
+		return General_Error.Incompatible_Options
+	}
+	// Only at a block boundary with the input used up, or if the stream ended before the first call
+	d := &r.decoder
+	if d.state != .Done && (d.state != .Header || (len(d.s.input) - d.s.position) * 8 + int(d.s.bit_count) > 0) {
+		return General_Error.Incompatible_Options
+	}
+	if d.state != .Done {
+		// a final block's input was counted when it ended
+		r.progress.bytes_in += inflate_consumed(&d.s)
+	}
+	r.progress.total_in = -1 // more parts may follow
+	r.z.buffer = input
+	r.z.window = input
+	inflate_decoder_init(d, r.z)
+	d.pause = true
+	r.done = false
+	return nil
 }
 
 // Returns an `io.Stream` over a `Reader`: read, and destroy frees it
@@ -793,6 +852,7 @@ inflate_decoder_init :: proc(d: ^Inflate_Decoder, ctx: ^compress.Context) {
 	d.last         = 0
 	d.state        = .Header
 	d.fixed_loaded = false
+	d.paused       = false
 }
 
 @(private)
@@ -845,6 +905,13 @@ inflate_decompress :: proc(d: ^Inflate_Decoder, output: []u8, grow: ^[dynamic]u8
 			when !WINDOWED {
 				if written >= d.mark {
 					inflate_progress_block(d, inflate_consumed(&s), written) or_return
+				}
+			}
+			// The input ended at a block boundary: wait for `reader_continue` to give more
+			when WINDOWED && !STREAM {
+				if d.pause && (builtin.len(s.input) - s.position) * 8 + int(s.bit_count) <= 0 {
+					d.paused = true
+					return written, nil
 				}
 			}
 			// block header
