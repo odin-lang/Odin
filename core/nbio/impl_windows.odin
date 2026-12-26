@@ -1000,6 +1000,11 @@ cancel_iocp_op :: proc(op: ^Operation) {
 	}
 }
 
+@(private="package")
+_close_no_loop :: proc(op: ^Operation) {
+	close_exec(op)
+}
+
 close_exec :: proc(op: ^Operation) {
 	assert(op.type == .Close)
 
@@ -1670,14 +1675,14 @@ poll_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Poll)
 	op._impl.over = {} // Operations are recycled, clear stale state from a previous use.
 
-	events: win.ULONG = AFD_POLL_ABORT|AFD_POLL_DISCONNECT|AFD_POLL_LOCAL_CLOSE|AFD_POLL_CONNECT_FAIL
-	switch op.poll.event {
-	case .Receive: events |= AFD_POLL_RECEIVE|AFD_POLL_RECEIVE_EXPEDITED|AFD_POLL_ACCEPT
-	case .Send:    events |= AFD_POLL_SEND
-	case:
+	if op.poll.events == {} {
 		op.poll.result = .Invalid_Argument
 		return .Done
 	}
+
+	events: win.ULONG = AFD_POLL_ABORT|AFD_POLL_DISCONNECT|AFD_POLL_LOCAL_CLOSE|AFD_POLL_CONNECT_FAIL
+	if .Receive in op.poll.events { events |= AFD_POLL_RECEIVE|AFD_POLL_RECEIVE_EXPEDITED|AFD_POLL_ACCEPT }
+	if .Send    in op.poll.events { events |= AFD_POLL_SEND }
 
 	// AFD needs the socket underneath any layered service providers.
 	base: win.SOCKET
@@ -1744,8 +1749,21 @@ poll_callback :: proc(op: ^Operation) {
 		return
 	}
 
-	if op.poll._impl.info.handles[0].events & (AFD_POLL_ABORT|AFD_POLL_CONNECT_FAIL) != 0 {
+	fired := op.poll._impl.info.handles[0].events
+	if fired & (AFD_POLL_ABORT|AFD_POLL_CONNECT_FAIL) != 0 {
 		op.poll.result = .Error
+		return
+	}
+
+	if .Receive in op.poll.events && fired & (AFD_POLL_RECEIVE|AFD_POLL_RECEIVE_EXPEDITED|AFD_POLL_ACCEPT|AFD_POLL_DISCONNECT|AFD_POLL_LOCAL_CLOSE) != 0 {
+		op.poll.ready += {.Receive}
+	}
+	send_mask := win.ULONG(AFD_POLL_SEND|AFD_POLL_LOCAL_CLOSE)
+	if .Receive not_in op.poll.events {
+		send_mask |= AFD_POLL_DISCONNECT
+	}
+	if .Send in op.poll.events && fired & send_mask != 0 {
+		op.poll.ready += {.Send}
 	}
 }
 

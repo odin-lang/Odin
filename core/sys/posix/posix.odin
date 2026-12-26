@@ -25,7 +25,6 @@ Unimplemented headers:
 - fenv.h
 - float.h
 - fmtmsg.h
-- ftw.h
 - semaphore.h | See `core:sync`
 - inttypes.h | See `core:c`
 - iso646.h | Impossible

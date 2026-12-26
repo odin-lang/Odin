@@ -57,23 +57,25 @@ when ODIN_BUILD_MODE == .Dynamic {
 	when ODIN_NO_CRT {
 		// NOTE(flysand): We need to start from assembly because we need
 		// to retrieve argc and argv from the stack
+		// NOTE(bill): `SYS_exit` must end the whole process and not just this thread.
+		// On Linux that is `exit_group`. Darwin's `exit` already ends the process.
 		when ODIN_ARCH == .amd64 {
 			@require foreign import entry "entry_unix_no_crt_amd64.asm"
-			SYS_exit :: 60
+			SYS_exit :: 231 // exit_group
 		} else when ODIN_ARCH == .i386 {
 			@require foreign import entry "entry_unix_no_crt_i386.asm"
-			SYS_exit :: 1
+			SYS_exit :: 252 // exit_group
 		} else when ODIN_ARCH == .arm64 {
 			when ODIN_OS == .Darwin {
 				@require foreign import entry "entry_unix_no_crt_darwin_arm64.asm"
 				SYS_exit :: 1
 			} else {
 				@require foreign import entry "entry_unix_no_crt_arm64.asm"
-				SYS_exit :: 93
+				SYS_exit :: 94 // exit_group
 			}
 		} else when ODIN_ARCH == .riscv64 {
 			@require foreign import entry "entry_unix_no_crt_riscv64.asm"
-			SYS_exit :: 93
+			SYS_exit :: 94 // exit_group
 		}
 		@(link_name="_start_odin", linkage="strong", require)
 		_start_odin :: proc "c" (argc: i32, argv: [^]cstring) -> ! {

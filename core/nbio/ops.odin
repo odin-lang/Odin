@@ -231,6 +231,12 @@ Inputs:
 Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close :: #force_inline proc(subject: Closable, cb: Callback = empty_callback, l: ^Event_Loop = nil) -> ^Operation {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op) }
+		return nil
+	}
 	op := prep_close(subject, cb, l)
 	exec(op)
 	return op
@@ -254,6 +260,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly :: #force_inline proc(subject: Closable, p: $T, cb: $C/proc(op: ^Operation, p: T), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb(C, T), l)
 	_put_user_data(op, cb, p)
@@ -280,6 +292,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly2 :: #force_inline proc(subject: Closable, p: $T, p2: $T2, cb: $C/proc(op: ^Operation, p: T, p2: T2), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) + size_of(T2) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p, p2) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb2(C, T, T2), l)
 	_put_user_data2(op, cb, p, p2)
@@ -307,6 +325,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 close_poly3 :: #force_inline proc(subject: Closable, p: $T, p2: $T2, p3: $T3, cb: $C/proc(op: ^Operation, p: T, p2: T2, p3: T3), l: ^Event_Loop = nil) -> ^Operation
 where size_of(T) + size_of(T2) + size_of(T3) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
+	if l == nil && _current_thread_event_loop() == nil {
+		op := Operation{type = .Close, close = {subject = subject}}
+		_close_no_loop(&op)
+		if cb != nil { cb(&op, p, p2, p3) }
+		return nil
+	}
 
 	op := prep_close(subject, _poly_cb3(C, T, T2, T3), l)
 	_put_user_data3(op, cb, p, p2, p3)
@@ -1572,16 +1596,20 @@ Poll_Event :: enum {
 	Send,
 }
 
+Poll_Events :: bit_set[Poll_Event]
+
 Poll :: struct {
 	// Socket to poll.
 	socket:  Any_Socket,
-	// Event to poll for.
-	event:   Poll_Event,
+	// Events to poll for.
+	events:  Poll_Events,
 	// When this operation expires and should be timed out.
 	expires: time.Time,
 
 	// Result of the poll.
 	result:  Poll_Result,
+	// Which of the requested events became ready (populated when `result == .Ready`).
+	ready:   Poll_Events,
 
 	// Implementation specifics, private.
 	_impl:  _Poll `fmt:"-"`,
@@ -1599,7 +1627,7 @@ Any user data can be set on the returned operation's `user_data` field.
 
 Inputs:
 - socket:  Socket to poll that is *associated with the event loop*
-- event:   Event to poll for
+- events:  Events to poll for (e.g. `{.Receive}`, `{.Send}`, or `{.Receive, .Send}`)
 - cb:      The callback to be called when the operation finishes, `Operation.poll` will contain results
 - timeout: Optional timeout for the operation, the callback will receive a `.Timeout` result after that duration
 - l:       Event loop to associate the operation with, defaults to the current thread's loop
@@ -1608,14 +1636,14 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 prep_poll :: #force_inline proc(
 	socket: Any_Socket,
-	event: Poll_Event,
+	events: Poll_Events,
 	cb: Callback,
 	timeout: time.Duration = NO_TIMEOUT,
 	l: ^Event_Loop = nil,
 ) -> ^Operation {
 	op := _prep(l, cb, .Poll)
 	op.poll.socket = socket
-	op.poll.event  = event
+	op.poll.events = events
 	if timeout > 0 {
 		op.poll.expires = time.time_add(now(), timeout)
 	}
@@ -1629,14 +1657,15 @@ NOTE: this is provided to help with "legacy" APIs that require polling behavior.
 If you can avoid it and use the other procs in this package, do so.
 
 NOTE: on Windows only one poll per socket is delivered, a second poll on the same
-socket does not complete.
+socket does not complete. To wait for both receive and send readiness on the same
+socket, pass `{.Receive, .Send}` to a single `poll`.
 
 Any user data can be set on the returned operation's `user_data` field.
 Polymorphic variants for type safe user data are available under `poll_poly`, `poll_poly2`, and `poll_poly3`.
 
 Inputs:
 - socket:  Socket to poll that is *associated with the event loop*
-- event:   Event to poll for
+- events:  Events to poll for (e.g. `{.Receive}`, `{.Send}`, or `{.Receive, .Send}`)
 - cb:      The callback to be called when the operation finishes, `Operation.poll` will contain results
 - timeout: Optional timeout for the operation, the callback will receive a `.Timeout` result after that duration
 - l:       Event loop to associate the operation with, defaults to the current thread's loop
@@ -1645,12 +1674,12 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 poll :: #force_inline proc(
 	socket: Any_Socket,
-	event: Poll_Event,
+	events: Poll_Events,
 	cb: Callback,
 	timeout: time.Duration = NO_TIMEOUT,
 	l: ^Event_Loop = nil,
 ) -> ^Operation {
-	op := prep_poll(socket, event, cb, timeout, l)
+	op := prep_poll(socket, events, cb, timeout, l)
 	exec(op)
 	return op
 }
@@ -1662,13 +1691,14 @@ NOTE: this is provided to help with "legacy" APIs that require polling behavior.
 If you can avoid it and use the other procs in this package, do so.
 
 NOTE: on Windows only one poll per socket is delivered, a second poll on the same
-socket does not complete.
+socket does not complete. To wait for both receive and send readiness on the same
+socket, pass `{.Receive, .Send}` to a single `poll`.
 
 This procedure uses polymorphism for type safe user data up to a certain size.
 
 Inputs:
 - socket:  Socket to poll that is *associated with the event loop*
-- event:   Event to poll for
+- events:  Events to poll for (e.g. `{.Receive}`, `{.Send}`, or `{.Receive, .Send}`)
 - p:       User data, the callback will receive this as its second argument
 - cb:      The callback to be called when the operation finishes, `Operation.poll` will contain results
 - timeout: Optional timeout for the operation, the callback will receive a `.Timeout` result after that duration
@@ -1678,14 +1708,14 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 poll_poly :: #force_inline proc(
 	socket: Any_Socket,
-	event: Poll_Event,
+	events: Poll_Events,
 	p: $T,
 	cb: $C/proc(op: ^Operation, p: T),
 	timeout: time.Duration = NO_TIMEOUT,
 	l: ^Event_Loop = nil,
 ) -> ^Operation where size_of(T) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
 
-	op := prep_poll(socket, event, _poly_cb(C, T), timeout, l)
+	op := prep_poll(socket, events, _poly_cb(C, T), timeout, l)
 	_put_user_data(op, cb, p)
 	exec(op)
 
@@ -1699,13 +1729,14 @@ NOTE: this is provided to help with "legacy" APIs that require polling behavior.
 If you can avoid it and use the other procs in this package, do so.
 
 NOTE: on Windows only one poll per socket is delivered, a second poll on the same
-socket does not complete.
+socket does not complete. To wait for both receive and send readiness on the same
+socket, pass `{.Receive, .Send}` to a single `poll`.
 
 This procedure uses polymorphism for type safe user data up to a certain size.
 
 Inputs:
 - socket:  Socket to poll that is *associated with the event loop*
-- event:   Event to poll for
+- events:  Events to poll for (e.g. `{.Receive}`, `{.Send}`, or `{.Receive, .Send}`)
 - p:       User data, the callback will receive this as its second argument
 - p2:      User data, the callback will receive this as its third argument
 - cb:      The callback to be called when the operation finishes, `Operation.poll` will contain results
@@ -1716,14 +1747,14 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 poll_poly2 :: #force_inline proc(
 	socket: Any_Socket,
-	event: Poll_Event,
+	events: Poll_Events,
 	p: $T, p2: $T2,
 	cb: $C/proc(op: ^Operation, p: T, p2: T2),
 	timeout: time.Duration = NO_TIMEOUT,
 	l: ^Event_Loop = nil,
 ) -> ^Operation where size_of(T) + size_of(T2) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
 
-	op := prep_poll(socket, event, _poly_cb2(C, T, T2), timeout, l)
+	op := prep_poll(socket, events, _poly_cb2(C, T, T2), timeout, l)
 	_put_user_data2(op, cb, p, p2)
 	exec(op)
 
@@ -1737,13 +1768,14 @@ NOTE: this is provided to help with "legacy" APIs that require polling behavior.
 If you can avoid it and use the other procs in this package, do so.
 
 NOTE: on Windows only one poll per socket is delivered, a second poll on the same
-socket does not complete.
+socket does not complete. To wait for both receive and send readiness on the same
+socket, pass `{.Receive, .Send}` to a single `poll`.
 
 This procedure uses polymorphism for type safe user data up to a certain size.
 
 Inputs:
 - socket:  Socket to poll that is *associated with the event loop*
-- event:   Event to poll for
+- events:  Events to poll for (e.g. `{.Receive}`, `{.Send}`, or `{.Receive, .Send}`)
 - p:       User data, the callback will receive this as its second argument
 - p2:      User data, the callback will receive this as its third argument
 - p3:      User data, the callback will receive this as its fourth argument
@@ -1755,14 +1787,14 @@ Returns: A non-nil pointer to the operation, alive until the callback is called
 */
 poll_poly3 :: #force_inline proc(
 	socket: Any_Socket,
-	event: Poll_Event,
+	events: Poll_Events,
 	p: $T, p2: $T2, p3: $T3,
 	cb: $C/proc(op: ^Operation, p: T, p2: T2, p3: T3),
 	timeout: time.Duration = NO_TIMEOUT,
 	l: ^Event_Loop = nil,
 ) -> ^Operation where size_of(T) + size_of(T2) + size_of(T3) <= size_of(rawptr) * MAX_USER_ARGUMENTS {
 
-	op := prep_poll(socket, event, _poly_cb3(C, T, T2, T3), timeout, l)
+	op := prep_poll(socket, events, _poly_cb3(C, T, T2, T3), timeout, l)
 	_put_user_data3(op, cb, p, p2, p3)
 	exec(op)
 

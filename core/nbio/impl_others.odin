@@ -161,6 +161,10 @@ _cancel :: proc(target: ^Operation, was_submitted: bool) {
 	}
 }
 
+_close_no_loop :: proc(op: ^Operation) {
+	op.close.err = .Unsupported
+}
+
 _open_sync :: proc(l: ^Event_Loop, path: string, dir: Handle, mode: File_Flags, perm: Permissions) -> (handle: Handle, err: FS_Error) {
 	return 0, FS_Error.Unsupported
 }

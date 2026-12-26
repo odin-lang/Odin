@@ -4,9 +4,11 @@
 #define _TIME_BITS 64
 #endif
 
+#define _GNU_SOURCE
 #include <stddef.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <glob.h>
 #include <grp.h>
 #include <locale.h>
@@ -43,19 +45,20 @@
 
 int main(int argc, char *argv[])
 {
-    printf("dirent %zu %zu\n", sizeof(struct dirent), _Alignof(struct dirent));
-    printf("flock %zu %zu\n", sizeof(struct flock), _Alignof(struct flock));
-    printf("glob_t %zu %zu\n", sizeof(glob_t), _Alignof(glob_t));
+	printf("dirent %zu %zu\n", sizeof(struct dirent), _Alignof(struct dirent));
+	printf("flock %zu %zu\n", sizeof(struct flock), _Alignof(struct flock));
+	printf("FTW %zu %zu\n", sizeof(struct FTW), _Alignof(struct FTW));
+	printf("glob_t %zu %zu\n", sizeof(glob_t), _Alignof(glob_t));
 	printf("group %zu %zu\n", sizeof(struct group), _Alignof(struct group));
-    printf("lconv %zu %zu\n", sizeof(struct lconv), _Alignof(struct lconv));
+	printf("lconv %zu %zu\n", sizeof(struct lconv), _Alignof(struct lconv));
 
-    printf("pthread_t %zu %zu\n", sizeof(pthread_t), _Alignof(pthread_t));
-    printf("pthread_attr_t %zu %zu\n", sizeof(pthread_attr_t), _Alignof(pthread_attr_t));
-    printf("pthread_key_t %zu %zu\n", sizeof(pthread_key_t), _Alignof(pthread_key_t));
-    printf("pthread_mutex_t %zu %zu\n", sizeof(pthread_mutex_t), _Alignof(pthread_mutex_t));
+	printf("pthread_t %zu %zu\n", sizeof(pthread_t), _Alignof(pthread_t));
+	printf("pthread_attr_t %zu %zu\n", sizeof(pthread_attr_t), _Alignof(pthread_attr_t));
+	printf("pthread_key_t %zu %zu\n", sizeof(pthread_key_t), _Alignof(pthread_key_t));
+	printf("pthread_mutex_t %zu %zu\n", sizeof(pthread_mutex_t), _Alignof(pthread_mutex_t));
 
 #ifndef __linux__
-    printf("sched_param %zu %zu\n", sizeof(struct sched_param), _Alignof(struct sched_param));
+	printf("sched_param %zu %zu\n", sizeof(struct sched_param), _Alignof(struct sched_param));
 #endif
 
 	printf("termios %zu %zu\n", sizeof(struct termios), _Alignof(struct termios));

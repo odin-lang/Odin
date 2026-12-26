@@ -1965,7 +1965,7 @@ gb_internal void lb_build_range_stmt(lbProcedure *p, AstRangeStmt *rs, Scope *sc
 			lbModule *m = p->module;
 
 			lbValue the_set = lb_build_expr(p, expr);
-			if (is_type_pointer(type_deref(the_set.type))) {
+			if (is_type_pointer(the_set.type)) {
 				the_set = lb_emit_load(p, the_set);
 			}
 
@@ -4533,6 +4533,7 @@ gb_internal void lb_emit_defer_stmts(lbProcedure *p, lbDeferExitKind kind, lbBlo
 	}
 #endif
 
+#if LLVM_VERSION_MAJOR < 21
 	// TODO(lucas): In LLVM 21 use the 'use-after-scope' asan option which does this for us.
 	if (kind == lbDeferExit_Return) {
 		for_array(i, p->asan_stack_locals) {
@@ -4544,6 +4545,7 @@ gb_internal void lb_emit_defer_stmts(lbProcedure *p, lbDeferExitKind kind, lbBlo
 			lb_emit_runtime_call(p, "__asan_unpoison_memory_region", args);
 		}
 	}
+#endif
 
 	isize count = p->defer_stmts.count;
 	isize i = count;
