@@ -3473,8 +3473,45 @@ gb_internal lbValue lb_build_builtin_simd_proc(lbProcedure *p, Ast *expr, TypeAn
 			Type *vt = base_type(arg0.type);
 			GB_ASSERT(vt->kind == Type_SimdVector);
 
-			i64 elem_bits = 8*type_size_of(elem);
+			i64 elem_size = type_size_of(elem);
+			i64 elem_bits = 8*elem_size;
 			i64 num_elems = get_array_type_count(vt);
+			LLVMTypeRef result_type = lb_type(m, res.type);
+
+			// LLVM's WebAssembly SIMD128 backend miscompiles or fails to select `bitcast <N x i1> to iN` across multiple v128 registers.
+			i64 chunk_elems = (elem_size > 0 && elem_size <= 8) ? (16 / elem_size) : 0;
+			if (is_arch_wasm() && chunk_elems > 0 && num_elems > chunk_elems && (num_elems % chunk_elems) == 0) {
+				LLVMTypeRef i32_type = lb_type(m, t_u32);
+				LLVMTypeRef word_type = lb_type(m, elem);
+				LLVMTypeRef bitvec_chunk_type = LLVMVectorType(LLVMInt1TypeInContext(m->ctx), cast(unsigned)chunk_elems);
+				LLVMTypeRef mask_chunk_type = LLVMIntTypeInContext(m->ctx, cast(unsigned)chunk_elems);
+				LLVMValueRef shift_chunk_value = builtin_id == BuiltinProc_simd_extract_msbs
+					? llvm_splat_int(chunk_elems, word_type, elem_bits - 1)
+					: nullptr;
+				LLVMValueRef undef_src = LLVMGetUndef(LLVMTypeOf(arg0.value));
+				LLVMValueRef acc = nullptr;
+				i64 chunks = num_elems / chunk_elems;
+				for (i64 c = 0; c < chunks; c++) {
+					LLVMValueRef indices[16];
+					GB_ASSERT(chunk_elems <= gb_count_of(indices));
+					for (i64 k = 0; k < chunk_elems; k++) {
+						indices[k] = LLVMConstInt(i32_type, cast(unsigned)(c * chunk_elems + k), false);
+					}
+					LLVMValueRef part = LLVMBuildShuffleVector(p->builder, arg0.value, undef_src, LLVMConstVector(indices, cast(unsigned)chunk_elems), "");
+					if (shift_chunk_value != nullptr) {
+						part = LLVMBuildAShr(p->builder, part, shift_chunk_value, "");
+					}
+					LLVMValueRef bits = LLVMBuildTrunc(p->builder, part, bitvec_chunk_type, "");
+					LLVMValueRef mask = LLVMBuildBitCast(p->builder, bits, mask_chunk_type, "");
+					LLVMValueRef wide = LLVMBuildZExtOrBitCast(p->builder, mask, result_type, "");
+					if (c > 0) {
+						wide = LLVMBuildShl(p->builder, wide, LLVMConstInt(result_type, cast(unsigned)(c * chunk_elems), false), "");
+					}
+					acc = (c == 0) ? wide : LLVMBuildOr(p->builder, acc, wide, "");
+				}
+				res.value = acc;
+				return res;
+			}
 
 			LLVMValueRef broadcast_value = arg0.value;
 			if (builtin_id == BuiltinProc_simd_extract_msbs) {
@@ -3489,7 +3526,6 @@ gb_internal lbValue lb_build_builtin_simd_proc(lbProcedure *p, Ast *expr, TypeAn
 			LLVMTypeRef mask_type = LLVMIntTypeInContext(m->ctx, (unsigned)num_elems);
 			LLVMValueRef mask_value = LLVMBuildBitCast(p->builder, bitvec_value, mask_type, "");
 
-			LLVMTypeRef result_type = lb_type(m, res.type);
 			res.value = LLVMBuildZExtOrBitCast(p->builder, mask_value, result_type, "");
 
 			return res;
