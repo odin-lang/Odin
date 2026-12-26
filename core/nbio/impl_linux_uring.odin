@@ -410,6 +410,8 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 				op.dial.socket = 0
 				op.dial._impl.has_socket = false
 			}
+		case .Recv:
+			_ = recv_callback(op, res)
 		case .Open:
 			delete(op.open._impl.cpath, op.l.allocator)
 			op.open._impl.cpath = nil
@@ -672,7 +674,7 @@ recv_callback :: proc(op: ^Operation, res: i32) -> bool {
 		}
 
 		if op.recv.all && op.recv.received < op.recv._impl.bufs.total {
-			if op._impl.uring.timed_out {
+			if op.canceled || op._impl.uring.timed_out {
 				op.recv.err = TCP_Recv_Error.Timeout
 				return true
 			}
