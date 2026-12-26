@@ -182,6 +182,10 @@ struct lbModule {
 
 	struct lbModuleFingerprint *fingerprint;
 
+	LoadFileCache *   load_file;
+	gbString          load_symbol;
+	Array<lbModule *> load_dependencies;
+
 	i64 estimated_cost;
 	i32 split_part;
 	bool is_debug_types_module;

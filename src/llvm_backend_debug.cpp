@@ -48,6 +48,31 @@ gb_internal WORKER_TASK_PROC(lb_debug_file_checksum_worker_proc) {
 }
 #endif
 
+gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
+	CheckerInfo *info = m->info;
+	AstPackage  *pkg  = m->pkg;
+	if (USE_SEPARATE_MODULES) {
+		if (m->file != nullptr) {
+			return m->file;
+		}
+	} else {
+		if (info->entry_point != nullptr) {
+			Ast *ident = info->entry_point->identifier.load();
+			if (ident != nullptr && ident->file_id != 0) {
+				return ident->file();
+			}
+		}
+		pkg = info->init_package;
+	}
+
+	if (pkg == nullptr || pkg->files.count == 0) {
+		pkg = info->runtime_package;
+	}
+	return pkg != nullptr && pkg->files.count != 0 ? pkg->files[0] : nullptr;
+}
+
+gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum);
+
 gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 	if (f == nullptr || m->debug_builder == nullptr) {
 		return nullptr;
@@ -56,8 +81,9 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 	LLVMMetadataRef res = lb_get_llvm_metadata(m, f);
 	if (res == nullptr) {
 		String path = path_prefix_map_apply(f->fullpath);
+		String checksum = {};
 	#if LLVM_VERSION_MAJOR >= 22
-		String checksum = lb_debug_file_checksum(f);
+		checksum = lb_debug_file_checksum(f);
 		res = LLVMDIBuilderCreateFileWithChecksum(m->debug_builder,
 			cast(char const *)path.text, path.len,
 			"", 0,
@@ -68,6 +94,9 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 			cast(char const *)path.text, path.len,
 			"", 0);
 	#endif
+		if (m->fingerprint != nullptr) {
+			lb_fp_debug_file(m, path, checksum);
+		}
 		lb_set_llvm_metadata(m, f, res);
 	}
 	return res;
@@ -1831,87 +1860,61 @@ gb_internal void lb_add_debug_info_global_variable_expr(lbModule *m, String cons
 		expr, decl, 8/*AlignInBits*/);
 }
 
-gb_internal void lb_add_debug_info_for_global_constant_internal_i64(lbModule *m, Entity *e, LLVMMetadataRef dtype, i64 v) {
-	LLVMMetadataRef expr = LLVMDIBuilderCreateConstantValueExpression(m->debug_builder, v);
+gb_internal Type *lb_debug_constant(Entity *e, i64 *v) {
+	if (e->kind != Entity_Constant || is_blank_ident(e->token)) {
+		return nullptr;
+	}
+
+	Type *t = e->type;
+	ExactValue const &value = e->Constant.value;
+	if (value.kind == ExactValue_Bool && is_type_boolean(t)) {
+		*v = cast(i64)value.value_bool;
+		return default_type(t);
+	}
+	if (value.kind != ExactValue_Integer) {
+		return nullptr;
+	}
+
+	if (is_type_integer(t) || is_type_enum(t)) {
+		bool negative = big_int_is_neg(&value.value_integer);
+		*v = negative ? exact_value_to_i64(value) : cast(i64)exact_value_to_u64(value);
+		if (is_type_untyped(t)) {
+			return negative ? t_i64 : t_u64;
+		}
+		return t;
+	}
+	if (is_type_rune(t)) {
+		*v = exact_value_to_i64(value);
+		return t_rune;
+	}
+	if (is_type_pointer(t)) {
+		*v = cast(i64)exact_value_to_u64(value);
+		return default_type(t);
+	}
+	return nullptr;
+}
+
+gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *gen, Entity *e) {
+	i64 v = 0;
+	Type *t = lb_debug_constant(e, &v);
+	if (t == nullptr) {
+		return;
+	}
+
+	lbModule *m = &gen->default_module;
+	if (USE_SEPARATE_MODULES) {
+		m = lb_module_of_entity(gen, e, m);
+	}
+	LLVMMetadataRef dtype = lb_debug_type(m, t);
+	LLVMMetadataRef expr  = LLVMDIBuilderCreateConstantValueExpression(m->debug_builder, v);
 
 	TEMPORARY_ALLOCATOR_GUARD();
 	String name = lb_debug_info_mangle_constant_name(e, temporary_allocator(), nullptr);
 
 	lb_add_debug_info_global_variable_expr(m, name, dtype, expr);
-	if ((e->pkg && e->pkg->kind == Package_Init) ||
-	    (e->scope && (e->scope->flags & ScopeFlag_Global))) {
+	if ((e->pkg != nullptr && e->pkg->kind == Package_Init) ||
+	    (e->scope != nullptr && (e->scope->flags & ScopeFlag_Global) != 0)) {
 		lb_add_debug_info_global_variable_expr(m, e->token.string, dtype, expr);
-	}
-}
-
-gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *gen, Entity *e) {
-	if (e == nullptr || e->kind != Entity_Constant) {
-		return;
-	}
-	if (is_blank_ident(e->token)) {
-		return;
-	}
-	lbModule *m = &gen->default_module;
-	if (USE_SEPARATE_MODULES) {
-		m = lb_module_of_entity(gen, e, m);
-	}
-	GB_ASSERT(m != nullptr);
-
-	if (is_type_integer(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = nullptr;
-			i64 v = 0;
-			bool is_signed = false;
-			if (big_int_is_neg(&value.value_integer)) {
-				v = exact_value_to_i64(value);
-				is_signed = true;
-			} else {
-				v = cast(i64)exact_value_to_u64(value);
-			}
-			if (is_type_untyped(e->type)) {
-				dtype = lb_debug_type(m, is_signed ? t_i64 : t_u64);
-			} else {
-				dtype = lb_debug_type(m, e->type);
-			}
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_rune(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, t_rune);
-			i64 v = exact_value_to_i64(value);
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_boolean(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Bool) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = cast(i64)value.value_bool;
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_enum(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = 0;
-			if (big_int_is_neg(&value.value_integer)) {
-				v = exact_value_to_i64(value);
-			} else {
-				v = cast(i64)exact_value_to_u64(value);
-			}
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_pointer(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = cast(i64)exact_value_to_u64(value);
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
 	}
 }
 
@@ -2001,6 +2004,8 @@ gb_internal WORKER_TASK_PROC(lb_debug_define_homed_types_worker_proc) {
 	return 0;
 }
 
+gb_internal void lb_fp_debug_types(lbDebugTypesPart *part);
+
 gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 	lbDebugTypesPart *part = cast(lbDebugTypesPart *)data;
 	lbModule *m = part->m;
@@ -2040,6 +2045,9 @@ gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 		LLVMDIBuilderCreateExpression(m->debug_builder, nullptr, 0), nullptr, ptr_bits
 	);
 	LLVMGlobalSetMetadata(global, 0, global_expr);
+	if (m->fingerprint != nullptr) {
+		lb_fp_debug_types(part);
+	}
 	return 0;
 }
 

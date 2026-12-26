@@ -80,6 +80,13 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 		}
 		module_name = gb_string_appendc(module_name, "$parapoly");
 	}
+	if (m->load_file != nullptr) {
+		String path = m->load_file->path;
+		u64 id = fnv64a(path.text, path.len);
+		gbString symbol = gb_string_make(permanent_allocator(), "__odin_load$");
+		m->load_symbol = gb_string_append_fmt(symbol, "%016llx", cast(unsigned long long)id);
+		module_name = gb_string_append_fmt(module_name, "$load$%016llx", cast(unsigned long long)id);
+	}
 	if (m->is_debug_types_module) {
 		module_name = gb_string_appendc(module_name, "$debug_types");
 	}
@@ -109,7 +116,7 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 		"PIC Level", 9,
 		LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), get_reloc_mode(), true)));
 
-	if (build_context.ODIN_DEBUG) {
+	if (build_context.ODIN_DEBUG && m->load_file == nullptr) {
 		enum {DEBUG_METADATA_VERSION = 3};
 
 		LLVMMetadataRef debug_ref = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), DEBUG_METADATA_VERSION, true));
@@ -447,8 +454,17 @@ gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
 			gb_string_free(numbered);
 		}
 		m->file_stem = stem;
+		if (m->load_file != nullptr && stem.len > name.len) {
+			m->load_symbol = gb_string_append_length(m->load_symbol, stem.text+name.len, stem.len-name.len);
+		}
 	}
 }
+
+#if LLVM_VERSION_MAJOR >= 22
+gb_internal WORKER_TASK_PROC(lb_debug_file_checksum_worker_proc);
+#endif
+
+gb_global isize const LB_LOAD_MODULE_MIN_SIZE = gb_megabytes(1);
 
 gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 	if (global_error_collector.count != 0) {
@@ -604,6 +620,24 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		gen->type_info_modules[i]->type_info_part = i;
 	}
 
+	// A #load constant retains the file cache's buffer. Register it before workers
+	// start, but only define the data if a live reference actually needs it.
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		for (auto const &entry : gen->info->load_file_cache) {
+			LoadFileCache *file = entry.value;
+			if (file->data.len < LB_LOAD_MODULE_MIN_SIZE) {
+				continue;
+			}
+
+			lbModule *m = permanent_alloc_item<lbModule>();
+			m->gen       = gen;
+			m->checker   = c;
+			m->load_file = file;
+			map_set(&gen->modules, cast(void *)file->data.text, m);
+			lb_init_module(m, do_threading);
+		}
+	}
+
 	array_init(&gen->debug_types_modules, heap_allocator());
 	if (build_context.ODIN_DEBUG && USE_SEPARATE_MODULES) {
 		isize const debug_types_module_count = 8;
@@ -629,6 +663,18 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 	}
 
 	lb_set_module_file_stems(gen);
+
+#if LLVM_VERSION_MAJOR >= 22
+	if (build_context.ODIN_DEBUG) {
+		// NOTE(bill): the files are hashed for their debug info on the thread pool, while the stages below are mostly on one thread.
+		// Nothing waits for them and a file not hashed yet when its debug info is made is hashed then.
+		for (auto const &entry : gen->info->packages) {
+			for (AstFile *f : entry.value->files) {
+				thread_pool_add_task(lb_debug_file_checksum_worker_proc, f);
+			}
+		}
+	}
+#endif
 
 	mpsc_init(&gen->entities_to_correct_linkage, heap_allocator());
 	mpsc_init(&gen->objc_selectors, heap_allocator());
@@ -4268,11 +4314,60 @@ general_end:;
 
 
 
+gb_internal LLVMValueRef lb_add_load_global(lbModule *m, lbModule *owner) {
+	// Keep the trailing zero for cstring conversions and the alignment for typed slices.
+	LLVMTypeRef type = llvm_array_type(LLVMInt8TypeInContext(m->ctx), owner->load_file->data.len+1);
+	LLVMValueRef global = LLVMAddGlobal(m->mod, type, owner->load_symbol);
+	LLVMSetVisibility(global, LLVMHiddenVisibility);
+	LLVMSetGlobalConstant(global, true);
+	LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+	LLVMSetAlignment(global, MINIMUM_SLICE_ALIGNMENT);
+	return global;
+}
+
+gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
+	if (str.len < LB_LOAD_MODULE_MIN_SIZE || m->fingerprint == nullptr) {
+		return nullptr;
+	}
+
+	lbModule **found = map_get(&m->gen->modules, cast(void *)str.text);
+	if (found == nullptr || (*found)->load_file == nullptr || (*found)->load_file->data.len != str.len) {
+		return nullptr;
+	}
+
+	lbModule *owner = *found;
+	LLVMValueRef global = LLVMGetNamedGlobal(m->mod, owner->load_symbol);
+	if (global == nullptr) {
+		global = lb_add_load_global(m, owner);
+		array_add(&m->load_dependencies, owner);
+	}
+	return global;
+}
+
+// All consumers have finished. Only now is it safe to write into the owning LLVM context.
+gb_internal void lb_define_loads(lbGenerator *gen) {
+	for (auto const &entry : gen->modules) {
+		for (lbModule *owner : entry.value->load_dependencies) {
+			if (LLVMGetNamedGlobal(owner->mod, owner->load_symbol) != nullptr) {
+				continue;
+			}
+
+			String bytes = owner->load_file->data;
+			LLVMValueRef data = LLVMConstStringInContext(owner->ctx, cast(char const *)bytes.text, cast(unsigned)bytes.len, false);
+			LLVMSetInitializer(lb_add_load_global(owner, owner), data);
+		}
+	}
+}
+
 gb_internal LLVMValueRef lb_find_or_add_entity_string_ptr(lbModule *m, String const &str, bool custom_link_section) {
 	StringHashKey key = {};
 	LLVMValueRef *found = nullptr;
 
 	if (!custom_link_section) {
+		LLVMValueRef ptr = lb_load_data_ptr(m, str);
+		if (ptr != nullptr) {
+			return ptr;
+		}
 		key = string_hash_string(str);
 		found = string_map_get(&m->const_strings, key);
 	}
@@ -4371,53 +4466,38 @@ gb_internal lbValue lb_find_or_add_entity_string(lbModule *m, String const &str,
 	return res;
 }
 
-gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *m, String const &str, Type *slice_type) {
+gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *m, String const &str, Type *slice_type, bool custom_link_section) {
 	GB_ASSERT(is_type_slice(slice_type));
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-	LLVMValueRef data = LLVMConstStringInContext(m->ctx,
-		cast(char const *)str.text,
-		cast(unsigned)str.len,
-		false);
+	Type *elem = base_type(slice_type)->Slice.elem;
+	i64 size   = type_size_of(elem);
+	i64 align  = is_type_u8_slice(slice_type) ? 1 : gb_max(type_align_of(elem), MINIMUM_SLICE_ALIGNMENT);
+	GB_ASSERT(size > 0);
 
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csba$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 1);
-
-	i64 data_len = str.len;
 	LLVMValueRef ptr = nullptr;
-	if (data_len != 0) {
-		ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-	} else {
-		ptr = LLVMConstNull(lb_type(m, t_u8_ptr));
+	if (!custom_link_section && align <= MINIMUM_SLICE_ALIGNMENT) {
+		ptr = lb_load_data_ptr(m, str);
 	}
-	i64 align = MINIMUM_SLICE_ALIGNMENT;
+	if (ptr == nullptr) {
+		LLVMValueRef data = LLVMConstStringInContext(m->ctx, cast(char const *)str.text, cast(unsigned)str.len, false);
+		u32 id = m->global_array_index.fetch_add(1);
+		gbString name = gb_string_make(temporary_allocator(), "csba$");
+		name = gb_string_appendc(name, m->module_name);
+		name = gb_string_append_fmt(name, "$%x", id);
+
+		LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(data), name);
+		LLVMSetInitializer(global, data);
+		lb_make_global_private_const(global);
+		LLVMSetAlignment(global, cast(unsigned)align);
+
+		LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
+		ptr = str.len == 0 ? LLVMConstNull(lb_type(m, t_u8_ptr)) : LLVMConstInBoundsGEP2(LLVMTypeOf(data), global, indices, 2);
+	}
 	if (!is_type_u8_slice(slice_type)) {
-		Type *bt = base_type(slice_type);
-		Type *elem = bt->Slice.elem;
-		i64 sz = type_size_of(elem);
-		align = gb_max(type_align_of(elem), align);
-		GB_ASSERT(sz > 0);
-		GB_ASSERT(align > 0);
-
-		LLVMSetAlignment(global_data, (u32)align);
 		ptr = LLVMConstPointerCast(ptr, lb_type(m, alloc_type_pointer(elem)));
-		data_len /= sz;
 	}
 
-	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), data_len, true);
-
-	lbValue res = {};
-	res.value = llvm_const_slice_with_type(m, slice_type, ptr, len);
-	res.type = slice_type;
-	return res;
+	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), str.len/size, true);
+	return lbValue{llvm_const_slice_with_type(m, slice_type, ptr, len), slice_type};
 }
 
 gb_internal lbValue lb_find_or_add_entity_string16_slice_with_type(lbModule *m, String16 const &str, Type *slice_type) {

@@ -12,6 +12,7 @@ def build(odin, root, mode, *flags, corrupt=False):
     with tempfile.TemporaryDirectory(dir=root) as out:
         flag = {
             "full": "-use-separate-modules",
+            "diagnostic": f"-internal-verify-fingerprints:{out}/verify",
             "cache": f"-internal-object-cache:{cache}",
             "verify": f"-internal-verify-object-cache:{cache}",
         }[mode]
@@ -30,9 +31,10 @@ def build(odin, root, mode, *flags, corrupt=False):
         return objects, p.stdout
 
 
-def compare(odin, root, *flags, generated=None):
+def compare(odin, root, *flags, generated=None, split=False):
     cached, msg = build(odin, root, "cache", "-thread-count:8", *flags)
-    full, _ = build(odin, root, "full", "-thread-count:1", *flags)
+    # Diagnostics force fresh emission with the same incremental module partition.
+    full, _ = build(odin, root, "diagnostic" if split else "full", "-thread-count:1", *flags)
     verified, report = build(odin, root, "verify", "-thread-count:4",
                              "-internal-shuffle-global-entities:1879", *flags)
     if full != cached or full != verified:
@@ -64,6 +66,63 @@ def check_reset(odin, root):
     report = subprocess.check_output([*base, "-internal-object-cache"], stderr=subprocess.STDOUT, text=True)
     if "Object cache: 0 reused," not in report:
         raise AssertionError(report)
+
+
+def check_loads(odin, root):
+    src = root / "src"
+    data = src / "payload.bin"
+    payload = bytes(range(256)) * 4096
+    data.write_bytes(payload)
+    (src / "lib" / "lib.odin").write_text("""package lib
+Text :: #load("../payload.bin", string)
+text :: proc() -> string {return Text}
+""")
+    main_file = src / "main.odin"
+    main_file.write_text("""package main
+import "lib"
+Bytes :: #load("payload.bin")
+Words :: #load("payload.bin", []u32)
+main :: proc() {
+	s := lib.text()
+	b := Bytes
+	w := Words
+	assert(len(s) == len(b))
+	assert(len(w) == len(b)/4)
+	assert(s[7] == b[7])
+	assert(w[0] == 0x03020100)
+	assert(uintptr(raw_data(w)) % 16 == 0)
+	c := cstring(lib.Text)
+	assert(([^]u8)(c)[len(s)] == 0)
+	assert(b[7] == 7)
+}
+""")
+
+    first = compare(odin, root, split=True)
+    loads = [name for name in first if "$load$" in name]
+    if len(loads) != 1 or sum(obj.count(payload) for obj in first.values()) != 1:
+        raise AssertionError("expected one shared payload")
+    name = loads[0]
+    if payload not in first[name]:
+        raise AssertionError("payload was not split")
+    compare(odin, root, split=True, generated=0)
+    main_file.write_text(main_file.read_text().replace("b[7] == 7", "b[7] != 0"))
+    second = compare(odin, root, split=True, generated=1)
+    if second[name] != first[name] or second["main.obj"] == first["main.obj"]:
+        raise AssertionError("source edit should leave the payload alone")
+    changed = payload[:7] + b"\x09" + payload[8:]
+    data.write_bytes(changed)
+    third = compare(odin, root, split=True)
+    if changed not in third[name] or payload in third[name]:
+        raise AssertionError("stale data after same-size payload edit")
+    # A load evaluated only at compile time must not put its bytes in the executable.
+    main_file.write_text('package main\nN :: len(#load("payload.bin", string))\nresult: int\nmain :: proc() {result = N}\n')
+    if any("$load$" in key for key in compare(odin, root)):
+        raise AssertionError("unused payload emitted")
+
+    main_file.write_text('package main\nvalue: []byte\nmain :: proc() {value = #load("payload.bin")}\n')
+    data.write_bytes(payload[:-1])
+    if any("$load$" in key for key in compare(odin, root)):
+        raise AssertionError("small load should be inline")
 
 
 def main(odin):
@@ -171,6 +230,8 @@ main :: proc() {total = sum(items)}
         third = compare(odin, root, "-o:size", generated=2)
         if first["main.obj"] != second["main.obj"] or second["main.obj"] == third["main.obj"]:
             raise AssertionError("range snapshot did not track the callee's writes")
+
+        check_loads(odin, root)
 
 
 if __name__ == "__main__":

@@ -100,8 +100,9 @@ gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
 	array_add(&m->fingerprint->debug_files, fp_finish(&source));
 }
 
-gb_internal u64 lb_fp_module_key(lbModuleFingerprint *fp) {
-	if (fp->debug_files.count == 0 && fp->read_only_decisions.count == 0) {
+gb_internal u64 lb_fp_module_key(lbModule *m) {
+	lbModuleFingerprint *fp = m->fingerprint;
+	if (fp->debug_files.count == 0 && fp->read_only_decisions.count == 0 && m->load_dependencies.count == 0) {
 		return fp->key;
 	}
 
@@ -109,6 +110,19 @@ gb_internal u64 lb_fp_module_key(lbModuleFingerprint *fp) {
 
 	Fingerprint h = fp_init();
 	fp_add(&h, fp->key);
+
+	// Changing the resolved path can change the reference even for identical bytes.
+	if (m->load_dependencies.count != 0) {
+		auto symbols = array_make<String>(temporary_allocator(), 0, m->load_dependencies.count);
+		for (lbModule *owner : m->load_dependencies) {
+			array_add(&symbols, make_string_c(owner->load_symbol));
+		}
+		array_sort(symbols, string_cmp);
+		fp_add(&h, symbols.count);
+		for (String name : symbols) {
+			fp_add(&h, name);
+		}
+	}
 
 	auto procedures = array_make<u64>(temporary_allocator(), 0, fp->read_only_decisions.count);
 	for (auto const &entry : fp->read_only_decisions) {
@@ -167,6 +181,11 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		lbModule *m = work->modules[i];
 		lbFingerprintInputs *input = map_get(&work->inputs, m);
 		Fingerprint *h = &input->ordered;
+		if (m->load_file != nullptr) {
+			fp_add(h, m->load_file->data);
+			m->fingerprint->key = fp_finish(h);
+			continue;
+		}
 		if (m->is_debug_types_module) {
 			m->fingerprint->key = fp_finish(h);
 			continue;
@@ -258,6 +277,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		input.entities.allocator = temporary_allocator();
 		m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
 		m->fingerprint->debug_files.allocator = heap_allocator();
+		m->load_dependencies.allocator = heap_allocator();
 
 		fp_add(&input.ordered, config);
 		fp_add(&input.ordered, m->file_stem);
@@ -394,7 +414,7 @@ gb_internal lbFingerprintResult lb_verify_object(lbModule *m, char const *module
 	lbModuleFingerprint *fp = m->fingerprint;
 	gbString manifest = gb_string_make(temporary_allocator(), "");
 	manifest = gb_string_append_fmt(manifest, "%016llx\t%.*s\t%016llx\n",
-	                                cast(unsigned long long)lb_fp_module_key(fp), LIT(m->file_stem),
+	                                cast(unsigned long long)lb_fp_module_key(m), LIT(m->file_stem),
 	                                cast(unsigned long long)fp->key);
 	if (fp->declarations != nullptr) {
 		manifest = gb_string_append_length(manifest, fp->declarations, gb_string_length(fp->declarations));
@@ -491,7 +511,7 @@ gb_internal u64 lb_object_key(lbModule *m) {
 	fp_add(&h, m->gen->target_features);
 	fp_add(&h, get_reloc_mode());
 
-	fp_add(&h, lb_fp_module_key(m->fingerprint));
+	fp_add(&h, lb_fp_module_key(m));
 
 	return fp_finish(&h);
 }
@@ -609,6 +629,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		lbModuleFingerprint *fp = entry.value->fingerprint;
 		counts[fp->result]++;
 		array_free(&fp->debug_files);
+		array_free(&entry.value->load_dependencies);
 		map_destroy(&fp->read_only_decisions);
 		if (fp->declarations != nullptr) {
 			gb_string_free(fp->declarations);

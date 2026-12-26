@@ -850,8 +850,9 @@ struct CheckerInfo {
 	Array<Entity *> entities;
 	Array<Entity *> required_foreign_imports_through_force;
 
-	BlockingMutex     defineables_mutex;
-	Array<Defineable> defineables;
+	BlockingMutex        defineables_mutex;
+	Array<Defineable>    defineables;
+	PtrSet<char const *> global_config_deps; // #config uses without a recorded fingerprint site
 
 
 	// Below are accessed within procedures

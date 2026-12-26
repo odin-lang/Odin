@@ -90,6 +90,14 @@ gb_internal String lb_get_const_string(lbModule *m, lbValue value) {
 		underlying_ptr = LLVMGetOperand(underlying_ptr, 0);
 	}
 	GB_ASSERT(LLVMIsAGlobalVariable(underlying_ptr));
+	if (LLVMIsDeclaration(underlying_ptr)) {
+		for (lbModule *owner : m->load_dependencies) {
+			if (LLVMGetNamedGlobal(m->mod, owner->load_symbol) == underlying_ptr) {
+				return owner->load_file->data;
+			}
+		}
+		GB_PANIC("Missing #load data");
+	}
 	underlying_ptr = LLVMGetInitializer(underlying_ptr);
 
 	size_t length = 0;
@@ -1204,7 +1212,7 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 	if (is_type_slice(type)) {
 		if (value.kind == ExactValue_String) {
 			GB_ASSERT(is_type_slice(type));
-			res.value = lb_find_or_add_entity_string_byte_slice_with_type(m, value.value_string, original_type).value;
+			res.value = lb_find_or_add_entity_string_byte_slice_with_type(m, value.value_string, original_type, cc.link_section.len > 0).value;
 			return res;
 		} else if (value.kind == ExactValue_String16) {
 			GB_ASSERT(is_type_slice(type));

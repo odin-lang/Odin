@@ -3231,6 +3231,10 @@ gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 		return 0;
 	}
 	int cmp = gb_strcmp(x->module_name, y->module_name);
+	if (cmp == 0 && x->load_file != nullptr && y->load_file != nullptr) {
+		// Resolve path hash collisions in the same order on every build.
+		return string_compare(x->load_file->path, y->load_file->path);
+	}
 	if (cmp) {
 		return cmp;
 	}
@@ -3293,6 +3297,9 @@ gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
 }
 
 gb_internal i64 lb_module_cost(lbModule *m) {
+	if (m->load_file != nullptr) {
+		return m->load_file->data.len;
+	}
 	i64 cost = 0;
 	for (LLVMValueRef f = LLVMGetFirstFunction(m->mod); f != nullptr; f = LLVMGetNextFunction(f)) {
 		for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b != nullptr; b = LLVMGetNextBasicBlock(b)) {
@@ -4145,18 +4152,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	lbModule *default_module = &gen->default_module;
 	CheckerInfo *info = gen->info;
 
-#if LLVM_VERSION_MAJOR >= 22
-	if (build_context.ODIN_DEBUG) {
-		// NOTE(bill): the files are hashed for their debug info on the thread pool, while the stages below are mostly on one thread.
-		// Nothing waits for them: a file not hashed yet when its debug info is made is hashed then.
-		for (auto const &entry : info->packages) {
-			for (AstFile *f : entry.value->files) {
-				thread_pool_add_task(lb_debug_file_checksum_worker_proc, f);
-			}
-		}
-	}
-#endif
-
 	switch (build_context.metrics.arch) {
 	case TargetArch_amd64: 
 	case TargetArch_i386:
@@ -4330,25 +4325,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			gbString split_name = gb_string_make(temporary_allocator(), "");
 
 			LLVMBool is_optimized = build_context.optimization_level > 0;
-			AstFile *init_file = nullptr;
-			if (m->info->init_package->files.count > 0) {
-				init_file = m->info->init_package->files[0];
-			}
-
-			if (Entity *entry_point = m->info->entry_point) {
-				if (Ast *ident = entry_point->identifier.load()) {
-					if (ident->file_id) {
-						init_file = ident->file();
-					}
-				}
-			}
-
-			if (init_file == nullptr && m->info->runtime_package != nullptr && m->info->runtime_package->files.count > 0) {
-				// every file of the initial package was excluded by its build tags, as can be done for `odin test`;
-				// a real file keeps the line table's checksums
-				init_file = m->info->runtime_package->files[0];
-			}
-			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, init_file);
+			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, lb_debug_compile_unit_file(m));
 
 			LLVMBool split_debug_inlining = build_context.build_mode == BuildMode_Assembly;
 			LLVMBool debug_info_for_profiling = false;
@@ -4813,6 +4790,10 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 				LLVMSetSection(global, ".raddbg");
 			}
 		}
+	}
+
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		lb_define_loads(gen);
 	}
 
 	if (do_threading) {
