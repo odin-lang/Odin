@@ -16,7 +16,8 @@ _is_path_separator :: proc(c: byte) -> bool {
 }
 
 _mkdir :: proc(path: string, perm: Permissions) -> Error {
-	dir_fd, relative, ok := match_preopen(path)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(path, temp_allocator)
 	if !ok {
 		return .Invalid_Path
 	}
@@ -57,12 +58,12 @@ _Remove_All_Dir :: wasi.fd_t
 @(private="file")
 _REMOVE_ALL_RIGHTS :: wasi.rights_t{.FD_READDIR, .PATH_OPEN, .PATH_FILESTAT_GET, .PATH_UNLINK_FILE, .PATH_REMOVE_DIRECTORY}
 
-_remove_all_root :: proc(path: string, _: runtime.Allocator) -> (parent: _Remove_All_Dir, name: []u8, err: Error) {
+_remove_all_root :: proc(path: string, allocator: runtime.Allocator) -> (parent: _Remove_All_Dir, name: []u8, err: Error) {
 	root := path
 	for len(root) > 1 && root[len(root)-1] == '/' {
 		root = root[:len(root)-1]
 	}
-	dir_fd, relative, ok := match_preopen(root)
+	dir_fd, relative, ok := match_preopen(root, allocator)
 	if !ok {
 		return 0, nil, .Invalid_Path
 	}
@@ -155,11 +156,18 @@ _set_working_directory :: proc(dir: string) -> (err: Error) {
 		return
 	}
 
+	wd: string
+	if len(dir) > 0 && dir[0] != '/' {
+		wd = join_path({g_wd if g_wd != "" else "/", dir}, file_allocator()) or_return
+	} else {
+		wd = clone_string(dir, file_allocator()) or_return
+	}
+
 	if g_wd != "" {
 		delete(g_wd, file_allocator())
 	}
 
-	g_wd = clone_string(dir, file_allocator()) or_return
+	g_wd = wd
 	return
 }
 
