@@ -27,9 +27,9 @@ enum lbCacheDependency {
 };
 
 struct lbCacheRecord {
-	u64        key;
-	u64        object;
-	Array<u64> deps[lbCache_COUNT];
+	Fingerprint key;
+	u64         object;
+	Array<u64>  deps[lbCache_COUNT];
 };
 
 struct lbModuleFingerprint {
@@ -43,13 +43,8 @@ struct lbModuleFingerprint {
 	lbFingerprintResult                result;
 };
 
-struct lbFingerprintInputs {
-	Fingerprint     ordered;
-	Array<Entity *> entities;
-};
-
 gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
-	Fingerprint settings = fp_init();
+	Fingerprint settings = {};
 	fp_add(&settings, build_context.metrics.target_triplet);
 	fp_add(&settings, build_context.optimization_level);
 	fp_add(&settings, build_context.ODIN_DEBUG);
@@ -60,10 +55,10 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
 	// Only unowned uses have to invalidate every module.
 	auto config = array_make<u64>(temporary_allocator());
 	FOR_PTR_SET(name, info->global_config_deps) {
-		Fingerprint entry = fp_init();
+		Fingerprint entry = {};
 		fp_add(&entry, make_string_c(name));
 		fp_add(&entry, *map_get(&build_context.defined_values, name));
-		array_add(&config, fp_finish(&entry));
+		array_add(&config, entry.hash);
 	}
 	fp_flush_set(&settings, config);
 
@@ -83,7 +78,7 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
 		fp_add(&settings, arg);
 	}
 
-	return fp_finish(&settings);
+	return settings.hash;
 }
 
 gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result) {
@@ -97,7 +92,7 @@ gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbRead
 	if (h == nullptr) {
 		size_t len = 0;
 		char const *name = LLVMGetValueName2(fn, &len);
-		map_set(&decisions, fn, fp_init());
+		map_set(&decisions, fn, Fingerprint{});
 		h = map_get(&decisions, fn);
 		fp_bytes(h, name, len);
 	}
@@ -116,10 +111,10 @@ gb_internal String lb_fp_checksum(AstFile *file) {
 }
 
 gb_internal u64 lb_fp_debug_source(String path, String checksum) {
-	Fingerprint source = fp_init();
+	Fingerprint source = {};
 	fp_add(&source, path);
 	fp_add(&source, checksum);
-	return fp_finish(&source);
+	return source.hash;
 }
 
 gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
@@ -135,13 +130,13 @@ gb_internal u64 lb_fp_module_key(lbModule *m) {
 	auto &files = fp->current.deps[lbCache_Files];
 	auto &loads = fp->current.deps[lbCache_Loads];
 	if (files.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0) {
-		return fp->current.key;
+		return fp->current.key.hash;
 	}
 
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	Fingerprint h = fp_init();
-	fp_add(&h, fp->current.key);
+	Fingerprint h = {};
+	fp_add(&h, fp->current.key.hash);
 
 	// Changing the resolved path can change the reference even for identical bytes.
 	if (loads.count != 0) {
@@ -159,23 +154,19 @@ gb_internal u64 lb_fp_module_key(lbModule *m) {
 
 	auto procedures = array_make<u64>(temporary_allocator(), 0, fp->read_only_decisions.count);
 	for (auto const &entry : fp->read_only_decisions) {
-		Fingerprint proc = entry.value;
-		array_add(&procedures, fp_finish(&proc));
+		array_add(&procedures, entry.value.hash);
 	}
-	fp_sort_hashes(procedures);
-	fp_bytes(&h, procedures.data, procedures.count * gb_size_of(u64));
-
-	fp_sort_hashes(files);
-	fp_bytes(&h, files.data, files.count * gb_size_of(u64));
-	return fp_finish(&h);
+	fp_add_sorted_hashes(&h, procedures);
+	fp_add_sorted_hashes(&h, files);
+	return h.hash;
 }
 
 gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	lbModule *m = part->m;
-	Fingerprint h = fp_init();
-	fp_add(&h, m->fingerprint->current.key);
+	Fingerprint h = {};
+	fp_add(&h, m->fingerprint->current.key.hash);
 
 	PtrMap<Type *, u64> layouts = {};
 	map_init(&layouts);
@@ -191,13 +182,13 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 		}
 	}
 
-	m->fingerprint->current.key = fp_finish(&h);
+	m->fingerprint->current.key = h;
 }
 
 struct lbFingerprintWork {
-	Array<lbModule *>          modules;
-	Array<lbFingerprintInputs> inputs;
-	std::atomic<isize>         next;
+	Array<lbModule *>      modules;
+	Slice<Array<Entity *>> entities;
+	std::atomic<isize>     next;
 };
 
 gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
@@ -212,15 +203,12 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		TEMPORARY_ALLOCATOR_GUARD();
 
 		lbModule *m = work->modules[i];
-		lbFingerprintInputs *input = &work->inputs[i];
-		Fingerprint *h = &input->ordered;
+		Fingerprint *h = &m->fingerprint->current.key;
 		if (m->load_file != nullptr) {
 			fp_add(h, m->load_file->data);
-			m->fingerprint->current.key = fp_finish(h);
 			continue;
 		}
 		if (m->is_debug_types_module) {
-			m->fingerprint->current.key = fp_finish(h);
 			continue;
 		}
 
@@ -234,10 +222,11 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 		}
 
-		auto facts = array_make<u64>(temporary_allocator(), 0, input->entities.count);
+		auto const &entities = work->entities[i];
+		auto facts = array_make<u64>(temporary_allocator(), 0, entities.count);
 		auto lines = array_make<String>(temporary_allocator());
-		for (Entity *e : input->entities) {
-			Fingerprint decl = fp_init();
+		for (Entity *e : entities) {
+			Fingerprint decl = {};
 			if (e->kind == Entity_Constant) {
 				i64 value = 0;
 				Type *type = lb_debug_constant(e, &value);
@@ -258,19 +247,16 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			fp_add(&decl, source);
 			fp_add(&decl, checksum);
 
-			u64 hash = fp_finish(&decl);
-			array_add(&facts, hash);
+			array_add(&facts, decl.hash);
 			if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
 				gbString line = gb_string_make_reserve(temporary_allocator(), 20 + e->token.string.len + source.len + checksum.len);
 				line = gb_string_append_fmt(line, "%016llx\t%.*s\t%.*s\t%.*s\n",
-				                            cast(unsigned long long)hash, LIT(e->token.string), LIT(source), LIT(checksum));
+				                            cast(unsigned long long)decl.hash, LIT(e->token.string), LIT(source), LIT(checksum));
 				array_add(&lines, make_string_c(line));
 			}
 		}
 
-		fp_sort_hashes(facts);
-		fp_bytes(h, facts.data, facts.count * gb_size_of(u64));
-		m->fingerprint->current.key = fp_finish(h);
+		fp_add_sorted_hashes(h, facts);
 
 		if (lines.count != 0) {
 			array_sort(lines, string_cmp);
@@ -298,34 +284,32 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	lbFingerprintWork work = {};
-	work.modules = gen->all_modules;
+	work.modules  = gen->all_modules;
+	work.entities = temporary_slice_make<Array<Entity *>>(work.modules.count);
 
 	auto &modules = work.modules;
-	auto &inputs  = work.inputs;
-	inputs = array_make<lbFingerprintInputs>(temporary_allocator(), modules.count);
 	u64 config = lb_fp_settings(gen->info, args);
 	for_array(i, modules) {
 		lbModule *m = modules[i];
-		lbFingerprintInputs &input = inputs[i];
-		input.ordered            = fp_init();
-		input.entities.allocator = temporary_allocator();
+		work.entities[i].allocator = temporary_allocator();
 		m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
 		for (auto &list : m->fingerprint->current.deps) {
 			list.allocator = permanent_allocator();
 		}
 		m->fingerprint->index = i;
 
-		fp_add(&input.ordered, config);
-		fp_add(&input.ordered, m->file_stem);
+		Fingerprint *h = &m->fingerprint->current.key;
+		fp_add(h, config);
+		fp_add(h, m->file_stem);
 		if (m->pkg != nullptr) {
-			fp_add(&input.ordered, m->pkg->fullpath);
+			fp_add(h, m->pkg->fullpath);
 			DeclInfo *d = m->pkg->decl_info;
 			if (d != nullptr && d->fingerprint != nullptr) {
-				fp_add(&input.ordered, d->fingerprint->hash);
+				fp_add(h, d->fingerprint->hash);
 			}
 		}
 		if (m->file != nullptr) {
-			fp_add(&input.ordered, m->file->fullpath);
+			fp_add(h, m->file->fullpath);
 		}
 	}
 
@@ -342,7 +326,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		}
 
 		lbModule *m = e == table ? main_module : lb_module_of_entity(gen, e);
-		array_add(&inputs[m->fingerprint->index].entities, e);
+		array_add(&work.entities[m->fingerprint->index], e);
 	}
 
 	if (build_context.ODIN_DEBUG) {
@@ -350,14 +334,14 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 			Entity *e = entry.value;
 			if (e != nullptr && e->kind == Entity_Constant && (e->flags & EntityFlag_Used) != 0) {
 				lbModule *m = lb_module_of_entity(gen, e);
-				array_add(&inputs[m->fingerprint->index].entities, e);
+				array_add(&work.entities[m->fingerprint->index], e);
 			}
 		}
 	}
 
 	// The existing backend numbers consecutive runs of dynamic initializers globally.
 	// Their order and names matter in both the owner and startup code.
-	Fingerprint *startup  = &inputs[main_module->fingerprint->index].ordered;
+	Fingerprint *startup  = &main_module->fingerprint->current.key;
 	lbModule    *previous = nullptr;
 	isize        run      = 0;
 
@@ -368,7 +352,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 		}
 
 		lbModule    *m     = e == table ? main_module : lb_module_of_entity(gen, e);
-		Fingerprint *owner = &inputs[m->fingerprint->index].ordered;
+		Fingerprint *owner = &m->fingerprint->current.key;
 
 		fp_name(owner, e);
 		if (d->init_expr != nullptr && !lb_global_variable_has_constant_init(e, d)) {
@@ -413,7 +397,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 
 		if (tt.type != nullptr && tt.type != t_invalid) {
 			lbModule    *m    = gen->type_info_modules[i % gen->type_info_modules.count];
-			Fingerprint *part = &inputs[m->fingerprint->index].ordered;
+			Fingerprint *part = &m->fingerprint->current.key;
 
 			fp_add(part, i);
 			fp_add(part, tt.hash);
@@ -430,11 +414,10 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 				array_add(&records, fp_layout(&layouts, e->type));
 			}
 		}
-		Fingerprint types = fp_init();
+		Fingerprint types = {};
 		fp_flush_set(&types, records);
-		u64 hash = fp_finish(&types);
 		for (lbModule *m : gen->debug_types_modules) {
-			fp_add(&inputs[m->fingerprint->index].ordered, hash);
+			fp_add(&m->fingerprint->current.key, types.hash);
 		}
 	}
 	map_destroy(&layouts);
@@ -471,7 +454,7 @@ gb_internal lbFingerprintResult lb_verify_object(lbModule *m, char const *module
 	gbString manifest = gb_string_make(temporary_allocator(), "");
 	manifest = gb_string_append_fmt(manifest, "%016llx\t%.*s\t%016llx\n",
 	                                cast(unsigned long long)lb_fp_module_key(m), LIT(m->file_stem),
-	                                cast(unsigned long long)fp->current.key);
+	                                cast(unsigned long long)fp->current.key.hash);
 	if (fp->declarations != nullptr) {
 		manifest = gb_string_append_length(manifest, fp->declarations, gb_string_length(fp->declarations));
 	}
@@ -560,13 +543,13 @@ gb_internal String lb_cache_path(lbModule *m, u64 hash) {
 }
 
 gb_internal u64 lb_cache_hash(String data) {
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_add(&h, data);
-	return fp_finish(&h);
+	return h.hash;
 }
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_add(&h, str_lit("odin-modules-v3"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
@@ -592,7 +575,7 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	for (TypeInfoPair const &tt : gen->info->type_info_types_hash_map) {
 		fp_add(&h, tt.hash);
 	}
-	return fp_finish(&h);
+	return h.hash;
 }
 
 gb_internal String lb_cache_bytes(Array<u64> const &words) {
@@ -605,7 +588,7 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 	array_add(&words, lb_cache_config(gen));
 	for (lbModule *m : gen->all_modules) {
 		lbCacheRecord *r = &m->fingerprint->current;
-		array_add(&words, r->key);
+		array_add(&words, r->key.hash);
 		array_add(&words, r->object);
 		for (auto &list : r->deps) {
 			array_add(&words, cast(u64)list.count);
@@ -643,7 +626,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		if (end-words < 2) {
 			return false;
 		}
-		r->key = *words++;
+		r->key.hash = *words++;
 		r->object = *words++;
 		for (auto &list : r->deps) {
 			if (words == end || *words >= cast(u64)(end-words)) {
@@ -695,10 +678,10 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type) {
 	if (lb_using_object_cache() && !m->is_debug_types_module) {
-		Fingerprint h = fp_init();
+		Fingerprint h = {};
 		fp_add(&h, name);
 		fp_add(&h, fp_type_id(base_type(type)));
-		array_add(&m->fingerprint->current.deps[lbCache_Types], fp_finish(&h));
+		array_add(&m->fingerprint->current.deps[lbCache_Types], h.hash);
 	}
 }
 
@@ -837,7 +820,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
-		if (fp->current.key != fp->previous.key ||
+		if (fp->current.key.hash != fp->previous.key.hash ||
 		    (gen->previous != nullptr && !gen->previous->all_modules[fp->index]->fingerprint->candidate)) {
 			continue;
 		}
@@ -917,10 +900,10 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 	} else if ((*found)->value != fn) {
 		return 0;
 	}
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_add(&h, m->fingerprint->index);
 	fp_add(&h, symbol);
-	return fp_finish(&h);
+	return h.hash;
 }
 
 // Save direct effects, not the transitive answer. An edit can change
@@ -1069,9 +1052,9 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	for (lbModule *m : gen->active_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		auto &types = fp->current.deps[lbCache_Types];
-		Fingerprint requests = fp_init();
+		Fingerprint requests = {};
 		fp_flush_set(&requests, types);
-		array_add(&types, fp_finish(&requests));
+		array_add(&types, requests.hash);
 		if (debug.count != 0 && lb_cache_bytes(types) != lb_cache_bytes(fp->previous.deps[lbCache_Types])) {
 			for (lbModule *part : debug) {
 				lb_cache_invalidate(part);

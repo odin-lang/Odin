@@ -3,20 +3,18 @@
 // Checking records sites next to DeclInfo::deps. Seal them once
 // untyped expressions, deferred targets, escape analysis and RTTI indices are final.
 // No AST walk, and no dependence on allocation, worker or set iteration order.
-typedef u64 Fingerprint;
-
-gb_internal Fingerprint fp_init() {
-	return 0;
-}
+struct Fingerprint {
+	u64 hash;
+};
 
 gb_internal void fp_add(Fingerprint *h, u64 n) {
-	*h = wyhash(&n, sizeof(n), *h);
+	h->hash = wyhash(&n, sizeof(n), h->hash);
 }
 
 gb_internal void fp_bytes(Fingerprint *h, void const *p, isize n) {
 	fp_add(h, n);
 	if (n != 0) {
-		*h = wyhash(p, n, *h);
+		h->hash = wyhash(p, n, h->hash);
 	}
 }
 
@@ -24,14 +22,16 @@ gb_internal void fp_add(Fingerprint *h, String s) {
 	fp_bytes(h, s.text, s.len);
 }
 
-gb_internal u64 fp_finish(Fingerprint *h) {
-	return *h;
-}
-
 gb_internal void fp_sort_hashes(Array<u64> &items) {
 	array_sort(items, [](void const *a, void const *b) -> int {
 		return u64_cmp(*cast(u64 const *)a, *cast(u64 const *)b);
 	});
+}
+
+// Module keys include duplicate entries.
+gb_internal void fp_add_sorted_hashes(Fingerprint *h, Array<u64> &items) {
+	fp_sort_hashes(items);
+	fp_bytes(h, items.data, items.count * gb_size_of(u64));
 }
 
 gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
@@ -51,9 +51,9 @@ gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
 
 struct FingerprintContext {
 	CheckerInfo *         info;
-	PtrMap<Type *, u64>   layouts;
-	PtrMap<Entity *, u64> interfaces;
-	PtrMap<Ast *, u64>    compounds;
+	PtrMap<Type   *, u64> layouts;    // Type             -> hash of its identity  (base type and embedded layouts)
+	PtrMap<Entity *, u64> interfaces; // Entity           -> hash of its interface (excluding procedure bodies)
+	PtrMap<Ast    *, u64> compounds;  // Compound literal -> hash of its source    (type and resolved elements)
 };
 
 gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
@@ -204,7 +204,7 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 			break;
 		}
 
-		Fingerprint value = fp_init();
+		Fingerprint value = {};
 		fp_source(&value, lit);
 		fp_add(&value, fp_type_id(lit->tav.type));
 
@@ -221,9 +221,8 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 			fp_value(c, &value, compound_lit_elem_value(elem));
 		}
 
-		u64 result = fp_finish(&value);
-		map_set(&c->compounds, lit, result);
-		fp_add(h, result);
+		map_set(&c->compounds, lit, value.hash);
+		fp_add(h, value.hash);
 	} break;
 
 	case ExactValue_Variant: {
@@ -257,7 +256,7 @@ gb_internal u64 fp_layout(PtrMap<Type *, u64> *layouts, Type *t) {
 		return 0;
 	}
 
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_add(&h, fp_type_id(t));
 	fp_add(&h, fp_type_id(b));
 
@@ -308,9 +307,8 @@ gb_internal u64 fp_layout(PtrMap<Type *, u64> *layouts, Type *t) {
 		break;
 	}
 
-	u64 result = fp_finish(&h);
-	map_set(layouts, t, result);
-	return result;
+	map_set(layouts, t, h.hash);
+	return h.hash;
 }
 
 gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
@@ -364,7 +362,7 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		return *found;
 	}
 
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_name(&h, e);
 	fp_add(&h, e->flags & (EntityFlag_Disabled|EntityFlag_Cold|EntityFlag_Require|EntityFlag_ByPtr|
 	                       EntityFlag_CustomLinkage_Internal|EntityFlag_CustomLinkage_Strong|
@@ -411,9 +409,8 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		break;
 	}
 
-	u64 result = fp_finish(&h);
-	map_set(&c->interfaces, e, result);
-	return result;
+	map_set(&c->interfaces, e, h.hash);
+	return h.hash;
 }
 
 gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type) {
@@ -439,7 +436,7 @@ gb_internal void fp_site_type(FingerprintContext *c, Fingerprint *h, Type *type)
 }
 
 gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	fp_add(&h, node->kind);
 	fp_position(&h, ast_token(node).pos);
 
@@ -535,7 +532,7 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 	} break;
 	}
 
-	return fp_finish(&h);
+	return h.hash;
 }
 
 gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
@@ -549,7 +546,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 		return fp->hash;
 	}
 
-	Fingerprint h = fp_init();
+	Fingerprint h = {};
 	Entity     *e = d->entity;
 	fp_add(&h, fp_interface(c, e));
 
@@ -600,7 +597,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	array_free(&fp->children);
 
-	fp->hash   = fp_finish(&h);
+	fp->hash   = h.hash;
 	fp->sealed = true;
 
 	return fp->hash;
