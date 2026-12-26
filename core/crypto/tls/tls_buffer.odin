@@ -253,8 +253,16 @@ buffer_write_recv :: proc(buf: ^Buffer, sock: net.TCP_Socket, n: int) -> (err: E
 	buffer_check_write(buf, n) or_return
 
 	for i := 0; i < n; {
-		n_read := net.recv_tcp(sock, buf.b[buf.off+i:buf.off+n]) or_return
+		n_read, recv_err := net.recv_tcp(sock, buf.b[buf.off+i:buf.off+n])
+		if recv_err == .Interrupted {
+			continue
+		}
+		if recv_err != nil {
+			buf.off += i
+			return recv_err
+		}
 		if n_read == 0 {
+			buf.off += i
 			// If the peer gracefully closes the socket, this will
 			// return `(0, nil)`.  Convert it to an error.
 			//
@@ -290,7 +298,14 @@ buffer_send :: proc(buf: ^Buffer, sock: net.TCP_Socket) -> (err: Error) {
 	}
 
 	for i := 0; i < n; {
-		i += net.send_tcp(sock, b[i:]) or_return
+		n_sent, send_err := net.send_tcp(sock, b[i:])
+		if send_err == .Interrupted {
+			continue
+		}
+		if send_err != nil {
+			return send_err
+		}
+		i += n_sent
 	}
 	return
 }
