@@ -228,7 +228,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			AstFile *file = lb_debug_compile_unit_file(m);
 			if (file != nullptr) {
 				fp_add(h, file->fullpath);
-				fp_add(h, lb_fp_checksum(file));
+				if (!lb_using_object_cache() || build_context.metrics.os != TargetOs_windows) {
+					fp_add(h, lb_fp_checksum(file));
+				}
 			}
 		}
 

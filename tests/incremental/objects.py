@@ -149,6 +149,16 @@ add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
     if compare(odin, root) != first:
         raise AssertionError("stale specialization after removing its last caller")
 
+    # CodeView only needs a forward declaration of Box in the caller.
+    main.write_text("""package main
+import "lib"
+item: lib.Box(i32)
+main :: proc() {item.v = i32(lib.add(item, 2))}
+""")
+    compare(odin, root, "-debug")
+    lib.write_text(lib.read_text().replace("+ n", "- n"))
+    compare(odin, root, "-debug", generated=1)
+
 
 def check_link(odin, root):
     src = root / "src"

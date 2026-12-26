@@ -75,12 +75,16 @@ gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum);
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
 gb_internal void lb_cache_view(lbModule *m, String view);
 
-gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
+gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool scope_only = false) {
 	if (f == nullptr || m->debug_builder == nullptr) {
 		return nullptr;
 	}
 	MUTEX_GUARD(&m->debug_values_mutex);
-	LLVMMetadataRef res = lb_get_llvm_metadata(m, f);
+	// CodeView only emits checksums for files in the line table. Cache scopes
+	// separately so a later line reference still records the checksum.
+	scope_only = scope_only && lb_using_object_cache() && build_context.metrics.os == TargetOs_windows;
+	void *key = scope_only ? cast(void *)&f->fullpath : f;
+	LLVMMetadataRef res = lb_get_llvm_metadata(m, key);
 	if (res == nullptr) {
 		String path = path_prefix_map_apply(f->fullpath);
 		String checksum = {};
@@ -103,9 +107,9 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
 			"", 0);
 	#endif
 		if (m->fingerprint != nullptr) {
-			lb_fp_debug_file(m, path, checksum);
+			lb_fp_debug_file(m, path, scope_only ? String{} : checksum);
 		}
-		lb_set_llvm_metadata(m, f, res);
+		lb_set_llvm_metadata(m, key, res);
 	}
 	return res;
 }
@@ -1512,7 +1516,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 
 		LLVMMetadataRef scope = nullptr;
 		if (type->kind == Type_Named && type->Named.type_name != nullptr) {
-			scope = lb_get_file_metadata(m, type->Named.type_name->file);
+			scope = lb_get_file_metadata(m, type->Named.type_name->file, true);
 		}
 
 		LLVMMetadataRef forward_decl = LLVMDIBuilderCreateForwardDecl(

@@ -4313,7 +4313,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 			gbString split_name = gb_string_make(temporary_allocator(), "");
 
 			LLVMBool is_optimized = build_context.optimization_level > 0;
-			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, lb_debug_compile_unit_file(m));
+			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, lb_debug_compile_unit_file(m), true);
 
 			LLVMBool split_debug_inlining = build_context.build_mode == BuildMode_Assembly;
 			LLVMBool debug_info_for_profiling = false;
