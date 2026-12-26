@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 
-def build(odin, root, mode, *flags, corrupt=False):
+def build(odin, root, mode, *flags, corrupt=False, argv0=None):
     cache = root / "cache"
     with tempfile.TemporaryDirectory(dir=root) as out:
         flag = {
@@ -16,8 +16,10 @@ def build(odin, root, mode, *flags, corrupt=False):
             "cache": f"-internal-object-cache:{cache}",
             "verify": f"-internal-verify-object-cache:{cache}",
         }[mode]
-        args = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}", flag, *flags]
-        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # Check the same key with the cache option last on reuse and first on verification.
+        options = [*flags, flag] if mode == "cache" else [flag, *flags]
+        args = [argv0 or odin, "build", root / "src", "-build-mode:obj", f"-out:{out}", *options]
+        p = subprocess.run(args, executable=odin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if corrupt:
             if p.returncode == 0 or "Corrupt object cache entry" not in p.stdout:
                 raise AssertionError(p.stdout)
@@ -51,6 +53,42 @@ def compare(odin, root, *flags, generated=None, split=False):
         raise AssertionError(report)
     print(msg.strip())
     return full
+
+
+def check_flags(odin, root, original):
+    resource = root / "test.rc"
+    resource.write_text("1 RCDATA { 42 }\n")
+    flags = [
+        ("-show-timings",), ("--show-more-timings",),
+        ("-show-timings", "-export-timings:json", f"-export-timings-file:{root}/times.json"),
+        ("-show-more-timings", "-export-timings:csv", f"-export-timings-file:{root}/times.csv"),
+        ("-show-debug-messages",), ("-show-system-calls",), ("-show-import-graph",),
+        ("-show-defineables",), (f"-export-defineables:{root}/defines.csv",),
+        ("-export-dependencies:json", f"-export-dependencies-file:{root}/deps.json"),
+        ("-export-dependencies:make", f"-export-dependencies-file:{root}/deps.mk"),
+        (f"-export-linked-libs-file:{root}/libs.txt",),
+        ("-terse-errors",), ("-verbose-errors",), ("-json-errors",),
+        ("-max-error-count:5",), ("--did-you-mean-limit=2",),
+        ("-ignore-warnings",), ("-warnings-as-errors",), ("-no-threaded-checker",),
+        ("-extra-linker-flags:/NOLOGO",), ("-print-linker-flags",),
+        (f"-pdb-name:{root}/test.pdb",), (f"-resource:{resource}",), (),
+    ]
+    for args in flags:
+        cached, log = build(odin, root, "cache", *args)
+        if (f"Object cache: {len(original)} reused, 0 generated," not in log or
+                not re.search(r"LLVM modules: \d+ skipped, 0 generated", log)):
+            raise AssertionError((args, log))
+        full, _ = build(odin, root, "full", *args)
+        if full != original or cached != full:
+            raise AssertionError(("flag changed object bytes", args))
+
+    # Keep the compiler invocation and flags that can affect generated code.
+    for argv0, args in [("other-odin", ()), (None, ("-error-pos-style:unix",)), (None, ("-no-bounds-check",))]:
+        cached, log = build(odin, root, "cache", *args, argv0=argv0)
+        full, _ = build(odin, root, "full", *args, argv0=argv0)
+        if "Object cache: 0 reused," not in log or cached != full:
+            raise AssertionError((argv0, args, log))
+        compare(odin, root, generated=len(original))
 
 
 def check_reset(odin, root):
@@ -289,6 +327,7 @@ main :: proc() {
 """)
         check_reset(odin, root)
         original = compare(odin, root)
+        check_flags(odin, root, original)
         compare(odin, root, "-keep-temp-files", generated=len(original))
         lib.write_text(lib.read_text().replace("+ 2", "+ 3"))
         edit = compare(odin, root, generated=1)

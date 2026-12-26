@@ -43,8 +43,7 @@ struct lbModuleFingerprint {
 	lbFingerprintResult                result;
 };
 
-gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
-	Fingerprint settings = {};
+gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
 	fp_add(&settings, build_context.metrics.target_triplet);
 	fp_add(&settings, build_context.optimization_level);
 	fp_add(&settings, build_context.ODIN_DEBUG);
@@ -61,22 +60,6 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Array<String> const &args) {
 		array_add(&config, entry.hash);
 	}
 	fp_flush_set(&settings, config);
-
-	for (String arg : args) {
-		// Ignore diagnostic and scheduling flags as well as the defines handled above.
-		String name = cache_flag_name(arg);
-		if (name == "define" ||
-		    name == "thread-count" ||
-		    name == "internal-shuffle-global-entities" ||
-		    name == "internal-verify-fingerprints" ||
-		    name == "internal-object-cache" ||
-		    name == "internal-verify-object-cache" ||
-		    name == "out" ||
-		    name == "keep-temp-files") {
-			continue;
-		}
-		fp_add(&settings, arg);
-	}
 
 	return settings.hash;
 }
@@ -270,7 +253,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 	return 0;
 }
 
-gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &args) {
+gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_fingerprint) {
 	String &dir = build_context.fingerprint_dir;
 	if (dir.len == 0 && build_context.fingerprint_mode != Fingerprint_Diagnostics) {
 		dir = concatenate_strings(permanent_allocator(), cache_base_directory(), str_lit("/objects"));
@@ -288,7 +271,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Array<String> const &a
 	work.entities = temporary_slice_make<Array<Entity *>>(work.modules.count);
 
 	auto &modules = work.modules;
-	u64 config = lb_fp_settings(gen->info, args);
+	u64 config = lb_fp_settings(gen->info, args_fingerprint);
 	for_array(i, modules) {
 		lbModule *m = modules[i];
 		work.entities[i].allocator = temporary_allocator();
@@ -550,7 +533,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v3"));
+	fp_add(&h, str_lit("odin-modules-v4"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));

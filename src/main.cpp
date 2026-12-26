@@ -657,7 +657,56 @@ gb_internal void did_you_mean_flag(String flag) {
 	gb_printf_err("Unknown flag: '%.*s'\n", LIT(flag));
 }
 
-gb_internal bool parse_build_flags(Array<String> args) {
+// Include new flags in the object key by default.
+gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
+	switch (kind) {
+	// Resolved defines and output names are tracked separately.
+	case BuildFlag_Define:
+	case BuildFlag_OutFile:
+
+	// Scheduling and cache controls
+	case BuildFlag_ThreadCount:
+	case BuildFlag_NoThreadedChecker:
+	case BuildFlag_KeepTempFiles:
+	case BuildFlag_InternalShuffleGlobalEntities:
+	case BuildFlag_InternalVerifyFingerprints:
+	case BuildFlag_InternalObjectCache:
+	case BuildFlag_InternalVerifyObjectCache:
+
+	// Timings and reports
+	case BuildFlag_ShowTimings:
+	case BuildFlag_ShowMoreTimings:
+	case BuildFlag_ExportTimings:
+	case BuildFlag_ExportTimingsFile:
+	case BuildFlag_ShowDebugMessages:
+	case BuildFlag_ShowSystemCalls:
+	case BuildFlag_ShowImportGraph:
+	case BuildFlag_ShowDefineables:
+	case BuildFlag_ExportDefineables:
+	case BuildFlag_ExportLinkedLibraries:
+	case BuildFlag_ExportDependencies:
+	case BuildFlag_ExportDependenciesFile:
+
+	// Diagnostics. Keep -error-pos-style because programs can read ODIN_ERROR_POS_STYLE.
+	case BuildFlag_TerseErrors:
+	case BuildFlag_VerboseErrors:
+	case BuildFlag_JsonErrors:
+	case BuildFlag_MaxErrorCount:
+	case BuildFlag_DidYouMeanLimit:
+	case BuildFlag_IgnoreWarnings:
+	case BuildFlag_WarningsAsErrors:
+
+	// Linker inputs and output
+	case BuildFlag_ExtraLinkerFlags:
+	case BuildFlag_PrintLinkerFlags:
+	case BuildFlag_WindowsPdbName:
+	case BuildFlag_ResourceFile:
+		return false;
+	}
+	return true;
+}
+
+gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerprint) {
 	auto build_flags = array_make<BuildFlag>(heap_allocator(), 0, BuildFlag_COUNT);
 	add_flag(&build_flags, BuildFlag_Help,                    str_lit("help"),                      BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_SingleFile,              str_lit("file"),                      BuildFlagParam_None,    Command__does_build | Command__does_check);
@@ -829,20 +878,18 @@ gb_internal bool parse_build_flags(Array<String> args) {
 #endif
 
 
-	Array<String> flag_args = {};
+	isize first_flag = build_context.command_kind == Command_bundle_android ? 4 : 3;
+	GB_ASSERT(args.count >= first_flag);
 
-	if (build_context.command_kind == Command_bundle_android) {
-		GB_ASSERT(args.count >= 4);
-		flag_args = array_slice(args, 4, args.count);
-	} else {
-		GB_ASSERT(args.count >= 3);
-		flag_args = array_slice(args, 3, args.count);
+	// The cache flag can appear last. Start with argv[0], the command and the input path.
+	for (isize i = 0; i < first_flag; i++) {
+		fp_add(args_fingerprint, args[i]);
 	}
 
 	bool set_flags[BuildFlag_COUNT] = {};
-
 	bool bad_flags = false;
-	for (String flag : flag_args) {
+	for (isize i = first_flag; i < args.count; i++) {
+		String flag = args[i];
 		if (flag[0] != '-') {
 			gb_printf_err("Invalid flag: %.*s\n", LIT(flag));
 			continue;
@@ -2210,6 +2257,8 @@ gb_internal bool parse_build_flags(Array<String> args) {
 		} else if (!found) {
 			did_you_mean_flag(name);
 			bad_flags = true;
+		} else if (build_flag_in_fingerprint(found_bf.kind)) {
+			fp_add(args_fingerprint, args[i]);
 		}
 	}
 
@@ -4623,7 +4672,8 @@ int main(int arg_count, char const **arg_ptr) {
 	string_set_init(&build_context.custom_attributes);
 	string_set_init(&build_context.vet_packages);
 
-	if (!parse_build_flags(args)) {
+	Fingerprint args_fingerprint = {};
+	if (!parse_build_flags(args, &args_fingerprint)) {
 		return 1;
 	}
 
@@ -5091,7 +5141,7 @@ int main(int arg_count, char const **arg_ptr) {
 
 		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
 			MAIN_TIME_SECTION("Fingerprint modules");
-			if (!lb_fingerprint_modules(gen, args)) {
+			if (!lb_fingerprint_modules(gen, args_fingerprint)) {
 				return 1;
 			}
 		}
@@ -5112,7 +5162,7 @@ int main(int arg_count, char const **arg_ptr) {
 			lbGenerator *previous = gen;
 			gen = permanent_alloc_item<lbGenerator>();
 			gen->previous = previous;
-			if (!lb_init_generator(gen, checker) || !lb_fingerprint_modules(gen, args)) {
+			if (!lb_init_generator(gen, checker) || !lb_fingerprint_modules(gen, args_fingerprint)) {
 				return 1;
 			}
 			generated = lb_generate_code(gen);
