@@ -111,6 +111,12 @@ _remove_all_open :: proc(parent: _Remove_All_Dir, name: []u8) -> (dir: _Remove_A
 
 	info: win32.FILE_ATTRIBUTE_TAG_INFO
 	info_ok := win32.GetFileInformationByHandleEx(handle, .FileAttributeTagInfo, &info, size_of(info))
+	if !info_ok && win32.GetLastError() == win32.ERROR_INVALID_PARAMETER {
+		// FAT file systems don't have reparse tags
+		file_info: win32.BY_HANDLE_FILE_INFORMATION
+		info_ok = win32.GetFileInformationByHandle(handle, &file_info)
+		info = {FileAttributes = file_info.dwFileAttributes, ReparseTag = win32.IO_REPARSE_TAG_SYMLINK}
+	}
 	if !info_ok {
 		err = _get_platform_error()
 	}
