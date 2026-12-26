@@ -357,10 +357,6 @@ gb_internal void lb_build_constant_value_decl(lbProcedure *p, AstValueDecl *vd) 
 			String original_name = e->token.string;
 			String name = original_name;
 
-			if (e->Procedure.is_foreign) {
-				lb_add_foreign_library_path(p->module, e->Procedure.foreign_library);
-			}
-
 			if (e->Procedure.link_name.len > 0) {
 				name = e->Procedure.link_name;
 			}
