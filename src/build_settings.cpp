@@ -729,6 +729,7 @@ struct BuildContext {
 	String android_keystore;
 	String android_keystore_alias;
 	String android_keystore_password;
+	Array<String> android_no_compress;
 
 	String windows_sdk_root;
 };
