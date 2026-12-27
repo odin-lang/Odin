@@ -1033,6 +1033,14 @@ gb_internal Ast *ast_asm_group(AstFile *f, Token token, Token open, Token close,
 
 gb_internal Ast *ast_proc_lit(AstFile *f, Ast *type, Ast *body, u64 tags, Token where_token, Array<Ast *> const &where_clauses) {
 	Ast *result = alloc_ast_node(f, Ast_ProcLit);
+
+	if (f->curr_proc != nullptr) {
+		result->ProcLit.literal_index = ++f->curr_proc->ProcType.literal_count;
+	} else {
+		result->ProcLit.literal_owner = f->literal_owner;
+		result->ProcLit.literal_index = ++f->literal_count;
+	}
+
 	result->ProcLit.type = type;
 	result->ProcLit.body = body;
 	result->ProcLit.tags = tags;
@@ -2373,7 +2381,7 @@ gb_internal bool ast_on_same_line(Token const &x, Ast *yp) {
 	return x.pos.line == y.pos.line;
 }
 
-// `parse_atom_expr` returns nothing when `allow_type` is set and there is no operand, e.g. the length in `[or_else 8]int`. 
+// `parse_atom_expr` returns nothing when `allow_type` is set and there is no operand, e.g. the length in `[or_else 8]int`.
 // `ast_binary_expr` checks the operands of the other binary operators.
 gb_internal Ast *parse_expect_operand(AstFile *f, Ast *expr, Token const &token) {
 	if (expr == nullptr) {
@@ -4540,6 +4548,20 @@ gb_internal void print_comment_group(CommentGroup *group) {
 }
 
 gb_internal Ast *parse_value_decl(AstFile *f, Array<Ast *> names, CommentGroup *docs) {
+	// File-level initializers and parameter defaults are parsed outside a body.
+	Ast *owner = f->literal_owner;
+	i32 count = f->literal_count;
+	bool named = f->curr_proc == nullptr && names.count != 0 &&
+	             names[0]->kind == Ast_Ident && names[0]->Ident.token.string != "_";
+	if (named) {
+		f->literal_owner = names[0];
+		f->literal_count = 0;
+	}
+	defer (if (named) {
+		f->literal_owner = owner;
+		f->literal_count = count;
+	});
+
 	bool is_mutable = true;
 
 	Array<Ast *> values = {};

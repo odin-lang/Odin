@@ -399,6 +399,11 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			fp_add(part, i);
 			fp_add(part, tt.hash);
 			fp_add(part, fp_layout(tt.type));
+
+			if (tt.type->kind == Type_Named && build_context.source_code_location_info != SourceCodeLocationInfo_None) {
+				Entity *e = tt.type->Named.type_name;
+				fp_position(part, e->token.pos);
+			}
 		}
 	}
 
@@ -546,7 +551,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v7"));
+	fp_add(&h, str_lit("odin-modules-v8"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -1273,7 +1278,38 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 	return true;
 }
 
+gb_internal bool lb_verify_local_proc_names(lbGenerator *gen) {
+	StringMap<DeclInfo *> names = {};
+	string_map_init(&names, 256);
+	defer (string_map_destroy(&names));
+	for (lbModule *m : gen->all_modules) {
+		for (auto const &entry : m->values) {
+			Entity *e = entry.key;
+			DeclInfo *d = e->decl_info;
+			if (e->kind != Entity_Procedure || d == nullptr || d->proc == nullptr) {
+				continue;
+			}
+			String *name = d->proc->local_proc_name.load();
+			if (name == nullptr) {
+				continue;
+			}
+			DeclInfo **other = string_map_get(&names, *name);
+			if (other == nullptr) {
+				string_map_set(&names, *name, d);
+			} else if (*other != d) {
+				gb_printf_err("Conflicting local procedure symbol '%.*s'\n", LIT(*name));
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
+	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects && !lb_verify_local_proc_names(gen)) {
+		return false;
+	}
+
 	isize counts[lbFingerprint_COUNT] = {};
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;

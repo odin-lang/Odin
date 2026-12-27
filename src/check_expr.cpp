@@ -1113,6 +1113,7 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	}
 
 	d->entity.store(entity);
+	scope->procedure_entity = entity;
 
 	AstFile *file = base_entity->file;
 

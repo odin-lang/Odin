@@ -102,6 +102,13 @@ gb_internal u64 fp_type_id(Type *t) {
 	return type_hash_canonical_type(t);
 }
 
+gb_internal void fp_literal(Fingerprint *h, DeclInfo *decl) {
+	TypeWriter w = {};
+	type_writer_make_hasher(&w, &w.hash_ctx);
+	write_literal_name(&w, decl);
+	fp_add(h, typeid_hash_context_fini(&w.hash_ctx));
+}
+
 gb_internal void fp_name(Fingerprint *h, Entity *e) {
 	if (e == nullptr) {
 		return;
@@ -128,6 +135,16 @@ gb_internal void fp_name(Fingerprint *h, Entity *e) {
 	if (e->kind == Entity_Procedure && e->decl_info != nullptr && e->decl_info->proc != nullptr) {
 		fp_add(h, fp_type_id(proc_entity_full_type(e)));
 		fp_add(h, e->Procedure.link_name);
+
+		if (DeclInfo *parent = enclosing_proc_decl(e->decl_info)) {
+			fp_add(h, e->scope->index);
+			if (Entity *p = parent->entity.load()) {
+				fp_name(h, p);
+			} else {
+				fp_literal(h, parent);
+			}
+			return;
+		}
 	}
 
 	if ((e->scope != nullptr && (e->scope->flags & (ScopeFlag_File|ScopeFlag_Pkg)) == 0) ||
@@ -190,6 +207,10 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 			if (e != nullptr) {
 				fp_name(h, e);
 			} else {
+				Ast *expr = unparen_expr(v.value_procedure);
+				if (expr->kind == Ast_ProcLit && expr->ProcLit.decl != nullptr) {
+					fp_literal(h, expr->ProcLit.decl);
+				}
 				fp_source(h, v.value_procedure);
 			}
 		}
@@ -559,6 +580,12 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	Fingerprint h = {};
 	Entity     *e = d->entity;
 	fp_add(&h, fp_interface(c, e));
+
+	// A discarded specialization can also check a default literal. Only the
+	// selected signature owns its symbol, and fp_signature records it there.
+	if (e == nullptr && d->proc_lit != nullptr && d->proc->enclosing_signature == nullptr) {
+		fp_literal(&h, d);
+	}
 
 	Ast *node = d->decl_node;
 	if (node == nullptr) {

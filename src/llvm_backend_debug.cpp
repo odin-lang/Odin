@@ -1848,7 +1848,8 @@ gb_internal gbString lb_debug_append_name_prefix(gbString s, AstFile *file, Enti
 gb_internal gbString lb_debug_append_proc_name(gbString s, DeclInfo *decl) {
 	Entity *e = decl->entity.load();
 	bool is_literal = e == nullptr || e->Procedure.is_anonymous;
-	if (DeclInfo *enclosing = lb_enclosing_proc_decl(decl)) {
+
+	if (DeclInfo *enclosing = enclosing_proc_decl(decl)) {
 		s = lb_debug_append_proc_name(s, enclosing);
 		s = gb_string_appendc(s, "::");
 	} else {
@@ -1861,6 +1862,7 @@ gb_internal gbString lb_debug_append_proc_name(gbString s, DeclInfo *decl) {
 		}
 		s = lb_debug_append_name_prefix(s, decl->proc_lit->file(), named);
 	}
+
 	if (is_literal) {
 		s = gb_string_append_fmt(s, "proc@%d", ast_token(decl->proc_lit).pos.line);
 	} else {

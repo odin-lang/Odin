@@ -187,6 +187,8 @@ struct AstFile {
 	isize        directive_count;
 
 	Ast *          curr_proc;
+	Ast *          literal_owner;
+	i32            literal_count;
 	isize          error_count;
 
 	CommentGroup *lead_comment;     // Comment (block) before the decl
@@ -527,6 +529,8 @@ struct AsmMemClassify {
 		Slice<Ast *> args;  \
 	}) \
 	AST_KIND(ProcLit, "procedure literal", struct { \
+		Ast *literal_owner; \
+		i32 literal_index; \
 		Ast *type; \
 		Ast *body; \
 		u64  tags; \
@@ -874,6 +878,7 @@ AST_KIND(_TypeBegin, "", bool) \
 	AST_KIND(ProcType, "procedure type", struct { \
 		Scope *scope; \
 		i32 scope_count; \
+		i32 literal_count; \
 		Token token;   \
 		Ast *params;  \
 		Ast *results; \
@@ -1027,12 +1032,12 @@ struct Ast {
 	AST_KINDS
 #undef AST_KIND
 	};
-	
-	
-	// NOTE(bill): I know I dislike methods but this is hopefully a temporary thing 
+
+
+	// NOTE(bill): I know I dislike methods but this is hopefully a temporary thing
 	// for refactoring purposes
 	gb_inline AstFile *file() const {
-		// NOTE(bill): This doesn't need to call get_ast_file_from_id which 
+		// NOTE(bill): This doesn't need to call get_ast_file_from_id which
 		return global_files[this->file_id];
 	}
 	gb_inline AstFile *thread_safe_file() const {

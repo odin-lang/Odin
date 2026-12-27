@@ -2700,64 +2700,38 @@ gb_internal void lb_clone_struct_type(LLVMTypeRef dst, LLVMTypeRef src) {
 	LLVMStructSetBody(dst, fields, field_count, LLVMIsPackedStruct(src));
 }
 
-gb_internal DeclInfo *lb_enclosing_proc_decl(DeclInfo *decl) {
-	for (DeclInfo *d = decl->parent; d != nullptr; d = d->parent) {
-		if (d->proc_lit != nullptr) {
-			return d;
-		}
-	}
-	return nullptr;
-}
-
 gb_internal String lb_local_proc_name(lbModule *m, DeclInfo *decl) {
 	String *cached = decl->proc->local_proc_name.load();
 	if (cached != nullptr) {
 		return *cached;
 	}
 
-	String prefix = str_lit("_proclit");
-	if (DeclInfo *enclosing = lb_enclosing_proc_decl(decl)) {
-		Entity *pe = enclosing->entity.load();
-		if (pe != nullptr && !pe->Procedure.is_anonymous && lb_enclosing_proc_decl(enclosing) == nullptr) {
-			prefix = lb_get_entity_name(m, pe);
-		} else {
-			prefix = lb_local_proc_name(m, enclosing);
-		}
-	}
-
-	String name = {};
 	Entity *e = decl->entity.load();
-	if (e != nullptr && !e->Procedure.is_anonymous) {
-		// NOTE(bill): parent.name-guid, named by declaration position (and type, for polymorphic instances, which share it)
-		String pd_name = (e->flags & EntityFlag_CustomLinkName) ? e->Procedure.link_name : e->token.string;
-		isize name_len = prefix.len + 1 + pd_name.len + 1 + 10 + 1 + 16 + 1;
-		char *name_text = gb_alloc_array(permanent_allocator(), char, name_len);
-		i32 guid = e->token.pos.offset;
-		if (decl->proc->para_poly_original != nullptr) {
-			name_len = gb_snprintf(name_text, name_len, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d-%llx", LIT(prefix), LIT(pd_name), guid,
-			                       cast(unsigned long long)type_hash_canonical_type(proc_entity_full_type(e)));
-		} else {
-			name_len = gb_snprintf(name_text, name_len, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d", LIT(prefix), LIT(pd_name), guid);
-		}
-		name = make_string(cast(u8 *)name_text, name_len-1);
+	String name = {};
+	if (e == nullptr || e->Procedure.is_anonymous) {
+		TypeWriter w = {};
+		TEMPORARY_ALLOCATOR_GUARD();
+		type_writer_make_string(&w, temporary_allocator());
+		write_literal_name(&w, decl);
+		name = copy_string(permanent_allocator(), make_string_c(cast(gbString)w.user_data));
 	} else {
-		// NOTE(bill): parent$anon-pkg:file:offset, named by position rather than a counter, as the order these are generated in varies
-		// A literal in a specialized polymorphic signature (e.g. a parameter's default) also gets that signature's type hash,
-		// as every specialization checks its own copy of it at the same position
-		TokenPos pos = ast_token(decl->proc_lit).pos;
-		AstFile *lit_file = decl->proc_lit->file();
-		String lit_pkg  = (lit_file && lit_file->pkg) ? lit_file->pkg->name : str_lit("");
-		String lit_name = lit_file ? filename_without_directory(lit_file->fullpath) : str_lit("");
-		isize name_len = prefix.len + lit_pkg.len + lit_name.len + 6 + 2 + 11 + 1 + 16 + 1;
-		char *name_text = gb_alloc_array(permanent_allocator(), char, name_len);
-		Type *signature = decl->proc->enclosing_signature;
-		if (signature != nullptr && signature->kind == Type_Proc && signature->Proc.is_poly_specialized) {
-			name_len = gb_snprintf(name_text, name_len, "%.*s$anon-%.*s:%.*s:%d-%llx", LIT(prefix), LIT(lit_pkg), LIT(lit_name), pos.offset,
-			                       cast(unsigned long long)type_hash_canonical_type(signature));
-		} else {
-			name_len = gb_snprintf(name_text, name_len, "%.*s$anon-%.*s:%.*s:%d", LIT(prefix), LIT(lit_pkg), LIT(lit_name), pos.offset);
+		DeclInfo *parent = enclosing_proc_decl(decl);
+		Entity *pe = parent->entity.load();
+
+		String prefix = pe != nullptr ? lb_get_entity_name(m, pe) : lb_local_proc_name(m, parent);
+		String local = (e->flags & EntityFlag_CustomLinkName) ? e->Procedure.link_name : e->token.string;
+
+		isize capacity = prefix.len + 1 + local.len + 1 + 10 + 1 + 16 + 1;
+
+		char *buf = gb_alloc_array(permanent_allocator(), char, capacity);
+
+		isize len = gb_snprintf(buf, capacity, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d", LIT(prefix), LIT(local), e->scope->index) - 1;
+
+		if (decl->proc->para_poly_original != nullptr) {
+			u64 hash = type_hash_canonical_type(proc_entity_full_type(e));
+			len += gb_snprintf(buf+len, capacity-len, "-%llx", cast(unsigned long long)hash) - 1;
 		}
-		name = make_string(cast(u8 *)name_text, name_len-1);
+		name = make_string(cast(u8 *)buf, len);
 	}
 
 	String *s = permanent_alloc_item<String>();
@@ -2772,7 +2746,7 @@ gb_internal String lb_get_entity_name(lbModule *m, Entity *e) {
 	GB_ASSERT(m != nullptr);
 	GB_ASSERT(e != nullptr);
 	if (e->kind == Entity_Procedure && !e->Procedure.is_foreign && e->decl_info != nullptr && e->decl_info->proc_lit != nullptr &&
-	    lb_enclosing_proc_decl(e->decl_info) != nullptr) {
+	    (e->Procedure.is_anonymous || enclosing_proc_decl(e->decl_info) != nullptr)) {
 		return lb_local_proc_name(m, e->decl_info);
 	}
 	if (e->kind == Entity_Procedure && e->Procedure.link_name.len != 0) {

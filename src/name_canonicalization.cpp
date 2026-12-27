@@ -444,6 +444,8 @@ void type_writer_make_hasher(TypeWriter *w, TypeidHashContext *ctx) {
 
 
 
+gb_internal void write_literal_name(TypeWriter *w, DeclInfo *decl);
+
 gb_internal void write_canonical_params(TypeWriter *w, Type *params) {
 	type_writer_appendc(w, "(");
 	defer (type_writer_appendc(w, ")"));
@@ -507,11 +509,8 @@ gb_internal void write_canonical_params(TypeWriter *w, Type *params) {
 						break;
 					}
 					if (expr->kind == Ast_ProcLit) {
-						DeclInfo *parent = expr->ProcLit.decl->parent;
-						if (parent != nullptr && parent->entity) {
-							write_canonical_entity_name(w, parent->entity);
-							type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
-						}
+						write_literal_name(w, expr->ProcLit.decl);
+						break;
 					}
 				}
 				write_canonical_exact_value(w, v->Constant.value);
@@ -660,13 +659,67 @@ gb_internal gbString string_canonical_entity_name(gbAllocator allocator, Entity 
 
 
 
+gb_internal DeclInfo *enclosing_proc_decl(DeclInfo *decl) {
+	// A default argument is checked in the caller's context.
+	// Its owner is the signature.
+	Type *sig = decl->proc->enclosing_signature;
+	if (sig != nullptr && sig->Proc.scope != nullptr && sig->Proc.scope->procedure_entity != nullptr) {
+		return sig->Proc.scope->procedure_entity->decl_info;
+	}
+
+	for (DeclInfo *d = decl->parent; d != nullptr; d = d->parent) {
+		if (d->proc_lit != nullptr) {
+			return d;
+		}
+	}
+	return nullptr;
+}
+
+gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e);
+
+gb_internal void write_canonical_proc_prefix(TypeWriter *w, DeclInfo *decl) {
+	Entity *e = decl->entity.load();
+	if (e == nullptr || e->Procedure.is_anonymous) {
+		write_literal_name(w, decl);
+		type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
+	} else {
+		write_canonical_parent_prefix(w, e);
+	}
+}
+
+gb_internal void write_literal_name(TypeWriter *w, DeclInfo *decl) {
+	Ast *lit = decl->proc_lit;
+
+	AstFile *file = lit->file();
+
+	Ast *owner = lit->ProcLit.literal_owner;
+	if (owner != nullptr) {
+		String name = owner->Ident.token.string;
+		type_writer_append(w, name.text, name.len);
+		type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
+	} else if (DeclInfo *parent = enclosing_proc_decl(decl)) {
+		write_canonical_proc_prefix(w, parent);
+	}
+
+	String name = filename_without_directory(file->fullpath);
+	type_writer_append_fmt(w, CANONICAL_ANON_PREFIX "-%.*s:%.*s:%d", LIT(file->pkg->name), LIT(name), lit->ProcLit.literal_index);
+
+	Type *sig = decl->proc->enclosing_signature;
+	if (sig != nullptr) {
+		type_writer_appendc(w, "$default");
+		if (sig->Proc.is_poly_specialized) {
+			type_writer_append_fmt(w, "-%llx", cast(unsigned long long)type_hash_canonical_type(sig));
+		}
+	}
+}
+
 gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	GB_ASSERT(e != nullptr);
 	if (e->kind == Entity_Procedure || e->kind == Entity_AsmTemplate ||
 	    e->kind == Entity_TypeName  || e->kind == Entity_Variable) {
 		InternedString interned = entity_interned_name(e);
 		if (DeclInfo *parent = e->parent_proc_decl.load(std::memory_order_relaxed)) {
-			write_canonical_parent_prefix(w, parent->entity);
+			write_canonical_proc_prefix(w, parent);
 		} else if (e->pkg && (scope_lookup_current(e->pkg->scope, interned) == e)) {
 			type_writer_append(w, e->pkg->name.text, e->pkg->name.len);
 			if (e->pkg->name == "llvm") {
@@ -684,12 +737,8 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	} else {
 		GB_PANIC("TODO(bill): handle entity kind: %d", e->kind);
 	}
-	if (e->kind == Entity_Procedure && e->Procedure.is_anonymous) {
-		String file_name = filename_without_directory(e->file->fullpath);
-		type_writer_append_fmt(w, CANONICAL_ANON_PREFIX "_%.*s:%d", LIT(file_name), e->token.pos.offset);
-	} else {
-		type_writer_append(w, e->token.string.text, e->token.string.len);
-	}
+
+	type_writer_append(w, e->token.string.text, e->token.string.len);
 
 	if (is_type_polymorphic_or_specialized_proc(proc_entity_full_type(e))) {
 		type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
@@ -707,6 +756,11 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 
 gb_internal void write_canonical_entity_name(TypeWriter *w, Entity *e) {
 	GB_ASSERT(e != nullptr);
+
+	if (e->kind == Entity_Procedure && e->Procedure.is_anonymous) {
+		write_literal_name(w, e->decl_info);
+		return;
+	}
 
 	if (e->token.string == "_") {
 		GB_PANIC("_ string");
@@ -748,20 +802,9 @@ gb_internal void write_canonical_entity_name(TypeWriter *w, Entity *e) {
 			s = s->parent;
 		}
 
-		if (s->decl_info != nullptr && s->decl_info->entity)  {
-			Entity *parent = s->decl_info->entity;
-			write_canonical_parent_prefix(w, parent);
-			if (e->scope->index > 0) {
-				write_scope_index_suffix = true;
-			}
+		if (s->decl_info != nullptr && s->decl_info->proc_lit != nullptr) {
+			write_canonical_proc_prefix(w, s->decl_info);
 
-			goto write_base_name;
-		} else if (s->decl_info != nullptr && s->decl_info->proc_lit != nullptr) {
-			Ast *proc_lit = s->decl_info->proc_lit;
-			String file_name = filename_without_directory(proc_lit->file()->fullpath);
-			type_writer_append(w, e->pkg->name.text, e->pkg->name.len);
-			type_writer_append_fmt(w, CANONICAL_NAME_SEPARATOR CANONICAL_ANON_PREFIX "_%.*s:%d" CANONICAL_NAME_SEPARATOR,
-			                       LIT(file_name), ast_token(proc_lit).pos.offset);
 			if (e->scope->index > 0) {
 				write_scope_index_suffix = true;
 			}

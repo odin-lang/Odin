@@ -286,6 +286,98 @@ main :: proc() {result = lib.read()}
         raise AssertionError("stale shared debug type from a removed module")
 
 
+def check_local_symbols(odin, root):
+    main = root / "src" / "main.odin"
+    source = """package main
+
+import "core:fmt"
+
+Fn :: proc() -> int
+a := proc() -> int { return 10 }
+b := proc() -> int { return 11 }
+both := [2]Fn{proc() -> int { return 12 }, proc() -> int { return 13 }}
+
+identity :: proc($f: Fn) -> typeid {
+    Marker :: struct {x: int}
+    return typeid_of(Marker)
+}
+
+defaulted :: proc($T: typeid, $N: int, f := proc() -> int { return N }) -> Fn {
+    return f
+}
+
+collect :: proc($T: typeid, $N: int) -> [8]Fn {
+    r: [8]Fn
+    {
+        inner :: proc($U: typeid, $K: int) -> int { return K + N }
+        r[0] = proc() -> int { return inner(i32, 1) }
+        r[1] = proc() -> int { return inner(i32, 2) }
+    }
+    {
+        inner :: proc($U: typeid, $K: int) -> int { return K + N + 10 }
+        r[2] = proc() -> int { return inner(i32, 1) }
+    }
+    r[3] = proc() -> int { return N }
+    r[4] = proc() -> int { return N }
+    r[5] = defaulted(T, N)
+    outer := proc() -> Fn { return proc() -> int { return N + 1 } }
+    r[6] = outer()
+    r[7] = proc() -> int { return N + 2 }
+    return r
+}
+
+main :: proc() {
+    assert(a() == 10 && b() == 11 && both[0]() == 12 && both[1]() == 13)
+    ids := [2]typeid{identity(proc() -> int {return 1}), identity(proc() -> int {return 1})}
+    assert(ids[0] != ids[1])
+    fmt.println(transmute(u64)ids[0], transmute(u64)ids[1])
+    groups := [3][8]Fn{collect(int, 1), collect(int, 2), collect(f32, 1)}
+    assert(defaulted(int, 1) == groups[0][5])
+    for g, i in groups {
+        n := i%2 + 1
+        values := [8]int{n+1, n+2, n+11, n, n, n, n+1, n+2}
+        for f, j in g {
+            assert(f() == values[j])
+            for h, k in groups {
+                for other, l in h {
+                    assert((f == other) == (i == k && j == l))
+                }
+            }
+        }
+    }
+}
+"""
+    main.write_text(source)
+    # A byte shift alone must not rename local functions or their specializations.
+    before, _ = build(odin, root, "full", "-thread-count:1")
+    main.write_text("/*shift*/" + source)
+    after, _ = build(odin, root, "full", "-thread-count:8", "-internal-shuffle-global-entities:591")
+    if before != after:
+        raise AssertionError([k for k in before.keys() | after.keys() if before.get(k) != after.get(k)])
+
+    exe = root / "literals.exe"
+    cache = root / "literal-cache"
+    expected = None
+    for text in (source, "// shift\n" + source):
+        main.write_text(text)
+        # The type IDs stay put, but the named RTTI record must follow the new line.
+        for mode, threads in (("object-cache", 8), ("verify-object-cache", 4)):
+            args = [odin, "build", main.parent, "-debug", f"-out:{exe}", f"-thread-count:{threads}",
+                    f"-internal-shuffle-global-entities:{threads}", f"-internal-{mode}:{cache}"]
+            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if p.returncode:
+                raise AssertionError(p.stdout)
+            if mode == "verify-object-cache":
+                counts = re.search(r"(\d+) generated, (\d+) verified", p.stdout)
+                if counts is None or counts[1] != counts[2]:
+                    raise AssertionError(p.stdout)
+            ids = subprocess.check_output([exe])
+            if expected is None:
+                expected = ids
+            elif ids != expected:
+                raise AssertionError("procedure-valued parameters changed identity")
+
+
 def check_lexical_scopes(odin, root):
     # Same-named sibling procedures, nested inside type and constant specializations.
     main = root / "src" / "main.odin"
@@ -665,6 +757,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_instances(odin, root)
         check_partition_boundaries(odin, root)
         check_lexical_scopes(odin, root)
+        check_local_symbols(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)

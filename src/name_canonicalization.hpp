@@ -17,8 +17,8 @@
 			* $$constant_parameter
 		* Example: `foo::to_thing:proc(u64)->([]u8)`
 	* nested decl in polymorphic procedure - pkg::foo:TYPE::name
-	* anonymous procedures - pkg::foo::$anon[file.odin:123]
-		* 123 is the file offset in bytes
+	* anonymous procedures - pkg::foo::$anon-pkg:file.odin:3
+		* 3 is the literal index within its owner
 */
 
 #define CANONICAL_TYPE_SEPARATOR  ":"
