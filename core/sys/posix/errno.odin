@@ -104,6 +104,7 @@ Errno :: enum c.int {
 	ESTALE          = ESTALE,
 	ETIME           = ETIME,
 	ETIMEDOUT       = ETIMEDOUT,
+	ETOOMANYREFS    = ETOOMANYREFS,
 	ETXTBSY         = ETXTBSY,
 	EWOULDBLOCK     = EWOULDBLOCK,
 	EXDEV           = EXDEV,
@@ -164,6 +165,7 @@ when ODIN_OS == .Darwin {
 	ENOBUFS         :: 55
 	EISCONN         :: 56
 	ENOTCONN        :: 57
+	ETOOMANYREFS    :: 59
 	ETIMEDOUT       :: 60
 	ECONNREFUSED    :: 61
 	ELOOP           :: 62
@@ -243,6 +245,7 @@ when ODIN_OS == .Darwin {
 	ENOBUFS         :: 55
 	EISCONN         :: 56
 	ENOTCONN        :: 57
+	ETOOMANYREFS    :: 59
 	ETIMEDOUT       :: 60
 	ECONNREFUSED    :: 61
 	ELOOP           :: 62
@@ -324,6 +327,7 @@ when ODIN_OS == .Darwin {
 	ENOBUFS         :: 55
 	EISCONN         :: 56
 	ENOTCONN        :: 57
+	ETOOMANYREFS    :: 59
 	ETIMEDOUT       :: 60
 	ECONNREFUSED    :: 61
 	ELOOP           :: 62
@@ -444,6 +448,7 @@ when ODIN_OS == .Darwin {
 	EISCONN         :: 106
 	ENOTCONN        :: 107
 
+	ETOOMANYREFS    :: 109
 	ETIMEDOUT       :: 110
 	ECONNREFUSED    :: 111
 
@@ -533,6 +538,7 @@ when ODIN_OS == .Darwin {
 	ESTALE          :: -1 // NOTE: not defined
 	ETIME           :: 137
 	ETIMEDOUT       :: 138
+	ETOOMANYREFS    :: -1 // NOTE: not defined
 	ETXTBSY         :: 139
 	EWOULDBLOCK     :: 140
 	EXDEV           :: 18
