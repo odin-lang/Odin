@@ -557,7 +557,7 @@ _respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, 
 	}
 
 	set_content_length_header(&c.ctx, nbytes)
-	if nbytes > 0 {
+	if nbytes > 0 && _should_send_body(c) {
 		send_file(&c.ctx, file, offset, nbytes)
 	}
 	respond(&c.ctx)
@@ -826,7 +826,7 @@ send_file :: proc(ctx: ^Ctx, file: nbio.Handle, offset: int = 0, nbytes: int = S
 		unreachable()
 	}
 
-	will_send := _should_send_body(c) && (nbytes == SEND_ENTIRE_FILE || nbytes > 0)
+	will_send := _should_send_payload(c) && (nbytes == SEND_ENTIRE_FILE || nbytes > 0)
 	if !will_send {
 		if ctx.res._state == .None || ctx.res._state == .Handling {
 			send_heading(ctx, on_sent)
@@ -889,7 +889,7 @@ send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 		}
 		return
 	case .None, .Handling:
-		if !_should_send_body(c) || len(bufs) == 0 {
+		if !_should_send_payload(c) || len(bufs) == 0 {
 			if !_begin_heading(ctx, on_sent = on_sent) {
 				return
 			}
@@ -929,7 +929,7 @@ send :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 		copy(new_bufs[1:], bufs)
 		_do_send(c, new_bufs, on_sent)
 	case .Sending:
-		if !_should_send_body(c) || len(bufs) == 0 {
+		if !_should_send_payload(c) || len(bufs) == 0 {
 			if on_sent != nil {
 				on_sent(ctx, nil)
 			}
@@ -1039,9 +1039,19 @@ _response_allows_body :: proc(c: ^Connection) -> bool {
 	return true
 }
 
+@(private)
+_response_switches_protocol :: proc(c: ^Connection) -> bool {
+	return c.res.status == .Switching_Protocols || (status_is_success(c.res.status) && c.req.line.method == .Connect)
+}
+
 @(private="file")
 _should_send_body :: proc(c: ^Connection) -> bool {
 	return wants_body(&c.ctx) && _response_allows_body(c)
+}
+
+@(private="file")
+_should_send_payload :: proc(c: ^Connection) -> bool {
+	return _should_send_body(c) || _response_switches_protocol(c)
 }
 
 @(private="file")
@@ -1141,8 +1151,9 @@ respond_bytes :: proc(ctx: ^Ctx, bytes: []byte) {
 		unreachable()
 	}
 
+	c := _connection_of_context(ctx)
 	set_content_length_header(ctx, len(bytes))
-	if len(bytes) > 0 {
+	if len(bytes) > 0 && _should_send_body(c) {
 		send(ctx, {bytes})
 	}
 	respond(ctx)
