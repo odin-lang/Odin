@@ -208,6 +208,35 @@ main :: proc() {item.v = i32(lib.add(item, 2))}
     compare(odin, root, "-debug", generated=1)
 
 
+def check_partition_boundaries(odin, root):
+    src = root / "src"
+    (src / "lib" / "lib.odin").write_text("""package lib
+add :: #force_no_inline proc(x: int, $n: int) -> int {
+    return (x + n) * 3 + (x - n) * 2
+}
+""")
+    main = src / "main.odin"
+    calls = "".join(f"    result = lib.add(result, {i})\n" for i in range(192))
+    body = 'package main\nimport "lib"\nresult: int\nmain :: proc() {\n' + calls
+
+    # Growing main raises the target part size without editing any specialization.
+    # Each removed part can only merge into one surviving part.
+    main.write_text(body + "}\n")
+    first = compare(odin, root)
+    main.write_text(body + "    result += 1\n" * 2048 + "}\n")
+    fewer = compare(odin, root)
+    old = {name for name in first if name.startswith("lib-")}
+    new = {name for name in fewer if name.startswith("lib-")}
+    if not new or not new < old:
+        raise AssertionError("expected fewer library parts")
+    if sum(first[name] != fewer[name] for name in new) > len(old - new):
+        raise AssertionError("unrelated library parts changed during a merge")
+
+    main.write_text(body + "}\n")
+    if compare(odin, root) != first:
+        raise AssertionError("splitting the library did not restore its original objects")
+
+
 def check_manifest(odin, root):
     src = root / "src"
     alpha = src / "alpha"
@@ -568,6 +597,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
             raise AssertionError("missed a transitive change in a callee's writes")
 
         check_instances(odin, root)
+        check_partition_boundaries(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)

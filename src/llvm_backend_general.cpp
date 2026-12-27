@@ -394,14 +394,20 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFil
 		}
 
 		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-			// Weights determine how many parts we need.
-			// Within that partition, key each instance by its full signature, including constant arguments.
+			// Linear hashing: fold the upper buckets that don't exist yet into their lower halves.
+			// Adding a part then splits just one bucket.
+			isize capacity = next_pow2_isize(part_count);
 			for (auto const &inst : list) {
 				Entity *e = inst.e;
 				Fingerprint key = {};
 				fp_add(&key, e->token.string);
 				fp_add(&key, type_hash_canonical_type(proc_entity_full_type(e)));
-				isize part = cast(isize)(key.hash % part_count);
+
+				isize part = cast(isize)(key.hash & (capacity-1));
+				if (part >= part_count) {
+					part -= capacity/2;
+				}
+
 				if (part != 0) {
 					e->decl_info->proc->code_gen_module.store(parts[part], std::memory_order_relaxed);
 				}
