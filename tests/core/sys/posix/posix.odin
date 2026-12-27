@@ -108,6 +108,17 @@ test_errno :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_clock_extensions :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		ts: posix.timespec
+		testing.expect_value(t, posix.clock_gettime(posix.CLOCK_UPTIME_RAW, &ts), posix.result.OK)
+	} else when ODIN_OS != .NetBSD {
+		ts: posix.timespec
+		testing.expect_value(t, posix.clock_gettime(posix.CLOCK_BOOTTIME, &ts), posix.result.OK)
+	}
+}
+
+@(test)
 test_fcntl :: proc(t: ^testing.T) {
 	res := posix.open(#file, { .WRONLY, .CREAT, .EXCL })
 	testing.expect_value(t, res, -1)

@@ -189,6 +189,10 @@ when ODIN_OS == .Darwin {
 	CLOCK_REALTIME           :: 0
 	CLOCK_THREAD_CPUTIME_ID  :: 16
 
+	// Monotonic clock that, unlike `.MONOTONIC`, does not advance while the system is asleep.
+	// NOTE: not in POSIX, and specific to darwin.
+	CLOCK_UPTIME_RAW :: Clock(8)
+
 	foreign lib {
 		getdate_err: Errno
 	}
@@ -201,6 +205,10 @@ when ODIN_OS == .Darwin {
 	CLOCK_PROCESS_CPUTIME_ID :: 15
 	CLOCK_REALTIME           :: 0
 	CLOCK_THREAD_CPUTIME_ID  :: 14
+
+	// NOTE: not in POSIX, FreeBSD defines it as an alias for compatibility with Linux.
+	// Older headers alias CLOCK_UPTIME instead, which the kernel treats the same as CLOCK_MONOTONIC.
+	CLOCK_BOOTTIME :: Clock.MONOTONIC
 
 	foreign lib {
 		getdate_err: Errno
@@ -228,6 +236,10 @@ when ODIN_OS == .Darwin {
 	CLOCK_REALTIME           :: 0
 	CLOCK_THREAD_CPUTIME_ID  :: 4
 
+	// Monotonic clock that includes the time the system was suspended.
+	// NOTE: not in POSIX.
+	CLOCK_BOOTTIME :: Clock(6)
+
 	getdate_err: Errno = .ENOSYS // NOTE: looks like it's not a thing on OpenBSD.
 
 } else when ODIN_OS == .Linux {
@@ -238,6 +250,10 @@ when ODIN_OS == .Darwin {
 	CLOCK_PROCESS_CPUTIME_ID :: 2
 	CLOCK_REALTIME           :: 0
 	CLOCK_THREAD_CPUTIME_ID  :: 3
+
+	// Monotonic clock that includes the time the system was suspended.
+	// NOTE: not in POSIX.
+	CLOCK_BOOTTIME :: Clock(7)
 
 	foreign lib {
 		getdate_err: Errno
