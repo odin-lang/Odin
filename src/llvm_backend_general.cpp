@@ -407,15 +407,38 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFil
 		lbModule *m = modules[i];
 		auto &list = instances[i];
 		i64 total = *map_get(&module_sizes, m);
-		i64 instances_size = 0;
-		for (auto const &inst : list) {
-			instances_size += inst.size;
-		}
-
 		isize part_count = cast(isize)((total + share - 1) / share);
 		if (part_count < 2) {
 			continue;
 		}
+
+		auto parts = array_make<lbModule *>(heap_allocator(), part_count);
+		defer (array_free(&parts));
+		parts[0] = m;
+		for (isize k = 1; k < part_count; k++) {
+			lbModule *pm = lb_new_module(gen);
+			pm->file       = m->file;
+			pm->pkg        = m->pkg;
+			pm->split_part = cast(i32)k;
+			parts[k] = pm;
+		}
+
+		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+			// Weights determine how many parts we need.
+			// Within that partition, key each instance by its full signature, including constant arguments.
+			for (auto const &inst : list) {
+				Entity *e = inst.e;
+				Fingerprint key = {};
+				fp_add(&key, e->token.string);
+				fp_add(&key, type_hash_canonical_type(proc_entity_full_type(e)));
+				isize part = cast(isize)(key.hash % part_count);
+				if (part != 0) {
+					e->decl_info->proc->code_gen_module.store(parts[part], std::memory_order_relaxed);
+				}
+			}
+			continue;
+		}
+
 		array_sort(list, [](void const *a, void const *b) -> int {
 			lbInstanceSize const *x = cast(lbInstanceSize const *)a;
 			lbInstanceSize const *y = cast(lbInstanceSize const *)b;
@@ -425,20 +448,13 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFil
 			return llvm_global_entity_cmp(&x->e, &y->e);
 		});
 
-		auto parts = array_make<lbModule *>(heap_allocator(), part_count);
 		auto loads = array_make<i64>(heap_allocator(), part_count);
-		defer (array_free(&parts));
 		defer (array_free(&loads));
-		parts[0] = m;
-		loads[0] = gb_max(total - instances_size, 0);
-		for (isize k = 1; k < part_count; k++) {
-			lbModule *pm = lb_new_module(gen);
-			pm->file       = m->file;
-			pm->pkg        = m->pkg;
-			pm->split_part = cast(i32)k;
-			parts[k] = pm;
+		i64 instances_size = 0;
+		for (auto const &inst : list) {
+			instances_size += inst.size;
 		}
-
+		loads[0] = gb_max(total - instances_size, 0);
 		for (auto const &inst : list) {
 			isize best = 0;
 			for (isize k = 1; k < part_count; k++) {

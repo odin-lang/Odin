@@ -382,6 +382,7 @@ struct TypeWriter {
 	TypeWriterProc *  proc;
 	void *            user_data;
 	TypeidHashContext hash_ctx;
+	bool              has_local_type;
 };
 
 bool type_writer_append(TypeWriter *w, void const *ptr, isize len) {
@@ -630,10 +631,13 @@ gb_internal u64 type_hash_canonical_type(Type *type) {
 	return hash;
 }
 
-gb_internal String type_to_canonical_string(gbAllocator allocator, Type *type) {
+gb_internal String type_to_canonical_string(gbAllocator allocator, Type *type, bool *has_local_type) {
 	TypeWriter w = {};
 	type_writer_make_string(&w, allocator);
 	write_type_to_canonical_string(&w, type);
+	if (has_local_type != nullptr) {
+		*has_local_type = w.has_local_type;
+	}
 
 	gbString s = cast(gbString)w.user_data;
 	return make_string(cast(u8 const *)s, gb_string_length(s));
@@ -1119,7 +1123,11 @@ gb_internal void write_type_to_canonical_string(TypeWriter *w, Type *type) {
 
 	case Type_Named:
 		if (type->Named.type_name != nullptr) {
-			write_canonical_entity_name(w, type->Named.type_name);
+			Entity *e = type->Named.type_name;
+			if (e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr) {
+				w->has_local_type = true;
+			}
+			write_canonical_entity_name(w, e);
 		} else {
 			type_writer_append(w, type->Named.name.text, type->Named.name.len);
 		}

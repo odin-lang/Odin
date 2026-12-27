@@ -74,6 +74,7 @@ gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
 gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum);
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
 gb_internal void lb_cache_view(lbModule *m, String view);
+gb_internal void lb_cache_local_type(lbModule *m, u64 key);
 
 gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool scope_only = false) {
 	if (f == nullptr || m->debug_builder == nullptr) {
@@ -1379,7 +1380,15 @@ gb_internal LLVMMetadataRef lb_debug_type_internal(lbModule *m, Type *type) {
 	return nullptr;
 }
 
-gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Scope *scope) {
+gb_internal u64 lb_debug_local_type_key(Entity *e) {
+	Fingerprint h = {};
+	fp_position(&h, e->token.pos);
+	fp_add(&h, fp_layout(e->type));
+	return h.hash;
+}
+
+gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Entity *e) {
+	Scope *scope = e->scope;
 	LLVMMetadataRef found = nullptr;
 	for (;;) {
 		if (scope == nullptr) {
@@ -1392,6 +1401,12 @@ gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Scope *scope
 			}
 		}
 		if (scope->flags & ScopeFlag_File) {
+			// CodeView records the local definition here, but the source checksum belongs to the module with the line table.
+			if (lb_using_object_cache() && build_context.metrics.os == TargetOs_windows &&
+			    e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr) {
+				lb_cache_local_type(m, lb_debug_local_type_key(e));
+				return lb_get_file_metadata(m, scope->file, true);
+			}
 			found = lb_get_file_metadata(m, scope->file);
 			if (found) {
 				return found;
@@ -1476,8 +1491,12 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 	String record_name = {};
 	lbModule *owner = nullptr;
 	if (is_record && types_modules.count != 0 && record_bt->kind != Type_Tuple && !lb_debug_type_is_defined_everywhere(record_bt)) {
-		record_name = type_to_canonical_string(temporary_allocator(), type);
-		owner = types_modules[string_hash(record_name) % types_modules.count];
+		// Local names contain scope offsets. Keep the definition and records referring to it (e.g. []Local) with their users in incremental builds.
+		bool has_local_type = false;
+		record_name = type_to_canonical_string(temporary_allocator(), type, &has_local_type);
+		if (build_context.fingerprint_mode == Fingerprint_Disabled || !has_local_type) {
+			owner = types_modules[string_hash(record_name) % types_modules.count];
+		}
 	}
 	if (owner != nullptr && owner != m) {
 		// NOTE(bill): The record is defined once in its debug types module and only forward declared here.
@@ -1552,7 +1571,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 
 		if (type->Named.type_name != nullptr) {
 			Entity *e = type->Named.type_name;
-			scope = lb_get_base_scope_metadata(m, e->scope);
+			scope = lb_get_base_scope_metadata(m, e);
 			if (scope != nullptr) {
 				file = LLVMDIScopeGetFile(scope);
 			}

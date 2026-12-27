@@ -16,7 +16,7 @@ enum lbFingerprintResult {
 enum lbCacheDependency {
 	lbCache_Files,
 	lbCache_Loads,
-	lbCache_Types,
+	lbCache_Types, // Sorted, unique requests for shared debug definitions
 	lbCache_Views,
 	lbCache_Calls,
 	lbCache_Roots,
@@ -102,6 +102,10 @@ gb_internal u64 lb_fp_debug_source(String path, String checksum) {
 
 gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
 	array_add(&m->fingerprint->current.deps[lbCache_Files], lb_fp_debug_source(path, checksum));
+}
+
+gb_internal void lb_cache_local_type(lbModule *m, u64 key) {
+	array_add(&m->fingerprint->current.deps[lbCache_Files], key);
 }
 
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
@@ -525,7 +529,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v4"));
+	fp_add(&h, str_lit("odin-modules-v5"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -694,6 +698,17 @@ gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, St
 	lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
 }
 
+gb_internal void lb_cache_unique(Array<u64> &names) {
+	fp_sort_hashes(names);
+	isize n = 0;
+	for (u64 name : names) {
+		if (n == 0 || name != names[n-1]) {
+			names[n++] = name;
+		}
+	}
+	names.count = n;
+}
+
 // Corrections are applied after the passes. An unchanged caller still
 // affects the linkage of a freshly emitted global, and vice versa.
 gb_internal void lb_cache_linkage(lbGenerator *gen) {
@@ -710,26 +725,24 @@ gb_internal void lb_cache_linkage(lbGenerator *gen) {
 	}
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
+
 		auto &names = incoming[fp->index];
 		auto &old = fp->previous.deps[lbCache_Linkage];
-		fp_sort_hashes(names);
-		isize n = 0;
-		for (u64 name : names) {
-			if (n == 0 || name != names[n-1]) {
-				names[n++] = name;
-			}
-		}
-		names.count = n;
+		lb_cache_unique(names);
+
 		if (lb_cache_bytes(names) != lb_cache_bytes(old)) {
 			lb_cache_invalidate(m);
 		}
 		if (m->cached) {
 			continue;
 		}
-		if (n == 0) {
+
+		if (names.count == 0) {
 			continue;
 		}
+
 		fp->current.deps[lbCache_Linkage] = array_clone(permanent_allocator(), names);
+
 		for (lbGlobalVariable *var : m->global_variables) {
 			Entity *e = var->decl->entity;
 			String name = lb_get_entity_name(m, e);
@@ -737,6 +750,7 @@ gb_internal void lb_cache_linkage(lbGenerator *gen) {
 				lb_set_entity_from_other_modules_linkage_correctly(m, e, name);
 			}
 		}
+
 		if (m == &gen->default_module && !build_context.no_rtti) {
 			String name = str_lit(LB_TYPE_INFO_DATA_NAME);
 			if (lb_cache_has_reference(names, name)) {
@@ -784,6 +798,16 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	PtrMap<u64, bool> files = {};
 	defer (map_destroy(&files));
 	if (build_context.ODIN_DEBUG) {
+		if (build_context.metrics.os == TargetOs_windows) {
+			for (Entity *e : gen->info->entities) {
+				if (e->kind == Entity_TypeName && e->state == EntityState_Resolved &&
+				    e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr &&
+				    e->type != nullptr && e->type->kind == Type_Named && e->type->Named.type_name == e &&
+				    !is_type_polymorphic(e->type)) {
+					map_set(&files, lb_debug_local_type_key(e), true);
+				}
+			}
+		}
 		for (auto const &entry : gen->info->packages) {
 			for (AstFile *f : entry.value->files) {
 				String path = path_prefix_map_apply(f->fullpath);
@@ -1023,20 +1047,45 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 // A change in a consumer can change a shared output after the initial lookup.
 gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	lb_cache_linkage(gen);
-	auto &debug = gen->debug_types_modules;
+
+	bool types_changed = false;
 	for (lbModule *m : gen->active_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		auto &types = fp->current.deps[lbCache_Types];
-		Fingerprint requests = {};
-		fp_flush_set(&requests, types);
-		array_add(&types, requests.hash);
-		if (debug.count != 0 && lb_cache_bytes(types) != lb_cache_bytes(fp->previous.deps[lbCache_Types])) {
-			for (lbModule *part : debug) {
-				lb_cache_invalidate(part);
-			}
+		lb_cache_unique(types);
+		if (lb_cache_bytes(types) != lb_cache_bytes(fp->previous.deps[lbCache_Types])) {
+			types_changed = true;
 		}
 		if (lb_cache_bytes(fp->current.deps[lbCache_Views]) != lb_cache_bytes(fp->previous.deps[lbCache_Views])) {
 			lb_cache_invalidate(&gen->default_module);
+		}
+	}
+
+	// Shared definitions depend on the union of requests.
+	// Moving a procedure between modules can change both consumers without changing that union.
+	auto &debug = gen->debug_types_modules;
+	if (!types_changed || debug.count == 0 || !debug[0]->fingerprint->candidate) {
+		return;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	auto before = array_make<u64>(temporary_allocator());
+	auto after  = array_make<u64>(temporary_allocator());
+	for (lbModule *m : gen->all_modules) {
+		auto &old = m->fingerprint->previous.deps[lbCache_Types];
+		auto &now = m->fingerprint->current.deps[lbCache_Types];
+		if (old.count != 0) {
+			array_add_elems(&before, old.data, old.count);
+		}
+		if (now.count != 0) {
+			array_add_elems(&after, now.data, now.count);
+		}
+	}
+	lb_cache_unique(before);
+	lb_cache_unique(after);
+	if (lb_cache_bytes(before) != lb_cache_bytes(after)) {
+		for (lbModule *part : debug) {
+			lb_cache_invalidate(part);
 		}
 	}
 }

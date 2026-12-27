@@ -208,6 +208,79 @@ main :: proc() {item.v = i32(lib.add(item, 2))}
     compare(odin, root, "-debug", generated=1)
 
 
+def check_debug_types(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    main = src / "main.odin"
+    source = """package lib
+value :: proc(x: $T) -> T {
+    Local :: struct {v: T}
+    item := Local{x}
+    rows := []Local{item}
+    return rows[0].v
+}
+"""
+    lib.write_text(source)
+    main.write_text("""package main
+import "lib"
+result: int
+main :: proc() {result = lib.value(1) + int(lib.value(i32(2)))}
+""")
+    compare(odin, root, "-debug")
+    # Moving the block changes the scope index of both local types.
+    source = source.replace("-> T {", "-> T  {")
+    lib.write_text(source)
+    compare(odin, root, "-debug", generated=1)
+
+    # The slice also needs the new definition, even though its name is unchanged.
+    lib.write_text(source.replace("v: T", "v: T, n: int").replace("Local{x}", "Local{x, 3}"))
+    compare(odin, root, "-debug", generated=1)
+
+    # The local type escapes into a specialization defined in a different package.
+    lib.write_text("""package lib
+read :: #force_no_inline proc(a: []$T) -> int {return int(a[0].v)}
+""")
+    source = """package main
+import "lib"
+result: int
+main :: proc() {
+    Local :: struct {v: i32}
+    xs := []Local{{1}}
+    result = lib.read(xs)
+}
+"""
+    main.write_text(source)
+    compare(odin, root, "-debug")
+    main.write_text(source.replace("{{1}}", "{{2}}"))
+    compare(odin, root, "-debug", generated=1)
+    main.write_text(source.replace("v: i32", "v: i64"))
+    compare(odin, root, "-debug", generated=2)
+
+    # Both modules request the same shared record. Losing one request is
+    # harmless, losing the last one must update the shared definitions.
+    lib.write_text("""package lib
+read :: proc(x: int) -> int {
+    a: [][7]i16
+    return x + len(a)
+}
+""")
+    main.write_text("""package main
+import "lib"
+result: int
+main :: proc() {
+    a: [][7]i16
+    result = lib.read(len(a))
+}
+""")
+    compare(odin, root, "-debug")
+    main.write_text(main.read_text().replace("    a: [][7]i16\n", "").replace("len(a)", "1"))
+    shared = compare(odin, root, "-debug", generated=1)
+    lib.write_text(lib.read_text().replace("    a: [][7]i16\n", "").replace(" + len(a)", ""))
+    removed = compare(odin, root, "-debug")
+    if not any(removed.get(k) != v for k, v in shared.items() if "$debug_types" in k):
+        raise AssertionError("the last debug type request was lost")
+
+
 def check_link(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -446,6 +519,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
             raise AssertionError("missed a transitive change in a callee's writes")
 
         check_instances(odin, root)
+        check_debug_types(odin, root)
         check_loads(odin, root)
         check_link(odin, root)
         check_volatile(odin, root)
