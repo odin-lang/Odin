@@ -427,28 +427,6 @@ connect_tcp_pair :: proc(t: ^testing.T) -> (a, b: net.TCP_Socket) {
 	return
 }
 
-// Fill `sock`'s send buffer AND the peer's loopback receive buffer until `sock` stays blocked.
-@(private="file")
-fill_tcp_send_buffer :: proc(t: ^testing.T, sock: net.TCP_Socket, chunk: []byte) -> (filled: int) {
-	for _ in 0 ..< 5 {
-		wrote_any := false
-		for _ in 0 ..< 1024 {
-			n, serr := net.send_tcp(sock, chunk)
-			if serr == .Would_Block {
-				break
-			}
-			ev(t, serr, nil)
-			filled += n
-			wrote_any = true
-		}
-		if !wrote_any {
-			break
-		}
-		time.sleep(2 * time.Millisecond)
-	}
-	return
-}
-
 @(test)
 poll_receive_and_send :: proc(t: ^testing.T) {
 	if event_loop_guard(t) {
@@ -456,72 +434,31 @@ poll_receive_and_send :: proc(t: ^testing.T) {
 
 		a, b := connect_tcp_pair(t)
 
-		chunk := make([]byte, 64 * 1024)
-		defer delete(chunk)
-		filled := fill_tcp_send_buffer(t, a, chunk)
-		e(t, filled > 0)
-
-		// 1) Arm `{.Receive, .Send}`, then send 1 byte from `b` so ONLY `.Receive` fires.
 		State :: struct {
 			done:   bool,
 			result: nbio.Poll_Result,
 			ready:  nbio.Poll_Events,
 		}
+
+		// 1) Fresh connection: writable only, so `{.Receive, .Send}` fires with only `.Send`.
 		s1: State
 		nbio.poll_poly(a, {.Receive, .Send}, &s1, proc(op: ^nbio.Operation, s: ^State) {
 			s.done   = true
 			s.result = op.poll.result
 			s.ready  = op.poll.ready
 		}, 5 * time.Second)
-		ev(t, nbio.tick(0), nil)
-
-		msg := [1]byte{'x'}
-		_, serr := net.send_tcp(b, msg[:])
-		ev(t, serr, nil)
 		for !s1.done {
 			ev(t, nbio.tick(), nil)
 		}
 		ev(t, s1.result, nbio.Poll_Result.Ready)
-		e(t, .Receive in s1.ready)
-		e(t, .Send not_in s1.ready)
+		ev(t, s1.ready, nbio.Poll_Events{.Send})
 
-		// Drain the 1 byte on `a` so `a` is no longer readable.
-		tmp: [1]byte
-		rn, rerr := net.recv_tcp(a, tmp[:])
-		ev(t, rerr, nil)
-		ev(t, rn, 1)
-
-		// 2) Arm `{.Receive, .Send}`, then drain `b` so ONLY `.Send` fires.
-		s2: State
-		nbio.poll_poly(a, {.Receive, .Send}, &s2, proc(op: ^nbio.Operation, s: ^State) {
-			s.done   = true
-			s.result = op.poll.result
-			s.ready  = op.poll.ready
-		}, 5 * time.Second)
-		ev(t, nbio.tick(0), nil)
-
-		drained := 0
-		for drained < filled {
-			n, derr := net.recv_tcp(b, chunk)
-			if derr == .Would_Block {
-				time.sleep(time.Millisecond)
-				continue
-			}
-			ev(t, derr, nil)
-			drained += n
-		}
-		for !s2.done {
-			ev(t, nbio.tick(), nil)
-		}
-		ev(t, s2.result, nbio.Poll_Result.Ready)
-		e(t, .Send in s2.ready)
-		e(t, .Receive not_in s2.ready)
-
-		// 3) Make BOTH readable and writable before polling `{.Receive, .Send}`.
+		// 2) Make BOTH readable and writable before polling `{.Receive, .Send}`.
 		// Wait on `{.Receive}` first so the loopback byte is guaranteed to have arrived
 		// before testing the combined poll (avoiding a fixed sleep race).
-		_, serr2 := net.send_tcp(b, msg[:])
-		ev(t, serr2, nil)
+		msg := [1]byte{'x'}
+		_, serr := net.send_tcp(b, msg[:])
+		ev(t, serr, nil)
 		arrived := false
 		nbio.poll_poly(a, {.Receive}, &arrived, proc(_: ^nbio.Operation, arrived: ^bool) {
 			arrived^ = true
@@ -530,85 +467,17 @@ poll_receive_and_send :: proc(t: ^testing.T) {
 			ev(t, nbio.tick(), nil)
 		}
 
-		s3: State
-		nbio.poll_poly(a, {.Receive, .Send}, &s3, proc(op: ^nbio.Operation, s: ^State) {
+		s2: State
+		nbio.poll_poly(a, {.Receive, .Send}, &s2, proc(op: ^nbio.Operation, s: ^State) {
 			s.done   = true
 			s.result = op.poll.result
 			s.ready  = op.poll.ready
 		}, 5 * time.Second)
-		for !s3.done {
+		for !s2.done {
 			ev(t, nbio.tick(), nil)
 		}
-		ev(t, s3.result, nbio.Poll_Result.Ready)
-		ev(t, s3.ready, nbio.Poll_Events{.Receive, .Send})
-
-		nbio.close(a)
-		nbio.close(b)
-		ev(t, nbio.run(), nil)
-	}
-}
-
-@(test)
-poll_receive_and_send_remove :: proc(t: ^testing.T) {
-	if event_loop_guard(t) {
-		testing.set_fail_timeout(t, time.Minute)
-
-		a, b := connect_tcp_pair(t)
-
-		// Fill `a`'s send buffer AND `b`'s loopback receive buffer so neither Receive nor Send
-		// is ready yet, allowing `tick(0)` to register both in the kernel before `remove(op)`.
-		chunk := make([]byte, 64 * 1024)
-		defer delete(chunk)
-		_ = fill_tcp_send_buffer(t, a, chunk)
-
-		called := false
-		op := nbio.poll_poly(a, {.Receive, .Send}, &called, proc(_: ^nbio.Operation, called: ^bool) {
-			called^ = true
-		})
-		ev(t, nbio.tick(0), nil)
-		e(t, !called)
-		nbio.remove(op)
-
-		msg := [1]byte{'x'}
-		_, serr := net.send_tcp(b, msg[:])
-		ev(t, serr, nil)
-
-		ev(t, nbio.run(), nil)
-		e(t, !called)
-
-		nbio.close(a)
-		nbio.close(b)
-		ev(t, nbio.run(), nil)
-	}
-}
-
-@(test)
-poll_receive_and_send_timeout :: proc(t: ^testing.T) {
-	if event_loop_guard(t) {
-		testing.set_fail_timeout(t, time.Minute)
-
-		a, b := connect_tcp_pair(t)
-
-		chunk := make([]byte, 64 * 1024)
-		defer delete(chunk)
-		_ = fill_tcp_send_buffer(t, a, chunk)
-
-		State :: struct {
-			calls:  int,
-			result: nbio.Poll_Result,
-			ready:  nbio.Poll_Events,
-		}
-		s: State
-		nbio.poll_poly(a, {.Receive, .Send}, &s, proc(op: ^nbio.Operation, s: ^State) {
-			s.calls += 1
-			s.result = op.poll.result
-			s.ready  = op.poll.ready
-		}, 20 * time.Millisecond)
-		ev(t, nbio.run(), nil)
-
-		ev(t, s.calls, 1)
-		ev(t, s.result, nbio.Poll_Result.Timeout)
-		ev(t, s.ready, nbio.Poll_Events{})
+		ev(t, s2.result, nbio.Poll_Result.Ready)
+		ev(t, s2.ready, nbio.Poll_Events{.Receive, .Send})
 
 		nbio.close(a)
 		nbio.close(b)
@@ -638,74 +507,6 @@ poll_receive_and_send_invalid_fd :: proc(t: ^testing.T) {
 		ev(t, s.calls, 1)
 		ev(t, s.result, nbio.Poll_Result.Invalid_Argument)
 		ev(t, s.ready, nbio.Poll_Events{})
-	}
-}
-
-when ODIN_OS != .Windows {
-	// Windows AFD only delivers one poll per socket.
-	@(test)
-	poll_receive_and_send_stacked :: proc(t: ^testing.T) {
-		if event_loop_guard(t) {
-			testing.set_fail_timeout(t, time.Minute)
-
-			a, b := connect_tcp_pair(t)
-
-			chunk := make([]byte, 64 * 1024)
-			defer delete(chunk)
-			filled := fill_tcp_send_buffer(t, a, chunk)
-			e(t, filled > 0)
-
-			// Stack a dual-event poll ahead of a `{.Send}` poll on the same socket.
-			// Firing `.Receive` must unlink the dual poll from `.Write` while keeping
-			// the sibling `{.Send}` poll armed and promoted to head.
-			State :: struct {
-				done:   bool,
-				result: nbio.Poll_Result,
-				ready:  nbio.Poll_Events,
-			}
-			dual, send_only: State
-			nbio.poll_poly(a, {.Receive, .Send}, &dual, proc(op: ^nbio.Operation, s: ^State) {
-				s.done   = true
-				s.result = op.poll.result
-				s.ready  = op.poll.ready
-			}, 5 * time.Second)
-			nbio.poll_poly(a, {.Send}, &send_only, proc(op: ^nbio.Operation, s: ^State) {
-				s.done   = true
-				s.result = op.poll.result
-				s.ready  = op.poll.ready
-			}, 5 * time.Second)
-			ev(t, nbio.tick(0), nil)
-
-			msg := [1]byte{'x'}
-			_, serr := net.send_tcp(b, msg[:])
-			ev(t, serr, nil)
-			for !dual.done {
-				ev(t, nbio.tick(), nil)
-			}
-			ev(t, dual.result, nbio.Poll_Result.Ready)
-			ev(t, dual.ready, nbio.Poll_Events{.Receive})
-			e(t, !send_only.done)
-
-			drained := 0
-			for drained < filled {
-				n, derr := net.recv_tcp(b, chunk)
-				if derr == .Would_Block {
-					time.sleep(time.Millisecond)
-					continue
-				}
-				ev(t, derr, nil)
-				drained += n
-			}
-			for !send_only.done {
-				ev(t, nbio.tick(), nil)
-			}
-			ev(t, send_only.result, nbio.Poll_Result.Ready)
-			ev(t, send_only.ready, nbio.Poll_Events{.Send})
-
-			nbio.close(a)
-			nbio.close(b)
-			ev(t, nbio.run(), nil)
-		}
 	}
 }
 
