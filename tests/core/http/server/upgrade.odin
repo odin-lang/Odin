@@ -888,3 +888,165 @@ test_response_defer_with_user_data :: proc(t: ^testing.T) {
 		{kind = "ptr"},
 	})
 }
+
+@(test)
+test_protocol_switch_send_and_framing_rules :: proc(t: ^testing.T) {
+	Cb_Check :: struct {
+		called: bool,
+		err:    http.Send_Error,
+	}
+
+	env: Test_Env
+	test_env_init(&env, with_connections = true)
+	defer test_env_destroy(&env)
+
+	payload := transmute([]byte)string("hello\r\n")
+
+	// 1. 101 Switching Protocols: send & send_file queue payload in .Sending instead of dropping it.
+	{
+		c := test_conn_push(t, &env)
+		defer test_conn_destroy_pooled(c)
+
+		c.req.line           = {method = .Get, target = "/echo", version = {1, 1}}
+		c.res.status         = .Switching_Protocols
+		c.res._state         = .Sending
+		c.res._sends         = 1
+		c.res.budget.max     = -1
+		c.res.budget.timeout = -1
+
+		chk := http.context_add(&c.ctx, Cb_Check{})
+		http.send(&c.ctx, {payload}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			chk := http.context_get(ctx, Cb_Check)
+			chk.called = true
+			chk.err    = err
+		})
+		testing.expect(t, !chk.called, "expected 101 send to queue asynchronously, not drop synchronously")
+		testing.expect_value(t, c.res._sends, i32(2))
+
+		http.send_file(&c.ctx, nbio.Handle(1), 0, 16, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			chk := http.context_get(ctx, Cb_Check)
+			chk.called = true
+			chk.err    = err
+		})
+		testing.expect(t, !chk.called, "expected 101 send_file to queue asynchronously, not drop synchronously")
+		testing.expect_value(t, c.res._sends, i32(3))
+	}
+
+	// 2. 101 Switching Protocols: direct send in .Handling coalesces heading + payload without Content-Length or Connection: close.
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		env.s.shutting_down = true
+		defer env.s.shutting_down = false
+
+		c.req.line   = {method = .Get, target = "/echo", version = {1, 1}}
+		c.res.status = .Switching_Protocols
+		http.set_header(&c.ctx, .Connection, "upgrade")
+		http.set_header(&c.ctx, .Upgrade, "line-echo")
+
+		http.send(&c.ctx, {payload})
+		wire := string(c.res._buf[:])
+		testing.expect(t, strings.has_prefix(wire, "HTTP/1.1 101 Switching Protocols\r\n"), "expected 101 heading")
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "unexpected Content-Length on 101")
+		testing.expect(t, !strings.contains(wire, "Connection: close"), "unexpected Connection: close on 101")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\nhello\r\n"), "expected initial 101 payload coalesced after heading")
+	}
+
+	// 3. 101 Switching Protocols: send_chunk and respond_bytes still suppress HTTP framing/body.
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		c.req.line   = {method = .Get, target = "/echo", version = {1, 1}}
+		c.res.status = .Switching_Protocols
+		http.send_chunk(&c.ctx, {payload})
+		http.respond(&c.ctx)
+		wire := string(c.res._buf[:])
+		testing.expect(t, !strings.contains(wire, "Transfer-Encoding:"), "unexpected Transfer-Encoding on 101")
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "unexpected Content-Length on 101")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\n"), "expected no chunked body/terminator on 101")
+	}
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		c.req.line   = {method = .Get, target = "/echo", version = {1, 1}}
+		c.res.status = .Switching_Protocols
+		http.respond_plain(&c.ctx, "ignored")
+		wire := string(c.res._buf[:])
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "unexpected Content-Length on 101 respond_plain")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\n"), "expected respond_plain not to append HTTP body on 101")
+	}
+
+	// 4. Other 1xx (100, 103), 204, 304, and HEAD 200 still suppress send & send_file in .Sending.
+	Suppress_Case :: struct {
+		name:   string,
+		method: http.Method,
+		status: http.Status,
+	}
+	suppress_cases := [?]Suppress_Case{
+		{"100 Continue",     .Get,  .Continue},
+		{"103 Early Hints",  .Get,  .Early_Hints},
+		{"204 No Content",   .Get,  .No_Content},
+		{"304 Not Modified", .Get,  .Not_Modified},
+		{"HEAD 200 OK",      .Head, .OK},
+	}
+	for tc in suppress_cases {
+		c := test_conn_push(t, &env)
+		defer test_conn_destroy_pooled(c)
+
+		c.req.line           = {method = tc.method, target = "/", version = {1, 1}}
+		c.res.status         = tc.status
+		c.res._state         = .Sending
+		c.res._sends         = 1
+		c.res.budget.max     = -1
+		c.res.budget.timeout = -1
+
+		chk := http.context_add(&c.ctx, Cb_Check{})
+		http.send(&c.ctx, {payload}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			chk := http.context_get(ctx, Cb_Check)
+			chk.called = true
+			chk.err    = err
+		})
+		testing.expectf(t, chk.called && chk.err == nil, "%s: expected send to drop body and call on_sent(nil)", tc.name)
+		testing.expect_value(t, c.res._sends, i32(1))
+
+		chk^ = {}
+		http.send_file(&c.ctx, nbio.Handle(1), 0, 16, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+			chk := http.context_get(ctx, Cb_Check)
+			chk.called = true
+			chk.err    = err
+		})
+		testing.expectf(t, chk.called && chk.err == nil, "%s: expected send_file to drop body and call on_sent(nil)", tc.name)
+		testing.expect_value(t, c.res._sends, i32(1))
+	}
+
+	// 5. 2xx CONNECT: allows raw send/send_file, omits framing & Connection: close (even on HTTP/1.0),
+	//    and closes instead of returning to keep-alive when finalized via respond.
+	{
+		c := test_conn_push(t, &env, mock_handling = true)
+		defer test_conn_destroy_pooled(c)
+
+		c.req.line   = {method = .Connect, target = "example.com:443", version = {1, 0}}
+		c.res.status = .OK
+		http.send(&c.ctx, {payload})
+		wire := string(c.res._buf[:])
+		testing.expect(t, strings.has_prefix(wire, "HTTP/1.1 200 OK\r\n"), "expected 200 OK heading for CONNECT")
+		testing.expect(t, !strings.contains(wire, "Content-Length:"), "unexpected Content-Length on 200 CONNECT")
+		testing.expect(t, !strings.contains(wire, "Connection: close"), "unexpected Connection: close on 200 CONNECT")
+		testing.expect(t, strings.has_suffix(wire, "\r\n\r\nhello\r\n"), "expected raw CONNECT tunnel bytes coalesced")
+	}
+	{
+		c := test_conn_push(t, &env)
+		c.req.line              = {method = .Connect, target = "example.com:443", version = {1, 1}}
+		c.req.has_consumed_body = true
+		c.res.status            = .OK
+		c.res._state            = .Sent
+		c.res._sends            = 0
+
+		// socket == {} makes connection_close destroy the connection synchronously.
+		http._check_send_done(c)
+		testing.expect_value(t, active_connection_count(&env.thread), 0)
+	}
+}
