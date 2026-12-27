@@ -34,17 +34,25 @@ gb_internal void fp_add_sorted_hashes(Fingerprint *h, Array<u64> &items) {
 	fp_bytes(h, items.data, items.count * gb_size_of(u64));
 }
 
-gb_internal isize fp_flush_set(Fingerprint *h, Array<u64> &items) {
+gb_internal void fp_unique_hashes(Array<u64> &items) {
 	fp_sort_hashes(items);
 
 	isize count = 0;
-	for_array(i, items) {
-		if (i == 0 || items[i] != items[i-1]) {
-			fp_add(h, items[i]);
-			count++;
+	for (u64 item : items) {
+		if (count == 0 || item != items[count-1]) {
+			items[count++] = item;
 		}
 	}
+	items.count = count;
+}
 
+gb_internal isize fp_flush_set(Fingerprint *h, Array<u64> &items) {
+	fp_unique_hashes(items);
+	for (u64 item : items) {
+		fp_add(h, item);
+	}
+
+	isize count = items.count;
 	fp_add(h, count);
 	items.count = 0;
 	return count;

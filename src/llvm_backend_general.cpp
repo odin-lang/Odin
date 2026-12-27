@@ -225,6 +225,11 @@ gb_internal lbModule *lb_new_source_module(lbGenerator *gen, AstPackage *pkg, As
 	return m;
 }
 
+struct lbInstanceSize {
+	Entity *e;
+	i64     size;
+};
+
 gb_internal i64 lb_estimate_code_size(Entity *e, Ast *code) {
 	if (e->kind == Entity_Procedure && build_context.fingerprint_mode != Fingerprint_Disabled) {
 		return gb_max(e->decl_info->fingerprint->procedure_weight, 1);
@@ -232,7 +237,7 @@ gb_internal i64 lb_estimate_code_size(Entity *e, Ast *code) {
 	return gb_max(cast(i64)(ast_end_token(code).pos.offset - ast_token(code).pos.offset), 1);
 }
 
-gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes) {
+gb_internal i64 lb_estimate_module_share(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes, Array<lbInstanceSize> *instances) {
 	i64 total = 0;
 	for (Entity *e : info->entities) {
 		if (e->file == nullptr || e->min_dep_count.load(std::memory_order_relaxed) == 0) {
@@ -242,22 +247,25 @@ gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *,
 			continue;
 		}
 		DeclInfo *d = e->decl_info;
+		if (d == nullptr) {
+			continue;
+		}
+
 		Ast *code = nullptr;
-		if (e->kind == Entity_Procedure) {
-			if (d != nullptr && d->proc_lit != nullptr && d->proc_lit->kind == Ast_ProcLit) {
-				code = d->proc_lit->ProcLit.body;
-			}
+		if (e->kind == Entity_Procedure && d->proc_lit != nullptr && d->proc_lit->kind == Ast_ProcLit) {
+			code = d->proc_lit->ProcLit.body;
 		} else if (e->kind == Entity_Variable) {
-			if (d != nullptr) {
-				code = d->init_expr;
-			}
+			code = d->init_expr;
 		}
 		if (code == nullptr) {
 			continue;
 		}
+
 		i64 size = lb_estimate_code_size(e, code);
-		i64 *found = map_get(sizes, e->file);
-		if (found) {
+		if (!LLVM_WEAK_MONOMORPHIZATION && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
+			array_add(instances, lbInstanceSize{e, size});
+		}
+		if (i64 *found = map_get(sizes, e->file)) {
 			*found += size;
 		} else {
 			map_set(sizes, e->file, size);
@@ -298,11 +306,9 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, AstPackage *pkg
 		return;
 	}
 
-	auto files = array_make<AstFile *>(heap_allocator(), 0, pkg->files.count);
-	defer (array_free(&files));
-	for (AstFile *f : pkg->files) {
-		array_add(&files, f);
-	}
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	auto files = array_clone(temporary_allocator(), pkg->files);
 	array_sort(files, [](void const *a, void const *b) -> int {
 		return string_compare((*cast(AstFile **)a)->fullpath, (*cast(AstFile **)b)->fullpath);
 	});
@@ -339,81 +345,45 @@ gb_internal lbModule *lb_source_module(lbGenerator *gen, AstFile *file, AstPacka
 
 gb_internal GB_COMPARE_PROC(llvm_global_entity_cmp);
 
-struct lbInstanceSize {
-	Entity *e;
-	i64     size;
+struct lbInstanceGroup {
+	i64                   size;
+	Array<lbInstanceSize> instances;
 };
 
-gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFile *, i64> *file_sizes, i64 share) {
-	PtrMap<lbModule *, i64> module_sizes = {};
-	map_init(&module_sizes);
-	defer (map_destroy(&module_sizes));
-	for (auto const &entry : gen->info->packages) {
-		for (AstFile *f : entry.value->files) {
-			i64 *size = map_get(file_sizes, f);
-			lbModule *m = lb_source_module(gen, f, f->pkg);
-			i64 *total = map_get(&module_sizes, m);
-			if (total) {
-				*total += size ? *size : 0;
-			} else {
-				map_set(&module_sizes, m, size ? *size : 0);
-			}
+gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFile *, i64> *file_sizes, Array<lbInstanceSize> const &instances, i64 share) {
+	OrderedInsertPtrMap<lbModule *, lbInstanceGroup> groups = {};
+	defer (map_destroy(&groups));
+
+	for (lbInstanceSize const &inst : instances) {
+		AstFile *f = inst.e->file;
+		lbModule *m = lb_source_module(gen, f, f->pkg);
+		lbInstanceGroup *group = map_get(&groups, m);
+		if (group == nullptr) {
+			map_set(&groups, m, lbInstanceGroup{});
+			group = map_get(&groups, m);
+			group->instances.allocator = temporary_allocator();
+		}
+		array_add(&group->instances, inst);
+	}
+
+	for (auto const &entry : *file_sizes) {
+		AstFile *f = entry.key;
+		lbModule *m = lb_source_module(gen, f, f->pkg);
+		if (lbInstanceGroup *group = map_get(&groups, m)) {
+			group->size += entry.value;
 		}
 	}
 
-	PtrMap<lbModule *, isize> module_instances = {};
-	map_init(&module_instances);
-	defer (map_destroy(&module_instances));
-	auto instances = array_make<Array<lbInstanceSize>>(heap_allocator());
-	defer ({
-		for (auto &list : instances) {
-			array_free(&list);
+	for (auto &entry : groups) {
+		lbModule *m = entry.key;
+		auto &list = entry.value.instances;
+		i64 total = entry.value.size;
+		if (total <= share + share/2) {
+			continue;
 		}
-		array_free(&instances);
-	});
-	auto modules = array_make<lbModule *>(heap_allocator());
-	defer (array_free(&modules));
 
-	for (Entity *e : gen->info->entities) {
-		if (e->kind != Entity_Procedure || !e->Procedure.generated_from_polymorphic || e->file == nullptr ||
-		    e->min_dep_count.load(std::memory_order_relaxed) == 0) {
-			continue;
-		}
-		if (e->scope == nullptr || (e->scope->flags & ScopeFlag_File) == 0) {
-			continue;
-		}
-		DeclInfo *d = e->decl_info;
-		if (d == nullptr || d->proc_lit == nullptr || d->proc_lit->kind != Ast_ProcLit || d->proc_lit->ProcLit.body == nullptr) {
-			continue;
-		}
-		lbModule *m = lb_source_module(gen, e->file, e->file->pkg);
-		i64 *total = map_get(&module_sizes, m);
-		if (total == nullptr || *total <= share + share/2) {
-			continue;
-		}
-		i64 size = lb_estimate_code_size(e, d->proc_lit->ProcLit.body);
-
-		isize *index = map_get(&module_instances, m);
-		if (index == nullptr) {
-			map_set(&module_instances, m, instances.count);
-			array_add(&instances, array_make<lbInstanceSize>(heap_allocator()));
-			array_add(&modules, m);
-			index = map_get(&module_instances, m);
-		}
-		array_add(&instances[*index], lbInstanceSize{e, size});
-	}
-
-	for_array(i, modules) {
-		lbModule *m = modules[i];
-		auto &list = instances[i];
-		i64 total = *map_get(&module_sizes, m);
 		isize part_count = cast(isize)((total + share - 1) / share);
-		if (part_count < 2) {
-			continue;
-		}
-
-		auto parts = array_make<lbModule *>(heap_allocator(), part_count);
-		defer (array_free(&parts));
+		auto parts = slice_make<lbModule *>(temporary_allocator(), part_count);
 		parts[0] = m;
 		for (isize k = 1; k < part_count; k++) {
 			lbModule *pm = lb_new_module(gen);
@@ -448,13 +418,11 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFil
 			return llvm_global_entity_cmp(&x->e, &y->e);
 		});
 
-		auto loads = array_make<i64>(heap_allocator(), part_count);
-		defer (array_free(&loads));
-		i64 instances_size = 0;
+		auto loads = slice_make<i64>(temporary_allocator(), part_count);
+		loads[0] = total;
 		for (auto const &inst : list) {
-			instances_size += inst.size;
+			loads[0] -= inst.size;
 		}
-		loads[0] = gb_max(total - instances_size, 0);
 		for (auto const &inst : list) {
 			isize best = 0;
 			for (isize k = 1; k < part_count; k++) {
@@ -536,9 +504,15 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 	if (USE_SEPARATE_MODULES) {
 		bool module_per_file = build_context.module_per_file && (build_context.optimization_level <= 0 || build_context.lto_kind != LTO_None);
+
+		TEMPORARY_ALLOCATOR_GUARD();
+
 		PtrMap<AstFile *, i64> file_sizes = {};
 		map_init(&file_sizes, 1024);
-		i64 share = lb_estimate_file_code_sizes(gen->info, &file_sizes);
+		defer (map_destroy(&file_sizes));
+
+		auto instances = array_make<lbInstanceSize>(temporary_allocator());
+		i64 share = lb_estimate_module_share(gen->info, &file_sizes, &instances);
 
 		for (auto const &entry : gen->info->packages) {
 			AstPackage *pkg = entry.value;
@@ -553,11 +527,10 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		}
 
 		if (!LLVM_WEAK_MONOMORPHIZATION) {
-			lb_split_instances_into_modules(gen, &file_sizes, share);
+			lb_split_instances_into_modules(gen, &file_sizes, instances, share);
 		} else {
 			gen->equal_module = lb_new_module(gen);
 		}
-		map_destroy(&file_sizes);
 	}
 
 	array_add(&gen->all_modules, &gen->default_module);

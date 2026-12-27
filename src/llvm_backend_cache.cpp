@@ -14,7 +14,7 @@ enum lbFingerprintResult {
 };
 
 enum lbCacheDependency {
-	lbCache_Files,
+	lbCache_DebugInputs, // Source files and local type definitions
 	lbCache_Loads,
 	lbCache_Types, // Sorted, unique requests for shared debug definitions
 	lbCache_Views,
@@ -93,19 +93,8 @@ gb_internal String lb_fp_checksum(AstFile *file) {
 	return {};
 }
 
-gb_internal u64 lb_fp_debug_source(String path, String checksum) {
-	Fingerprint source = {};
-	fp_add(&source, path);
-	fp_add(&source, checksum);
-	return source.hash;
-}
-
-gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum) {
-	array_add(&m->fingerprint->current.deps[lbCache_Files], lb_fp_debug_source(path, checksum));
-}
-
-gb_internal void lb_cache_local_type(lbModule *m, u64 key) {
-	array_add(&m->fingerprint->current.deps[lbCache_Files], key);
+gb_internal void lb_cache_debug_input(lbModule *m, u64 key) {
+	array_add(&m->fingerprint->current.deps[lbCache_DebugInputs], key);
 }
 
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
@@ -114,9 +103,9 @@ gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
 
 gb_internal u64 lb_fp_module_key(lbModule *m) {
 	lbModuleFingerprint *fp = m->fingerprint;
-	auto &files = fp->current.deps[lbCache_Files];
-	auto &loads = fp->current.deps[lbCache_Loads];
-	if (files.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0) {
+	auto &inputs = fp->current.deps[lbCache_DebugInputs];
+	auto &loads  = fp->current.deps[lbCache_Loads];
+	if (inputs.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0) {
 		return fp->current.key.hash;
 	}
 
@@ -144,7 +133,7 @@ gb_internal u64 lb_fp_module_key(lbModule *m) {
 		array_add(&procedures, entry.value.hash);
 	}
 	fp_add_sorted_hashes(&h, procedures);
-	fp_add_sorted_hashes(&h, files);
+	fp_add_sorted_hashes(&h, inputs);
 	return h.hash;
 }
 
@@ -698,19 +687,7 @@ gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, St
 	lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
 }
 
-gb_internal void lb_cache_unique(Array<u64> &names) {
-	fp_sort_hashes(names);
-	isize n = 0;
-	for (u64 name : names) {
-		if (n == 0 || name != names[n-1]) {
-			names[n++] = name;
-		}
-	}
-	names.count = n;
-}
-
-// Corrections are applied after the passes. An unchanged caller still
-// affects the linkage of a freshly emitted global, and vice versa.
+// Corrections are applied after the passes. An unchanged caller still affects the linkage of a freshly emitted global and vice versa.
 gb_internal void lb_cache_linkage(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	auto incoming = array_make<Array<u64>>(temporary_allocator(), gen->all_modules.count);
@@ -728,7 +705,7 @@ gb_internal void lb_cache_linkage(lbGenerator *gen) {
 
 		auto &names = incoming[fp->index];
 		auto &old = fp->previous.deps[lbCache_Linkage];
-		lb_cache_unique(names);
+		fp_unique_hashes(names);
 
 		if (lb_cache_bytes(names) != lb_cache_bytes(old)) {
 			lb_cache_invalidate(m);
@@ -789,32 +766,40 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 	return 0;
 }
 
+gb_internal void lb_cache_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
+	for (auto const &entry : info->packages) {
+		for (AstFile *f : entry.value->files) {
+			String path = path_prefix_map_apply(f->fullpath);
+			map_set(inputs, lb_fp_debug_source(path, lb_fp_checksum(f)), true);
+			map_set(inputs, lb_fp_debug_source(path, {}), true);
+		}
+	}
+
+	if (build_context.metrics.os == TargetOs_windows) {
+		for (Entity *e : info->entities) {
+			if (e->kind != Entity_TypeName || e->state != EntityState_Resolved ||
+			    e->parent_proc_decl.load(std::memory_order_relaxed) == nullptr) {
+				continue;
+			}
+
+			Type *t = e->type;
+			if (t != nullptr && t->kind == Type_Named && t->Named.type_name == e && !is_type_polymorphic(t)) {
+				map_set(inputs, lb_debug_local_type_key(e), true);
+			}
+		}
+	}
+}
+
 // A cache hit contributes its dependencies even when no IR is built for it.
 gb_internal void lb_cache_plan(lbGenerator *gen) {
 	if (!lb_cache_read(gen)) {
 		return;
 	}
 	TEMPORARY_ALLOCATOR_GUARD();
-	PtrMap<u64, bool> files = {};
-	defer (map_destroy(&files));
+	PtrMap<u64, bool> inputs = {};
+	defer (map_destroy(&inputs));
 	if (build_context.ODIN_DEBUG) {
-		if (build_context.metrics.os == TargetOs_windows) {
-			for (Entity *e : gen->info->entities) {
-				if (e->kind == Entity_TypeName && e->state == EntityState_Resolved &&
-				    e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr &&
-				    e->type != nullptr && e->type->kind == Type_Named && e->type->Named.type_name == e &&
-				    !is_type_polymorphic(e->type)) {
-					map_set(&files, lb_debug_local_type_key(e), true);
-				}
-			}
-		}
-		for (auto const &entry : gen->info->packages) {
-			for (AstFile *f : entry.value->files) {
-				String path = path_prefix_map_apply(f->fullpath);
-				map_set(&files, lb_fp_debug_source(path, lb_fp_checksum(f)), true);
-				map_set(&files, lb_fp_debug_source(path, {}), true);
-			}
-		}
+		lb_cache_debug_inputs(gen->info, &inputs);
 	}
 
 	for (lbModule *m : gen->all_modules) {
@@ -824,8 +809,8 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 			continue;
 		}
 		fp->candidate = true;
-		for (u64 file : fp->previous.deps[lbCache_Files]) {
-			if (map_get(&files, file) == nullptr) {
+		for (u64 key : fp->previous.deps[lbCache_DebugInputs]) {
+			if (map_get(&inputs, key) == nullptr) {
 				fp->candidate = false;
 				break;
 			}
@@ -1052,7 +1037,7 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	for (lbModule *m : gen->active_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		auto &types = fp->current.deps[lbCache_Types];
-		lb_cache_unique(types);
+		fp_unique_hashes(types);
 		if (lb_cache_bytes(types) != lb_cache_bytes(fp->previous.deps[lbCache_Types])) {
 			types_changed = true;
 		}
@@ -1069,8 +1054,10 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	}
 
 	TEMPORARY_ALLOCATOR_GUARD();
+
 	auto before = array_make<u64>(temporary_allocator());
 	auto after  = array_make<u64>(temporary_allocator());
+
 	for (lbModule *m : gen->all_modules) {
 		auto &old = m->fingerprint->previous.deps[lbCache_Types];
 		auto &now = m->fingerprint->current.deps[lbCache_Types];
@@ -1081,8 +1068,10 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 			array_add_elems(&after, now.data, now.count);
 		}
 	}
-	lb_cache_unique(before);
-	lb_cache_unique(after);
+
+	fp_unique_hashes(before);
+	fp_unique_hashes(after);
+
 	if (lb_cache_bytes(before) != lb_cache_bytes(after)) {
 		for (lbModule *part : debug) {
 			lb_cache_invalidate(part);

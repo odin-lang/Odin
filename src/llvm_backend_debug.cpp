@@ -71,10 +71,16 @@ gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
 	return pkg != nullptr && pkg->files.count != 0 ? pkg->files[0] : nullptr;
 }
 
-gb_internal void lb_fp_debug_file(lbModule *m, String path, String checksum);
-gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
-gb_internal void lb_cache_view(lbModule *m, String view);
-gb_internal void lb_cache_local_type(lbModule *m, u64 key);
+gb_internal void lb_cache_debug_input(lbModule *m, u64 key);
+gb_internal void lb_cache_debug_type (lbModule *m, String name, Type *type);
+gb_internal void lb_cache_view       (lbModule *m, String view);
+
+gb_internal u64 lb_fp_debug_source(String path, String checksum) {
+	Fingerprint source = {};
+	fp_add(&source, path);
+	fp_add(&source, checksum);
+	return source.hash;
+}
 
 gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool scope_only = false) {
 	if (f == nullptr || m->debug_builder == nullptr) {
@@ -108,7 +114,7 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool s
 			"", 0);
 	#endif
 		if (m->fingerprint != nullptr) {
-			lb_fp_debug_file(m, path, scope_only ? String{} : checksum);
+			lb_cache_debug_input(m, lb_fp_debug_source(path, scope_only ? String{} : checksum));
 		}
 		lb_set_llvm_metadata(m, key, res);
 	}
@@ -1388,32 +1394,25 @@ gb_internal u64 lb_debug_local_type_key(Entity *e) {
 }
 
 gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Entity *e) {
-	Scope *scope = e->scope;
-	LLVMMetadataRef found = nullptr;
-	for (;;) {
-		if (scope == nullptr) {
-			return nullptr;
-		}
+	for (Scope *scope = e->scope; scope != nullptr; scope = scope->parent) {
 		if (scope->flags & ScopeFlag_Proc) {
-			found = lb_get_llvm_metadata(m, scope->procedure_entity);
-			if (found) {
-				return found;
+			if (LLVMMetadataRef proc = lb_get_llvm_metadata(m, scope->procedure_entity)) {
+				return proc;
 			}
 		}
 		if (scope->flags & ScopeFlag_File) {
 			// CodeView records the local definition here, but the source checksum belongs to the module with the line table.
-			if (lb_using_object_cache() && build_context.metrics.os == TargetOs_windows &&
-			    e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr) {
-				lb_cache_local_type(m, lb_debug_local_type_key(e));
-				return lb_get_file_metadata(m, scope->file, true);
+			bool local = lb_using_object_cache() && build_context.metrics.os == TargetOs_windows &&
+			             e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr;
+			if (local) {
+				lb_cache_debug_input(m, lb_debug_local_type_key(e));
 			}
-			found = lb_get_file_metadata(m, scope->file);
-			if (found) {
-				return found;
+			if (LLVMMetadataRef file = lb_get_file_metadata(m, scope->file, local)) {
+				return file;
 			}
 		}
-		scope = scope->parent;
 	}
+	return nullptr;
 }
 
 // NOTE: gdb looks a declared enum up by name and stops at the first declaration it finds rather than the definition,
