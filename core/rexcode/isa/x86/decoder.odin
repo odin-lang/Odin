@@ -601,7 +601,7 @@ decode_opcode :: proc(state: ^Decoder_State) -> (entry: ^Decode_Entry, vex_entry
 					// no-flag form matching the mode default (PUSHFQ = 64-bit in
 					// long mode; CWDE/CDQ/IRETD = 32-bit).
 					match = opsize_class_of(e.ops[0]) == .RM32 || e.ops[0] == .IMM32 ||
-						(!e.flags.force_rex_w && !e.flags.opsize_16 && e.ops[0] != .IMM16 && bool(e.flags.default_64) == (state.mode == ._64))
+						(!e.flags.force_rex_w && !e.flags.opsize_16 && opsize_class_of(e.ops[0]) != .RM16 && e.ops[0] != .IMM16 && bool(e.flags.default_64) == (state.mode == ._64))
 				}
 				if match { return e, nil, .NONE }
 			}
