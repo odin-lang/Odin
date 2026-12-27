@@ -72,9 +72,15 @@ gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
 	fp_add(h, pos.column);
 }
 
-gb_internal void fp_source(Fingerprint *h, Ast *node) {
+struct FingerprintSource {
+	i32   file_id;
+	i32   begin;
+	isize end;
+};
+
+gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node) {
 	if (node == nullptr || node->file_id == 0) {
-		return;
+		return {};
 	}
 
 	Token first = ast_token(node);
@@ -82,7 +88,7 @@ gb_internal void fp_source(Fingerprint *h, Ast *node) {
 	fp_position(h, first.pos);
 
 	if (first.pos.file_id == 0 || first.pos.file_id != last.pos.file_id) {
-		return;
+		return {};
 	}
 
 	AstFile *file = thread_unsafe_get_ast_file_from_id(first.pos.file_id);
@@ -91,6 +97,20 @@ gb_internal void fp_source(Fingerprint *h, Ast *node) {
 	    0 <= first.pos.offset && first.pos.offset <= end &&
 	    end <= file->tokenizer.end-file->tokenizer.start) {
 		fp_bytes(h, file->tokenizer.start + first.pos.offset, end-first.pos.offset);
+		return {first.pos.file_id, first.pos.offset, end};
+	}
+	return {};
+}
+
+// The declaration already hashes its absolute start and exact bytes. Bind each
+// decision to its place within those bytes. Some sites belong to other declarations.
+gb_internal void fp_binding_position(Fingerprint *h, FingerprintSource const &source, Ast *node) {
+	TokenPos pos = ast_token(node).pos;
+	if (pos.file_id == source.file_id && source.begin <= pos.offset && pos.offset < source.end) {
+		fp_add(h, pos.offset-source.begin);
+	} else {
+		fp_add(h, U64_MAX);
+		fp_position(h, pos);
 	}
 }
 
@@ -142,6 +162,19 @@ gb_internal void fp_name(Fingerprint *h, Entity *e) {
 			} else {
 				fp_literal(h, parent);
 			}
+			return;
+		}
+
+		// Both private forms have file-qualified symbols. Only the package-private
+		// declaration is in the package scope, never its individual specializations.
+		if ((e->flags & EntityFlag_NotExported) != 0 && e->file != nullptr && e->pkg != nullptr) {
+			Entity *original = e->decl_info->proc->para_poly_original;
+			if (original == nullptr) {
+				original = e;
+			}
+			InternedString name = entity_interned_name(original);
+			fp_add(h, e->file->fullpath);
+			fp_add(h, scope_map_get(&e->pkg->scope->elements, name, name.hash()) == original);
 			return;
 		}
 	}
@@ -503,10 +536,10 @@ gb_internal void fp_site_type(Fingerprint *h, Type *type) {
 	}
 }
 
-gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
+gb_internal u64 fp_site(FingerprintContext *c, FingerprintSource const &source, Ast *node) {
 	Fingerprint h = {};
 	fp_add(&h, node->kind);
-	fp_position(&h, ast_token(node).pos);
+	fp_binding_position(&h, source, node);
 
 	fp_add(&h, node->state_flags);
 	fp_add(&h, node->viral_state_flags.load());
@@ -610,13 +643,13 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 			}
 
 			for (Ast *read : s->bound_reads) {
-				fp_position(&h, ast_token(read).pos);
+				fp_binding_position(&h, source, read);
 			}
 
 			for (auto const &target : s->targets) {
-				fp_position(&h, ast_token(target.base).pos);
+				fp_binding_position(&h, source, target.base);
 				for (Ast *use : target.uses) {
-					fp_position(&h, ast_token(use).pos);
+					fp_binding_position(&h, source, use);
 				}
 			}
 		}
@@ -671,7 +704,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 		node = d->proc_lit != nullptr ? d->proc_lit : d->init_expr;
 	}
 
-	fp_source(&h, node);
+	FingerprintSource source = fp_source(&h, node);
 	for (Ast *attr : d->attributes) {
 		fp_source(&h, attr);
 	}
@@ -684,7 +717,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	auto facts = array_make<u64>(temporary_allocator(), 0, capacity);
 	for (Ast *site : fp->sites) {
-		array_add(&facts, fp_site(c, site));
+		array_add(&facts, fp_site(c, source, site));
 	}
 	i64 sites = fp_flush_set(&h, facts);
 	array_free(&fp->sites);

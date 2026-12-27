@@ -179,6 +179,107 @@ main :: proc() {
         raise AssertionError("small load should be inline")
 
 
+def read_procedure_profile(path):
+    decls, bodies = {}, {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        kind, *fields = line.split("\t")
+        if kind == "D":
+            *identity, name = fields
+            assert name not in decls, name
+            decls[name] = identity
+        elif kind == "P":
+            proc_id, interface, abi, body, lowered, _, count, name, *edges = fields
+            assert name not in bodies, name
+            bodies[name] = [proc_id, interface, abi, body, lowered, count, *edges]
+    for name, identity in decls.items():
+        assert identity == bodies[name][:4], name
+    return decls, bodies
+
+
+def check_private_procedures(odin, root):
+    src = root / "src"
+    main = src / "main.odin"
+    main.write_text("""package main
+total: int
+main :: proc() {total = left() + right()}
+""")
+    # Both files declare the same private generic. Its nested procedures have
+    # identical names and signatures in sibling scopes.
+    source = """package main
+@(private="file")
+pick :: proc(x: $T) -> T {
+    v := x
+    {
+        step :: proc(n: T) -> T {return n + 1}
+        v = step(v)
+    }
+    {
+        step :: proc(n: T) -> T {return n + 2}
+        v = step(v)
+    }
+    return v
+}
+@(private="package")
+SIDE :: proc() -> int {return int(pick(i32(1))) + int(pick(i64(2)))}
+"""
+    left, right = src / "left.odin", src / "right.odin"
+    right.write_text(source.replace("SIDE", "right"))
+
+    def profile(text, *flags):
+        left.write_text(text.replace("SIDE", "left"))
+        cached, _ = build(odin, root, "cache", *flags)
+        full, _ = build(odin, root, "verify", "-internal-profile-procedures",
+                        "-internal-shuffle-global-entities:1879", *flags)
+        assert cached == full
+        _, bodies = read_procedure_profile(root / "cache" / "procedures.tsv")
+        return {name: fields[:4] for name, fields in bodies.items() if name.startswith("main::")}
+
+    shifted = source.replace("package main", "package main\n")
+    for flags in [(), ("-debug",)]:
+        before = profile(source, *flags)
+        moved = profile(shifted, *flags)
+        assert before.keys() == moved.keys()
+        assert before["main::main"] == moved["main::main"]
+        # Two files, two specializations, each with its own pair of nested procedures.
+        assert len({v[1] for name, v in before.items() if "::pick:" in name}) == 2*2*3
+        for name, fields in before.items():
+            assert fields[:3] == moved[name][:3], name
+            if "[left.odin]" in name:
+                assert fields[3] != moved[name][3], name
+            else:
+                assert fields == moved[name], name
+
+    # A file tag can change visibility without touching the declaration itself.
+    tagged = source.replace('@(private="file")', '').replace("pick", "choose")
+    private_file = profile("#+private file\n" + tagged, "-debug")
+    private_pkg = profile("#+private package\n" + tagged, "-debug")
+    for name, fields in private_file.items():
+        if "::choose:" in name:
+            assert fields[1] != private_pkg[name][1], name
+
+    # The same set of dependencies bound to opposite call sites must change the caller.
+    main.write_text("""package main
+total: int
+main :: proc() {total = first() - second()}
+""")
+    aliases = "first :: left; second :: right"
+    direct = profile(source + aliases)
+    swapped = profile(source + "first :: right; second :: left")
+    assert direct["main::main"][3] != swapped["main::main"][3]
+
+    # The caller explicitly observes the declaration line even without debug information.
+    main.write_text("""package main
+total: int
+main :: proc() {total = left() + int(#location(left).line)}
+""")
+    direct = profile(source)
+    moved = profile(shifted)
+    assert direct["main::main"][3] != moved["main::main"][3]
+
+    left.unlink()
+    right.unlink()
+
+
 def check_procedure_profile(odin, root):
     flag = "-internal-profile-procedures"
     path = root / "cache" / "procedures.tsv"
@@ -201,19 +302,7 @@ main :: proc() {
     def profile(text, *flags):
         main.write_text(text)
         objects, _ = build(odin, root, "verify", flag, "-debug", *flags)
-        decls, bodies = {}, {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            kind, *fields = line.split("\t")
-            if kind == "D":
-                *identity, name = fields
-                assert name not in decls, name
-                decls[name] = identity
-            elif kind == "P":
-                proc_id, interface, abi, body, lowered, _, count, name, *edges = fields
-                assert name not in bodies, name
-                bodies[name] = [proc_id, interface, abi, body, lowered, count, *edges]
-        for name, identity in decls.items():
-            assert identity == bodies[name][:4], name
+        decls, bodies = read_procedure_profile(path)
         return objects, decls, bodies
 
     first, decls, bodies = profile(source, "-thread-count:1")
@@ -1057,6 +1146,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_loads(odin, root)
         check_link(odin, root)
         check_volatile(odin, root)
+        check_private_procedures(odin, root)
         check_procedure_profile(odin, root)
 
 
