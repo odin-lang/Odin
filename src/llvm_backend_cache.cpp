@@ -551,7 +551,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v9"));
+	fp_add(&h, str_lit("odin-modules-v10"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -896,14 +896,23 @@ gb_internal void lb_cache_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inp
 
 	if (build_context.metrics.os == TargetOs_windows) {
 		for (Entity *e : info->entities) {
-			if (e->kind != Entity_TypeName || e->state != EntityState_Resolved ||
-			    e->parent_proc_decl.load(std::memory_order_relaxed) == nullptr) {
+			if (e->kind != Entity_TypeName || e->state != EntityState_Resolved || e->file == nullptr) {
 				continue;
 			}
 
 			Type *t = e->type;
-			if (t != nullptr && t->kind == Type_Named && t->Named.type_name == e && !is_type_polymorphic(t)) {
-				map_set(inputs, lb_debug_local_type_key(e), true);
+			if (t == nullptr || t->kind != Type_Named || t->Named.type_name != e) {
+				continue;
+			}
+
+			if (!is_type_polymorphic(t)) {
+				map_set(inputs, lb_debug_type_key(e), true);
+			}
+
+			if (GenTypesData *instances = t->Named.gen_types_data) {
+				for (Entity *instance : instances->types) {
+					map_set(inputs, lb_debug_type_key(instance), true);
+				}
 			}
 		}
 	}

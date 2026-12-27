@@ -515,6 +515,95 @@ main :: proc() {
             raise AssertionError("local type identities changed with source offsets or checking order")
 
 
+def check_source_locations(odin, root):
+    main = root / "src" / "main.odin"
+    lib = root / "src" / "lib" / "lib.odin"
+    other = lib.with_name("other.odin")
+
+    # A public declaration's line can be observable in another module without -debug.
+    main.write_text("""package main
+import "lib"
+main :: proc() {assert(#location(lib.work).line > 0)}
+""")
+    lib.write_text("package lib\nwork :: proc() {}\n")
+    build(odin, root, "cache")
+    lib.write_text("package lib\n\nwork :: proc() {}\n")
+    compare(odin, root)
+
+    # The printed expression includes the literal's offset even when its line and column are unchanged.
+    for default, arg in (("#caller_expression", ""), ("#caller_expression(f)", "f = ")):
+        source = f"""package main
+show :: proc(f: proc(), text := {default}) -> string {{return text}}
+main :: proc() {{assert(len(show({arg}proc() {{}})) > 0)}}
+"""
+        main.write_text(source)
+        build(odin, root, "cache")
+        main.write_text("/*shift*/" + source)
+        compare(odin, root)
+
+    main.write_text('package main\nimport "lib"\nmain :: proc() {lib.work()}\n')
+    source = """package lib
+finish :: proc() {}
+@(deferred_none=finish)
+work :: proc() {}
+"""
+    lib.write_text(source)
+    build(odin, root, "cache", "-debug")
+    lib.write_text(source.replace("work ::", "\nwork ::"))
+    compare(odin, root, "-debug")
+
+    # Keep both files present while the shared definition changes line, then file.
+    main.write_text('package main\nimport "lib"\nmain :: proc() {x: lib.Item; assert(x.value == 0)}\n')
+    record = "Item :: struct {value: int}\n"
+    other.write_text("package lib\n")
+    lib.write_text("package lib\n" + record)
+    build(odin, root, "cache", "-debug")
+    lib.write_text("package lib\n\n" + record)
+    compare(odin, root, "-debug")
+    lib.write_text("package lib\n")
+    other.write_text("package lib\n\n" + record)
+    compare(odin, root, "-debug")
+    compare(odin, root, "-debug", generated=0)
+    other.unlink()
+
+    # A generated type belongs to its generic's source, even when instantiated elsewhere.
+    main.write_text("""package main
+import "lib"
+main :: proc() {
+    a: lib.Box(int)
+    b: lib.Box(f32)
+    assert(a.value == 0 && b.value == 0)
+}
+""")
+    source = "package lib\nBox :: struct($T: typeid) {value: T}\n"
+    lib.write_text(source)
+    build(odin, root, "cache", "-debug")
+    lib.write_text(source.replace("Box ::", "\nBox ::"))
+    compare(odin, root, "-debug")
+    compare(odin, root, "-debug", generated=0)
+
+    # Move only the identifier of a polymorphic procedure, then an enclosing literal.
+    main.write_text('package main\nimport "lib"\nmain :: proc() {lib.work(1)}\n')
+    source = """package lib
+
+work ::
+proc(x: $T) {
+    f := proc() {
+        g := proc() {assert(true)}
+        g()
+    }
+    f()
+}
+"""
+    lib.write_text(source)
+    build(odin, root, "cache", "-debug")
+    source = source.replace("\nwork ::\n", "work ::\n\n")
+    lib.write_text(source)
+    compare(odin, root, "-debug")
+    lib.write_text(source.replace("f := proc() {\n", "f :=\nproc() {"))
+    compare(odin, root, "-debug")
+
+
 def check_debug_types(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -830,6 +919,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_lexical_scopes(odin, root)
         check_local_symbols(odin, root)
         check_shared_statics(odin, root)
+        check_source_locations(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)

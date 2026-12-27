@@ -6579,48 +6579,7 @@ gb_internal lbValue lb_handle_param_value(lbProcedure *p, Type *parameter_type, 
 		}
 	case ParameterValue_Expression:
 		{
-			Ast *orig = param_value.original_ast_expr;
-			if (orig->kind == Ast_BasicDirective) {
-				gbString expr = expr_to_string_exact(call_expression, permanent_allocator());
-				return lb_const_string(p->module, make_string_c(expr));
-			}
-
-			isize param_idx = -1;
-			String param_str = {0};
-			{
-				Ast *call = unparen_expr(orig);
-				GB_ASSERT(call->kind == Ast_CallExpr);
-				ast_node(ce, CallExpr, call);
-				GB_ASSERT(ce->proc->kind == Ast_BasicDirective);
-				GB_ASSERT(ce->args.count == 1);
-				Ast *target = ce->args[0];
-				GB_ASSERT(target->kind == Ast_Ident);
-				String target_str = target->Ident.token.string;
-
-				param_idx = lookup_procedure_parameter(procedure_type, target_str);
-				param_str = target_str;
-			}
-			GB_ASSERT(param_idx >= 0);
-
-
-			Ast *target_expr = nullptr;
-			ast_node(ce, CallExpr, call_expression);
-
-			if (ce->split_args->positional.count > param_idx) {
-				target_expr = ce->split_args->positional[param_idx];
-			}
-
-			for_array(i, ce->split_args->named) {
-				Ast *arg = ce->split_args->named[i];
-				ast_node(fv, FieldValue, arg);
-				GB_ASSERT(fv->field->kind == Ast_Ident);
-				String name = fv->field->Ident.token.string;
-				if (name == param_str) {
-					target_expr = fv->value;
-					break;
-				}
-			}
-
+			Ast *target_expr = caller_expression(call_expression, procedure_type, param_value);
 			gbString expr = expr_to_string_exact(target_expr, permanent_allocator());
 			return lb_const_string(p->module, make_string_c(expr));
 		}

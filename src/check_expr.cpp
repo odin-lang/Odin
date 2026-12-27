@@ -7635,6 +7635,26 @@ gb_internal isize lookup_procedure_parameter(Type *type, String const &parameter
 	return lookup_procedure_parameter(&type->Proc, parameter_name);
 }
 
+gb_internal Ast *caller_expression(Ast *call, TypeProc *pt, ParameterValue const &value) {
+	Ast *orig = unparen_expr(value.original_ast_expr);
+	if (orig->kind == Ast_BasicDirective) {
+		return call;
+	}
+
+	String name = orig->CallExpr.args[0]->Ident.token.string;
+	isize index = lookup_procedure_parameter(pt, name);
+	GB_ASSERT(index >= 0);
+
+	AstSplitArgs *args = call->CallExpr.split_args;
+	for (Ast *arg : args->named) {
+		ast_node(fv, FieldValue, arg);
+		if (fv->field->Ident.token.string == name) {
+			return fv->value;
+		}
+	}
+	return index < args->positional.count ? args->positional[index] : nullptr;
+}
+
 // Resolve a deferred untyped argument (`{...}`, `.Member`) now that its parameter type is known.
 // `param_type` is the concrete (post-substitution) parameter/element type for the slot. On success the
 // operand is checked against it as if it had been written with that type; on failure it is marked

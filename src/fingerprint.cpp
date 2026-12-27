@@ -413,6 +413,10 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		fp_add(&h, p.optimization_mode);
 		fp_add(&h, p.deferred_procedure.kind);
 		fp_name(&h, p.deferred_procedure.entity);
+		if (build_context.ODIN_DEBUG && entity_has_deferred_procedure(e)) {
+			// The implicit defer takes its debug location from the called procedure.
+			fp_position(&h, e->token.pos);
+		}
 
 		if (e->decl_info != nullptr && e->decl_info->proc != nullptr) {
 			fp_signature(c, &h, proc_entity_full_type(e));
@@ -514,6 +518,29 @@ gb_internal u64 fp_site(FingerprintContext *c, Ast *node) {
 			fp_signature(c, &h, t);
 		}
 
+		if (call.proc->kind == Ast_BasicDirective && call.proc->BasicDirective.name.string == "location" &&
+		    call.args.count == 1) {
+			Entity *target = entity_of_node(call.args[0]);
+			fp_position(&h, target->token.pos);
+			if (DeclInfo *parent = target->parent_proc_decl.load(std::memory_order_relaxed)) {
+				if (Entity *proc = parent->entity.load()) {
+					fp_add(&h, proc->token.string);
+				}
+			}
+		}
+
+		// #caller_expression can include a procedure literal's byte offset.
+		if (call.split_args != nullptr && t != nullptr && is_type_proc(t)) {
+			TypeProc *pt = &base_type(t)->Proc;
+			for (isize i = call.split_args->positional.count; i < pt->param_count; i++) {
+				Entity *param = pt->params->Tuple.variables[i];
+				if (param->kind == Entity_Variable && param->Variable.param_value.kind == ParameterValue_Expression) {
+					Ast *expr = caller_expression(node, pt, param->Variable.param_value);
+					fp_add(&h, make_string_c(expr_to_string_exact(expr, temporary_allocator())));
+				}
+			}
+		}
+
 		if (callee != nullptr && callee->kind == Entity_Builtin &&
 		    callee->Builtin.id == BuiltinProc_type_info_of &&
 		    call.args.count > 0 && call.args[0]->tav.mode == Addressing_Type) {
@@ -582,6 +609,10 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	Fingerprint h = {};
 	Entity     *e = d->entity;
 	fp_add(&h, fp_interface(c, e));
+	if (e != nullptr && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
+		// A specialization's source starts at "proc", after its identifier.
+		fp_position(&h, e->token.pos);
+	}
 
 	// A discarded specialization can also check a default literal. Only the
 	// selected signature owns its symbol, and fp_signature records it there.

@@ -1386,9 +1386,10 @@ gb_internal LLVMMetadataRef lb_debug_type_internal(lbModule *m, Type *type) {
 	return nullptr;
 }
 
-gb_internal u64 lb_debug_local_type_key(Entity *e) {
+gb_internal u64 lb_debug_type_key(Entity *e) {
 	Fingerprint h = {};
-	fp_position(&h, e->token.pos);
+	fp_add(&h, e->file->fullpath);
+	fp_add(&h, e->token.pos.line);
 	fp_add(&h, fp_layout(e->type));
 	return h.hash;
 }
@@ -1404,9 +1405,6 @@ gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Entity *e) {
 			// CodeView records the local definition here, but the source checksum belongs to the module with the line table.
 			bool local = lb_using_object_cache() && build_context.metrics.os == TargetOs_windows &&
 			             e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr;
-			if (local) {
-				lb_cache_debug_input(m, lb_debug_local_type_key(e));
-			}
 			if (LLVMMetadataRef file = lb_get_file_metadata(m, scope->file, local)) {
 				return file;
 			}
@@ -1570,6 +1568,12 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 
 		if (type->Named.type_name != nullptr) {
 			Entity *e = type->Named.type_name;
+
+			// NOTE(bill): CodeView stores definition locations even in type-only objects with no checksums
+			if (lb_using_object_cache() && build_context.metrics.os == TargetOs_windows && e->file != nullptr &&
+			    (is_record || e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr)) {
+				lb_cache_debug_input(m, lb_debug_type_key(e));
+			}
 			scope = lb_get_base_scope_metadata(m, e);
 			if (scope != nullptr) {
 				file = LLVMDIScopeGetFile(scope);
