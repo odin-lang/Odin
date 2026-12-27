@@ -315,3 +315,49 @@ open_permissions :: proc(t: ^testing.T) {
 	res := posix.fstat(fd, &stat)
 	testing.expectf(t, res == .OK, "failed to stat: %v", posix.strerror())
 }
+
+@(test)
+test_wait_status :: proc(t: ^testing.T) {
+	wait_for :: proc(t: ^testing.T, pid: posix.pid_t, loc := #caller_location) -> (status: c.int, ok: bool) {
+		for {
+			wpid := posix.waitpid(pid, &status, {})
+			if wpid == -1 && posix.errno() == .EINTR {
+				continue
+			}
+			ok = testing.expectf(t, wpid == pid, "waitpid() failure: %v", posix.strerror(), loc=loc)
+			return
+		}
+	}
+
+	for code in ([]c.int{0, 1, 255}) {
+		pid := posix.fork()
+		if pid == 0 {
+			posix._exit(code)
+		}
+		if !testing.expectf(t, pid != -1, "fork() failure: %v", posix.strerror()) {
+			return
+		}
+
+		status := wait_for(t, pid) or_continue
+		testing.expectf(t, posix.WIFEXITED(status),    "exit code %v: expected WIFEXITED, status: %x", code, status)
+		testing.expectf(t, !posix.WIFSIGNALED(status), "exit code %v: unexpected WIFSIGNALED, status: %x", code, status)
+		testing.expect_value(t, posix.WEXITSTATUS(status), code)
+	}
+
+	{
+		pid := posix.fork()
+		if pid == 0 {
+			posix.kill(posix.getpid(), .SIGKILL)
+			posix._exit(1)
+		}
+		if !testing.expectf(t, pid != -1, "fork() failure: %v", posix.strerror()) {
+			return
+		}
+
+		if status, ok := wait_for(t, pid); ok {
+			testing.expectf(t, posix.WIFSIGNALED(status), "expected WIFSIGNALED, status: %x", status)
+			testing.expectf(t, !posix.WIFEXITED(status),  "unexpected WIFEXITED, status: %x", status)
+			testing.expect_value(t, posix.WTERMSIG(status), posix.Signal.SIGKILL)
+		}
+	}
+}

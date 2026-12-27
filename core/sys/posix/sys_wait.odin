@@ -420,7 +420,8 @@ when ODIN_OS == .Darwin {
 
 	@(private)
 	_WIFSIGNALED :: #force_inline proc "contextless" (x: c.int) -> bool {
-		return (x & 0xffff) - 1 < 0xff
+		// NOTE: must be unsigned, so that a status of 0 (a clean exit) wraps around instead of becoming -1.
+		return c.uint(x & 0xffff) - 1 < 0xff
 	}
 
 	@(private)
