@@ -130,6 +130,11 @@ Map_Flag_Bits :: enum c.int {
 	PRIVATE   = log2(MAP_PRIVATE),
 	// Changes are shared.
 	SHARED    = log2(MAP_SHARED),
+
+	// NOTE: `MAP_NORESERVE` is a separate constant because it has no value on some platforms.
+	// Use it like `posix.MAP_NORESERVE + { .PRIVATE, .ANONYMOUS }`.
+
+	_MAX = 31,
 }
 Map_Flags :: bit_set[Map_Flag_Bits; c.int]
 
@@ -184,6 +189,13 @@ when ODIN_OS == .Darwin || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS 
 	MAP_SHARED    :: 0x0001
 	MAP_ANONYMOUS :: 0x0020 when ODIN_OS == .Linux else 0x1000
 
+	when ODIN_OS == .OpenBSD {
+		MAP_NORESERVE :: Map_Flags{}
+	} else {
+		_MAP_NORESERVE :: 0x4000 when ODIN_OS == .Linux else 0x0040
+		MAP_NORESERVE  :: Map_Flags{Map_Flag_Bits(log2(_MAP_NORESERVE))}
+	}
+
 	when ODIN_OS == .Darwin {
 		MS_INVALIDATE :: 0x0002
 		_MS_SYNC      :: 0x0010
@@ -220,6 +232,7 @@ when ODIN_OS == .Darwin || ODIN_OS == .NetBSD || ODIN_OS == .OpenBSD || ODIN_OS 
 	MAP_PRIVATE   :: 0x0002
 	MAP_SHARED    :: 0x0001
 	MAP_ANONYMOUS :: 0x1000
+	MAP_NORESERVE :: Map_Flags{} // NOTE: not defined in the headers
 
 	MS_ASYNC      :: 0x0001
 	MS_INVALIDATE :: 0x0002

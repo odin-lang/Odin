@@ -115,6 +115,22 @@ test_fcntl :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_mmap_noreserve :: proc(t: ^testing.T) {
+	SIZE :: 1 << 16
+
+	addr := posix.mmap(nil, SIZE, { .READ, .WRITE }, posix.MAP_NORESERVE + { .PRIVATE, .ANONYMOUS })
+	if !testing.expectf(t, addr != posix.MAP_FAILED, "mmap failure: %v", posix.strerror(posix.errno())) {
+		return
+	}
+
+	bytes := ([^]byte)(addr)
+	bytes[SIZE-1] = 1
+	testing.expect_value(t, bytes[SIZE-1], 1)
+
+	testing.expect_value(t, posix.munmap(addr, SIZE), posix.result.OK)
+}
+
+@(test)
 test_fnmatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, posix.fnmatch("*.odin", #file, {}), 0)
 	testing.expect_value(t, posix.fnmatch("*.txt", #file, {}), posix.FNM_NOMATCH)
