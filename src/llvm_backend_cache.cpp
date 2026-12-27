@@ -42,7 +42,64 @@ struct lbProcedureSample {
 	isize        end_rtti;
 };
 
+// The shadow plan cannot authorize object reuse. Each on-disk record is
+// followed by copy_count procedure ids of possible inline dependencies.
+struct lbOverlayRecord {
+	u64 id;
+	u64 body;
+	u64 locations;
+	u64 emission;
+	u64 machine;
+	u64 copy_count;
+};
+gb_global isize const LB_OVERLAY_RECORD_WORDS = gb_size_of(lbOverlayRecord)/gb_size_of(u64);
+GB_STATIC_ASSERT(LB_OVERLAY_RECORD_WORDS == 6);
+
+enum lbOverlayDecision : u8 {
+	lbOverlay_Module, // Default until the complete module baseline has matched
+	lbOverlay_Body,
+	lbOverlay_Position,
+	lbOverlay_Layout,
+	lbOverlay_Inline,
+	lbOverlay_Keep,
+};
+
+gb_global char const *const lb_overlay_decision_names[] = {"module", "body", "position", "layout", "inline", "keep"};
+GB_STATIC_ASSERT(gb_count_of(lb_overlay_decision_names) == lbOverlay_Keep+1);
+
+struct lbOverlayProcedure {
+	String     symbol;
+	u64        body;
+	u64        locations;
+	u64        emission;
+	u64        machine;
+	u64        ticks;
+	Slice<u64> copies;
+
+	lbOverlayRecord const *previous;
+	lbOverlayDecision      decision;
+};
+
+struct lbOverlayModule {
+	Fingerprint context;
+	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
+	bool blocked;        // Current declarations or object cannot form a baseline
+	bool shared_changed; // Previous shared inputs no longer match
+	bool matched;        // All previous declarations still belong to this module
+};
+
+gb_internal lbOverlayProcedure *lb_overlay_lookup(lbOverlayModule *module, u64 id) {
+	if (id == 0 || id == U64_MAX) {
+		return nullptr;
+	}
+	return map_get(&module->procedures, id);
+}
+
+gb_internal void lb_overlay_object(lbModule *m, String object);
+gb_internal bool lb_overlay_save(lbGenerator *gen, u64 manifest);
+
 struct lbProcedureProfile {
+	lbOverlayModule overlay;
 	Array<lbProcedureSample> bodies;
 	Array<u64>               rtti;
 	gbString                 records;
@@ -309,6 +366,13 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		}
 
 		auto &entities = work->entities[i];
+		lbOverlayModule *overlay = nullptr;
+		Array<u64> shared = {};
+		if (build_context.internal_shadow_overlays) {
+			overlay = &m->fingerprint->profile->overlay;
+			overlay->context = *h;
+			shared.allocator = temporary_allocator();
+		}
 		isize procedure_count = 0;
 
 		auto facts = array_make<u64>   (temporary_allocator(), 0, entities.count);
@@ -317,6 +381,8 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		Array<u64> globals = {};
 		globals.allocator = temporary_allocator();
 		for (Entity *e : entities) {
+			bool procedure = e->kind == Entity_Procedure && !e->Procedure.is_foreign;
+			String source = e->file != nullptr ? e->file->fullpath : String{};
 			Fingerprint decl = {};
 			if (e->kind == Entity_Constant) {
 				i64 value = 0;
@@ -337,12 +403,19 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 					// Compact the worker's scratch list as we consume it.
 					entities[procedure_count++] = e;
 				}
-				if (m->fingerprint->profile != nullptr && e->kind == Entity_Procedure && !e->Procedure.is_foreign) {
-					lb_profile_record(m, e, lb_get_entity_name(m, e));
+				if (m->fingerprint->profile != nullptr && procedure) {
+					String symbol = lb_get_entity_name(m, e);
+					lb_profile_record(m, e, symbol);
+					if (overlay != nullptr && fp->procedure != nullptr) {
+						Fingerprint signature = {fp->procedure->interface_hash};
+						fp_add(&signature, fp->procedure->abi);
+						fp_add(&signature, symbol);
+						fp_add(&signature, source);
+						array_add(&shared, signature.hash);
+					}
 				}
 			}
 
-			String source   = e->file != nullptr ? e->file->fullpath : String{};
 			String checksum = lb_fp_checksum(e->file);
 			fp_add(&decl, e->token.string);
 			fp_add(&decl, source);
@@ -353,6 +426,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 
 			array_add(&facts, decl.hash);
+			if (overlay != nullptr && !procedure) {
+				array_add(&shared, decl.hash);
+			}
 			if (e->kind == Entity_Variable) {
 				array_add(&globals, e->interface_fingerprint.load(std::memory_order_relaxed));
 			}
@@ -364,6 +440,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 		}
 
+		if (overlay != nullptr) {
+			fp_add_sorted_hashes(&overlay->context, shared);
+		}
 		lb_fp_procedure_locations(m->fingerprint, array_slice(entities, 0, procedure_count));
 		fp_unique_hashes(m->fingerprint->current.deps[lbCache_Checksums]);
 		fp_add_sorted_hashes(h, facts);
@@ -673,6 +752,7 @@ gb_internal bool lb_using_object_cache(void) {
 struct lbProjectCache {
 	String dir;
 	String manifest;
+	u64    previous_hash;
 	gbFile lock;
 	bool   sweep; // Recover objects no longer accounted for by the previous manifest
 };
@@ -776,6 +856,7 @@ gb_internal bool lb_cache_owned_file(String name) {
 	}
 	return string_ends_with(name, str_lit(".tmp")) &&
 	       (string_starts_with(name, str_lit("manifest.odinc.")) ||
+	        string_starts_with(name, str_lit("overlays.odinc.")) ||
 	        string_starts_with(name, str_lit("procedures.tsv.")));
 }
 
@@ -863,7 +944,7 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 		gb_printf_err("Cannot publish object cache manifest\n");
 		return false;
 	}
-	return true;
+	return !build_context.internal_shadow_overlays || lb_overlay_save(gen, hash);
 }
 
 gb_internal bool lb_cache_finish(lbGenerator *gen, isize patched) {
@@ -881,6 +962,13 @@ gb_internal bool lb_cache_finish(lbGenerator *gen, isize patched) {
 		debugf("Cannot mark object cache clean, will retry on the next build\n");
 	}
 	return true;
+}
+
+gb_internal void lb_cache_invalidate_shared(lbModuleFingerprint *fp) {
+	fp->candidate = false;
+	if (build_context.internal_shadow_overlays) {
+		fp->profile->overlay.shared_changed = true;
+	}
 }
 
 struct lbCacheOwner {
@@ -1013,7 +1101,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			// A surviving owner may have lost the referenced global to another partition.
 			lbCacheOwner const &owner = owners[cast(isize)index];
 			if (!owner.same_globals) {
-				fp->candidate = false;
+				lb_cache_invalidate_shared(fp);
 			} else {
 				refs[i] = cast(u64)owner.module->fingerprint->index;
 			}
@@ -1025,7 +1113,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			}
 			lbModule *owner = owners[cast(isize)index].module;
 			if (owner == nullptr || owner->load_file == nullptr) {
-				fp->candidate = false;
+				lb_cache_invalidate_shared(fp);
 			} else {
 				index = cast(u64)owner->fingerprint->index;
 			}
@@ -1034,7 +1122,11 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 	if (removed_views) {
 		gen->default_module.fingerprint->candidate = false;
 	}
-	return words == end;
+	if (words != end) {
+		return false;
+	}
+	gen->cache->previous_hash = *cast(u64 *)data.text;
+	return true;
 }
 
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type) {
@@ -1274,13 +1366,15 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 			fp->candidate &= prior->candidate && prior->id == fp->id;
 		}
 
-		if (!fp->candidate) {
+		if (!fp->candidate && !build_context.internal_shadow_overlays) {
 			continue;
 		}
 
 		auto *lookup = temporary_alloc_item<lbCacheLookup>();
 		lookup->module = m;
-		fp->candidate = lb_cache_check_debug_inputs(lookup, &inputs);
+		if (!lb_cache_check_debug_inputs(lookup, &inputs)) {
+			lb_cache_invalidate_shared(fp);
+		}
 		if (fp->candidate && fp->previous.object != 0) {
 			thread_pool_add_task(lb_cache_check_object, lookup);
 		}
@@ -1597,6 +1691,9 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 		return true;
 	}
 
+	if (build_context.internal_shadow_overlays) {
+		lb_overlay_object(m, fresh);
+	}
 	if (fp->candidate) {
 		if (cache_read_file(fp->path) == fresh) {
 			fp->result = lbFingerprint_Verified;

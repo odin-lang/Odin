@@ -485,6 +485,60 @@ target :: proc() {}
             assert direct[1] != moved[1] and direct[2] != moved[2]
 
 
+def check_shadow_overlays(odin, root):
+    if sys.platform != "win32":
+        return
+    main = root / "src" / "main.odin"
+    source = """package main
+total: int
+leaf :: #force_inline proc(x: int) -> int {return x + 1}
+middle :: #force_inline proc(x: int) -> int {return leaf(x)}
+caller :: #force_no_inline proc(x: int) -> int {return middle(x)}
+regular :: #force_no_inline proc(x: int) -> int {return x - 2}
+generic :: #force_no_inline proc(x: $T) -> T {return x + 3}
+line :: #force_no_inline proc() -> int {return int(#location().line)}
+main :: proc() {
+    total = caller(1) + regular(2) + int(generic(i32(42))) + int(generic(i64(5))) + line()
+}
+"""
+
+    def plan(text, *flags):
+        main.write_text(text)
+        obj, log = build(odin, root, "verify", "-internal-shadow-overlays",
+                         "-internal-shuffle-global-entities:1879", *flags)
+        full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
+        assert obj == full and "0 missed," in log, log
+        profile = project_cache(root / "cache") / "procedures.tsv"
+        rows = [line.split("\t") for line in profile.read_text(encoding="utf-8").splitlines()]
+        names = {row[1]: row[-1] for row in rows if row[0] == "D"}
+        return {names[row[1]]: row[2] for row in rows if row[0] == "S" and names[row[1]].startswith("main::")}
+
+    for flags in [(), ("-debug",)]:
+        cold = plan(source, *flags)
+        assert set(cold.values()) == {"module"}
+        changed = source.replace("x + 1", "x + 9")
+        decisions = plan(changed, *flags)
+        assert decisions["main::leaf"] == "body"
+        assert decisions["main::middle"] == decisions["main::caller"] == "inline"
+        assert decisions["main::regular"] == "keep"
+        instances = [name for name in decisions if name.startswith("main::generic:")]
+        assert len(instances) == 2 and all(decisions[name] == "keep" for name in instances)
+        generic = changed.replace("x + 3", "x + 4")
+        decisions = plan(generic, *flags)
+        assert all(decisions[name] == "body" for name in instances)
+        moved = generic.replace("line ::", "\nline ::")
+        decisions = plan(moved, *flags)
+        assert decisions["main::line"] == "position"
+        assert decisions["main::regular"] == "keep"
+
+        # Bad observations must only disable predictions. Normal cache use stays valid.
+        sidecar = project_cache(root / "cache") / "overlays.odinc"
+        sidecar.write_bytes(sidecar.read_bytes()[:-1])
+        assert set(plan(source, *flags).values()) == {"module"}
+        _, log = build(odin, root, "cache", *flags)
+        check_reuse(log)
+
+
 def check_procedure_profile(odin, root):
     flag = "-internal-profile-procedures"
     main = root / "src" / "main.odin"
@@ -1357,6 +1411,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_runtime_locations(odin, root)
         check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
+        check_shadow_overlays(odin, root)
 
 
 if __name__ == "__main__":

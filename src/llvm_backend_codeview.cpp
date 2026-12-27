@@ -1,3 +1,25 @@
+#if defined(GB_SYSTEM_WINDOWS)
+gb_internal IMAGE_FILE_HEADER *lb_coff_header(String object) {
+	if (object.len < IMAGE_SIZEOF_FILE_HEADER) {
+		return nullptr;
+	}
+	auto *header = cast(IMAGE_FILE_HEADER *)object.text;
+	if (header->Machine != IMAGE_FILE_MACHINE_AMD64 || header->SizeOfOptionalHeader != 0) {
+		return nullptr;
+	}
+	isize start = IMAGE_SIZEOF_FILE_HEADER + header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
+	isize table = header->PointerToSymbolTable;
+	if (table < start || table > object.len) {
+		return nullptr;
+	}
+	if (header->NumberOfSymbols > (object.len-table)/IMAGE_SIZEOF_SYMBOL) {
+		return nullptr;
+	}
+
+	return header;
+}
+#endif
+
 #if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
 
 gb_internal bool lb_can_patch_codeview() {
@@ -143,22 +165,12 @@ gb_internal bool lb_cv_patch_section(lbCacheLookup *lookup, String data, IMAGE_A
 
 // Mutate only the worker's scratch copy. Discard it if any input cannot be accounted for.
 gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
-	if (object.len < IMAGE_SIZEOF_FILE_HEADER) {
-		return false;
-	}
-	auto *header = cast(IMAGE_FILE_HEADER *)object.text;
-	if (header->Machine != IMAGE_FILE_MACHINE_AMD64 || header->SizeOfOptionalHeader != 0) {
+	auto *header = lb_coff_header(object);
+	if (header == nullptr) {
 		return false;
 	}
 	isize start = IMAGE_SIZEOF_FILE_HEADER + header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
 	isize table = header->PointerToSymbolTable;
-	if (table < start || table > object.len) {
-		return false;
-	}
-	if (header->NumberOfSymbols > (object.len-table)/IMAGE_SIZEOF_SYMBOL) {
-		return false;
-	}
-
 	auto *sections = cast(IMAGE_SECTION_HEADER *)(header+1);
 	auto *symbols  = cast(IMAGE_SYMBOL *)(object.text+table);
 

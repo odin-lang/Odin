@@ -32,6 +32,7 @@
 #include "llvm_backend_asm.cpp"
 #include "llvm_backend_cache.cpp"
 #include "llvm_backend_profile.cpp"
+#include "llvm_backend_overlay.cpp"
 
 gb_internal String get_default_microarchitecture() {
 	String default_march = str_lit("generic");
@@ -4886,6 +4887,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	defer (if (build_context.internal_profile_procedures) {
 		for (lbModule *m : gen->all_modules) {
+			map_destroy(&m->fingerprint->profile->overlay.procedures);
 			gb_string_free(m->fingerprint->profile->records);
 		}
 	});
@@ -4925,6 +4927,12 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (lb_using_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
+		if (build_context.internal_shadow_overlays) {
+			TIME_SECTION("Plan procedure overlays");
+			if (!lb_overlay_plan(gen)) {
+				return false;
+			}
+		}
 		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->active_modules.count, cast(isize)gen->active_modules.count);
 	}
 	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
@@ -4946,6 +4954,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 
 	if (build_context.internal_profile_procedures) {
+		if (build_context.internal_shadow_overlays && !lb_overlay_verify(gen)) {
+			return false;
+		}
 		TIME_SECTION("Write procedure profile");
 		if (!lb_write_procedure_profile(gen)) {
 			return false;

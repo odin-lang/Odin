@@ -1,5 +1,6 @@
 // A profile is an observation of this compilation. It is never an input to reuse.
-// D = pre-IR declaration, P = generated body, M = module, with times in timer ticks.
+// D = pre-IR declaration, S = shadow decision, P = generated body, M = module.
+// Times are in timer ticks.
 gb_internal void lb_profile_rtti(lbModule *m, u64 id, isize index) {
 	Fingerprint h = {};
 	fp_add(&h, id);
@@ -163,11 +164,23 @@ gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProc
 	}
 
 	auto &records = profile->records;
+	u64 id = lb_procedure_id(m, e, symbol);
 	records = gb_string_append_fmt(records, "%c\t%016llx\t%016llx\t%016llx\t%016llx\t",
-	                               sample == nullptr ? 'D' : 'P', cast(unsigned long long)lb_procedure_id(m, e, symbol),
+	                               sample == nullptr ? 'D' : 'P', cast(unsigned long long)id,
 	                               cast(unsigned long long)proc.interface_hash, cast(unsigned long long)proc.abi,
 	                               cast(unsigned long long)body);
 	if (sample == nullptr) {
+		if (build_context.internal_shadow_overlays) {
+			auto &module = profile->overlay;
+			lbOverlayProcedure p = {};
+			p.symbol = symbol;
+			p.body = body;
+			p.locations = fp != nullptr ? fp->locations : 0;
+			if (id == 0 || id == U64_MAX || body == 0 || proc.interface_hash == 0 || proc.abi == 0 ||
+			    map_set_if_not_previously_exists(&module.procedures, id, p)) {
+				module.blocked = true;
+			}
+		}
 		records = gb_string_append_fmt(records, "%.*s\n", LIT(symbol));
 		return;
 	}
@@ -183,10 +196,12 @@ gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProc
 	if (sample->helper != nullptr) {
 		instructions += lb_profile_body(sample->helper, &edges);
 	}
+	u64 lowering = lb_profile_lowering(sample->proc->value);
 	records = gb_string_append_fmt(records, "%016llx\t%llu\t%td\t%.*s",
-	                               cast(unsigned long long)lb_profile_lowering(sample->proc->value),
+	                               cast(unsigned long long)lowering,
 	                               cast(unsigned long long)sample->ticks, instructions, LIT(symbol));
 
+	isize first_edge = gb_string_length(records);
 	auto rtti = array_slice(profile->rtti, sample->first_rtti, sample->end_rtti);
 	lb_profile_edges(&records, 'F', edges.functions);
 	lb_profile_edges(&records, 'I', edges.bodies);
@@ -194,6 +209,30 @@ gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProc
 	lb_profile_edges(&records, 'E', edges.inputs);
 	lb_profile_edges(&records, 'T', rtti);
 
+	if (build_context.internal_shadow_overlays) {
+		auto &module = profile->overlay;
+		lbOverlayProcedure *p = lb_overlay_lookup(&module, id);
+		if (p != nullptr) {
+			if (p->emission != 0 || p->symbol != symbol || p->body != body) {
+				module.blocked = true;
+			}
+			Fingerprint inputs = {lowering};
+			fp_add(&inputs, instructions);
+			// The five edge lists above are sorted, unique and tagged.
+			fp_bytes(&inputs, records+first_edge, gb_string_length(records)-first_edge);
+			p->emission = inputs.hash;
+			p->ticks = sample->ticks;
+			if (edges.bodies.count != 0) {
+				p->copies = slice_clone_from_array(permanent_allocator(), edges.bodies);
+			}
+			if (!build_context.ODIN_DEBUG && sample->proc->runtime_locations.hash == 0) {
+				p->locations = 0;
+			}
+			if (sample->helper != nullptr) {
+				p->machine = U64_MAX; // The wrapper alone cannot certify its helper.
+			}
+		}
+	}
 	records = gb_string_appendc(records, "\n");
 }
 

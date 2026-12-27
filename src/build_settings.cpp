@@ -660,6 +660,7 @@ struct BuildContext {
 	BuildCacheData  build_cache_data;
 
 	bool internal_profile_procedures;
+	bool internal_shadow_overlays;
 	bool internal_no_inline;
 	bool internal_by_reference;
 	bool internal_weak_monomorphization;

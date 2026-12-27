@@ -587,6 +587,7 @@ enum BuildFlagKind {
 	BuildFlag_InternalObjectCache,
 	BuildFlag_InternalVerifyObjectCache,
 	BuildFlag_InternalProfileProcedures,
+	BuildFlag_InternalShadowOverlays,
 	BuildFlag_InternalNoInline,
 	BuildFlag_InternalByReference,
 	BuildFlag_InternalWeakMonomorphization,
@@ -676,6 +677,7 @@ gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
 
 	// Timings and reports
 	case BuildFlag_InternalProfileProcedures:
+	case BuildFlag_InternalShadowOverlays:
 	case BuildFlag_ShowTimings:
 	case BuildFlag_ShowMoreTimings:
 	case BuildFlag_ExportTimings:
@@ -849,6 +851,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalObjectCache,        str_lit("internal-object-cache"),        BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyObjectCache,  str_lit("internal-verify-object-cache"), BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalCached,          str_lit("internal-cached"),           BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
@@ -2028,6 +2031,9 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.cached = true;
 							build_context.use_separate_modules = true;
 							break;
+						case BuildFlag_InternalShadowOverlays:
+							build_context.internal_shadow_overlays = true;
+							/* fallthrough */
 						case BuildFlag_InternalProfileProcedures:
 							build_context.internal_profile_procedures = true;
 							break;
@@ -2311,7 +2317,10 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		bad_flags = true;
 	}
 
-	if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
+	if (build_context.internal_shadow_overlays && build_context.fingerprint_mode != Fingerprint_VerifyObjects) {
+		gb_printf_err("-internal-shadow-overlays requires -internal-verify-object-cache\n");
+		bad_flags = true;
+	} else if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
 		gb_printf_err("-internal-profile-procedures requires -internal-object-cache or -internal-verify-object-cache\n");
 		bad_flags = true;
 	}
