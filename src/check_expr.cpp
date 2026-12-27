@@ -1095,6 +1095,10 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	entity->flags = 0;
 
 	entity->Procedure.optimization_mode = base_entity->Procedure.optimization_mode;
+	entity->Procedure.has_instrumentation = base_entity->Procedure.has_instrumentation;
+	entity->Procedure.no_sanitize_address = base_entity->Procedure.no_sanitize_address;
+	entity->Procedure.no_sanitize_memory  = base_entity->Procedure.no_sanitize_memory;
+	entity->Procedure.no_sanitize_thread  = base_entity->Procedure.no_sanitize_thread;
 	entity->Procedure.futex = base_entity->Procedure.futex;
 	entity->Procedure.futex_parameter = base_entity->Procedure.futex_parameter;
 	entity->Procedure.synchronizes        = base_entity->Procedure.synchronizes;
