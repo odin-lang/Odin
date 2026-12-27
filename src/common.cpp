@@ -145,7 +145,7 @@ gb_internal int i32_cmp(i32 x, i32 y) {
 gb_internal u32 fnv32a(void const *data, isize len) {
 	u8 const *bytes = cast(u8 const *)data;
 	u32 h = 0x811c9dc5;
-	
+
 	for (; len >= 8; len -= 8, bytes += 8) {
 		h = (h ^ bytes[0]) * 0x01000193;
 		h = (h ^ bytes[1]) * 0x01000193;
@@ -166,7 +166,7 @@ gb_internal u32 fnv32a(void const *data, isize len) {
 gb_internal u64 fnv64a(void const *data, isize len, u64 seed=0xcbf29ce484222325ull) {
 	u8 const *bytes = cast(u8 const *)data;
 	u64 h = seed;
-	
+
 	for (; len >= 8; len -= 8, bytes += 8) {
 		h = (h ^ bytes[0]) * 0x100000001b3ull;
 		h = (h ^ bytes[1]) * 0x100000001b3ull;
@@ -958,6 +958,43 @@ gb_internal bool file_write_parts(char const *path, String const *parts, isize c
 	return true;
 }
 
+gb_internal bool file_open_locked(gbFile *file, String path) {
+	TEMPORARY_ALLOCATOR_GUARD();
+#if defined(GB_SYSTEM_WINDOWS)
+	String16 name = string_to_win32_path(temporary_allocator(), path);
+	HANDLE handle = CreateFileW(cast(wchar_t *)name.text, GENERIC_READ|GENERIC_WRITE,
+	                            FILE_SHARE_READ|FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (handle == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+
+	OVERLAPPED offset = {};
+	if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset)) {
+		CloseHandle(handle);
+		return false;
+	}
+
+	file->fd.p = handle;
+#else
+	int fd = open(alloc_cstring(temporary_allocator(), path), O_RDWR|O_CREAT|O_CLOEXEC, 0600);
+	if (fd < 0) {
+		return false;
+	}
+	struct flock lock = {};
+	lock.l_type = F_WRLCK;
+	lock.l_whence = SEEK_SET;
+	while (fcntl(fd, F_SETLKW, &lock) == -1) {
+		if (errno != EINTR) {
+			close(fd);
+			return false;
+		}
+	}
+	file->fd.i = fd;
+#endif
+	file->ops = gbDefaultFileOperations;
+	return true;
+}
+
 // Write beside the destination so a single rename publishes all parts together.
 gb_internal bool file_write_atomic(String path, String const *parts, isize count) {
 	TEMPORARY_ALLOCATOR_GUARD();
@@ -1003,13 +1040,13 @@ gb_internal bool file_write_atomic(String path, String const *parts, isize count
 
 struct LoadedFile {
 	void *handle;
-	
+
 	void const *data;
 	i32         size;
 };
 enum LoadedFileError {
 	LoadedFile_None,
-	
+
 	LoadedFile_Empty,
 	LoadedFile_FileTooLarge,
 	LoadedFile_Invalid,

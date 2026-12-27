@@ -1,5 +1,6 @@
 """Compare incremental objects with independent separate-module builds."""
 
+import concurrent.futures
 import hashlib
 import re
 import subprocess
@@ -34,8 +35,13 @@ def build(odin, root, mode, *flags, corrupt=False, argv0=None):
         return objects, p.stdout
 
 
+def project_cache(root):
+    manifest, = root.glob("*/manifest.odinc")
+    return manifest.parent
+
+
 def cached_main_object(root, objects):
-    return next(p for p in (root / "cache").glob("object-main-*.obj")
+    return next(p for p in project_cache(root / "cache").glob("object-main-*.obj")
                 if p.read_bytes() == objects["main.obj"])
 
 
@@ -66,6 +72,9 @@ def compare(odin, root, *flags, generated=None):
     if f"0 reused, {len(full)} generated, {len(full)} verified," not in report:
         raise AssertionError(report)
     print(msg.strip())
+    # Every completed snapshot should own exactly its current objects.
+    entries = project_cache(root / "cache").glob("object-*.obj")
+    assert sorted(p.read_bytes() for p in entries) == sorted(full.values())
     return full
 
 
@@ -105,15 +114,77 @@ def check_flags(odin, root, original):
         compare(odin, root, generated=len(original))
 
 
+def check_project_caches(odin, root, cache=None):
+    out = root / "projects"
+    out.mkdir(exist_ok=True)
+    base = cache or out / ".odin-cache" / "projects"
+    foo, bar = out / "foo.odin", out / "bar.odin"
+    for src in (foo, bar):
+        src.write_text('package main\nimport "core:fmt"\nmain :: proc() {fmt.println(#config(VALUE, 0))}\n')
+
+    def link(src, value, *flags, verify=False, concurrent_build=False):
+        exe = out / f"{src.stem}.exe"
+        if concurrent_build and cache:
+            exe = out / str(value) / exe.name
+            exe.parent.mkdir()
+        mode = "-internal-verify-object-cache" if verify else "-internal-object-cache"
+        args = [odin, "build", src, "-file", f"-out:{exe}", "-thread-count:2", f"-define:VALUE={value}",
+                *flags, f"{mode}:{cache}" if cache else mode]
+        p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+        if p.returncode:
+            raise AssertionError(p.stdout)
+        if not concurrent_build or cache:
+            assert int(subprocess.check_output([exe], timeout=10)) == value
+        return p.stdout
+
+    link(foo, 1)
+    first = project_cache(base)
+    link(bar, 2)
+    second, = {p.parent for p in base.glob("*/manifest.odinc")} - {first}
+    untouched = {p: p.read_bytes() for p in second.iterdir()}
+    old = set(first.glob("object-*.obj"))
+    link(foo, 3, "-debug")
+    assert old - set(first.glob("object-*.obj"))
+    check_reuse(link(foo, 3, "-debug", "-show-timings"))
+    link(foo, 3, "-debug", verify=True)
+
+    # Simulate interruption after object publication but before cleanup.
+    orphan = first / "object-unused-0123456789abcdef.obj"
+    orphan.write_bytes(b"orphan")
+    (first / "cache.lock").write_bytes(b"\x01")
+    check_reuse(link(foo, 3, "-debug"))
+    assert not orphan.exists()
+
+    # With the default cache, contend for the exact same executable.
+    # With a shared root, keep each output so we can run every variant.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(link, foo, i, "-debug", concurrent_build=True) for i in range(4, 12)]
+        for job in jobs:
+            report = job.result()
+            assert re.search(r"Object cache: [1-9]\d* reused, [1-9]\d* generated", report), report
+    if cache is None:
+        last = int(subprocess.check_output([out / "foo.exe"], timeout=10))
+        assert last in range(4, 12)
+        check_reuse(link(foo, last, "-debug"))
+
+    link(foo, 12, "-debug")
+    report = link(foo, 12, "-debug", verify=True)
+    check_reuse(link(foo, 12, "-debug"))
+    count = len(list(first.glob("object-*.obj")))
+    assert f"{count} generated, {count} verified," in report, (count, report)
+    assert {p.parent for p in base.glob("*/manifest.odinc")} == {first, second}
+    assert {p: p.read_bytes() for p in second.iterdir()} == untouched
+    check_reuse(link(bar, 2))
+
+
 def check_reset(odin, root):
     out = root / "out"
     out.mkdir()
-    cache = out / ".odin-cache" / "objects"
+    cache = out / ".odin-cache" / "projects"
     base = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}"]
     for flag in ("-internal-object-cache", "-internal-verify-object-cache"):
         subprocess.run([*base, flag], check=True)
-    if not (cache / "manifest.odinc").is_file():
-        raise AssertionError("missing default object cache")
+    project_cache(cache)
     subprocess.run([odin, "clear-cache", f"-out:{out}"], check=True)
     if cache.exists() or not (out / "main.obj").is_file():
         raise AssertionError("clear-cache must leave build outputs intact")
@@ -202,7 +273,7 @@ def verified_profile(odin, root, *flags):
                     "-thread-count:1", "-internal-shuffle-global-entities:1879", *flags)
     assert cached == full
     # Only the full build has a body record for every declaration.
-    decls, bodies = read_procedure_profile(root / "cache" / "procedures.tsv")
+    decls, bodies = read_procedure_profile(project_cache(root / "cache") / "procedures.tsv")
     return decls, bodies, full, log
 
 
@@ -416,7 +487,6 @@ target :: proc() {}
 
 def check_procedure_profile(odin, root):
     flag = "-internal-profile-procedures"
-    path = root / "cache" / "procedures.tsv"
     main = root / "src" / "main.odin"
     source = """package main
 total: int
@@ -436,7 +506,7 @@ main :: proc() {
     def profile(text, *flags):
         main.write_text(text)
         objects, _ = build(odin, root, "verify", flag, "-debug", *flags)
-        decls, bodies = read_procedure_profile(path)
+        decls, bodies = read_procedure_profile(project_cache(root / "cache") / "procedures.tsv")
         return objects, decls, bodies
 
     first, decls, bodies = profile(source, "-thread-count:1")
@@ -454,6 +524,7 @@ main :: proc() {
         cached, msg = build(odin, root, "cache", "-debug", *flags)
         check_reuse(msg)
         assert first == cached
+    path = project_cache(root / "cache") / "procedures.tsv"
     assert "\nP\t" not in path.read_text(encoding="utf-8")
 
     def target(old, new):
@@ -838,8 +909,8 @@ def check_codeview_checksums(odin, root):
         helper.write_text(function + b)
         patched, log = build(odin, root, "cache", "-debug", "-thread-count:4")
         check_reuse(log, patched=1)
-        if original.read_bytes() != before["main.obj"]:
-            raise AssertionError("patching overwrote the original cache entry")
+        if original.exists() != (a == b == ""):
+            raise AssertionError("expected only the current checksum variant in the cache")
         if (patched == before) != (a == b == ""):
             raise AssertionError("only the revert should reproduce the original object")
 
@@ -1070,7 +1141,7 @@ main :: proc() {
     main.write_text(main.read_text().replace("43", "42"))
     link()
     link("verify-object-cache")
-    manifest = cache / "manifest.odinc"
+    manifest = project_cache(cache) / "manifest.odinc"
     manifest.write_bytes(manifest.read_bytes()[:-1])
     if "Object cache: 0 reused," not in link():
         raise AssertionError("accepted a truncated manifest")
@@ -1159,6 +1230,8 @@ main :: proc() {
 	result = lib.answer()
 }
 """)
+        check_project_caches(odin, root)
+        check_project_caches(odin, root, root / "explicit")
         check_reset(odin, root)
         original = compare(odin, root)
         check_flags(odin, root, original)

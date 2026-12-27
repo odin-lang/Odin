@@ -5157,6 +5157,19 @@ int main(int arg_count, char const **arg_ptr) {
 			}
 		}
 
+		// The linker reads cache hits directly. Hold the lock across retries
+		// and until the linker has finished consuming this snapshot.
+		lbProjectCache cache = {};
+		if (lb_using_object_cache()) {
+			if (!lb_cache_open(&cache, checker)) {
+				return 1;
+			}
+			gen->cache = &cache;
+		}
+		defer (if (gen->cache != nullptr) {
+			gb_file_close(&cache.lock);
+		});
+
 		gbString label_code_gen = gb_string_make(heap_allocator(), "LLVM API Code Gen");
 		if (gen->all_modules.count > 1) {
 			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->all_modules.count);
@@ -5173,6 +5186,7 @@ int main(int arg_count, char const **arg_ptr) {
 			lbGenerator *previous = gen;
 			gen = permanent_alloc_item<lbGenerator>();
 			gen->previous = previous;
+			gen->cache = previous->cache;
 			if (!lb_init_generator(gen, checker) || !lb_fingerprint_modules(gen, args_fingerprint)) {
 				return 1;
 			}

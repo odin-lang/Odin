@@ -224,7 +224,7 @@ gb_internal bool lb_write_procedure_profile(lbGenerator *gen) {
 		array_add(&parts, make_string(cast(u8 *)profile->records, gb_string_length(profile->records)));
 	}
 
-	String path = concatenate_strings(temporary_allocator(), build_context.fingerprint_dir, str_lit("/procedures.tsv"));
+	String path = concatenate_strings(temporary_allocator(), gen->cache->dir, str_lit("/procedures.tsv"));
 	if (!file_write_atomic(path, parts.data, parts.count)) {
 		gb_printf_err("Cannot write procedure profile '%.*s'\n", LIT(path));
 		return false;
