@@ -431,7 +431,7 @@ when ODIN_OS == .Darwin {
 
 	@(private)
 	_WIFSTOPPED :: #force_inline proc "contextless" (x: c.int) -> bool {
-		return ((x & 0xffff) * 0x10001) >> 8 > 0x7f00
+		return (x & 0xff) == 0x7f
 	}
 
 	@(private)
