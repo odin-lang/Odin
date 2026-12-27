@@ -1229,6 +1229,7 @@ gb_internal lbValue lb_build_addr_ptr(lbProcedure *p, Ast *expr) {
 }
 
 gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenPos pos) {
+	lb_fp_runtime_location(p, pos);
 	String file = get_file_path_string(pos.file_id);
 	i32 line    = pos.line;
 	i32 col     = pos.column;

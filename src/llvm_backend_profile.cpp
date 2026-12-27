@@ -125,6 +125,9 @@ gb_internal isize lb_profile_body(lbProcedure *p, lbProfileEdges *edges) {
 		}
 	}
 
+	if (p->runtime_locations.hash != 0) {
+		array_add(&edges->inputs, p->runtime_locations.hash);
+	}
 	if (build_context.ODIN_DEBUG) {
 		array_add(&edges->inputs, locations.hash);
 	}

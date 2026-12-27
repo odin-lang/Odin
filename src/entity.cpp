@@ -398,6 +398,13 @@ struct Entity {
 gb_internal AsmRegClass check_asm_reg_class_from_type(Type *type);
 gb_internal bool is_type_internally_pointer_like(Type *t);
 
+gb_internal Entity *entity_alias_target(Entity *e) {
+	while ((e->flags & EntityFlag_Overridden) != 0 && e->aliased_of != nullptr) {
+		e = e->aliased_of;
+	}
+	return e;
+}
+
 gb_internal InternedString entity_interned_name(Entity *entity) {
 	auto name = entity->interned_name.load();
 	if (name.value == 0) {

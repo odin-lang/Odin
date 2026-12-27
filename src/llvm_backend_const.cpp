@@ -418,6 +418,7 @@ gb_internal lbValue lb_const_source_code_location_const(lbModule *m, String cons
 
 
 gb_internal lbValue lb_emit_source_code_location_const(lbProcedure *p, String const &procedure, TokenPos const &pos) {
+	lb_fp_runtime_location(p, pos);
 	lbModule *m = p->module;
 	return lb_const_source_code_location_const(m, procedure, pos);
 }

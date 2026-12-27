@@ -2134,10 +2134,7 @@ gb_internal Entity *resolve_alias_entity(CheckerContext *c, Entity *e, Type *nam
 	if (e->kind == Entity_Constant && e->state == EntityState_Unresolved) {
 		check_entity_decl(c, e, nullptr, named_type);
 	}
-	while ((e->flags & EntityFlag_Overridden) && e->aliased_of != nullptr) {
-		e = e->aliased_of;
-	}
-	return e;
+	return entity_alias_target(e);
 }
 
 gb_thread_local Array<Entity *> in_progress_alias_expansions;

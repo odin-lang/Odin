@@ -196,6 +196,16 @@ def read_procedure_profile(path):
     return decls, bodies
 
 
+def verified_profile(odin, root, *flags):
+    cached, log = build(odin, root, "cache", "-thread-count:8", *flags)
+    full, _ = build(odin, root, "verify", "-internal-profile-procedures",
+                    "-thread-count:1", "-internal-shuffle-global-entities:1879", *flags)
+    assert cached == full
+    # Only the full build has a body record for every declaration.
+    decls, bodies = read_procedure_profile(root / "cache" / "procedures.tsv")
+    return decls, bodies, full, log
+
+
 def check_private_procedures(odin, root):
     src = root / "src"
     main = src / "main.odin"
@@ -227,27 +237,15 @@ SIDE :: proc() -> int {return int(pick(i32(1))) + int(pick(i64(2)))}
 
     def profile(text, *flags):
         left.write_text(text.replace("SIDE", "left"))
-        cached, _ = build(odin, root, "cache", *flags)
-        full, _ = build(odin, root, "verify", "-internal-profile-procedures",
-                        "-internal-shuffle-global-entities:1879", *flags)
-        assert cached == full
-        _, bodies = read_procedure_profile(root / "cache" / "procedures.tsv")
+        _, bodies, _, _ = verified_profile(odin, root, *flags)
         return {name: fields[:4] for name, fields in bodies.items() if name.startswith("main::")}
 
     shifted = source.replace("package main", "package main\n")
     for flags in [(), ("-debug",)]:
         before = profile(source, *flags)
-        moved = profile(shifted, *flags)
-        assert before.keys() == moved.keys()
-        assert before["main::main"] == moved["main::main"]
         # Two files, two specializations, each with its own pair of nested procedures.
         assert len({v[1] for name, v in before.items() if "::pick:" in name}) == 2*2*3
-        for name, fields in before.items():
-            assert fields[:3] == moved[name][:3], name
-            if "[left.odin]" in name:
-                assert fields[3] != moved[name][3], name
-            else:
-                assert fields == moved[name], name
+        assert before == profile(shifted, *flags)
 
     # A file tag can change visibility without touching the declaration itself.
     tagged = source.replace('@(private="file")', '').replace("pick", "choose")
@@ -280,6 +278,86 @@ main :: proc() {total = left() + int(#location(left).line)}
     right.unlink()
 
 
+def check_runtime_locations(odin, root):
+    src = root / "src"
+    main = src / "main.odin"
+    lib = src / "lib" / "lib.odin"
+    main.write_text("""package main
+import "lib"
+total: int
+main :: proc() {total = lib.test(int(4)) + lib.test(i32(7))}
+""")
+
+    def profile(text, flags):
+        lib.write_text(text)
+        decls, bodies, obj, log = verified_profile(odin, root, *flags)
+        tests = {k: v for k, v in decls.items() if k.startswith("lib::test:")}
+        assert len(tests) == 2
+        inputs = {name: [edge for edge in bodies[name][6:] if edge.startswith("E")] for name in tests}
+        return tests, inputs, obj, log
+
+    for flags in [(), ("-debug",)]:
+        for body, runtime in [
+            ("v := int(x); return v + 1", False),
+            ("A :: [2]int{3, 4}; done: for {break done}; return A[0] + int(x)", False),
+            ("a := [8]int{}; return a[x]", True),
+            ("return int(#location().line)", True),
+            ("return caller_line()", True),
+        ]:
+            text = "package lib\ncaller_line :: proc(loc := #caller_location) -> int {return int(loc.line)}\n"
+            text += "test :: proc(x: $T) -> int {" + body + "}\n"
+            before, inputs, old, _ = profile(text, flags)
+            after, moved_inputs, new, log = profile(text.replace("test ::", "\ntest ::"), flags)
+            assert before == after, (body, flags, before, after)
+            if runtime or flags:
+                assert inputs != moved_inputs and old != new, (body, flags)
+            else:
+                assert inputs == moved_inputs, (body, flags)
+                check_reuse(log)
+            assert old["main.obj"] == new["main.obj"]
+
+    # Both callers infer the same N. A fresh signature probe and a lookup
+    # hit must agree even if a different thread creates the specialization.
+    matrices = """package lib
+square :: proc(a: $M/matrix[$N, N]$E) -> M {return a * a}
+apply :: proc{square}
+test :: proc(x: $T) -> int {
+    a: matrix[4, 4]f64
+    return int(apply(apply(a))[0, 0]) + int(x)
+}
+"""
+    profile(matrices, ())
+    for threads in (1, 8):
+        _, log = build(odin, root, "cache", f"-thread-count:{threads}")
+        check_reuse(log)
+
+    # Reusing a module must preserve its dependencies for the next edit.
+    # Move only the pure procedure first, then the location-consuming one.
+    main.write_text("""package main
+import "lib"
+total: int
+main :: proc() {total = lib.line() + lib.pure()}
+""")
+    text = """package lib
+line :: proc() -> int {return int(#location().column)}
+pure :: proc() -> int {return 42}
+"""
+    lib.write_text(text)
+    build(odin, root, "cache")
+    text = text.replace("pure ::", "\npure ::")
+    lib.write_text(text)
+    _, log = build(odin, root, "cache")
+    check_reuse(log)
+    lib.write_text(text.replace("line ::", "  line ::"))
+    compare(odin, root, generated=1)
+
+    # A folded #line affects the value even if no runtime location was emitted.
+    lib.write_text(text.replace("int(#location().column)", "#line"))
+    build(odin, root, "cache")
+    lib.write_text("\n" + lib.read_text())
+    compare(odin, root, generated=1)
+
+
 def check_default_arguments(odin, root):
     src = root / "src"
     main = src / "main.odin"
@@ -299,11 +377,7 @@ pick :: proc(x: $T, y: int, flag := true, n: T = 2, p: ^int = nil,
 
     def profile(text, *flags):
         lib.write_text(text)
-        cached, _ = build(odin, root, "cache", "-thread-count:8", *flags)
-        full, _ = build(odin, root, "verify", "-internal-profile-procedures",
-                        "-thread-count:4", "-internal-shuffle-global-entities:1879", *flags)
-        assert cached == full
-        decls, _ = read_procedure_profile(root / "cache" / "procedures.tsv")
+        decls, _, full, _ = verified_profile(odin, root, *flags)
         interfaces = {name: v[1] for name, v in decls.items() if name.startswith("lib::pick:")}
         assert len(interfaces) == 2
         return interfaces, decls["main::main"][3], full["main.obj"]
@@ -1207,6 +1281,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_link(odin, root)
         check_volatile(odin, root)
         check_private_procedures(odin, root)
+        check_runtime_locations(odin, root)
         check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
 

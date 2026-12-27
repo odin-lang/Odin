@@ -24,6 +24,7 @@ enum lbCacheDependency {
 	lbCache_Queries,
 	lbCache_References,
 	lbCache_Linkage,
+	lbCache_Locations, // Position keys of procedures that emitted runtime locations
 	lbCache_COUNT,
 };
 
@@ -52,6 +53,8 @@ struct lbModuleFingerprint {
 	lbProcedureProfile                *profile;
 	u64                                id;
 	Fingerprint                        globals;
+	Fingerprint                        all_locations; // Fallback for code without an independent declaration
+	Array<u64>                         location_keys; // Sorted procedure keys plus the fallback
 	lbCacheRecord                      previous;
 	lbCacheRecord                      current;
 	isize                              index;
@@ -134,11 +137,74 @@ gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
 	array_add(&m->fingerprint->current.deps[lbCache_Loads], cast(u64)owner->fingerprint->index);
 }
 
+gb_internal void lb_fp_procedure_locations(lbModuleFingerprint *fp, Array<Entity *> procedures) {
+	if (procedures.count == 0) {
+		return;
+	}
+
+	array_sort(procedures, llvm_global_entity_cmp);
+
+	auto &keys = fp->location_keys;
+	keys = array_make<u64>(permanent_allocator(), 0, procedures.count+1);
+
+	for (Entity *e : procedures) {
+		DeclFingerprint *decl = e->decl_info->fingerprint;
+		fp_add(&fp->current.key, decl->hash);
+		fp_add(&fp->all_locations, decl->locations);
+		array_add(&keys, decl->locations);
+	}
+
+	array_add(&keys, fp->all_locations.hash);
+	fp_sort_hashes(keys);
+}
+
+gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos) {
+	lbModuleFingerprint *fp = p->module->fingerprint;
+	if (fp == nullptr) {
+		return;
+	}
+	if (fp->profile != nullptr) {
+		fp_position(&p->runtime_locations, pos);
+	}
+
+	// Debug objects already depend on every declaration position.
+	if (fp->location_keys.count == 0) {
+		return;
+	}
+
+	Entity *e = p->entity;
+	u64 key = fp->all_locations.hash;
+	if (e != nullptr && e->kind == Entity_Procedure && fp_is_live_declaration(e)) {
+		key = e->decl_info->fingerprint->locations;
+	}
+
+	auto &used = fp->current.deps[lbCache_Locations];
+	if (used.count == 0 || used[used.count-1] != key) {
+		array_add(&used, key);
+	}
+}
+
+gb_internal bool lb_cache_locations_match(lbModuleFingerprint const *fp) {
+	auto const &now = fp->location_keys;
+	isize i = 0;
+	for (u64 key : fp->previous.deps[lbCache_Locations]) {
+		while (i < now.count && now[i] < key) {
+			i++;
+		}
+		if (i == now.count || now[i] != key) {
+			return false;
+		}
+	}
+	return true;
+}
+
 gb_internal u64 lb_fp_module_key(lbModule *m) {
 	lbModuleFingerprint *fp = m->fingerprint;
-	auto &inputs = fp->current.deps[lbCache_DebugInputs];
-	auto &loads  = fp->current.deps[lbCache_Loads];
-	if (inputs.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0) {
+	auto &deps = fp->current.deps;
+	auto &inputs    = deps[lbCache_DebugInputs];
+	auto &loads     = deps[lbCache_Loads];
+	auto &locations = deps[lbCache_Locations];
+	if (inputs.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0 && locations.count == 0) {
 		return fp->current.key.hash;
 	}
 
@@ -167,6 +233,7 @@ gb_internal u64 lb_fp_module_key(lbModule *m) {
 	}
 	fp_add_sorted_hashes(&h, procedures);
 	fp_add_sorted_hashes(&h, inputs);
+	fp_flush_set(&h, locations);
 	return h.hash;
 }
 
@@ -191,8 +258,6 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 }
 
 gb_internal u64 lb_procedure_id(lbModule *m, Entity *e, String symbol) {
-	// Moving a specialization between parts leaves its package and symbol intact.
-	// Module-local helpers can have the same name in several modules.
 	Fingerprint h = {};
 	if (e != nullptr && e->kind == Entity_Procedure && e->pkg != nullptr && !e->Procedure.is_foreign &&
 	    (e->flags & EntityFlag_CustomLinkage_Internal) == 0) {
@@ -243,7 +308,8 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 		}
 
-		auto const &entities = work->entities[i];
+		auto &entities = work->entities[i];
+		isize procedure_count = 0;
 
 		auto facts = array_make<u64>   (temporary_allocator(), 0, entities.count);
 		auto lines = array_make<String>(temporary_allocator());
@@ -263,7 +329,14 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 				fp_add(&decl, fp_type_id(type));
 				fp_add(&decl, value);
 			} else {
-				fp_add(&decl, e->decl_info->fingerprint->hash);
+				DeclFingerprint *fp = e->decl_info->fingerprint;
+				fp_add(&decl, fp->hash);
+				if (build_context.ODIN_DEBUG || e->kind != Entity_Procedure) {
+					fp_add(&decl, fp->locations);
+				} else {
+					// Compact the worker's scratch list as we consume it.
+					entities[procedure_count++] = e;
+				}
 				if (m->fingerprint->profile != nullptr && e->kind == Entity_Procedure && !e->Procedure.is_foreign) {
 					lb_profile_record(m, e, lb_get_entity_name(m, e));
 				}
@@ -291,6 +364,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 		}
 
+		lb_fp_procedure_locations(m->fingerprint, array_slice(entities, 0, procedure_count));
 		fp_unique_hashes(m->fingerprint->current.deps[lbCache_Checksums]);
 		fp_add_sorted_hashes(h, facts);
 		if (globals.count != 0) {
@@ -368,6 +442,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			DeclInfo *d = m->pkg->decl_info;
 			if (d != nullptr && d->fingerprint != nullptr) {
 				fp_add(h, d->fingerprint->hash);
+				fp_add(h, d->fingerprint->locations);
 			}
 		}
 		if (m->file != nullptr) {
@@ -613,7 +688,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v11"));
+	fp_add(&h, str_lit("odin-modules-v12"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -656,6 +731,7 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 		lbCacheRecord *r = &m->fingerprint->current;
 		if (!m->cached) {
 			fp_unique_hashes(r->deps[lbCache_Checksums]);
+			fp_unique_hashes(r->deps[lbCache_Locations]);
 		}
 		array_add(&words, r->key.hash);
 		array_add(&words, r->object);
@@ -794,7 +870,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		}
 
 		lbModuleFingerprint *fp = m->fingerprint;
-		fp->candidate = fp->current.key.hash == r->key.hash;
+		fp->candidate = fp->current.key.hash == r->key.hash && lb_cache_locations_match(fp);
 		for (isize i = 0; i < refs.count; i += 2) {
 			u64 index = refs[i];
 			if (index >= count) {

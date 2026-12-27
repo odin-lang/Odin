@@ -482,6 +482,7 @@ struct lbProcedure {
 
 	u32 global_generated_index;
 
+	Fingerprint      runtime_locations; // Emitted positions for procedure profiling
 	bool             uses_branch_location;
 	TokenPos         branch_location_pos;
 	TokenPos         curr_token_pos;
@@ -734,6 +735,7 @@ gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMVa
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
 gb_internal bool lb_using_object_cache(void);
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner);
+gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos);
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 gb_internal void lb_set_separate_modules_visibility(LLVMValueRef value, Entity *e);

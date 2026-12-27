@@ -933,7 +933,8 @@ struct DeclFingerprint {
 	bool                  uses_internal_linkage;
 	i64                   procedure_weight;
 	ProcedureFingerprint *procedure; // Only collected for procedure profiling
-	u64                   hash;
+	u64                   hash;      // Source bytes and resolved semantics
+	u64                   locations; // Declaration and child positions bound to that hash
 };
 
 gb_internal bool is_volatile_constant(Entity *e) {
@@ -7307,9 +7308,7 @@ gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 			continue;
 		}
 		Entity *original = e;
-		while ((e->flags & EntityFlag_Overridden) && e->aliased_of != nullptr) {
-			e = e->aliased_of;
-		}
+		e = entity_alias_target(e);
 		if (e->Procedure.is_foreign || (e->flags & EntityFlag_ProcBodyChecked) != 0) {
 			continue;
 		}
