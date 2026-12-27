@@ -225,6 +225,13 @@ gb_internal lbModule *lb_new_source_module(lbGenerator *gen, AstPackage *pkg, As
 	return m;
 }
 
+gb_internal i64 lb_estimate_code_size(Entity *e, Ast *code) {
+	if (e->kind == Entity_Procedure && build_context.fingerprint_mode != Fingerprint_Disabled) {
+		return gb_max(e->decl_info->fingerprint->procedure_weight, 1);
+	}
+	return gb_max(cast(i64)(ast_end_token(code).pos.offset - ast_token(code).pos.offset), 1);
+}
+
 gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes) {
 	i64 total = 0;
 	for (Entity *e : info->entities) {
@@ -248,7 +255,7 @@ gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *,
 		if (code == nullptr) {
 			continue;
 		}
-		i64 size = gb_max(cast(i64)(ast_end_token(code).pos.offset - ast_token(code).pos.offset), 1);
+		i64 size = lb_estimate_code_size(e, code);
 		i64 *found = map_get(sizes, e->file);
 		if (found) {
 			*found += size;
@@ -257,7 +264,28 @@ gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *,
 		}
 		total += size;
 	}
-	return total;
+
+	if (build_context.fingerprint_mode == Fingerprint_Disabled) {
+		// Preserve the legacy partition. gb_max used to evaluate the collection
+		// twice when the share exceeded one, doubling the accumulated file sizes.
+		i64 share = total / 32;
+		if (share > 1) {
+			for (auto &entry : *sizes) {
+				entry.value *= 2;
+			}
+		}
+		return gb_max(share, 1);
+	}
+
+	// Small changes to many instances of one procedure can otherwise move
+	// unrelated files. Round file totals up in eight steps per doubling.
+	total = 0;
+	for (auto &entry : *sizes) {
+		i64 step = gb_max(prev_pow2(entry.value) / 8, 1);
+		entry.value = align_formula(entry.value, step);
+		total += entry.value;
+	}
+	return gb_max(total / 64, 1);
 }
 
 gb_internal void lb_split_package_into_modules(lbGenerator *gen, AstPackage *pkg, PtrMap<AstFile *, i64> *file_sizes, i64 share) {
@@ -363,8 +391,7 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFil
 		if (total == nullptr || *total <= share + share/2) {
 			continue;
 		}
-		Ast *body = d->proc_lit->ProcLit.body;
-		i64 size = gb_max(cast(i64)(ast_end_token(body).pos.offset - ast_token(body).pos.offset), 1);
+		i64 size = lb_estimate_code_size(e, d->proc_lit->ProcLit.body);
 
 		isize *index = map_get(&module_instances, m);
 		if (index == nullptr) {
@@ -495,7 +522,7 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		bool module_per_file = build_context.module_per_file && (build_context.optimization_level <= 0 || build_context.lto_kind != LTO_None);
 		PtrMap<AstFile *, i64> file_sizes = {};
 		map_init(&file_sizes, 1024);
-		i64 share = gb_max(lb_estimate_file_code_sizes(gen->info, &file_sizes) / 32, 1);
+		i64 share = lb_estimate_file_code_sizes(gen->info, &file_sizes);
 
 		for (auto const &entry : gen->info->packages) {
 			AstPackage *pkg = entry.value;

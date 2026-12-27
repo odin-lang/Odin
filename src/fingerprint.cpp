@@ -34,7 +34,7 @@ gb_internal void fp_add_sorted_hashes(Fingerprint *h, Array<u64> &items) {
 	fp_bytes(h, items.data, items.count * gb_size_of(u64));
 }
 
-gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
+gb_internal isize fp_flush_set(Fingerprint *h, Array<u64> &items) {
 	fp_sort_hashes(items);
 
 	isize count = 0;
@@ -47,6 +47,7 @@ gb_internal void fp_flush_set(Fingerprint *h, Array<u64> &items) {
 
 	fp_add(h, count);
 	items.count = 0;
+	return count;
 }
 
 struct FingerprintContext {
@@ -571,7 +572,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	for (Ast *site : fp->sites) {
 		array_add(&facts, fp_site(c, site));
 	}
-	fp_flush_set(&h, facts);
+	i64 sites = fp_flush_set(&h, facts);
 	array_free(&fp->sites);
 
 	// Follow ordinary dependencies only as far as their interfaces. The existing
@@ -582,7 +583,18 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 		fp->uses_volatile_constant |= is_volatile_constant(dep);
 		fp->uses_internal_linkage |= (dep->flags & EntityFlag_CustomLinkage_Internal) != 0;
 	}
-	fp_flush_set(&h, facts);
+	i64 deps = fp_flush_set(&h, facts);
+
+	// Estimate LLVM body generation work from unique sites and dependency interfaces.
+	// Replayed checks can change the raw counts. The weights only affect partitioning.
+	if (e != nullptr && e->kind == Entity_Procedure) {
+		// NOTE(bill): The coefficients were determined empirically from many large code bases
+		if (e->Procedure.generated_from_polymorphic) {
+			fp->procedure_weight = 4*sites + 8*deps;
+		} else {
+			fp->procedure_weight = 3*sites + 18*deps;
+		}
+	}
 
 	for (TypeInfoPair const &tt : d->type_info_deps) {
 		array_add(&facts, fp_layout(tt.type));

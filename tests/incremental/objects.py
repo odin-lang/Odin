@@ -33,10 +33,10 @@ def build(odin, root, mode, *flags, corrupt=False, argv0=None):
         return objects, p.stdout
 
 
-def compare(odin, root, *flags, generated=None, split=False):
+def compare(odin, root, *flags, generated=None):
     cached, msg = build(odin, root, "cache", "-thread-count:8", *flags)
     # Diagnostics force fresh emission with the same incremental module partition.
-    full, _ = build(odin, root, "diagnostic" if split else "full", "-thread-count:1", *flags)
+    full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
     verified, report = build(odin, root, "verify", "-thread-count:4",
                              "-internal-shuffle-global-entities:1879", *flags)
     if full != cached or full != verified:
@@ -78,14 +78,14 @@ def check_flags(odin, root, original):
         if (f"Object cache: {len(original)} reused, 0 generated," not in log or
                 not re.search(r"LLVM modules: \d+ skipped, 0 generated", log)):
             raise AssertionError((args, log))
-        full, _ = build(odin, root, "full", *args)
+        full, _ = build(odin, root, "diagnostic", *args)
         if full != original or cached != full:
             raise AssertionError(("flag changed object bytes", args))
 
     # Keep the compiler invocation and flags that can affect generated code.
     for argv0, args in [("other-odin", ()), (None, ("-error-pos-style:unix",)), (None, ("-no-bounds-check",))]:
         cached, log = build(odin, root, "cache", *args, argv0=argv0)
-        full, _ = build(odin, root, "full", *args, argv0=argv0)
+        full, _ = build(odin, root, "diagnostic", *args, argv0=argv0)
         if "Object cache: 0 reused," not in log or cached != full:
             raise AssertionError((argv0, args, log))
         compare(odin, root, generated=len(original))
@@ -137,21 +137,21 @@ main :: proc() {
 }
 """)
 
-    first = compare(odin, root, split=True)
+    first = compare(odin, root)
     loads = [name for name in first if "$load$" in name]
     if len(loads) != 1 or sum(obj.count(payload) for obj in first.values()) != 1:
         raise AssertionError("expected one shared payload")
     name = loads[0]
     if payload not in first[name]:
         raise AssertionError("payload was not split")
-    compare(odin, root, split=True, generated=0)
+    compare(odin, root, generated=0)
     main_file.write_text(main_file.read_text().replace("b[7] == 7", "b[7] != 0"))
-    second = compare(odin, root, split=True, generated=1)
+    second = compare(odin, root, generated=1)
     if second[name] != first[name] or second["main.obj"] == first["main.obj"]:
         raise AssertionError("source edit should leave the payload alone")
     changed = payload[:7] + b"\x09" + payload[8:]
     data.write_bytes(changed)
-    third = compare(odin, root, split=True)
+    third = compare(odin, root)
     if changed not in third[name] or payload in third[name]:
         raise AssertionError("stale data after same-size payload edit")
     # A load evaluated only at compile time must not put its bytes in the executable.
@@ -177,6 +177,16 @@ add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
     source = 'package main\nimport "lib"\nresult: int\nmain :: proc() {result = %s}\n'
     main.write_text(source % call)
     first = compare(odin, root)
+
+    # Padding a specialization must not move unrelated procedures between objects.
+    original = lib.read_text()
+    padding = "/*" + " " * (256*1024) + "*/"
+    lib.write_text(original.replace("return", padding + "return"))
+    if compare(odin, root, generated=1) != first:
+        raise AssertionError("a comment changed the specialization partition")
+    lib.write_text(original)
+    compare(odin, root, generated=1)
+
     main.write_text(source % (call + " + 1"))
     compare(odin, root, generated=1)
     main.write_text(source % (call + " + lib.add(lib.Box(i64){3}, 4)"))

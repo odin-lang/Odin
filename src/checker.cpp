@@ -929,6 +929,7 @@ struct DeclFingerprint {
 	bool              sealed;
 	bool              uses_volatile_constant;
 	bool              uses_internal_linkage;
+	i64               procedure_weight;
 	u64               hash;
 };
 
