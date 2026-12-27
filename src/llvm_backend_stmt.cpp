@@ -3253,8 +3253,8 @@ gb_internal void lb_build_static_variables(lbProcedure *p, AstValueDecl *vd) {
 		String mangled_name = {};
 		{
 			gbString str = gb_string_make_length(permanent_allocator(), p->name.text, p->name.len);
-			str = gb_string_appendc(str, "-");
-			str = gb_string_append_fmt(str, ".%.*s-%d", LIT(name), e->token.pos.offset);
+			// Copies of a literal in different modules must agree on the same static.
+			str = gb_string_append_fmt(str, "-.%.*s-%d", LIT(name), e->scope->index);
 			mangled_name.text = cast(u8 *)str;
 			mangled_name.len = gb_string_length(str);
 		}

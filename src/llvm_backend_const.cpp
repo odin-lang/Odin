@@ -435,17 +435,13 @@ gb_internal lbValue lb_emit_source_code_location_const(lbProcedure *p, Ast *node
 }
 
 gb_internal String lb_source_code_location_gen_name(String const &procedure, TokenPos const &pos) {
+	Fingerprint h = {};
+	fp_position(&h, pos);
+	fp_add(&h, procedure);
+
 	gbString s = gb_string_make(permanent_allocator(), "scl$[");
-
-	s = gb_string_append_length(s, procedure.text, procedure.len);
-	if (pos.offset != 0) {
-		s = gb_string_append_fmt(s, "%d", pos.offset);
-	} else {
-		s = gb_string_append_fmt(s, "%d_%d", pos.line, pos.column);
-	}
-	s = gb_string_appendc(s, "]");
-
-	return make_string(cast(u8 const *)s, gb_string_length(s));
+	s = gb_string_append_fmt(s, "%016llx]", cast(unsigned long long)h.hash);
+	return make_string_c(s);
 }
 
 gb_internal String lb_source_code_location_gen_name(lbProcedure *p, Ast *node) {

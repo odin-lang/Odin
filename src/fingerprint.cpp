@@ -68,7 +68,6 @@ gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
 	if (0 < pos.file_id && pos.file_id < global_file_path_strings.count) {
 		fp_add(h, global_file_path_strings[pos.file_id]);
 	}
-	fp_add(h, pos.offset);
 	fp_add(h, pos.line);
 	fp_add(h, pos.column);
 }
@@ -150,6 +149,9 @@ gb_internal void fp_name(Fingerprint *h, Entity *e) {
 	if ((e->scope != nullptr && (e->scope->flags & (ScopeFlag_File|ScopeFlag_Pkg)) == 0) ||
 	    (e->flags & EntityFlag_NotExported) != 0) {
 		fp_position(h, e->token.pos);
+		if (e->kind == Entity_Variable && (e->flags & EntityFlag_Static) != 0) {
+			fp_add(h, e->scope->index);
+		}
 	}
 }
 

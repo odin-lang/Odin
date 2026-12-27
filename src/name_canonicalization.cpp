@@ -498,23 +498,8 @@ gb_internal void write_canonical_params(TypeWriter *w, Type *params) {
 			write_type_to_canonical_string(w, v->type);
 			break;
 		case Entity_Constant:
-			{
-				type_writer_appendc(w, CANONICAL_PARAM_CONST);
-				if (v->Constant.value.kind == ExactValue_Procedure) {
-					// NOTE: a procedure is named by its declaration, as different procedures can be spelt the same (See #5318)
-					Ast *expr = unparen_expr(v->Constant.value.value_procedure);
-					Entity *proc = strip_entity_wrapping(expr);
-					if (proc != nullptr) {
-						write_canonical_entity_name(w, proc);
-						break;
-					}
-					if (expr->kind == Ast_ProcLit) {
-						write_literal_name(w, expr->ProcLit.decl);
-						break;
-					}
-				}
-				write_canonical_exact_value(w, v->Constant.value);
-			}
+			type_writer_appendc(w, CANONICAL_PARAM_CONST);
+			write_canonical_exact_value(w, v->Constant.value);
 			break;
 		default:
 			GB_PANIC("TODO(bill): handle non type/const parapoly parameter values");
@@ -537,6 +522,17 @@ gb_internal void write_canonical_constant_expr(TypeWriter *w, Ast *expr) {
 }
 
 gb_internal void write_canonical_exact_value(TypeWriter *w, ExactValue const &v) {
+	if (v.kind == ExactValue_Procedure) {
+		Ast *expr = unparen_expr(v.value_procedure);
+		if (Entity *proc = strip_entity_wrapping(expr)) {
+			write_canonical_entity_name(w, proc);
+			return;
+		}
+		if (expr->kind == Ast_ProcLit) {
+			write_literal_name(w, expr->ProcLit.decl);
+			return;
+		}
+	}
 	if (v.kind == ExactValue_Compound && v.value_compound != nullptr && v.value_compound->kind == Ast_CompoundLit) {
 		ast_node(cl, CompoundLit, v.value_compound);
 		type_writer_appendb(w, '{');

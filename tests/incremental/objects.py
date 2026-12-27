@@ -297,6 +297,12 @@ a := proc() -> int { return 10 }
 b := proc() -> int { return 11 }
 both := [2]Fn{proc() -> int { return 12 }, proc() -> int { return 13 }}
 
+Box :: [1]Fn
+boxed :: proc($box: Box) -> typeid {
+    Marker :: struct {x: int}
+    return typeid_of(Marker)
+}
+
 identity :: proc($f: Fn) -> typeid {
     Marker :: struct {x: int}
     return typeid_of(Marker)
@@ -331,6 +337,10 @@ main :: proc() {
     ids := [2]typeid{identity(proc() -> int {return 1}), identity(proc() -> int {return 1})}
     assert(ids[0] != ids[1])
     fmt.println(transmute(u64)ids[0], transmute(u64)ids[1])
+    first := boxed(Box{proc() -> int {return 1}})
+    second := boxed(Box{proc() -> int {return 1}})
+    assert(first != second)
+    fmt.println(transmute(u64)first, transmute(u64)second)
     groups := [3][8]Fn{collect(int, 1), collect(int, 2), collect(f32, 1)}
     assert(defaulted(int, 1) == groups[0][5])
     for g, i in groups {
@@ -376,6 +386,67 @@ main :: proc() {
                 expected = ids
             elif ids != expected:
                 raise AssertionError("procedure-valued parameters changed identity")
+
+
+def check_shared_statics(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    main = src / "main.odin"
+    helper = src / "helper"
+    helper.mkdir()
+    source = """package lib
+counter :: proc($T: typeid, f := proc(second: bool) -> ^int {
+    if second {
+        @(static) value: int
+        return &value
+    }
+    {
+        @(static) value: int
+        return &value
+    }
+}) -> proc(bool) -> ^int {
+    return f
+}
+"""
+    (helper / "helper.odin").write_text("""package helper
+import "../lib"
+get :: proc() -> ^int {return lib.counter(int)(false)}
+""")
+    program = """package main
+import "lib"
+import "helper"
+main :: proc() {
+    a := lib.counter(int)(false)
+    b := lib.counter(int)(true)
+    c := lib.counter(f32)(false)
+    assert(a != b && b != c && a != c)
+    a^ = 42
+    assert(helper.get() == a && helper.get()^ == 42)
+}
+"""
+    cache = root / "static-cache"
+    exe = root / "static.exe"
+    # Both callers emit the default literal. Rebuild one while reusing the other.
+    for flags in ([], ["-debug"]):
+        main.write_text(program)
+        for case in ("base", "shift", "edit"):
+            lib.write_text(source if case == "base" else "/* shifted */" + source)
+            if case == "edit":
+                main.write_text(program.replace("42", "43"))
+            for mode, threads in (("object-cache", 8), ("verify-object-cache", 2)):
+                args = [odin, "build", src, *flags, f"-out:{exe}", f"-thread-count:{threads}",
+                        f"-internal-shuffle-global-entities:{threads}", f"-internal-{mode}:{cache}"]
+                p = subprocess.run(args, capture_output=True, text=True)
+                if p.returncode:
+                    raise AssertionError(p.stdout + p.stderr)
+                subprocess.run([exe], check=True)
+                counts = re.search(r"(\d+) generated, (\d+) verified", p.stdout + p.stderr)
+                if mode == "verify-object-cache":
+                    if counts is None or counts[1] != counts[2]:
+                        raise AssertionError(p.stdout + p.stderr)
+                elif case == "edit" or (case == "shift" and not flags):
+                    if counts is None or int(counts[1]) != int(case == "edit"):
+                        raise AssertionError(p.stdout + p.stderr)
 
 
 def check_lexical_scopes(odin, root):
@@ -758,6 +829,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_partition_boundaries(odin, root)
         check_lexical_scopes(odin, root)
         check_local_symbols(odin, root)
+        check_shared_statics(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)
