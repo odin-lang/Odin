@@ -179,6 +179,71 @@ main :: proc() {
         raise AssertionError("small load should be inline")
 
 
+def check_procedure_profile(odin, root):
+    flag = "-internal-profile-procedures"
+    path = root / "cache" / "procedures.tsv"
+    main = root / "src" / "main.odin"
+    source = """package main
+total: int
+callbacks := [1]proc() -> int{proc() -> int {
+    @(static) calls: int
+    calls += 1
+    return calls
+}}
+add :: proc(x: $T) -> T {return x + 1}
+target :: #force_inline proc(x: i32 = 1) -> int {return int(x) + 2}
+main :: proc() {
+    total = callbacks[0]() + target() + int(add(i32(1))) + int(add(i64(2)))
+    total += int(type_info_of(i32).size)
+}
+"""
+
+    def profile(text, *flags):
+        main.write_text(text)
+        objects, _ = build(odin, root, "verify", flag, "-debug", *flags)
+        decls, bodies = {}, {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            kind, *fields = line.split("\t")
+            if kind == "D":
+                *identity, name = fields
+                assert name not in decls, name
+                decls[name] = identity
+            elif kind == "P":
+                proc_id, interface, abi, body, lowered, _, count, name, *edges = fields
+                assert name not in bodies, name
+                bodies[name] = [proc_id, interface, abi, body, lowered, count, *edges]
+        for name, identity in decls.items():
+            assert identity == bodies[name][:4], name
+        return objects, decls, bodies
+
+    first, decls, bodies = profile(source, "-thread-count:1")
+    again = profile(source, "-thread-count:8", "-internal-shuffle-global-entities:1879")
+    assert (first, decls, bodies) == again
+    assert len({v[0] for name, v in bodies.items() if name.startswith("main::add")}) == 2
+    before = bodies["main::target"]
+    assert "I" + before[0] in bodies["main::main"]
+    assert any(edge.startswith("T") for edge in bodies["main::main"][6:])
+    callback, = (v for name, v in bodies.items() if "callbacks::$anon" in name)
+    assert all(int(field, 16) for field in callback[:5])
+    assert any(edge.startswith("G") for edge in callback[6:])
+
+    for flags in [(), (flag,)]:
+        cached, msg = build(odin, root, "cache", "-debug", *flags)
+        check_reuse(msg)
+        assert first == cached
+    assert "\nP\t" not in path.read_text(encoding="utf-8")
+
+    def target(old, new):
+        return profile(source.replace(old, new))[2]["main::target"]
+
+    body = target("+ 2", "+ 3")
+    assert before[:3] == body[:3] and before[3] != body[3]
+    default = target("= 1", "= 4")
+    assert before[1] != default[1] and before[2] == default[2] and before[4] == default[4]
+    abi = target("i32 = 1", "i64 = 1")
+    assert before[2] != abi[2] and before[4] != abi[4]
+
+
 def check_instances(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -992,6 +1057,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_loads(odin, root)
         check_link(odin, root)
         check_volatile(odin, root)
+        check_procedure_profile(odin, root)
 
 
 if __name__ == "__main__":

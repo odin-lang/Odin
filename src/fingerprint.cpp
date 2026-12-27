@@ -344,6 +344,38 @@ gb_internal u64 fp_layout(Type *t) {
 	return h.hash;
 }
 
+// Defaults and specialization constants affect the interface, but only runtime
+// parameters and results cross the ABI. The profiler also records LLVM's lowering.
+gb_global u64 const fp_abi_flags = EntityFlag_ByPtr|EntityFlag_NoAlias|EntityFlag_NoCapture|EntityFlag_CVarArg;
+
+gb_internal u64 fp_procedure_abi(Type *type) {
+	auto &p = base_type(type)->Proc;
+
+	Fingerprint h = {};
+	fp_add(&h, p.calling_convention);
+	fp_add(&h, p.c_vararg);
+	fp_add(&h, p.return_by_pointer);
+	fp_add(&h, p.diverging);
+	fp_add(&h, p.enable_target_feature);
+
+	Type *tuples[] = {p.params, p.results};
+	for (Type *tuple : tuples) {
+		isize count = 0;
+		if (tuple != nullptr) {
+			for (Entity *v : tuple->Tuple.variables) {
+				if (v->kind != Entity_Variable) {
+					continue;
+				}
+				fp_add(&h, fp_layout(v->type));
+				fp_add(&h, v->flags & fp_abi_flags);
+				count++;
+			}
+		}
+		fp_add(&h, count);
+	}
+	return h.hash;
+}
+
 gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 	Type *b = base_type(t);
 	if (b == nullptr || b->kind != Type_Proc) {
@@ -366,8 +398,7 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 		for (Entity *v : tuple->Tuple.variables) {
 			fp_add(h, v->kind);
 			fp_add(h, fp_layout(v->type));
-			fp_add(h, v->flags & (EntityFlag_ByPtr|EntityFlag_NoAlias|EntityFlag_NoCapture|
-			                      EntityFlag_CVarArg|EntityFlag_Ellipsis));
+			fp_add(h, v->flags & (fp_abi_flags|EntityFlag_Ellipsis));
 
 			if (v->kind == Entity_Constant) {
 				fp_value(c, h, v->Constant.value);
@@ -607,8 +638,23 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	}
 
 	Fingerprint h = {};
-	Entity     *e = d->entity;
-	fp_add(&h, fp_interface(c, e));
+	Entity *e = d->entity;
+	u64 interface_hash = fp_interface(c, e);
+	fp_add(&h, interface_hash);
+
+	if (build_context.internal_profile_procedures && d->proc_lit != nullptr) {
+		Type *t = e != nullptr && e->kind == Entity_Procedure ? e->type : d->proc_lit->tav.type;
+		if (t != nullptr && is_type_proc(t)) {
+			Fingerprint signature = {interface_hash};
+			if (e == nullptr) {
+				fp_signature(c, &signature, t);
+			}
+			fp->procedure = permanent_alloc_item<ProcedureFingerprint>();
+			fp->procedure->interface_hash = signature.hash;
+			fp->procedure->abi = fp_procedure_abi(t);
+		}
+	}
+
 	if (e != nullptr && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
 		// A specialization's source starts at "proc", after its identifier.
 		fp_position(&h, e->token.pos);
@@ -727,6 +773,18 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 				DeclInfo *d = entry.value->decl_info;
 				if (d != nullptr && d->fingerprint != nullptr) {
 					fp_declaration(&c, d);
+				}
+			}
+
+			// Global initializers can contain anonymous procedures with no live
+			// declaration parent. fp_declaration locks and seals each body once.
+			if (build_context.internal_profile_procedures) {
+				for (ProcInfo *pi : c.info->all_procedures) {
+					DeclInfo *d = pi->decl;
+					if (d->entity.load() == nullptr && d->proc_lit != nullptr &&
+					    d->proc->proc_checked_state.load() == ProcCheckedState_Checked) {
+						fp_declaration(&c, d);
+					}
 				}
 			}
 		}

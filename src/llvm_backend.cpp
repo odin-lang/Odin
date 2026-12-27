@@ -31,6 +31,7 @@
 #include "llvm_backend_proc.cpp"
 #include "llvm_backend_asm.cpp"
 #include "llvm_backend_cache.cpp"
+#include "llvm_backend_profile.cpp"
 
 gb_internal String get_default_microarchitecture() {
 	String default_march = str_lit("generic");
@@ -3998,7 +3999,7 @@ gb_internal unsigned lb_no_alias_split_count(lbProcedure *p) {
 	return count;
 }
 
-gb_internal void lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigned data_count) {
+gb_internal lbProcedure *lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigned data_count) {
 	auto const &params = p->type->Proc.params->Tuple.variables;
 
 	// NOTE(bill): The data pointers go before `context`: it must stay last
@@ -4092,6 +4093,7 @@ gb_internal void lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigne
 
 	MUTEX_GUARD(&m->generated_procedures_mutex);
 	array_add(&m->generated_procedures, h);
+	return h;
 }
 
 gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
@@ -4103,13 +4105,21 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 
 	if (p->body != nullptr) { // Build Procedure
 		m->curr_procedure = p;
+		lbProcedureProfile *profile = build_context.internal_profile_procedures ? m->fingerprint->profile : nullptr;
+		isize first = profile != nullptr ? profile->rtti.count : 0;
+		u64 start = profile != nullptr ? time_stamp_time_now() : 0;
+		lbProcedure *helper = nullptr;
 		unsigned data_count = lb_no_alias_split_count(p);
 		if (data_count != 0) {
-			lb_generate_no_alias_split(m, p, data_count);
+			helper = lb_generate_no_alias_split(m, p, data_count);
 		} else {
 			lb_begin_procedure_body(p);
 			lb_build_stmt(p, p->body);
 			lb_end_procedure_body(p);
+		}
+		if (profile != nullptr) {
+			lbProcedureSample sample = {p, helper, time_stamp_time_now()-start, first, profile->rtti.count};
+			array_add(&profile->bodies, sample);
 		}
 		p->is_done.store(true, std::memory_order_relaxed);
 		m->curr_procedure = nullptr;
@@ -4812,6 +4822,14 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 	}
 
+	if (build_context.internal_profile_procedures) {
+		TIME_SECTION("Profile emitted procedures");
+		for (lbModule *m : gen->active_modules) {
+			thread_pool_add_task(lb_profile_module, m);
+		}
+		thread_pool_wait();
+	}
+
 	TIME_SECTION("LLVM Verify Procedures");
 	lb_verify_generated_procedures(gen, do_threading);
 
@@ -4866,6 +4884,12 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Initializtion");
 
+	defer (if (build_context.internal_profile_procedures) {
+		for (lbModule *m : gen->all_modules) {
+			gb_string_free(m->fingerprint->profile->records);
+		}
+	});
+
 	isize thread_count = gb_max(build_context.thread_count, 1);
 	isize worker_count = thread_count-1;
 
@@ -4919,6 +4943,13 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 	if (!lb_llvm_object_generation(gen, do_threading)) {
 		return false;
+	}
+
+	if (build_context.internal_profile_procedures) {
+		TIME_SECTION("Write procedure profile");
+		if (!lb_write_procedure_profile(gen)) {
+			return false;
+		}
 	}
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_report_fingerprints(gen)) {

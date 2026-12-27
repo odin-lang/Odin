@@ -586,6 +586,7 @@ enum BuildFlagKind {
 	BuildFlag_InternalVerifyFingerprints,
 	BuildFlag_InternalObjectCache,
 	BuildFlag_InternalVerifyObjectCache,
+	BuildFlag_InternalProfileProcedures,
 	BuildFlag_InternalNoInline,
 	BuildFlag_InternalByReference,
 	BuildFlag_InternalWeakMonomorphization,
@@ -674,6 +675,7 @@ gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
 	case BuildFlag_InternalVerifyObjectCache:
 
 	// Timings and reports
+	case BuildFlag_InternalProfileProcedures:
 	case BuildFlag_ShowTimings:
 	case BuildFlag_ShowMoreTimings:
 	case BuildFlag_ExportTimings:
@@ -846,6 +848,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalObjectCache,        str_lit("internal-object-cache"),        BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyObjectCache,  str_lit("internal-verify-object-cache"), BuildFlagParam_OptionalString, Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalCached,          str_lit("internal-cached"),           BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
@@ -2025,6 +2028,9 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.cached = true;
 							build_context.use_separate_modules = true;
 							break;
+						case BuildFlag_InternalProfileProcedures:
+							build_context.internal_profile_procedures = true;
+							break;
 						case BuildFlag_InternalNoInline:
 							build_context.internal_no_inline = true;
 							break;
@@ -2302,6 +2308,11 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 
 	if ((build_context.command_kind & (Command_doc | Command_test)) == 0 && build_context.test_all_packages) {
 		gb_printf_err("`-test-all-packages` can only be used with `odin build -build-mode:test`, `odin test`, or `odin doc`.\n");
+		bad_flags = true;
+	}
+
+	if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
+		gb_printf_err("-internal-profile-procedures requires -internal-object-cache or -internal-verify-object-cache\n");
 		bad_flags = true;
 	}
 

@@ -134,6 +134,8 @@ gb_internal Type *lb_type_info_record_type(Type *t) {
 	return nullptr;
 }
 
+gb_internal void lb_profile_rtti(lbModule *m, u64 id, isize index);
+
 gb_internal lbValue lb_typeid(lbModule *m, Type *type) {
 	GB_ASSERT(!build_context.no_rtti);
 
@@ -141,6 +143,9 @@ gb_internal lbValue lb_typeid(lbModule *m, Type *type) {
 
 	u64 data = type_hash_canonical_type(type);
 	GB_ASSERT(data != 0);
+	if (build_context.internal_profile_procedures && m->curr_procedure != nullptr) {
+		lb_profile_rtti(m, data, -1);
+	}
 
 	lbValue res = {};
 	res.value = LLVMConstInt(lb_type(m, t_typeid), data, false);
@@ -156,6 +161,9 @@ gb_internal lbValue lb_type_info(lbProcedure *p, Type *type) {
 
 	isize index = lb_type_info_index(m->info, type);
 	GB_ASSERT(index >= 0);
+	if (build_context.internal_profile_procedures && m->curr_procedure != nullptr) {
+		lb_profile_rtti(m, type_hash_canonical_type(type), index);
+	}
 
 	lbValue global = lb_global_type_info_data_ptr(m);
 

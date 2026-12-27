@@ -659,6 +659,7 @@ struct BuildContext {
 	FingerprintMode fingerprint_mode;
 	BuildCacheData  build_cache_data;
 
+	bool internal_profile_procedures;
 	bool internal_no_inline;
 	bool internal_by_reference;
 	bool internal_weak_monomorphization;

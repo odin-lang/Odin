@@ -918,16 +918,22 @@ gb_internal void check_scope_usage(Checker *c, Scope *scope, u64 vet_flags) {
 }
 
 
+struct ProcedureFingerprint {
+	u64 interface_hash;
+	u64 abi;
+};
+
 // The dependency sets answer reachability. Keep binding sites separately so swapping
 // two uses of the same pair of entities changes the fingerprint, not the live set.
 struct DeclFingerprint {
-	Array<Ast *>      sites;
-	Array<DeclInfo *> children;
-	bool              sealed;
-	bool              uses_volatile_constant;
-	bool              uses_internal_linkage;
-	i64               procedure_weight;
-	u64               hash;
+	Array<Ast *>          sites;
+	Array<DeclInfo *>     children;
+	bool                  sealed;
+	bool                  uses_volatile_constant;
+	bool                  uses_internal_linkage;
+	i64                   procedure_weight;
+	ProcedureFingerprint *procedure; // Only collected for procedure profiling
+	u64                   hash;
 };
 
 gb_internal bool is_volatile_constant(Entity *e) {

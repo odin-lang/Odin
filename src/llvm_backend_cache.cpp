@@ -33,7 +33,23 @@ struct lbCacheRecord {
 	Array<u64>  deps[lbCache_COUNT];
 };
 
+struct lbProcedureSample {
+	lbProcedure *proc;
+	lbProcedure *helper; // Split no-alias body, timed with its wrapper
+	u64          ticks;
+	isize        first_rtti;
+	isize        end_rtti;
+};
+
+struct lbProcedureProfile {
+	Array<lbProcedureSample> bodies;
+	Array<u64>               rtti;
+	gbString                 records;
+	u64                      object_ticks;
+};
+
 struct lbModuleFingerprint {
+	lbProcedureProfile                *profile;
 	u64                                id;
 	Fingerprint                        globals;
 	lbCacheRecord                      previous;
@@ -81,7 +97,7 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
 }
 
 gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result) {
-	if (build_context.fingerprint_mode != Fingerprint_Diagnostics) {
+	if (build_context.fingerprint_mode != Fingerprint_Diagnostics && !build_context.internal_profile_procedures) {
 		return;
 	}
 
@@ -174,6 +190,22 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 	m->fingerprint->current.key = h;
 }
 
+gb_internal u64 lb_procedure_id(lbModule *m, Entity *e, String symbol) {
+	// Moving a specialization between parts leaves its package and symbol intact.
+	// Module-local helpers can have the same name in several modules.
+	Fingerprint h = {};
+	if (e != nullptr && e->kind == Entity_Procedure && e->pkg != nullptr && !e->Procedure.is_foreign &&
+	    (e->flags & EntityFlag_CustomLinkage_Internal) == 0) {
+		fp_add(&h, e->pkg->fullpath);
+	} else {
+		fp_add(&h, m->fingerprint->id);
+	}
+	fp_add(&h, symbol);
+	return h.hash;
+}
+
+gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProcedureSample const *sample = nullptr);
+
 struct lbFingerprintWork {
 	Array<lbModule *>      modules;
 	Slice<Array<Entity *>> entities;
@@ -232,6 +264,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 				fp_add(&decl, value);
 			} else {
 				fp_add(&decl, e->decl_info->fingerprint->hash);
+				if (m->fingerprint->profile != nullptr && e->kind == Entity_Procedure && !e->Procedure.is_foreign) {
+					lb_profile_record(m, e, lb_get_entity_name(m, e));
+				}
 			}
 
 			String source   = e->file != nullptr ? e->file->fullpath : String{};
@@ -317,6 +352,13 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 		}
 		m->fingerprint->index = i;
 		m->fingerprint->id = lb_cache_module_id(m);
+		if (build_context.internal_profile_procedures) {
+			auto *profile = permanent_alloc_item<lbProcedureProfile>();
+			profile->bodies.allocator = permanent_allocator();
+			profile->rtti.allocator   = permanent_allocator();
+			profile->records          = gb_string_make(heap_allocator(), "");
+			m->fingerprint->profile = profile;
+		}
 
 		Fingerprint *h = &m->fingerprint->current.key;
 		fp_add(h, config);
@@ -1102,17 +1144,7 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 		return 0;
 	}
 
-	// Moving a specialization between parts leaves its package and symbol intact.
-	// Module-local helpers can have the same name in several modules.
-	Fingerprint h = {};
-	if (e != nullptr && e->kind == Entity_Procedure && e->pkg != nullptr && !e->Procedure.is_foreign &&
-	    (e->flags & EntityFlag_CustomLinkage_Internal) == 0) {
-		fp_add(&h, e->pkg->fullpath);
-	} else {
-		fp_add(&h, m->fingerprint->id);
-	}
-	fp_add(&h, symbol);
-	return h.hash;
+	return lb_procedure_id(m, e, symbol);
 }
 
 // Save direct effects, not the transitive answer. An edit can change
@@ -1334,11 +1366,14 @@ gb_internal void lb_define_loads(lbGenerator *gen) {
 
 gb_internal bool lb_emit_cached_object(lbModule *m) {
 	TEMPORARY_ALLOCATOR_GUARD();
+	lbModuleFingerprint *fp = m->fingerprint;
+	u64 start = fp->profile != nullptr ? time_stamp_time_now() : 0;
 	if (!lb_emit_llvm_file(m)) {
 		return false;
 	}
-
-	lbModuleFingerprint *fp = m->fingerprint;
+	if (fp->profile != nullptr) {
+		fp->profile->object_ticks = time_stamp_time_now()-start;
+	}
 	if (fp->result == lbFingerprint_Error) {
 		return true;
 	}
