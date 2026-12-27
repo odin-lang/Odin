@@ -334,18 +334,20 @@ gb_internal void add_scope(CheckerContext *c, Ast *node, Scope *scope) {
 	GB_ASSERT(scope != nullptr);
 	scope->node = node;
 	switch (node->kind) {
-	case Ast_BlockStmt:       node->BlockStmt.scope       = scope; break;
-	case Ast_IfStmt:          node->IfStmt.scope          = scope; break;
-	case Ast_ForStmt:         node->ForStmt.scope         = scope; break;
-	case Ast_RangeStmt:       node->RangeStmt.scope       = scope; break;
-	case Ast_CaseClause:      node->CaseClause.scope      = scope; break;
-	case Ast_SwitchStmt:      node->SwitchStmt.scope      = scope; break;
-	case Ast_TypeSwitchStmt:  node->TypeSwitchStmt.scope  = scope; break;
-	case Ast_ProcType:        node->ProcType.scope        = scope; break;
-	case Ast_StructType:      node->StructType.scope      = scope; break;
-	case Ast_UnionType:       node->UnionType.scope       = scope; break;
-	case Ast_EnumType:        node->EnumType.scope        = scope; break;
-	case Ast_BitFieldType:    node->BitFieldType.scope    = scope; break;
+	#define SET_SCOPE(Kind) case Ast_##Kind: node->Kind.scope = scope; scope->index = node->Kind.scope_index; break
+	SET_SCOPE(BlockStmt);
+	SET_SCOPE(IfStmt);
+	SET_SCOPE(ForStmt);
+	SET_SCOPE(RangeStmt);
+	SET_SCOPE(CaseClause);
+	SET_SCOPE(SwitchStmt);
+	SET_SCOPE(TypeSwitchStmt);
+	SET_SCOPE(StructType);
+	SET_SCOPE(UnionType);
+	SET_SCOPE(EnumType);
+	SET_SCOPE(BitFieldType);
+	#undef SET_SCOPE
+	case Ast_ProcType: node->ProcType.scope = scope; break;
 	default: GB_PANIC("Invalid node for add_scope: %.*s", LIT(ast_strings[node->kind]));
 	}
 }
@@ -392,11 +394,6 @@ gb_internal void check_open_scope(CheckerContext *c, Ast *node) {
 	case Ast_BitFieldType:
 		scope->flags |= ScopeFlag_Type;
 		break;
-	}
-	if (c->decl && c->decl->proc_lit) {
-		// NOTE(bill): numbered by position rather than in checking order, as that order varies
-		// (e.g. with which caller instantiates a record first); 0 is the procedure's own scope
-		scope->index = node->kind == Ast_ProcType ? 0 : 1 + ast_token(node).pos.offset;
 	}
 	c->scope = scope;
 	c->state_flags |= StateFlag_bounds_check;

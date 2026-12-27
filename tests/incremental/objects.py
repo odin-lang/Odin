@@ -286,6 +286,72 @@ main :: proc() {result = lib.read()}
         raise AssertionError("stale shared debug type from a removed module")
 
 
+def check_lexical_scopes(odin, root):
+    # Same-named sibling procedures, nested inside type and constant specializations.
+    main = root / "src" / "main.odin"
+    source = """package main
+import "core:fmt"
+
+collect :: proc($T: typeid, $N: int) -> [6]typeid {
+    result: [6]typeid
+    Local :: struct {v: T}
+    result[0] = typeid_of(Local)
+    {
+        Item :: struct {v: int}
+        result[1] = typeid_of(Item)
+        inner :: proc($U: typeid) -> typeid {
+            deep :: proc() -> typeid {
+                Value :: struct {v: int}
+                return typeid_of(Value)
+            }
+            return deep()
+        }
+        result[2] = inner(i32)
+        result[3] = inner(i64)
+    }
+    {
+        Item :: struct {v: int}
+        result[4] = typeid_of(Item)
+        inner :: proc($U: typeid) -> typeid {
+            deep :: proc() -> typeid {
+                Value :: struct {v: int}
+                return typeid_of(Value)
+            }
+            return deep()
+        }
+        result[5] = inner(i32)
+    }
+    return result
+}
+
+main :: proc() {
+    all := [3][6]typeid{collect(int, 1), collect(int, 2), collect(f32, 1)}
+    for ids in all {
+        for id in ids {
+            fmt.println(transmute(u64)id)
+        }
+    }
+}
+"""
+    exe = root / "scopes.exe"
+
+    def ids(text, *flags):
+        main.write_text(text)
+        subprocess.run([odin, "build", main.parent, f"-out:{exe}", *flags], check=True)
+        return subprocess.check_output([exe]).split()
+
+    expected = ids(source, "-thread-count:1")
+    if len(expected) != 18 or len(set(expected)) != 18:
+        raise AssertionError("local type identities collided")
+
+    flags = ["-debug", "-thread-count:8", "-internal-shuffle-global-entities:1879",
+             f"-internal-object-cache:{root / 'scope-cache'}"]
+    moved = source.replace("collect ::", "unused :: proc() { if true {} }\ncollect ::")
+    for text in (source, moved, moved.replace("Local ::", "   Local ::")):
+        if ids(text, *flags) != expected:
+            raise AssertionError("local type identities changed with source offsets or checking order")
+
+
 def check_debug_types(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -305,7 +371,7 @@ result: int
 main :: proc() {result = lib.value(1) + int(lib.value(i32(2)))}
 """)
     compare(odin, root, "-debug")
-    # Moving the block changes the scope index of both local types.
+    # Moving the block preserves both local type identities but changes the file checksum.
     source = source.replace("-> T {", "-> T  {")
     lib.write_text(source)
     compare(odin, root, "-debug", generated=1)
@@ -598,6 +664,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
 
         check_instances(odin, root)
         check_partition_boundaries(odin, root)
+        check_lexical_scopes(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)

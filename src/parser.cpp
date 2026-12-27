@@ -1157,16 +1157,18 @@ gb_internal Ast *ast_assign_stmt(AstFile *f, Token op, Array<Ast *> const &lhs, 
 }
 
 
-gb_internal Ast *ast_block_stmt(AstFile *f, Array<Ast *> const &stmts, Token open, Token close) {
+gb_internal Ast *ast_block_stmt(AstFile *f, i32 scope_index, Array<Ast *> const &stmts, Token open, Token close) {
 	Ast *result = alloc_ast_node(f, Ast_BlockStmt);
+	result->BlockStmt.scope_index = scope_index;
 	result->BlockStmt.stmts = slice_from_array(stmts);
 	result->BlockStmt.open = open;
 	result->BlockStmt.close = close;
 	return result;
 }
 
-gb_internal Ast *ast_if_stmt(AstFile *f, Token token, Ast *init, Ast *cond, Ast *body, Ast *else_stmt) {
+gb_internal Ast *ast_if_stmt(AstFile *f, i32 scope_index, Token token, Ast *init, Ast *cond, Ast *body, Ast *else_stmt) {
 	Ast *result = alloc_ast_node(f, Ast_IfStmt);
+	result->IfStmt.scope_index = scope_index;
 	result->IfStmt.token = token;
 	result->IfStmt.init = init;
 	result->IfStmt.cond = cond;
@@ -1193,8 +1195,9 @@ gb_internal Ast *ast_return_stmt(AstFile *f, Token token, Array<Ast *> const &re
 }
 
 
-gb_internal Ast *ast_for_stmt(AstFile *f, Token token, Ast *init, Ast *cond, Ast *post, Ast *body) {
+gb_internal Ast *ast_for_stmt(AstFile *f, i32 scope_index, Token token, Ast *init, Ast *cond, Ast *post, Ast *body) {
 	Ast *result = alloc_ast_node(f, Ast_ForStmt);
+	result->ForStmt.scope_index = scope_index;
 	result->ForStmt.token = token;
 	result->ForStmt.init  = init;
 	result->ForStmt.cond  = cond;
@@ -1203,8 +1206,9 @@ gb_internal Ast *ast_for_stmt(AstFile *f, Token token, Ast *init, Ast *cond, Ast
 	return result;
 }
 
-gb_internal Ast *ast_range_stmt(AstFile *f, Token token, Ast *init, Slice<Ast *> vals, Token in_token, Ast *expr, Ast *body) {
+gb_internal Ast *ast_range_stmt(AstFile *f, i32 scope_index, Token token, Ast *init, Slice<Ast *> vals, Token in_token, Ast *expr, Ast *body) {
 	Ast *result = alloc_ast_node(f, Ast_RangeStmt);
+	result->RangeStmt.scope_index = scope_index;
 	result->RangeStmt.token = token;
 	result->RangeStmt.init = init;
 	result->RangeStmt.vals = vals;
@@ -1214,8 +1218,9 @@ gb_internal Ast *ast_range_stmt(AstFile *f, Token token, Ast *init, Slice<Ast *>
 	return result;
 }
 
-gb_internal Ast *ast_switch_stmt(AstFile *f, Token token, Ast *init, Ast *tag, Ast *body) {
+gb_internal Ast *ast_switch_stmt(AstFile *f, i32 scope_index, Token token, Ast *init, Ast *tag, Ast *body) {
 	Ast *result = alloc_ast_node(f, Ast_SwitchStmt);
+	result->SwitchStmt.scope_index = scope_index;
 	result->SwitchStmt.token = token;
 	result->SwitchStmt.init  = init;
 	result->SwitchStmt.tag   = tag;
@@ -1225,8 +1230,9 @@ gb_internal Ast *ast_switch_stmt(AstFile *f, Token token, Ast *init, Ast *tag, A
 }
 
 
-gb_internal Ast *ast_type_switch_stmt(AstFile *f, Token token, Ast *tag, Ast *body) {
+gb_internal Ast *ast_type_switch_stmt(AstFile *f, i32 scope_index, Token token, Ast *tag, Ast *body) {
 	Ast *result = alloc_ast_node(f, Ast_TypeSwitchStmt);
+	result->TypeSwitchStmt.scope_index = scope_index;
 	result->TypeSwitchStmt.token = token;
 	result->TypeSwitchStmt.tag   = tag;
 	result->TypeSwitchStmt.body  = body;
@@ -1234,8 +1240,9 @@ gb_internal Ast *ast_type_switch_stmt(AstFile *f, Token token, Ast *tag, Ast *bo
 	return result;
 }
 
-gb_internal Ast *ast_case_clause(AstFile *f, Token token, Array<Ast *> const &list, Array<Ast *> const &stmts) {
+gb_internal Ast *ast_case_clause(AstFile *f, i32 scope_index, Token token, Array<Ast *> const &list, Array<Ast *> const &stmts) {
 	Ast *result = alloc_ast_node(f, Ast_CaseClause);
+	result->CaseClause.scope_index = scope_index;
 	result->CaseClause.token = token;
 	result->CaseClause.list  = slice_from_array(list);
 	result->CaseClause.stmts = slice_from_array(stmts);
@@ -1389,11 +1396,12 @@ gb_internal Ast *ast_fixed_capacity_dynamic_array_type(AstFile *f, Token token, 
 	return result;
 }
 
-gb_internal Ast *ast_struct_type(AstFile *f, Token token, Slice<Ast *> fields, isize field_count,
+gb_internal Ast *ast_struct_type(AstFile *f, i32 scope_index, Token token, Slice<Ast *> fields, isize field_count,
                      Ast *polymorphic_params, bool is_packed, bool is_raw_union, bool is_all_or_none, bool is_simple,
                      Ast *align, Ast *min_field_align, Ast *max_field_align,
                      Token where_token, Array<Ast *> const &where_clauses) {
 	Ast *result = alloc_ast_node(f, Ast_StructType);
+	result->StructType.scope_index = scope_index;
 	result->StructType.token              = token;
 	result->StructType.fields             = fields;
 	result->StructType.field_count        = field_count;
@@ -1411,9 +1419,10 @@ gb_internal Ast *ast_struct_type(AstFile *f, Token token, Slice<Ast *> fields, i
 }
 
 
-gb_internal Ast *ast_union_type(AstFile *f, Token token, Array<Ast *> const &variants, Ast *polymorphic_params, Ast *align, UnionTypeKind kind,
+gb_internal Ast *ast_union_type(AstFile *f, i32 scope_index, Token token, Array<Ast *> const &variants, Ast *polymorphic_params, Ast *align, UnionTypeKind kind,
                     Token where_token, Array<Ast *> const &where_clauses) {
 	Ast *result = alloc_ast_node(f, Ast_UnionType);
+	result->UnionType.scope_index = scope_index;
 	result->UnionType.token              = token;
 	result->UnionType.variants           = slice_from_array(variants);
 	result->UnionType.polymorphic_params = polymorphic_params;
@@ -1425,8 +1434,9 @@ gb_internal Ast *ast_union_type(AstFile *f, Token token, Array<Ast *> const &var
 }
 
 
-gb_internal Ast *ast_enum_type(AstFile *f, Token token, Ast *base_type, Array<Ast *> const &fields) {
+gb_internal Ast *ast_enum_type(AstFile *f, i32 scope_index, Token token, Ast *base_type, Array<Ast *> const &fields) {
 	Ast *result = alloc_ast_node(f, Ast_EnumType);
+	result->EnumType.scope_index = scope_index;
 	result->EnumType.token = token;
 	result->EnumType.base_type = base_type;
 	result->EnumType.fields = slice_from_array(fields);
@@ -1441,8 +1451,9 @@ gb_internal Ast *ast_bit_set_type(AstFile *f, Token token, Ast *elem, Ast *under
 	return result;
 }
 
-gb_internal Ast *ast_bit_field_type(AstFile *f, Token token, Ast *backing_type, Token open, Array<Ast *> const &fields, Token close) {
+gb_internal Ast *ast_bit_field_type(AstFile *f, i32 scope_index, Token token, Ast *backing_type, Token open, Array<Ast *> const &fields, Token close) {
 	Ast *result = alloc_ast_node(f, Ast_BitFieldType);
+	result->BitFieldType.scope_index = scope_index;
 	result->BitFieldType.token        = token;
 	result->BitFieldType.backing_type = backing_type;
 	result->BitFieldType.open         = open;
@@ -2310,7 +2321,16 @@ gb_internal Ast *convert_stmt_to_expr(AstFile *f, Ast *statement, String const &
 	return ast_bad_expr(f, f->curr_token, f->curr_token);
 }
 
-gb_internal Ast *convert_stmt_to_body(AstFile *f, Ast *stmt) {
+// Reserve the number before parsing children. Each procedure starts at 1
+// and specializations inherit the same numbers through clone_ast.
+gb_internal i32 next_scope_index(AstFile *f) {
+	if (f->curr_proc == nullptr) {
+		return 0;
+	}
+	return ++f->curr_proc->ProcType.scope_count;
+}
+
+gb_internal Ast *convert_stmt_to_body(AstFile *f, i32 scope_index, Ast *stmt) {
 	if (stmt->kind == Ast_BlockStmt) {
 		syntax_error(stmt, "Expected a normal statement rather than a block statement");
 		return stmt;
@@ -2323,7 +2343,7 @@ gb_internal Ast *convert_stmt_to_body(AstFile *f, Ast *stmt) {
 	Token close = ast_token(stmt);
 	auto stmts = array_make<Ast *>(ast_allocator(f), 0, 1);
 	array_add(&stmts, stmt);
-	return ast_block_stmt(f, stmts, open, close);
+	return ast_block_stmt(f, scope_index, stmts, open, close);
 }
 
 
@@ -3362,7 +3382,8 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 			Ast *curr_proc = f->curr_proc;
 			Ast *body = nullptr;
 			f->curr_proc = type;
-			body = convert_stmt_to_body(f, parse_stmt(f));
+			i32 scope_index = next_scope_index(f);
+			body = convert_stmt_to_body(f, scope_index, parse_stmt(f));
 			f->curr_proc = curr_proc;
 
 			syntax_error(body, "'do' for procedure bodies is not allowed, prefer {}");
@@ -3480,6 +3501,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 	} break;
 
 	case Token_bit_field: {
+		i32 scope_index = next_scope_index(f);
 		Token token = expect_token(f, Token_bit_field);
 		isize prev_level;
 
@@ -3535,11 +3557,12 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 
 		f->expr_level = prev_level;
 
-		return ast_bit_field_type(f, token, backing_type, open, fields, close);
+		return ast_bit_field_type(f, scope_index, token, backing_type, open, fields, close);
 	}
 
 
 	case Token_struct: {
+		i32 scope_index = next_scope_index(f);
 		Token    token = expect_token(f, Token_struct);
 		Ast *polymorphic_params = nullptr;
 		bool is_packed          = false;
@@ -3677,13 +3700,14 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 
 		parser_check_polymorphic_record_parameters(f, polymorphic_params);
 
-		return ast_struct_type(f, token, decls, name_count,
+		return ast_struct_type(f, scope_index, token, decls, name_count,
 		                       polymorphic_params, is_packed, is_raw_union, is_all_or_none, is_simple,
 		                       align, min_field_align, max_field_align,
 		                       where_token, where_clauses);
 	} break;
 
 	case Token_union: {
+		i32 scope_index = next_scope_index(f);
 		Token token = expect_token(f, Token_union);
 		Ast *polymorphic_params = nullptr;
 		Ast *align = nullptr;
@@ -3774,10 +3798,11 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 
 		parser_check_polymorphic_record_parameters(f, polymorphic_params);
 
-		return ast_union_type(f, token, variants, polymorphic_params, align, union_kind, where_token, where_clauses);
+		return ast_union_type(f, scope_index, token, variants, polymorphic_params, align, union_kind, where_token, where_clauses);
 	} break;
 
 	case Token_enum: {
+		i32 scope_index = next_scope_index(f);
 		Token token = expect_token(f, Token_enum);
 		Ast *base_type = nullptr;
 		if (f->curr_token.kind != Token_OpenBrace) {
@@ -3790,7 +3815,7 @@ gb_internal Ast *parse_operand(AstFile *f, bool lhs) {
 		Array<Ast *> values = parse_enum_field_list(f);
 		Token close = expect_closing_brace_of_field_list(f);
 
-		return ast_enum_type(f, token, base_type, values);
+		return ast_enum_type(f, scope_index, token, base_type, values);
 	} break;
 
 	case Token_bit_set: {
@@ -4498,7 +4523,7 @@ gb_internal Ast *parse_foreign_block(AstFile *f, Token token) {
 
 	close = expect_token(f, Token_CloseBrace);
 
-	Ast *body = ast_block_stmt(f, decls, open, close);
+	Ast *body = ast_block_stmt(f, 0, decls, open, close);
 
 	Ast *decl = ast_foreign_block_decl(f, token, foreign_library, body, docs);
 	expect_semicolon(f);
@@ -5463,6 +5488,7 @@ gb_internal Ast *parse_type_or_ident(AstFile *f) {
 
 
 gb_internal Ast *parse_body(AstFile *f) {
+	i32 scope_index = next_scope_index(f);
 	Array<Ast *> stmts = {};
 	Token open, close;
 	isize prev_expr_level = f->expr_level;
@@ -5479,10 +5505,11 @@ gb_internal Ast *parse_body(AstFile *f) {
 	f->expr_level = prev_expr_level;
 	f->allow_newline = prev_allow_newline;
 
-	return ast_block_stmt(f, stmts, open, close);
+	return ast_block_stmt(f, scope_index, stmts, open, close);
 }
 
 gb_internal Ast *parse_do_body(AstFile *f, Token const &token, char const *msg) {
+	i32 scope_index = next_scope_index(f);
 	Token open, close;
 	isize prev_expr_level = f->expr_level;
 	bool prev_allow_newline = f->allow_newline;
@@ -5491,7 +5518,7 @@ gb_internal Ast *parse_do_body(AstFile *f, Token const &token, char const *msg) 
 	f->expr_level = 0;
 	f->allow_newline = false;
 
-	Ast *body = convert_stmt_to_body(f, parse_stmt(f));
+	Ast *body = convert_stmt_to_body(f, scope_index, parse_stmt(f));
 	if (build_context.disallow_do) {
 		syntax_error(body, "'do' has been disallowed");
 	} else if (token.pos.file_id != 0 && !ast_on_same_line(token, body)) {
@@ -5535,6 +5562,7 @@ gb_internal Ast *parse_if_stmt(AstFile *f) {
 
 	Ast *prev_if_stmt = nullptr;
 if_else_chain:;
+	i32 scope_index = next_scope_index(f);
 	Token token = expect_token(f, Token_if);
 	Ast *init = nullptr;
 	Ast *cond = nullptr;
@@ -5577,7 +5605,7 @@ if_else_chain:;
 	}
 	skip_possible_newline_for_literal(f, ignore_strict_style);
 
-	Ast *curr_if_stmt = ast_if_stmt(f, token, init, cond, body, nullptr);
+	Ast *curr_if_stmt = ast_if_stmt(f, scope_index, token, init, cond, body, nullptr);
 	if (top_if_stmt == nullptr) {
 		top_if_stmt = curr_if_stmt;
 	}
@@ -5704,6 +5732,7 @@ gb_internal Ast *parse_return_stmt(AstFile *f) {
 }
 
 gb_internal Ast *parse_for_stmt(AstFile *f) {
+	i32 scope_index = next_scope_index(f);
 	if (f->curr_proc == nullptr) {
 		syntax_error(f->curr_token, "You cannot use a for statement in the file scope");
 		return ast_bad_stmt(f, f->curr_token, f->curr_token);
@@ -5739,7 +5768,7 @@ gb_internal Ast *parse_for_stmt(AstFile *f) {
 				body = parse_block_stmt(f, false);
 			}
 
-			return ast_range_stmt(f, token, init, {}, in_token, rhs, body);
+			return ast_range_stmt(f, scope_index, token, init, {}, in_token, rhs, body);
 		}
 
 		if (f->curr_token.kind != Token_Semicolon) {
@@ -5802,7 +5831,7 @@ range_skip:;
 		if (cond->AssignStmt.rhs.count > 0) {
 			rhs = cond->AssignStmt.rhs[0];
 		}
-		return ast_range_stmt(f, token, init, vals, in_token, rhs, body);
+		return ast_range_stmt(f, scope_index, token, init, vals, in_token, rhs, body);
 	}
 
 	cond = convert_stmt_to_expr(f, cond, str_lit("boolean expression"));
@@ -5813,11 +5842,12 @@ range_skip:;
 	}
 
 
-	return ast_for_stmt(f, token, init, cond, post, body);
+	return ast_for_stmt(f, scope_index, token, init, cond, post, body);
 }
 
 
 gb_internal Ast *parse_case_clause(AstFile *f, bool is_type) {
+	i32 scope_index = next_scope_index(f);
 	parse_nesting_push(f);
 	defer (parse_nesting_pop(f));
 
@@ -5836,11 +5866,12 @@ gb_internal Ast *parse_case_clause(AstFile *f, bool is_type) {
 	expect_token(f, Token_Colon);
 	Array<Ast *> stmts = parse_stmt_list(f);
 
-	return ast_case_clause(f, token, list, stmts);
+	return ast_case_clause(f, scope_index, token, list, stmts);
 }
 
 
 gb_internal Ast *parse_switch_stmt(AstFile *f) {
+	i32 scope_index = next_scope_index(f);
 	if (f->curr_proc == nullptr) {
 		syntax_error(f->curr_token, "You cannot use a switch statement in the file scope");
 		return ast_bad_stmt(f, f->curr_token, f->curr_token);
@@ -5898,13 +5929,13 @@ gb_internal Ast *parse_switch_stmt(AstFile *f) {
 
 	close = expect_token(f, Token_CloseBrace);
 
-	body = ast_block_stmt(f, list, open, close);
+	body = ast_block_stmt(f, 0, list, open, close);
 
 	if (is_type_switch) {
-		return ast_type_switch_stmt(f, token, tag, body);
+		return ast_type_switch_stmt(f, scope_index, token, tag, body);
 	}
 	tag = convert_stmt_to_expr(f, tag, str_lit("switch expression"));
-	return ast_switch_stmt(f, token, init, tag, body);
+	return ast_switch_stmt(f, scope_index, token, init, tag, body);
 }
 
 gb_internal Ast *parse_defer_stmt(AstFile *f) {

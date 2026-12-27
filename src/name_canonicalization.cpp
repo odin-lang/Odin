@@ -664,22 +664,9 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	GB_ASSERT(e != nullptr);
 	if (e->kind == Entity_Procedure || e->kind == Entity_AsmTemplate ||
 	    e->kind == Entity_TypeName  || e->kind == Entity_Variable) {
-		if (e->kind == Entity_Procedure && (e->Procedure.is_export || e->Procedure.is_foreign)) {
-			// no prefix
-			return;
-		}
 		InternedString interned = entity_interned_name(e);
-
-		if (e->parent_proc_decl.load(std::memory_order_relaxed)) {
-			Entity *p = e->parent_proc_decl.load(std::memory_order_relaxed)->entity;
-			write_canonical_parent_prefix(w, p);
-			type_writer_append(w, p->token.string.text, p->token.string.len);
-			if (is_type_polymorphic_or_specialized_proc(proc_entity_full_type(p))) {
-				type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
-				write_type_to_canonical_string(w, proc_entity_full_type(p));
-			}
-			type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
-
+		if (DeclInfo *parent = e->parent_proc_decl.load(std::memory_order_relaxed)) {
+			write_canonical_parent_prefix(w, parent->entity);
 		} else if (e->pkg && (scope_lookup_current(e->pkg->scope, interned) == e)) {
 			type_writer_append(w, e->pkg->name.text, e->pkg->name.len);
 			if (e->pkg->name == "llvm") {
@@ -707,6 +694,11 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	if (is_type_polymorphic_or_specialized_proc(proc_entity_full_type(e))) {
 		type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
 		write_type_to_canonical_string(w, proc_entity_full_type(e));
+	}
+
+	// Same-named nested procedures in sibling scopes each start numbering at 1.
+	if (e->scope->index > 0) {
+		type_writer_append_fmt(w, CANONICAL_NAME_SEPARATOR "$%d", e->scope->index);
 	}
 	type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
 
