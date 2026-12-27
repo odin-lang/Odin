@@ -187,6 +187,10 @@ gb_internal int import_graph_node_cmp(ImportGraphNode **data, isize i, isize j) 
 	if (x->dep_count < y->dep_count) return -1;
 	if (x->dep_count > y->dep_count) return +1;
 	// NOTE: a total order, so the package order does not depend on parsing or hashing order
+	int cmp = string_compare(x->pkg->mapped_path, y->pkg->mapped_path);
+	if (cmp) {
+		return cmp;
+	}
 	return string_compare(x->pkg->fullpath, y->pkg->fullpath);
 }
 

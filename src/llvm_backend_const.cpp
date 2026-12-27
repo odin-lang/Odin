@@ -377,7 +377,7 @@ gb_internal lbValue lb_const_source_code_location_const(lbModule *m, String cons
 		file = path_prefix_map_apply(file);
 		break;
 	case SourceCodeLocationInfo_Obfuscated:
-		file = obfuscate_string(file, "F");
+		file = obfuscate_string(path_prefix_map_apply(file), "F");
 		procedure = obfuscate_string(procedure, "P");
 
 		line = obfuscate_i32(line);

@@ -6712,6 +6712,7 @@ gb_internal AstPackage *try_add_import_path(Parser *p, String path, String const
 		}
 		pkg = permanent_alloc_item<AstPackage>();
 		pkg->fullpath = path;
+		pkg->mapped_path = path_prefix_map_apply(path);
 		string_map_set(&p->imported_files, key, pkg);
 	}
 
