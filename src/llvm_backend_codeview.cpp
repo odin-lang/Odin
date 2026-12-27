@@ -1,6 +1,10 @@
-// Shadow verification only. The caller owns a scratch copy of an immutable cache object.
-
 #if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
+
+gb_internal bool lb_can_patch_codeview() {
+	return build_context.ODIN_DEBUG && lb_using_object_cache() &&
+	       build_context.metrics.os == TargetOs_windows && build_context.metrics.arch == TargetArch_amd64 &&
+	       build_context.path_prefix_maps.count == 0;
+}
 
 gb_internal u32 lb_coff_section_checksum(String data) {
 	// LLVM uses the reflected CRC32 polynomial with zero initial and final XORs.
@@ -17,59 +21,90 @@ gb_internal u32 lb_cv_u32(u8 const *p) {
 	return value;
 }
 
-gb_internal bool lb_cv_patch_checksums(lbModule *m, String strings, String records, Array<u64> *patched) {
-	// A C13 MD5 record has a string offset, size, kind, 16-byte digest and two padding bytes.
-	if (records.len%24 != 0) {
+gb_internal AstFile *lb_cv_source_file(CheckerInfo *info, String strings, u32 offset) {
+	if (offset >= strings.len) {
+		return nullptr;
+	}
+	u8 *name = strings.text+offset;
+	u8 const *end = cast(u8 const *)gb_memchr(name, 0, strings.len-offset);
+	if (end == nullptr || end == name) {
+		return nullptr;
+	}
+
+	String path = make_string(name, end-name);
+	if (AstFile **file = string_map_get(&info->files, path)) {
+		return *file;
+	}
+
+	// CodeView uses backslashes even when Odin's path uses forward slashes.
+	path = copy_string(temporary_allocator(), path);
+	for (isize i = 0; i < path.len; i++) {
+		if (path[i] == '\\') {
+			path.text[i] = '/';
+		}
+	}
+	AstFile **file = string_map_get(&info->files, path);
+	return file != nullptr ? *file : nullptr;
+}
+
+// C13 DEBUG_S_FILECHKSMS entries are variable length. We only accept MD5.
+struct lbCodeViewMD5 {
+	u8 name_offset[4];
+	u8 size;
+	u8 kind;
+	u8 digest[16];
+	u8 padding[2];
+};
+
+gb_internal bool lb_cv_patch_checksums(lbCacheLookup *lookup, String strings, String records, bool *changed) {
+	if (records.len%gb_size_of(lbCodeViewMD5) != 0) {
 		return false;
 	}
 
-	for (isize i = 0; i < records.len; i += 24) {
-		u8 *record = records.text+i;
-		u32 offset = lb_cv_u32(record);
-		if (offset >= strings.len || record[4] != 16 || record[5] != 1) {
+	for (isize i = 0; i < records.len; i += gb_size_of(lbCodeViewMD5)) {
+		auto *record = cast(lbCodeViewMD5 *)(records.text+i);
+		if (record->kind != 1 || record->size != gb_size_of(record->digest)) {
 			return false;
 		}
-		u8 *name = strings.text+offset;
-		u8 const *end = cast(u8 const *)gb_memchr(name, 0, strings.len-offset);
-		if (end == nullptr || end == name) {
-			return false;
-		}
-
-		// CodeView uses backslashes even when Odin's path uses forward slashes.
-		String path = make_string(name, end-name);
-		AstFile **file = string_map_get(&m->info->files, path);
-		if (file == nullptr) {
-			path = copy_string(temporary_allocator(), path);
-			for (isize j = 0; j < path.len; j++) {
-				if (path[j] == '\\') {
-					path.text[j] = '/';
-				}
-			}
-			file = string_map_get(&m->info->files, path);
-		}
+		AstFile *file = lb_cv_source_file(lookup->module->info, strings, lb_cv_u32(record->name_offset));
 		if (file == nullptr) {
 			return false;
 		}
 
-		u8 *digest = record+6;
 		u8 hex[32];
-		lb_debug_checksum_hex(hex, digest);
+		lb_debug_checksum_hex(hex, record->digest);
 		String old = make_string(hex, 32);
-		String now = lb_debug_file_checksum(*file);
+		String now = lb_debug_file_checksum(file);
 		if (old == now) {
 			continue;
 		}
 
-		array_add(patched, lb_fp_debug_source((*file)->fullpath, old));
-		for (isize j = 0; j < 16; j++) {
-			digest[j] = cast(u8)((gb_hex_digit_to_int(now[2*j]) << 4) | gb_hex_digit_to_int(now[2*j+1]));
+		// Match both path and digest. Different files can have identical contents.
+		u64 key = lb_fp_debug_source(file->fullpath, old);
+		lbChecksumChange *match = nullptr;
+		for (lbChecksumChange &change : lookup->changes) {
+			if (*change.manifest_key == key) {
+				match = &change;
+				break;
+			}
 		}
+		if (match == nullptr) {
+			return false;
+		}
+		match->replacement = lb_fp_debug_source(file->fullpath, now);
+		for (isize j = 0; j < record->size; j++) {
+			record->digest[j] = cast(u8)((gb_hex_digit_to_int(now[2*j]) << 4) | gb_hex_digit_to_int(now[2*j+1]));
+		}
+		*changed = true;
 	}
 	return true;
 }
 
-gb_internal bool lb_cv_patch_section(lbModule *m, String data, Array<u64> *patched) {
+gb_internal bool lb_cv_patch_section(lbCacheLookup *lookup, String data, IMAGE_AUX_SYMBOL *aux) {
 	if (data.len < 4 || lb_cv_u32(data.text) != 4) { // CV_SIGNATURE_C13
+		return false;
+	}
+	if (aux->Section.CheckSum != lb_coff_section_checksum(data)) {
 		return false;
 	}
 
@@ -80,9 +115,10 @@ gb_internal bool lb_cv_patch_section(lbModule *m, String data, Array<u64> *patch
 			return false;
 		}
 		u32 kind = lb_cv_u32(data.text+pos);
-		isize size = lb_cv_u32(data.text+pos+4);
+		u32 size = lb_cv_u32(data.text+pos+4);
 		pos += 8;
-		if (size > data.len-pos) {
+		i64 padded_size = align_formula(size, 4);
+		if (padded_size > data.len-pos) {
 			return false;
 		}
 		if (kind == 0xf3 || kind == 0xf4) { // DEBUG_S_STRINGTABLE, DEBUG_S_FILECHKSMS
@@ -90,17 +126,23 @@ gb_internal bool lb_cv_patch_section(lbModule *m, String data, Array<u64> *patch
 			if (part->text != nullptr) {
 				return false;
 			}
-			*part = substring(data, pos, pos+size);
+			*part = substring(data, pos, pos+cast(isize)size);
 		}
-		pos += (size+3) & ~cast(isize)3;
-		if (pos > data.len) {
-			return false;
-		}
+		pos += cast(isize)padded_size;
 	}
-	return checksums.len == 0 || lb_cv_patch_checksums(m, strings, checksums, patched);
+
+	bool changed = false;
+	if (!lb_cv_patch_checksums(lookup, strings, checksums, &changed)) {
+		return false;
+	}
+	if (changed) {
+		aux->Section.CheckSum = lb_coff_section_checksum(data);
+	}
+	return true;
 }
 
-gb_internal bool lb_patch_debug_checksums(lbModule *m, String object) {
+// Mutate only the worker's scratch copy. Discard it if any input cannot be accounted for.
+gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
 	if (object.len < IMAGE_SIZEOF_FILE_HEADER) {
 		return false;
 	}
@@ -120,7 +162,6 @@ gb_internal bool lb_patch_debug_checksums(lbModule *m, String object) {
 	auto *sections = cast(IMAGE_SECTION_HEADER *)(header+1);
 	auto *symbols  = cast(IMAGE_SYMBOL *)(object.text+table);
 
-	auto patched = array_make<u64>(temporary_allocator());
 	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
 		IMAGE_SYMBOL *sym = symbols+i;
 		i += 1+sym->NumberOfAuxSymbols;
@@ -138,29 +179,37 @@ gb_internal bool lb_patch_debug_checksums(lbModule *m, String object) {
 
 		IMAGE_SECTION_HEADER *section = sections+sym->SectionNumber-1;
 		isize pos = section->PointerToRawData;
-		if (gb_memcompare(section->Name, ".debug$S", 8) != 0 || pos < start || pos > table || section->SizeOfRawData > table-pos) {
+		if (gb_memcompare(section->Name, ".debug$S", 8) != 0) {
+			return false;
+		}
+		if (pos < start || pos > table || section->SizeOfRawData > table-pos) {
 			return false;
 		}
 
 		String data = substring(object, pos, pos+section->SizeOfRawData);
 		auto *aux = cast(IMAGE_AUX_SYMBOL *)(sym+1);
-		if (aux->Section.CheckSum != lb_coff_section_checksum(data)) {
+		if (!lb_cv_patch_section(lookup, data, aux)) {
 			return false;
-		}
-
-		isize before = patched.count;
-		if (!lb_cv_patch_section(m, data, &patched)) {
-			return false;
-		}
-
-		if (patched.count != before) {
-			aux->Section.CheckSum = lb_coff_section_checksum(data);
 		}
 	}
 
 	// Every changed input must have been found under its original path and digest.
-	fp_unique_hashes(patched);
-	return lb_cache_bytes(patched) == lb_cache_bytes(m->fingerprint->changed_checksums);
+	for (lbChecksumChange const &change : lookup->changes) {
+		if (change.replacement == 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+#else
+
+gb_internal bool lb_can_patch_codeview() {
+	return false;
+}
+
+gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
+	return false;
 }
 
 #endif /* defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22 */

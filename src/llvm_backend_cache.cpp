@@ -2,8 +2,6 @@
 enum lbFingerprintResult {
 	lbFingerprint_Empty,
 	lbFingerprint_Verified,
-	lbFingerprint_ShadowPatched,
-	lbFingerprint_ShadowSkipped,
 	lbFingerprint_Changed,
 	lbFingerprint_New,
 	lbFingerprint_Unnecessary,
@@ -16,8 +14,8 @@ enum lbFingerprintResult {
 };
 
 enum lbCacheDependency {
-	lbCache_DebugInputs, // Source files and local type definitions
-	lbCache_Checksums, // Source path and MD5, independent of type and scope dependencies
+	lbCache_DebugInputs, // Changes to these files, scopes or types require regeneration
+	lbCache_Checksums,   // Patchable CodeView file checksums, keyed by source path and MD5
 	lbCache_Loads,
 	lbCache_Types, // Sorted, unique requests for shared debug definitions
 	lbCache_Views,
@@ -42,12 +40,24 @@ struct lbModuleFingerprint {
 	lbCacheRecord                      current;
 	isize                              index;
 	bool                               candidate;
-	Array<u64>                         changed_checksums;
+	bool                               patched;
 	String                             path;
 	PtrMap<LLVMValueRef, Fingerprint>  read_only_decisions;
 	gbString                           declarations;
 	lbFingerprintResult                result;
 };
+
+struct lbChecksumChange {
+	u64 *manifest_key;
+	u64  replacement;
+};
+
+struct lbCacheLookup {
+	lbModule               *module;
+	Array<lbChecksumChange> changes;
+};
+
+#include "llvm_backend_codeview.cpp"
 
 gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
 	fp_add(&settings, build_context.metrics.target_triplet);
@@ -99,18 +109,8 @@ gb_internal String lb_fp_checksum(AstFile *file) {
 	return {};
 }
 
-gb_internal bool lb_cache_codeview_checksums() {
-#if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
-	return build_context.ODIN_DEBUG && lb_using_object_cache() &&
-	       build_context.metrics.os == TargetOs_windows && build_context.metrics.arch == TargetArch_amd64 &&
-	       build_context.path_prefix_maps.count == 0;
-#else
-	return false;
-#endif
-}
-
 gb_internal void lb_cache_debug_input(lbModule *m, u64 key, bool checksum) {
-	auto kind = checksum && lb_cache_codeview_checksums() ? lbCache_Checksums : lbCache_DebugInputs;
+	auto kind = checksum && lb_can_patch_codeview() ? lbCache_Checksums : lbCache_DebugInputs;
 	array_add(&m->fingerprint->current.deps[kind], key);
 }
 
@@ -238,8 +238,8 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			String checksum = lb_fp_checksum(e->file);
 			fp_add(&decl, e->token.string);
 			fp_add(&decl, source);
-			if (checksum.len != 0 && lb_cache_codeview_checksums()) {
-				lb_cache_debug_input(m, lb_fp_debug_source(source, checksum), true);
+			if (checksum.len != 0 && lb_can_patch_codeview()) {
+				array_add(&m->fingerprint->current.deps[lbCache_Checksums], lb_fp_debug_source(source, checksum));
 			} else {
 				fp_add(&decl, checksum);
 			}
@@ -890,9 +890,41 @@ gb_internal void lb_cache_view(lbModule *m, String view) {
 	}
 }
 
+gb_internal bool lb_cache_store(String path, String object) {
+	return file_write_atomic(path, &object, 1) || cache_read_file(path) == object;
+}
+
+gb_internal bool lb_cache_patch_object(lbCacheLookup *lookup, String object) {
+	if (!lb_cv_patch_object(lookup, object)) {
+		return false;
+	}
+
+	lbModule *m = lookup->module;
+	lbModuleFingerprint *fp = m->fingerprint;
+	u64 hash = lb_cache_hash(object);
+	if (hash == 0 || hash == fp->previous.object) {
+		return false;
+	}
+
+	// Publish the immutable object before changing any keys in the in-memory manifest.
+	String path = lb_cache_path(m, hash);
+	if (!lb_cache_store(path, object)) {
+		return false;
+	}
+	for (lbChecksumChange const &change : lookup->changes) {
+		*change.manifest_key = change.replacement;
+	}
+	fp_sort_hashes(fp->previous.deps[lbCache_Checksums]);
+	fp->previous.object = hash;
+	fp->path = path;
+	fp->patched = true;
+	return true;
+}
+
 gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 	TEMPORARY_ALLOCATOR_GUARD();
-	lbModule *m = cast(lbModule *)data;
+	auto *lookup = cast(lbCacheLookup *)data;
+	lbModule *m = lookup->module;
 	lbModuleFingerprint *fp = m->fingerprint;
 	String path = lb_cache_path(m, fp->previous.object);
 	String object = cache_read_file(path);
@@ -902,13 +934,15 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 			gb_printf_err("Corrupt object cache entry '%.*s'\n", LIT(path));
 			fp->result = lbFingerprint_Error;
 		}
+	} else if (lookup->changes.count != 0) {
+		fp->candidate = lb_cache_patch_object(lookup, object);
 	} else {
 		fp->path = path;
 	}
 	return 0;
 }
 
-gb_internal void lb_cache_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
+gb_internal void lb_cache_collect_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
 	for (auto const &entry : info->packages) {
 		for (AstFile *f : entry.value->files) {
 			String path = path_prefix_map_apply(f->fullpath);
@@ -917,28 +951,52 @@ gb_internal void lb_cache_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inp
 		}
 	}
 
-	if (build_context.metrics.os == TargetOs_windows) {
-		for (Entity *e : info->entities) {
-			if (e->kind != Entity_TypeName || e->state != EntityState_Resolved || e->file == nullptr) {
-				continue;
-			}
+	if (build_context.metrics.os != TargetOs_windows) {
+		return;
+	}
 
-			Type *t = e->type;
-			if (t == nullptr || t->kind != Type_Named || t->Named.type_name != e) {
-				continue;
-			}
+	for (Entity *e : info->entities) {
+		if (e->kind != Entity_TypeName || e->state != EntityState_Resolved || e->file == nullptr) {
+			continue;
+		}
 
-			if (!is_type_polymorphic(t)) {
-				map_set(inputs, lb_debug_type_key(e), true);
-			}
+		Type *t = e->type;
+		if (t == nullptr || t->kind != Type_Named || t->Named.type_name != e) {
+			continue;
+		}
 
-			if (GenTypesData *instances = t->Named.gen_types_data) {
-				for (Entity *instance : instances->types) {
-					map_set(inputs, lb_debug_type_key(instance), true);
-				}
+		if (!is_type_polymorphic(t)) {
+			map_set(inputs, lb_debug_type_key(e), true);
+		}
+
+		if (GenTypesData *instances = t->Named.gen_types_data) {
+			for (Entity *instance : instances->types) {
+				map_set(inputs, lb_debug_type_key(instance), true);
 			}
 		}
 	}
+}
+
+// A changed scope or type requires LLVM. Only file checksums can be repaired.
+gb_internal bool lb_cache_check_debug_inputs(lbCacheLookup *lookup, PtrMap<u64, bool> *inputs) {
+	lbCacheRecord &record = lookup->module->fingerprint->previous;
+	for (u64 key : record.deps[lbCache_DebugInputs]) {
+		if (map_get(inputs, key) == nullptr) {
+			return false;
+		}
+	}
+
+	lookup->changes.allocator = temporary_allocator();
+	for (u64 &key : record.deps[lbCache_Checksums]) {
+		if (map_get(inputs, key) != nullptr) {
+			continue;
+		}
+		if (record.object == 0 || !lb_can_patch_codeview()) {
+			return false;
+		}
+		array_add(&lookup->changes, lbChecksumChange{&key, 0});
+	}
+	return true;
 }
 
 // A cache hit contributes its dependencies even when no IR is built for it.
@@ -953,7 +1011,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	PtrMap<u64, bool> inputs = {};
 	defer (map_destroy(&inputs));
 	if (build_context.ODIN_DEBUG) {
-		lb_cache_debug_inputs(gen->info, &inputs);
+		lb_cache_collect_debug_inputs(gen->info, &inputs);
 	}
 
 	for (lbModule *m : gen->all_modules) {
@@ -969,25 +1027,11 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 			continue;
 		}
 
-		for (u64 key : fp->previous.deps[lbCache_DebugInputs]) {
-			if (map_get(&inputs, key) == nullptr) {
-				fp->candidate = false;
-				break;
-			}
-		}
-		for (u64 key : fp->previous.deps[lbCache_Checksums]) {
-			if (map_get(&inputs, key) != nullptr) {
-				continue;
-			}
-			if (build_context.fingerprint_mode != Fingerprint_VerifyObjects || fp->previous.object == 0) {
-				fp->candidate = false;
-				break;
-			}
-			fp->changed_checksums.allocator = permanent_allocator();
-			array_add(&fp->changed_checksums, key);
-		}
+		auto *lookup = temporary_alloc_item<lbCacheLookup>();
+		lookup->module = m;
+		fp->candidate = lb_cache_check_debug_inputs(lookup, &inputs);
 		if (fp->candidate && fp->previous.object != 0) {
-			thread_pool_add_task(lb_cache_check_object, m);
+			thread_pool_add_task(lb_cache_check_object, lookup);
 		}
 	}
 	thread_pool_wait();
@@ -1288,8 +1332,6 @@ gb_internal void lb_define_loads(lbGenerator *gen) {
 	}
 }
 
-#include "llvm_backend_codeview.cpp"
-
 gb_internal bool lb_emit_cached_object(lbModule *m) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	if (!lb_emit_llvm_file(m)) {
@@ -1308,35 +1350,19 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 		return true;
 	}
 
-	fp->result = lbFingerprint_Generated;
 	if (fp->candidate) {
-		String cached = cache_read_file(fp->path);
-		if (fp->changed_checksums.count == 0) {
-			if (cached == fresh) {
-				fp->result = lbFingerprint_Verified;
-			} else {
-				gb_printf_err("Object cache mismatch in '%.*s'\n", LIT(m->file_stem));
-				fp->result = lbFingerprint_Missed;
-			}
-			return true;
+		if (cache_read_file(fp->path) == fresh) {
+			fp->result = lbFingerprint_Verified;
+		} else {
+			gb_printf_err("Object cache mismatch in '%.*s'\n", LIT(m->file_stem));
+			fp->result = lbFingerprint_Missed;
 		}
-
-#if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
-		// Never publish a patched object. Only the freshly generated bytes go to the cache.
-		fp->result = lbFingerprint_ShadowSkipped;
-		if (lb_cache_hash(cached) == fp->previous.object && lb_patch_debug_checksums(m, cached)) {
-			if (cached != fresh) {
-				gb_printf_err("Shadow checksum patch mismatch in '%.*s'\n", LIT(m->file_stem));
-				fp->result = lbFingerprint_Missed;
-				return true;
-			}
-			fp->result = lbFingerprint_ShadowPatched;
-		}
-#endif
+		return true;
 	}
 
 	String path = lb_cache_path(m, fp->current.object);
-	if (!file_write_atomic(path, &fresh, 1) && cache_read_file(path) != fresh) {
+	fp->result = lbFingerprint_Generated;
+	if (!lb_cache_store(path, fresh)) {
 		gb_printf_err("Cannot write object cache entry '%.*s'\n", LIT(path));
 		fp->result = lbFingerprint_Error;
 	}
@@ -1375,12 +1401,17 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		return false;
 	}
 
+	isize patched = 0;
 	isize counts[lbFingerprint_COUNT] = {};
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		if (fp->candidate && fp->previous.object != fp->current.object && fp->result == lbFingerprint_Empty) {
 			gb_printf_err("Cached object became empty in '%.*s'\n", LIT(m->file_stem));
 			fp->result = lbFingerprint_Missed;
+		}
+		// A later invalidation can still force a patched object to be regenerated.
+		if (fp->patched && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
+			patched++;
 		}
 		counts[fp->result]++;
 		map_destroy(&fp->read_only_decisions);
@@ -1389,9 +1420,8 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		}
 	}
 
-	if (counts[lbFingerprint_ShadowPatched] != 0 || counts[lbFingerprint_ShadowSkipped] != 0) {
-		gb_printf_err("Shadow checksums: %td matched, %td skipped\n",
-		              counts[lbFingerprint_ShadowPatched], counts[lbFingerprint_ShadowSkipped]);
+	if (patched != 0) {
+		gb_printf_err("CodeView checksums: %td patched\n", patched);
 	}
 	if (build_context.fingerprint_mode != Fingerprint_Diagnostics) {
 		gb_printf_err("Object cache: %td reused, %td generated, %td verified, %td IR changes, %td missed, %td errors\n",
@@ -1407,5 +1437,8 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	if (counts[lbFingerprint_Error] != 0 || counts[lbFingerprint_Missed] != 0) {
 		return false;
 	}
-	return !lb_using_object_cache() || gen->active_modules.count == 0 || lb_cache_save(gen);
+	if (!lb_using_object_cache() || (gen->active_modules.count == 0 && patched == 0)) {
+		return true;
+	}
+	return lb_cache_save(gen);
 }

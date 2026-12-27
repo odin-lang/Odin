@@ -34,6 +34,19 @@ def build(odin, root, mode, *flags, corrupt=False, argv0=None):
         return objects, p.stdout
 
 
+def cached_main_object(root, objects):
+    return next(p for p in (root / "cache").glob("object-main-*.obj")
+                if p.read_bytes() == objects["main.obj"])
+
+
+def check_reuse(log, patched=0):
+    if not re.search(r"LLVM modules: \d+ skipped, 0 generated", log):
+        raise AssertionError(log)
+    match = re.search(r"CodeView checksums: (\d+) patched", log)
+    if (int(match[1]) if match else 0) != patched:
+        raise AssertionError(log)
+
+
 def compare(odin, root, *flags, generated=None):
     cached, msg = build(odin, root, "cache", "-thread-count:8", *flags)
     # Diagnostics force fresh emission with the same incremental module partition.
@@ -46,8 +59,8 @@ def compare(odin, root, *flags, generated=None):
     match = re.search(r"Object cache: (\d+) reused, (\d+) generated", msg)
     if not match or sum(map(int, match.groups())) != len(full) or ", 0 IR changes," not in msg:
         raise AssertionError(msg)
-    if generated == 0 and not re.search(r"LLVM modules: \d+ skipped, 0 generated", msg):
-        raise AssertionError(msg)
+    if generated == 0:
+        check_reuse(msg)
     if generated is not None and int(match[2]) != generated:
         raise AssertionError(msg)
     if f"0 reused, {len(full)} generated, {len(full)} verified," not in report:
@@ -76,8 +89,8 @@ def check_flags(odin, root, original):
     ]
     for args in flags:
         cached, log = build(odin, root, "cache", *args)
-        if (f"Object cache: {len(original)} reused, 0 generated," not in log or
-                not re.search(r"LLVM modules: \d+ skipped, 0 generated", log)):
+        check_reuse(log)
+        if f"Object cache: {len(original)} reused, 0 generated," not in log:
             raise AssertionError((args, log))
         full, _ = build(odin, root, "diagnostic", *args)
         if full != original or cached != full:
@@ -516,7 +529,7 @@ main :: proc() {
             raise AssertionError("local type identities changed with source offsets or checking order")
 
 
-def check_shadow_checksums(odin, root):
+def check_codeview_checksums(odin, root):
     src = root / "src"
     main = src / "main.odin"
     helper = src / "helper.odin"
@@ -530,37 +543,42 @@ def check_shadow_checksums(odin, root):
         helper.unlink()
         return
 
-    original = next(p for p in (root / "cache").glob("object-main-*.obj")
-                    if p.read_bytes() == before["main.obj"])
-    # The two source files share one .debug$S section. Exercise one digest, both, then a revert.
+    original = cached_main_object(root, before)
+    # Both files share one .debug$S section. Patch one digest, both, then revert.
     for a, b in (("// one", ""), ("// two", "// both"), ("", "")):
         main.write_text(program + a)
         helper.write_text(function + b)
-        fresh, log = build(odin, root, "verify", "-debug", "-thread-count:4")
-        if "Shadow checksums: 1 matched, 0 skipped" not in log or "LLVM modules: 0 skipped" not in log:
-            raise AssertionError(log)
-        if (fresh == before) != (a == b == "") or original.read_bytes() != before["main.obj"]:
-            raise AssertionError("expected a fresh object and an immutable cache entry")
-        if compare(odin, root, "-debug", generated=0) != fresh:
-            raise AssertionError("warm reuse differs from fresh emission")
+        patched, log = build(odin, root, "cache", "-debug", "-thread-count:4")
+        check_reuse(log, patched=1)
+        if original.read_bytes() != before["main.obj"]:
+            raise AssertionError("patching overwrote the original cache entry")
+        if (patched == before) != (a == b == ""):
+            raise AssertionError("only the revert should reproduce the original object")
 
-    # Moving a line changes debug locations. It must never be a patch candidate.
-    main.write_text("\n" + main.read_text())
+        # The next build must reuse the new manifest without patching a second time.
+        if compare(odin, root, "-debug", generated=0) != patched:
+            raise AssertionError("patched objects differ from fresh emission")
+
+    # Verification must also exercise the patch when starting from the old manifest.
+    helper.write_text(function + "// verify")
     fresh, log = build(odin, root, "verify", "-debug")
-    if "Shadow checksums:" in log or compare(odin, root, "-debug", generated=0) != fresh:
+    if "CodeView checksums: 1 patched" not in log or f"{len(fresh)} verified," not in log:
         raise AssertionError(log)
 
-    # Ordinary cache use must still regenerate checksum-only changes during shadow testing.
-    helper.write_text(function + "// ordinary")
+    # A checksum-only edit still needs LLVM if the previous object is missing.
+    cached_main_object(root, fresh).unlink()
+    helper.write_text(function + "// missing")
     compare(odin, root, "-debug", generated=1)
 
-    # Remapped paths are deliberately excluded from shadow patching.
+    # Moving a line changes debug locations. It must never be a patch candidate.
+    main.write_text("\n" + program)
+    compare(odin, root, "-debug", generated=1)
+
+    # Remapped paths must regenerate the object even for checksum-only changes.
     flags = ("-debug", f"-path-prefix-map:{src}=.")
     build(odin, root, "cache", *flags)
     helper.write_text(function + "// remapped")
-    fresh, log = build(odin, root, "verify", *flags)
-    if "Shadow checksums:" in log or compare(odin, root, *flags, generated=0) != fresh:
-        raise AssertionError(log)
+    compare(odin, root, *flags, generated=1)
     helper.unlink()
 
 
@@ -866,8 +884,7 @@ main :: proc() {
         if changed["main.obj"] == edit["main.obj"]:
             raise AssertionError("default argument change did not reach the caller")
 
-        entry = next(p for p in (root / "cache").glob("object-main-*.obj")
-                     if p.read_bytes() == changed["main.obj"])
+        entry = cached_main_object(root, changed)
         good = entry.read_bytes()
         bad = good[:-1] + bytes([good[-1] ^ 1])
         entry.write_bytes(bad)
@@ -968,7 +985,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_lexical_scopes(odin, root)
         check_local_symbols(odin, root)
         check_shared_statics(odin, root)
-        check_shadow_checksums(odin, root)
+        check_codeview_checksums(odin, root)
         check_source_locations(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
