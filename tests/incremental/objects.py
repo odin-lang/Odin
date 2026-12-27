@@ -502,12 +502,20 @@ main :: proc() {
 }
 """
 
-    def plan(text, *flags):
+    def plan(text, *flags, minimum_selected=0):
         main.write_text(text)
-        obj, log = build(odin, root, "verify", "-internal-shadow-overlays",
+        obj, log = build(odin, root, "verify", "-internal-verify-overlays",
                          "-internal-shuffle-global-entities:1879", *flags)
         full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
         assert obj == full and "0 missed," in log, log
+        result = re.search(r"Overlay objects: (\d+) modules, (\d+) selected, (\d+) verified", log)
+        assert result, log
+        modules, selected, verified = map(int, result.groups())
+        assert selected == verified, log
+        if minimum_selected == 0:
+            assert modules == selected == 0, log
+        else:
+            assert modules > 0 and selected >= minimum_selected, log
         profile = project_cache(root / "cache") / "procedures.tsv"
         rows = [line.split("\t") for line in profile.read_text(encoding="utf-8").splitlines()]
         names = {row[1]: row[-1] for row in rows if row[0] == "D"}
@@ -517,17 +525,17 @@ main :: proc() {
         cold = plan(source, *flags)
         assert set(cold.values()) == {"module"}
         changed = source.replace("x + 1", "x + 9")
-        decisions = plan(changed, *flags)
+        decisions = plan(changed, *flags, minimum_selected=3)
         assert decisions["main::leaf"] == "body"
         assert decisions["main::middle"] == decisions["main::caller"] == "inline"
         assert decisions["main::regular"] == "keep"
         instances = [name for name in decisions if name.startswith("main::generic:")]
         assert len(instances) == 2 and all(decisions[name] == "keep" for name in instances)
         generic = changed.replace("x + 3", "x + 4")
-        decisions = plan(generic, *flags)
+        decisions = plan(generic, *flags, minimum_selected=2)
         assert all(decisions[name] == "body" for name in instances)
         moved = generic.replace("line ::", "\nline ::")
-        decisions = plan(moved, *flags)
+        decisions = plan(moved, *flags, minimum_selected=1)
         assert decisions["main::line"] == "position"
         assert decisions["main::regular"] == "keep"
 

@@ -4949,6 +4949,13 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		gb_printf_err("LLVM object generation has been ignored!\n");
 		return false;
 	}
+	if (build_context.internal_verify_overlays) {
+		TIME_SECTION("Generate and verify procedure overlays");
+		if (!lb_generate_overlays(gen, do_threading)) {
+			return false;
+		}
+	}
+
 	if (!lb_llvm_object_generation(gen, do_threading)) {
 		return false;
 	}

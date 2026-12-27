@@ -80,7 +80,19 @@ struct lbOverlayProcedure {
 	lbOverlayDecision      decision;
 };
 
+struct lbOverlayStats {
+	isize selected;
+	isize compared;
+	isize tables;
+	isize bytes;
+	isize full_bytes;
+	u64   prepare_ticks;
+	u64   emit_ticks;
+	u64   full_ticks;
+};
+
 struct lbOverlayModule {
+	lbOverlayStats stats;
 	Fingerprint context;
 	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
 	bool blocked;        // Current declarations or object cannot form a baseline
