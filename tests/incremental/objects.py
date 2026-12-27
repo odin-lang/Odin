@@ -208,6 +208,55 @@ main :: proc() {item.v = i32(lib.add(item, 2))}
     compare(odin, root, "-debug", generated=1)
 
 
+def check_manifest(odin, root):
+    src = root / "src"
+    alpha = src / "alpha"
+    alpha.mkdir()
+    extra = alpha / "alpha.odin"
+    extra.write_text("package alpha\nvalue :: proc() -> int {return 2}\n")
+
+    state = src / "state"
+    state.mkdir()
+    (state / "state.odin").write_text("package state\nx: int\n")
+    lib = src / "lib" / "lib.odin"
+    (lib.parent / "payload.bin").write_bytes(bytes(range(256)) * 4096)
+    lib.write_text("""package lib
+import "../state"
+data :: #load("payload.bin")
+read :: proc() -> int {
+    b := data
+    return int(b[state.x])
+}
+""")
+    main = src / "main.odin"
+    source = """package main
+import "lib"
+result: int
+main :: proc() {result = lib.read()}
+"""
+    extended = source.replace('import "lib"', 'import "lib"\nimport "alpha"')
+    extended = extended.replace("lib.read()", "lib.read() + alpha.value()")
+
+    # Inserting alpha shifts the cached indices of state and the #load payload.
+    main.write_text(source)
+    first = compare(odin, root, "-debug")
+    main.write_text(extended)
+    added = compare(odin, root, "-debug", generated=2)
+    compare(odin, root, "-debug", generated=0)
+    main.write_text(source)
+    restored = compare(odin, root, "-debug", generated=1)
+    if restored != first or len(added) != len(first) + 1:
+        raise AssertionError("module removal did not restore the original objects")
+
+    # A removed module can be the only consumer of a shared debug record.
+    extra.write_text("package alpha\nvalue :: proc() -> int {a: [][7]i16; return len(a)}\n")
+    main.write_text(extended)
+    compare(odin, root, "-debug")
+    main.write_text(source)
+    if compare(odin, root, "-debug") != first:
+        raise AssertionError("stale shared debug type from a removed module")
+
+
 def check_debug_types(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -520,6 +569,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
 
         check_instances(odin, root)
         check_debug_types(odin, root)
+        check_manifest(odin, root)
         check_loads(odin, root)
         check_link(odin, root)
         check_volatile(odin, root)

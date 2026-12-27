@@ -33,6 +33,8 @@ struct lbCacheRecord {
 };
 
 struct lbModuleFingerprint {
+	u64                                id;
+	Fingerprint                        globals;
 	lbCacheRecord                      previous;
 	lbCacheRecord                      current;
 	isize                              index;
@@ -195,8 +197,12 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		}
 
 		auto const &entities = work->entities[i];
-		auto facts = array_make<u64>(temporary_allocator(), 0, entities.count);
+
+		auto facts = array_make<u64>   (temporary_allocator(), 0, entities.count);
 		auto lines = array_make<String>(temporary_allocator());
+
+		Array<u64> globals = {};
+		globals.allocator = temporary_allocator();
 		for (Entity *e : entities) {
 			Fingerprint decl = {};
 			if (e->kind == Entity_Constant) {
@@ -220,6 +226,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			fp_add(&decl, checksum);
 
 			array_add(&facts, decl.hash);
+			if (e->kind == Entity_Variable) {
+				array_add(&globals, e->interface_fingerprint.load(std::memory_order_relaxed));
+			}
 			if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
 				gbString line = gb_string_make_reserve(temporary_allocator(), 20 + e->token.string.len + source.len + checksum.len);
 				line = gb_string_append_fmt(line, "%016llx\t%.*s\t%.*s\t%.*s\n",
@@ -229,6 +238,9 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		}
 
 		fp_add_sorted_hashes(h, facts);
+		if (globals.count != 0) {
+			fp_add_sorted_hashes(&m->fingerprint->globals, globals);
+		}
 
 		if (lines.count != 0) {
 			array_sort(lines, string_cmp);
@@ -240,6 +252,21 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		}
 	}
 	return 0;
+}
+
+gb_internal u64 lb_cache_module_id(lbModule *m) {
+	Fingerprint h = {};
+	fp_add(&h, m->file_stem);
+	if (m->pkg != nullptr) {
+		fp_add(&h, m->pkg->fullpath);
+	}
+	if (m->file != nullptr) {
+		fp_add(&h, m->file->fullpath);
+	}
+	if (m->load_file != nullptr) {
+		fp_add(&h, m->load_file->path);
+	}
+	return h.hash;
 }
 
 gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_fingerprint) {
@@ -269,6 +296,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			list.allocator = permanent_allocator();
 		}
 		m->fingerprint->index = i;
+		m->fingerprint->id = lb_cache_module_id(m);
 
 		Fingerprint *h = &m->fingerprint->current.key;
 		fp_add(h, config);
@@ -518,7 +546,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v5"));
+	fp_add(&h, str_lit("odin-modules-v6"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -533,13 +561,8 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	fp_add(&h, gen->tune_cpu);
 	fp_add(&h, gen->target_features);
 	fp_add(&h, get_reloc_mode());
-	// Module indices in the dependency lists refer to this exact partition.
-	for (lbModule *m : gen->all_modules) {
-		fp_add(&h, m->file_stem);
-		if (m->pkg != nullptr) {
-			fp_add(&h, m->pkg->fullpath);
-		}
-	}
+
+	// RTTI indices are still global and can be embedded in any object.
 	for (TypeInfoPair const &tt : gen->info->type_info_types_hash_map) {
 		fp_add(&h, tt.hash);
 	}
@@ -554,6 +577,14 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	auto words = array_make<u64>(temporary_allocator());
 	array_add(&words, lb_cache_config(gen));
+
+	// References and #load dependencies index this directory, not the next build.
+	array_add(&words, cast(u64)gen->all_modules.count);
+	for (lbModule *m : gen->all_modules) {
+		array_add(&words, m->fingerprint->id);
+		array_add(&words, m->fingerprint->globals.hash);
+	}
+
 	for (lbModule *m : gen->all_modules) {
 		lbCacheRecord *r = &m->fingerprint->current;
 		array_add(&words, r->key.hash);
@@ -575,27 +606,76 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 	return true;
 }
 
+struct lbCacheOwner {
+	lbModule *module; // nullptr if the old module disappeared
+	bool      same_globals;
+};
+
 gb_internal bool lb_cache_read(lbGenerator *gen) {
 	String data = cache_read_file(lb_cache_manifest());
 	isize size = gb_size_of(u64);
-	if (data.len < 2*size || data.len%size != 0) {
+	if (data.len < 3*size || data.len%size != 0) {
 		return false;
 	}
+
 	u64 *words = cast(u64 *)data.text;
-	u64 *end = words + data.len/size;
+	u64 *end   = words + data.len/size;
 	if (words[0] != lb_cache_hash(substring(data, size, data.len)) || words[1] != lb_cache_config(gen)) {
 		return false;
 	}
 
-	// The lists borrow the manifest for the duration of code generation.
-	words += 2;
+	u64 count = words[2];
+	words += 3;
+	if (count > cast(u64)(end-words)/(4+lbCache_COUNT)) {
+		return false;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	PtrMap<u64, lbModule *> modules = {};
+	defer (map_destroy(&modules));
 	for (lbModule *m : gen->all_modules) {
-		lbCacheRecord *r = &m->fingerprint->previous;
+		u64 id = m->fingerprint->id;
+		if (id == 0 || id == U64_MAX || map_set_if_not_previously_exists(&modules, id, m)) {
+			return false;
+		}
+	}
+
+	auto owners = slice_make<lbCacheOwner>(temporary_allocator(), cast(isize)count);
+	for (lbCacheOwner &owner : owners) {
+		u64 id      = *words++;
+		u64 globals = *words++;
+		if (id == 0 || id == U64_MAX) {
+			return false;
+		}
+		lbModule **found = map_get(&modules, id);
+		// Consume each identity once, including removed modules.
+		if (found == nullptr) {
+			map_set(&modules, id, cast(lbModule *)nullptr);
+		} else {
+			if (*found == nullptr) {
+				return false;
+			}
+			owner.module = *found;
+			owner.same_globals = owner.module->fingerprint->globals.hash == globals;
+			*found = nullptr;
+		}
+	}
+
+	// Lists borrow the manifest. Remap its owner indices in place before
+	// replaying or publishing a hit in the new module order.
+	gen->removed_debug_types.allocator = permanent_allocator();
+	bool removed_views = false;
+	for (lbCacheOwner const &entry : owners) {
+		lbModule *m = entry.module;
+		lbCacheRecord removed = {};
+		lbCacheRecord *r = m != nullptr ? &m->fingerprint->previous : &removed;
 		if (end-words < 2) {
 			return false;
 		}
+
 		r->key.hash = *words++;
-		r->object = *words++;
+		r->object   = *words++;
+
 		for (auto &list : r->deps) {
 			if (words == end || *words >= cast(u64)(end-words)) {
 				return false;
@@ -604,29 +684,27 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			list.data = words;
 			words += list.count;
 		}
+
 		auto &refs = r->deps[lbCache_References];
 		if (refs.count%2 != 0 || r->deps[lbCache_Queries].count%2 != 0) {
 			return false;
 		}
-		for (isize i = 0; i < refs.count; i += 2) {
-			if (refs[i] >= cast(u64)gen->all_modules.count) {
-				return false;
-			}
-		}
+
 		auto &calls = r->deps[lbCache_Calls];
 		for (isize i = 0; i < calls.count; /**/) {
 			if (calls.count-i < 2) {
 				return false;
 			}
-			u64 count = calls[i+1];
+			u64 callees = calls[i+1];
 			i += 2;
-			if (count != U64_MAX) {
-				if (count > cast(u64)(calls.count-i)) {
+			if (callees != U64_MAX) {
+				if (callees > cast(u64)(calls.count-i)) {
 					return false;
 				}
-				i += cast(isize)count;
+				i += cast(isize)callees;
 			}
 		}
+
 		auto &views = r->deps[lbCache_Views];
 		for (isize i = 0; i < views.count; /**/) {
 			u64 len = views[i++];
@@ -635,11 +713,47 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			}
 			i += (cast(isize)len+7)/8;
 		}
-		for (u64 index : r->deps[lbCache_Loads]) {
-			if (index >= cast(u64)gen->all_modules.count || gen->all_modules[cast(isize)index]->load_file == nullptr) {
+
+		if (m == nullptr) {
+			auto &types = r->deps[lbCache_Types];
+			if (types.count != 0) {
+				array_add_elems(&gen->removed_debug_types, types.data, types.count);
+			}
+			removed_views |= r->deps[lbCache_Views].count != 0;
+			continue;
+		}
+
+		lbModuleFingerprint *fp = m->fingerprint;
+		fp->candidate = fp->current.key.hash == r->key.hash;
+		for (isize i = 0; i < refs.count; i += 2) {
+			u64 index = refs[i];
+			if (index >= count) {
 				return false;
 			}
+
+			// A surviving owner may have lost the referenced global to another partition.
+			lbCacheOwner const &owner = owners[cast(isize)index];
+			if (!owner.same_globals) {
+				fp->candidate = false;
+			} else {
+				refs[i] = cast(u64)owner.module->fingerprint->index;
+			}
 		}
+
+		for (u64 &index : r->deps[lbCache_Loads]) {
+			if (index >= count) {
+				return false;
+			}
+			lbModule *owner = owners[cast(isize)index].module;
+			if (owner == nullptr || owner->load_file == nullptr) {
+				fp->candidate = false;
+			} else {
+				index = cast(u64)owner->fingerprint->index;
+			}
+		}
+	}
+	if (removed_views) {
+		gen->default_module.fingerprint->candidate = false;
 	}
 	return words == end;
 }
@@ -793,6 +907,9 @@ gb_internal void lb_cache_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inp
 // A cache hit contributes its dependencies even when no IR is built for it.
 gb_internal void lb_cache_plan(lbGenerator *gen) {
 	if (!lb_cache_read(gen)) {
+		for (lbModule *m : gen->all_modules) {
+			m->fingerprint->candidate = false;
+		}
 		return;
 	}
 	TEMPORARY_ALLOCATOR_GUARD();
@@ -804,11 +921,17 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
-		if (fp->current.key.hash != fp->previous.key.hash ||
-		    (gen->previous != nullptr && !gen->previous->all_modules[fp->index]->fingerprint->candidate)) {
+
+		// A retry is part of this same build and uses the same partition.
+		if (gen->previous != nullptr) {
+			lbModuleFingerprint *prior = gen->previous->all_modules[fp->index]->fingerprint;
+			fp->candidate &= prior->candidate && prior->id == fp->id;
+		}
+
+		if (!fp->candidate) {
 			continue;
 		}
-		fp->candidate = true;
+
 		for (u64 key : fp->previous.deps[lbCache_DebugInputs]) {
 			if (map_get(&inputs, key) == nullptr) {
 				fp->candidate = false;
@@ -862,21 +985,23 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	}
 }
 
-// LLVM values are local to a context. Name a definition by its owning
-// module and symbol, including when the caller only has a declaration.
+// A declaration and its definition need the same identity across LLVM contexts.
 gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 	if (fn == nullptr || LLVMIsAFunction(fn) == nullptr) {
 		return 0;
 	}
+
 	size_t len = 0;
 	char const *name = LLVMGetValueName2(fn, &len);
 	String symbol = make_string(cast(u8 const *)name, cast(isize)len);
+
 	lbProcedure **found = string_map_get(&m->procedures, symbol);
 	if (found == nullptr || *found == nullptr) {
 		return 0;
 	}
+
+	Entity *e = (*found)->entity;
 	if (LLVMGetFirstBasicBlock(fn) == nullptr) {
-		Entity *e = (*found)->entity;
 		if (e == nullptr) {
 			return 0;
 		}
@@ -884,8 +1009,16 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 	} else if ((*found)->value != fn) {
 		return 0;
 	}
+
+	// Moving a specialization between parts leaves its package and symbol intact.
+	// Module-local helpers can have the same name in several modules.
 	Fingerprint h = {};
-	fp_add(&h, m->fingerprint->index);
+	if (e != nullptr && e->kind == Entity_Procedure && e->pkg != nullptr && !e->Procedure.is_foreign &&
+	    (e->flags & EntityFlag_CustomLinkage_Internal) == 0) {
+		fp_add(&h, e->pkg->fullpath);
+	} else {
+		fp_add(&h, m->fingerprint->id);
+	}
 	fp_add(&h, symbol);
 	return h.hash;
 }
@@ -1033,7 +1166,7 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	lb_cache_linkage(gen);
 
-	bool types_changed = false;
+	bool types_changed = gen->removed_debug_types.count != 0;
 	for (lbModule *m : gen->active_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		auto &types = fp->current.deps[lbCache_Types];
@@ -1055,7 +1188,7 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	auto before = array_make<u64>(temporary_allocator());
+	auto before = array_clone(temporary_allocator(), gen->removed_debug_types);
 	auto after  = array_make<u64>(temporary_allocator());
 
 	for (lbModule *m : gen->all_modules) {
