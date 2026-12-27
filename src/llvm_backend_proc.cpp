@@ -6585,7 +6585,7 @@ gb_internal lbValue lb_handle_param_value(lbProcedure *p, Type *parameter_type, 
 		}
 
 	case ParameterValue_Value:
-		return lb_build_expr(p, param_value.ast_value);
+		return lb_build_expr(p, param_value.runtime.expr);
 	}
 	return lb_const_nil(p->module, parameter_type);
 }

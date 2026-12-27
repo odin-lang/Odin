@@ -957,7 +957,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	nctx.scope = scope;
 	nctx.allow_polymorphic_types = true;
 	nctx.polymorphic_scope = scope;
-	if (use_lookup) {
+
+	if (use_lookup || build_context.fingerprint_mode != Fingerprint_Disabled) {
+		capture.unreplayable = !use_lookup;
 		nctx.poly_dep_capture = &capture;
 	}
 
@@ -8111,6 +8113,15 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 		for (isize i = 0; i < pt->param_count; i++) {
 			Operand *o = &ordered_operands[i];
 			Entity *param = pt->params->Tuple.variables[i];
+
+			// LLVM evaluates these defaults in the caller.
+			// Replay the selected expression's bindings there including on a specialization lookup hit.
+			if (build_context.fingerprint_mode != Fingerprint_Disabled && !visited[i] &&
+			    param->kind == Entity_Variable && param->Variable.param_value.kind == ParameterValue_Value) {
+				for (Ast *site : param->Variable.param_value.runtime.sites) {
+					record_fingerprint_site(c, site);
+				}
+			}
 			if (o->deferred_untyped_arg && !visited[i] && param->kind == Entity_Variable && !is_type_polymorphic(param->type)) {
 				o->deferred_untyped_arg = false;
 				o->mode = Addressing_Value;

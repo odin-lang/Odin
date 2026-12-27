@@ -280,6 +280,66 @@ main :: proc() {total = left() + int(#location(left).line)}
     right.unlink()
 
 
+def check_default_arguments(odin, root):
+    src = root / "src"
+    main = src / "main.odin"
+    lib = src / "lib" / "lib.odin"
+    main.write_text("""package main
+import "lib"
+total: int
+main :: proc() {total = lib.pick(i32(4), 5) + lib.pick(i64(6), 7)}
+""")
+    source = """package lib
+pick :: proc(x: $T, y: int, flag := true, n: T = 2, p: ^int = nil,
+             a := [2][2]int{{3, 4}, {5, 6}}, loc := #caller_location,
+             text := #caller_expression(x)) -> int {
+    return int(x+n) + y + int(flag) + int(p == nil) + a[0][0] + int(loc.line) + len(text)
+}
+"""
+
+    def profile(text, *flags):
+        lib.write_text(text)
+        cached, _ = build(odin, root, "cache", "-thread-count:8", *flags)
+        full, _ = build(odin, root, "verify", "-internal-profile-procedures",
+                        "-thread-count:4", "-internal-shuffle-global-entities:1879", *flags)
+        assert cached == full
+        decls, _ = read_procedure_profile(root / "cache" / "procedures.tsv")
+        interfaces = {name: v[1] for name, v in decls.items() if name.startswith("lib::pick:")}
+        assert len(interfaces) == 2
+        return interfaces, decls["main::main"][3], full["main.obj"]
+
+    for flags in [(), ("-debug",)]:
+        before = profile(source, *flags)
+        shifted = source.replace("pick ::", "\npick ::").replace("flag :=", "   flag :=")
+        assert before == profile(shifted, *flags)
+
+        for old, new in [("true", "false"), ("T = 2", "T = 9"), ("{3, 4}", "{8, 4}"),
+                         ("#caller_expression(x)", "#caller_expression(y)")]:
+            changed = profile(source.replace(old, new), *flags)
+            assert all(a != b for a, b in zip(before, changed)), (old, flags)
+
+        # A folded #line observes the default's own position, unlike #caller_location.
+        line = source.replace("T = 2", "T = #line")
+        direct = profile(line, *flags)
+        moved = profile(line.replace("pick ::", "\npick ::"), *flags)
+        assert all(a != b for a, b in zip(direct, moved))
+
+        # LLVM evaluates this expression in the caller. Move only the target
+        # of #location, with and without a deferred default bypassing lookup.
+        runtime = """package lib
+import "base:runtime"
+Info :: struct {loc: runtime.Source_Code_Location}
+pick :: proc(x: $T, y: int, n: T = 2, meta := &Info{#location(target)}) -> int {
+    return int(meta.loc.line)
+}
+target :: proc() {}
+"""
+        for text in (runtime, runtime.replace("n: T = 2, ", "")):
+            direct = profile(text, *flags)
+            moved = profile(text.replace("target ::", "\ntarget ::"), *flags)
+            assert direct[1] != moved[1] and direct[2] != moved[2]
+
+
 def check_procedure_profile(odin, root):
     flag = "-internal-profile-procedures"
     path = root / "cache" / "procedures.tsv"
@@ -1147,6 +1207,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_link(odin, root)
         check_volatile(odin, root)
         check_private_procedures(odin, root)
+        check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
 
 

@@ -60,7 +60,8 @@ gb_internal isize fp_flush_set(Fingerprint *h, Array<u64> &items) {
 
 struct FingerprintContext {
 	CheckerInfo *      info;
-	PtrMap<Ast *, u64> compounds; // Compound literal -> hash of its source (type and resolved elements)
+	PtrMap<Ast *, u64> compounds;         // Compound literal -> source, position, type and resolved elements
+	PtrMap<Ast *, u64> default_compounds; // Same literal as a constant default -> hash without its position
 };
 
 gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
@@ -78,14 +79,16 @@ struct FingerprintSource {
 	isize end;
 };
 
-gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node) {
+gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node, bool include_position = true) {
 	if (node == nullptr || node->file_id == 0) {
 		return {};
 	}
 
 	Token first = ast_token(node);
 	Token last  = ast_end_token(node);
-	fp_position(h, first.pos);
+	if (include_position) {
+		fp_position(h, first.pos);
+	}
 
 	if (first.pos.file_id == 0 || first.pos.file_id != last.pos.file_id) {
 		return {};
@@ -151,6 +154,12 @@ gb_internal void fp_name(Fingerprint *h, Entity *e) {
 	}
 
 	fp_add(h, e->token.string);
+
+	if (e->kind == Entity_TypeName && e->TypeName.is_type_alias && e->decl_info == nullptr &&
+	    e->scope != nullptr && (e->scope->flags & ScopeFlag_Proc) != 0) {
+		return;
+	}
+
 	if (e->kind == Entity_Procedure && e->decl_info != nullptr && e->decl_info->proc != nullptr) {
 		fp_add(h, fp_type_id(proc_entity_full_type(e)));
 		fp_add(h, e->Procedure.link_name);
@@ -193,8 +202,7 @@ gb_internal void fp_integer(Fingerprint *h, BigInt const &n) {
 	fp_bytes(h, n.dp, n.used * sizeof(*n.dp));
 }
 
-// hash_exact_value deliberately uses pointer identity for several of these.
-gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue const &v) {
+gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue const &v, bool include_position = true) {
 	fp_add(h, v.kind);
 	fp_add(h, fp_type_id(v.variant_type));
 
@@ -261,40 +269,41 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 			break;
 		}
 
-		u64 *found = map_get(&c->compounds, lit);
+		auto &compounds = include_position ? c->compounds : c->default_compounds;
+		u64 *found = map_get(&compounds, lit);
 		if (found != nullptr) {
 			fp_add(h, *found);
 			break;
 		}
 
 		Fingerprint value = {};
-		fp_source(&value, lit);
+		fp_source(&value, lit, include_position);
 		fp_add(&value, fp_type_id(lit->tav.type));
 
 		for (Ast *elem : lit->CompoundLit.elems) {
 			if (elem->kind == Ast_FieldValue) {
 				Ast *field = elem->FieldValue.field;
 				if (is_ast_range(field)) {
-					fp_value(c, &value, field->BinaryExpr.left->tav.value());
-					fp_value(c, &value, field->BinaryExpr.right->tav.value());
+					fp_value(c, &value, field->BinaryExpr.left->tav.value(), include_position);
+					fp_value(c, &value, field->BinaryExpr.right->tav.value(), include_position);
 				} else {
-					fp_value(c, &value, field->tav.value());
+					fp_value(c, &value, field->tav.value(), include_position);
 				}
 			}
-			fp_value(c, &value, compound_lit_elem_value(elem));
+			fp_value(c, &value, compound_lit_elem_value(elem), include_position);
 		}
 
-		map_set(&c->compounds, lit, value.hash);
+		map_set(&compounds, lit, value.hash);
 		fp_add(h, value.hash);
 	} break;
 
 	case ExactValue_Variant: {
 		Ast *expr = v.value_variant;
-		fp_source(h, expr);
+		fp_source(h, expr, include_position);
 		if (expr != nullptr && expr->tav.mode == Addressing_Constant) {
 			ExactValue inner = expr->tav.value();
 			if (inner.kind != ExactValue_Variant || inner.value_variant != expr) {
-				fp_value(c, h, inner);
+				fp_value(c, h, inner, include_position);
 			}
 		}
 	} break;
@@ -438,12 +447,29 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 			} else if (v->kind == Entity_Variable) {
 				auto &pv = v->Variable.param_value;
 				fp_add(h, pv.kind);
-				if (pv.kind == ParameterValue_Constant) {
-					fp_value(c, h, pv.value);
+				switch (pv.kind) {
+				case ParameterValue_Invalid:
+				case ParameterValue_Nil:
+				case ParameterValue_Location:
+					// #caller_location uses the call site's position.
+					break;
+				case ParameterValue_Constant:
+					fp_value(c, h, pv.value, false);
+					fp_name(h, pv.proc_entity);
+					// lb_handle_param_value can convert from the expression's original type.
+					if (!is_type_constant_type(v->type) && pv.original_ast_expr != nullptr) {
+						fp_add(h, fp_layout(type_of_expr(pv.original_ast_expr)));
+					}
+					break;
+				case ParameterValue_Expression:
+					// Keep the #caller_expression selector. fp_site records the selected text.
+					fp_source(h, pv.original_ast_expr, false);
+					break;
+				default:
+					// An expression lowered in the caller can carry its own source location.
+					fp_source(h, pv.original_ast_expr);
+					break;
 				}
-
-				fp_name(h, pv.proc_entity);
-				fp_source(h, pv.original_ast_expr);
 			}
 		}
 	}
@@ -794,6 +820,7 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 	FingerprintContext c = {};
 	c.info = work->info;
 	map_init(&c.compounds);
+	map_init(&c.default_compounds);
 
 	auto const &entities = c.info->entities;
 	isize const batch    = 32;
@@ -835,6 +862,7 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 	}
 
 	map_destroy(&c.compounds);
+	map_destroy(&c.default_compounds);
 
 	return 0;
 }

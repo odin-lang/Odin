@@ -987,6 +987,7 @@ struct CheckerContext {
 	Ast *call_proc_hint; // the callee of the call being checked
 
 	PolyProcDepCapture *poly_dep_capture;
+	Array<Ast *> *      default_sites;
 };
 
 gb_internal u64 check_vet_flags(CheckerContext *c);

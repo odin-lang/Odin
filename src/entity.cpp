@@ -118,7 +118,10 @@ struct ParameterValue {
 	Entity *proc_entity;
 	union {
 		ExactValue value;
-		Ast *ast_value;
+		struct {
+			Ast *        expr;
+			Slice<Ast *> sites; // Bindings in a default expression lowered at the call site
+		} runtime;
 	};
 };
 
