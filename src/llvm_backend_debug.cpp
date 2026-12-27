@@ -19,6 +19,13 @@ gb_internal void lb_set_llvm_metadata(lbModule *m, void *key, LLVMMetadataRef va
 }
 
 #if LLVM_VERSION_MAJOR >= 22
+gb_internal void lb_debug_checksum_hex(u8 *hex, u8 const *digest) {
+	for (isize i = 0; i < 16; i++) {
+		hex[2*i+0] = "0123456789abcdef"[digest[i] >> 4];
+		hex[2*i+1] = "0123456789abcdef"[digest[i] & 15];
+	}
+}
+
 // NOTE(bill): with the source's checksum, a debugger can tell when the file it shows is not the one that was compiled.
 // MD5 is the only kind a DWARF 5 line table holds, and it holds none unless every file has one.
 gb_internal String lb_debug_file_checksum(AstFile *f) {
@@ -28,10 +35,7 @@ gb_internal String lb_debug_file_checksum(AstFile *f) {
 		md5(f->tokenizer.start, f->tokenizer.end - f->tokenizer.start, digest);
 
 		u8 *hex = gb_alloc_array(permanent_allocator(), u8, 32);
-		for (isize i = 0; i < 16; i++) {
-			hex[2*i+0] = "0123456789abcdef"[digest[i] >> 4];
-			hex[2*i+1] = "0123456789abcdef"[digest[i] & 15];
-		}
+		lb_debug_checksum_hex(hex, digest);
 
 		String *s = permanent_alloc_item<String>();
 		*s = make_string(hex, 32);
@@ -71,7 +75,7 @@ gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
 	return pkg != nullptr && pkg->files.count != 0 ? pkg->files[0] : nullptr;
 }
 
-gb_internal void lb_cache_debug_input(lbModule *m, u64 key);
+gb_internal void lb_cache_debug_input(lbModule *m, u64 key, bool checksum = false);
 gb_internal void lb_cache_debug_type (lbModule *m, String name, Type *type);
 gb_internal void lb_cache_view       (lbModule *m, String view);
 
@@ -114,7 +118,10 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool s
 			"", 0);
 	#endif
 		if (m->fingerprint != nullptr) {
-			lb_cache_debug_input(m, lb_fp_debug_source(path, scope_only ? String{} : checksum));
+			if (scope_only) {
+				checksum = {};
+			}
+			lb_cache_debug_input(m, lb_fp_debug_source(path, checksum), checksum.len != 0);
 		}
 		lb_set_llvm_metadata(m, key, res);
 	}

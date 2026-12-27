@@ -1,5 +1,6 @@
 """Compare incremental objects with independent separate-module builds."""
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -515,6 +516,54 @@ main :: proc() {
             raise AssertionError("local type identities changed with source offsets or checking order")
 
 
+def check_shadow_checksums(odin, root):
+    src = root / "src"
+    main = src / "main.odin"
+    helper = src / "helper.odin"
+    program = "package main\nmain :: proc() {helper()}\n"
+    function = "package main\nhelper :: proc() {assert(true)}\n"
+    main.write_text(program)
+    helper.write_text(function)
+    before, _ = build(odin, root, "cache", "-debug")
+    # Older LLVM builds omit checksums. Only ordinary AMD64 COFF is supported.
+    if before["main.obj"][:2] != b"\x64\x86" or hashlib.md5(main.read_bytes()).digest() not in before["main.obj"]:
+        helper.unlink()
+        return
+
+    original = next(p for p in (root / "cache").glob("object-main-*.obj")
+                    if p.read_bytes() == before["main.obj"])
+    # The two source files share one .debug$S section. Exercise one digest, both, then a revert.
+    for a, b in (("// one", ""), ("// two", "// both"), ("", "")):
+        main.write_text(program + a)
+        helper.write_text(function + b)
+        fresh, log = build(odin, root, "verify", "-debug", "-thread-count:4")
+        if "Shadow checksums: 1 matched, 0 skipped" not in log or "LLVM modules: 0 skipped" not in log:
+            raise AssertionError(log)
+        if (fresh == before) != (a == b == "") or original.read_bytes() != before["main.obj"]:
+            raise AssertionError("expected a fresh object and an immutable cache entry")
+        if compare(odin, root, "-debug", generated=0) != fresh:
+            raise AssertionError("warm reuse differs from fresh emission")
+
+    # Moving a line changes debug locations. It must never be a patch candidate.
+    main.write_text("\n" + main.read_text())
+    fresh, log = build(odin, root, "verify", "-debug")
+    if "Shadow checksums:" in log or compare(odin, root, "-debug", generated=0) != fresh:
+        raise AssertionError(log)
+
+    # Ordinary cache use must still regenerate checksum-only changes during shadow testing.
+    helper.write_text(function + "// ordinary")
+    compare(odin, root, "-debug", generated=1)
+
+    # Remapped paths are deliberately excluded from shadow patching.
+    flags = ("-debug", f"-path-prefix-map:{src}=.")
+    build(odin, root, "cache", *flags)
+    helper.write_text(function + "// remapped")
+    fresh, log = build(odin, root, "verify", *flags)
+    if "Shadow checksums:" in log or compare(odin, root, *flags, generated=0) != fresh:
+        raise AssertionError(log)
+    helper.unlink()
+
+
 def check_source_locations(odin, root):
     main = root / "src" / "main.odin"
     lib = root / "src" / "lib" / "lib.odin"
@@ -919,6 +968,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_lexical_scopes(odin, root)
         check_local_symbols(odin, root)
         check_shared_statics(odin, root)
+        check_shadow_checksums(odin, root)
         check_source_locations(odin, root)
         check_debug_types(odin, root)
         check_manifest(odin, root)
