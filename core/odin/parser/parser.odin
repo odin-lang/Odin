@@ -711,7 +711,7 @@ expect_semicolon :: proc(p: ^Parser, node: ^ast.Node) -> bool {
 	}
 
 	// NOTE(bill): a line break inserts no `;` after an unfinished expression
-	if p.curr_tok.pos.line > prev.pos.line {
+	if p.curr_tok.pos.line > prev.pos.line && .Line_Continuation not_in p.curr_tok.flags {
 		return true
 	}
 
@@ -725,7 +725,7 @@ expect_semicolon :: proc(p: ^Parser, node: ^ast.Node) -> bool {
 			if is_semicolon_optional_for_node(p, node) {
 				return true
 			}
-		} else if prev.pos.line != p.curr_tok.pos.line {
+		} else if prev.pos.line != p.curr_tok.pos.line && .Line_Continuation not_in p.curr_tok.flags {
 			if is_semicolon_optional_for_node(p, node) {
 				return true
 			}
