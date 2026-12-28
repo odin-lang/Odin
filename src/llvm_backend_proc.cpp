@@ -243,6 +243,44 @@ gb_internal void lb_add_procedure_debug_info(lbModule *m, lbProcedure *p, String
 	lb_set_llvm_metadata(m, p, p->debug_info);
 }
 
+gb_internal void lb_set_procedure_body_attributes(lbProcedure *p) {
+	lbModule *m = p->module;
+	Entity *entity = p->entity;
+	if (m->debug_builder != nullptr) {
+		lb_add_procedure_debug_info(m, p, p->name);
+	}
+
+	AstPackage *pkg = entity->pkg;
+	if (pkg == nullptr && entity->file != nullptr) {
+		// NOTE: procedure literals have no package
+		pkg = entity->file->pkg;
+	}
+	if (pkg && ((pkg->kind == Package_Normal) || (pkg->kind == Package_Init))) {
+		if (build_context.sanitizer_flags & SanitizerFlag_Address && !entity->Procedure.no_sanitize_address) {
+			p->sanitize_address = true;
+			lb_add_attribute_to_proc(m, p->value, "sanitize_address");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Memory && !entity->Procedure.no_sanitize_memory) {
+			lb_add_attribute_to_proc(m, p->value, "sanitize_memory");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Thread && !entity->Procedure.no_sanitize_thread) {
+			lb_add_attribute_to_proc(m, p->value, "sanitize_thread");
+		}
+	}
+
+	if (entity->Procedure.has_instrumentation) {
+		Entity *instrumentation_enter = m->info->instrumentation_enter_entity;
+		Entity *instrumentation_exit  = m->info->instrumentation_exit_entity;
+		if (instrumentation_enter && instrumentation_exit) {
+			String enter = lb_get_entity_name(m, instrumentation_enter);
+			String exit  = lb_get_entity_name(m, instrumentation_exit);
+
+			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-entry"), enter);
+			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-exit"),  exit);
+		}
+	}
+}
+
 gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool ignore_body) {
 	GB_ASSERT(entity != nullptr);
 	GB_ASSERT(entity->kind == Entity_Procedure);
@@ -285,8 +323,6 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 	lbProcedure *p = permanent_alloc_item<lbProcedure>();
 
 	p->module = m;
-	entity->code_gen_module = m;
-	entity->code_gen_procedure = p;
 	p->entity = entity;
 	p->name = link_name;
 
@@ -535,38 +571,8 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		}
 	}
 
-	if (m->debug_builder && p->body != nullptr) {
-		lb_add_procedure_debug_info(m, p, p->name);
-	}
-
-	AstPackage *pkg = entity->pkg;
-	if (pkg == nullptr && entity->file != nullptr) {
-		// NOTE: procedure literals have no package
-		pkg = entity->file->pkg;
-	}
-	if (p->body && pkg && ((pkg->kind == Package_Normal) || (pkg->kind == Package_Init))) {
-		if (build_context.sanitizer_flags & SanitizerFlag_Address && !entity->Procedure.no_sanitize_address) {
-			p->sanitize_address = true;
-			lb_add_attribute_to_proc(m, p->value, "sanitize_address");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Memory && !entity->Procedure.no_sanitize_memory) {
-			lb_add_attribute_to_proc(m, p->value, "sanitize_memory");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Thread && !entity->Procedure.no_sanitize_thread) {
-			lb_add_attribute_to_proc(m, p->value, "sanitize_thread");
-		}
-	}
-
-	if (p->body && entity->Procedure.has_instrumentation) {
-		Entity *instrumentation_enter = m->info->instrumentation_enter_entity;
-		Entity *instrumentation_exit  = m->info->instrumentation_exit_entity;
-		if (instrumentation_enter && instrumentation_exit) {
-			String enter = lb_get_entity_name(m, instrumentation_enter);
-			String exit  = lb_get_entity_name(m, instrumentation_exit);
-
-			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-entry"), enter);
-			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-exit"),  exit);
-		}
+	if (p->body != nullptr) {
+		lb_set_procedure_body_attributes(p);
 	}
 
 	lbValue proc_value = {p->value, p->type};
@@ -2177,9 +2183,8 @@ gb_internal void lb_build_nested_proc(lbProcedure *p, AstProcLit *pd, Entity *e)
 	GB_ASSERT(pd->body != nullptr);
 	lbModule *m = p->module;
 
-	if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || e->code_gen_procedure != nullptr) {
-		// NOTE(bill): Nothing depends upon it so doesn't need to be built
-		// NOTE(tf2spi): Code may already be generated (i.e. loop unrolling), don't regen it
+	if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || map_get(&m->values, e) != nullptr) {
+		// Loop unrolling can revisit the same declaration within one module.
 		return;
 	}
 
@@ -2189,7 +2194,6 @@ gb_internal void lb_build_nested_proc(lbProcedure *p, AstProcLit *pd, Entity *e)
 		// This is an unspecialized polymorphic procedure, skip codegen
 		return;
 	}
-	e->code_gen_procedure = nested_proc;
 
 	lbValue value = {};
 	value.value = nested_proc->value;
@@ -2333,6 +2337,29 @@ gb_internal LLVMValueRef lb_join_vector(lbProcedure *p, LLVMValueRef value, LLVM
 	return pieces[0];
 }
 
+// A retained callee can still be needed by the inliner. Its external
+// definition stays in the baseline, even if its address was taken first.
+gb_internal void lb_overlay_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inlining) {
+	Entity **found = map_get(&m->procedure_values, fn);
+	if (found == nullptr) {
+		return;
+	}
+
+	Entity *e = *found;
+	if (e->Procedure.is_foreign || lb_module_of_entity(m->gen, e) != m->overlay_source) {
+		return;
+	}
+
+	auto *callee = string_map_must_get(&m->procedures, lb_get_entity_name(m, e));
+	if (callee->body != nullptr || (inlining != ProcInlining_inline && callee->inlining != ProcInlining_inline)) {
+		return;
+	}
+
+	callee->body = e->decl_info->proc_lit->ProcLit.body;
+	lb_set_procedure_body_attributes(callee);
+	mpsc_enqueue(&m->procedures_to_generate, callee);
+}
+
 gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue return_ptr, Array<lbValue> const &processed_args, Type *abi_rt, lbAddr context_ptr, ProcInlining inlining, ProcTailing tailing) {
 	GB_ASSERT(p->module->ctx == LLVMGetTypeContext(LLVMTypeOf(value.value)));
 
@@ -2426,6 +2453,9 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 			}
 		}
 
+		if (p->module->overlay_source != nullptr) {
+			lb_overlay_inline_callee(p->module, fn, inlining);
+		}
 		LLVMValueRef ret = LLVMBuildCall2(p->builder, fnp, fn, args, arg_count, "");
 
 		LLVMSetInstructionCallConv(ret, lb_calling_convention_kind(proc_type->Proc.calling_convention));
@@ -6349,21 +6379,12 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 
 			LLVMValueRef array = LLVMConstArray(llvm_u16, buffer, cast(unsigned int)n);
 
-			char *name = nullptr;
-			{
-				isize max_len = 7+8+1;
-				name = gb_alloc_array(permanent_allocator(), char, max_len);
-				u32 id = m->global_array_index.fetch_add(1);
-				isize len = gb_snprintf(name, max_len, "csbs$%x", id);
-				len -= 1;
-			}
+			// The intrinsic returns writable storage, even for identical literals.
+			gbString name = lb_global_name(m, "csbw$", p);
 			LLVMTypeRef type = LLVMTypeOf(array);
 			LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
 			LLVMSetInitializer(global_data, array);
-			LLVMSetUnnamedAddress(global_data, LLVMGlobalUnnamedAddr);
 			LLVMSetLinkage(global_data, LLVMInternalLinkage);
-
-
 
 			LLVMValueRef indices[] = {
 				LLVMConstInt(lb_type(m, t_u32), 0, false),

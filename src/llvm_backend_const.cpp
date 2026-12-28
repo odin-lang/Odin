@@ -924,11 +924,7 @@ gb_internal lbValue lb_const_value_using_subtype(lbModule *m, Type *dst, Type *s
 
 // The global holding the elements of a constant slice literal, or of an #soa slice literal
 gb_internal LLVMValueRef lb_add_const_slice_backing(lbModule *m, Type *t, ExactValue value, lbValue backing, lbConstContext const &cc) {
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString str = gb_string_make(temporary_allocator(), "csba$");
-	str = gb_string_appendc(str, m->module_name);
-	str = gb_string_append_fmt(str, "$%x", id);
-
+	gbString str = lb_global_name(m, "csba$", m->curr_procedure);
 	String name = make_string(cast(u8 const *)str, gb_string_length(str));
 
 	Entity *e = alloc_entity_constant(nullptr, make_token_ident(name), t, value);
@@ -1214,7 +1210,7 @@ gb_internal lbValue lb_const_value(lbModule *m, Type *type, ExactValue value, lb
 			return res;
 		} else if (value.kind == ExactValue_String16) {
 			GB_ASSERT(is_type_slice(type));
-			res.value = lb_find_or_add_entity_string16_slice_with_type(m, value.value_string16, original_type).value;
+			res.value = lb_find_or_add_entity_string16_slice_with_type(m, value.value_string16, original_type, cc.link_section.len > 0).value;
 			return res;
 		} else {
 			ast_node(cl, CompoundLit, value.value_compound);

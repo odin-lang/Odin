@@ -1000,7 +1000,6 @@ gb_internal lbValue lb_map_set_proc_for_type(lbModule *m, Type *type) {
 
 
 	lbValue map_info = lb_gen_map_info_ptr(p->module, type);
-	LLVM_SET_VALUE_NAME(map_info.value, "map_info");
 
 	{
 		auto args = array_make<lbValue>(temporary_allocator(), 3);
@@ -2849,7 +2848,7 @@ gb_internal bool lb_is_module_empty(lbModule *m) {
 // NOTE(bill): The C API writes bitcode without a module summary and a linker treats a module without one as regular LTO.
 //
 // The `embed-bitcode` pass writes the module with a ThinLTO summary into `@llvm.embedded.object`; its bytes are the file.
-// 
+//
 // LLVM takes the pass for ELF from LLVM 17 and for COFF from LLVM 22, and stops with a fatal error for anything else.
 //
 // Mach-O and wasm keep plain bitcode and link as regular LTO.
@@ -2865,7 +2864,7 @@ gb_internal bool lb_lto_bitcode_has_summary(void) {
 
 // NOTE(bill): A linker compiles LTO bitcode for its own default CPU, plain `x86-64` on amd64 unless a procedure names one.
 //
-// Without these, `-lto` would ignore `-microarch` and `-target-features`, 
+// Without these, `-lto` would ignore `-microarch` and `-target-features`,
 // and LLVM cannot select code built for them, such as an SSSE3 shuffle inlined into a procedure that relies on the default `x86-64-v2`.
 gb_internal void lb_add_lto_target_attributes(lbModule *m) {
 	String cpu      = m->gen->target_cpu;
@@ -3254,32 +3253,37 @@ gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = string_compare(x->pkg ? x->pkg->fullpath : String{}, y->pkg ? y->pkg->fullpath : String{});
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = string_compare(x->file ? x->file->fullpath : String{}, y->file ? y->file->fullpath : String{});
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->split_part, y->split_part);
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->polymorphic_module == x, y->polymorphic_module == y);
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->is_debug_types_module, y->is_debug_types_module);
 	if (cmp) {
 		return cmp;
 	}
-	
+
+	cmp = i32_cmp(x->overlay_source != nullptr, y->overlay_source != nullptr);
+	if (cmp != 0) {
+		return cmp;
+	}
+
 	cmp = i32_cmp(lb_module_kind_order(x), lb_module_kind_order(y));
 	GB_ASSERT_MSG(cmp != 0, "Two modules cannot be told apart: %s", x->module_name);
 	return cmp;
@@ -3499,7 +3503,7 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 		}
 		path = gb_string_append_length(path, name.text, name.len);
 	}
-	
+
 	String ext = {};
 
 	if (build_context.lto_kind != LTO_None) {
@@ -4168,8 +4172,31 @@ gb_internal void lb_verify_generated_procedures(lbGenerator *gen, bool do_thread
 }
 
 
+gb_internal WORKER_TASK_PROC(lb_generate_overlay_procedures) {
+	lbModule *m = cast(lbModule *)data;
+	lbModule *source = m->overlay_source;
+	auto &plan = source->fingerprint->profile->overlay;
+
+	for (Entity *e : source->global_procedures_to_create) {
+		if (e->Procedure.is_foreign) {
+			continue;
+		}
+		String name = lb_get_entity_name(source, e);
+		auto *p = lb_overlay_lookup(&plan, lb_procedure_id(source, e, name));
+		if (p == nullptr || p->decision != lbOverlay_Keep) {
+			mpsc_enqueue(&m->procedures_to_generate, lb_create_procedure(m, e));
+		}
+	}
+	return lb_generate_queued_procedures_worker_proc(m);
+}
+
 gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
-	for (lbModule *m : gen->active_modules) {
+	auto active  = gen->active_modules;
+	auto modules = active;
+	if (build_context.internal_verify_overlay_links) {
+		modules = lb_overlay_ir_modules(gen);
+	}
+	for (lbModule *m : modules) {
 		if (do_threading) {
 			thread_pool_add_task(lb_init_module_context, m);
 		} else {
@@ -4177,7 +4204,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 	}
 	thread_pool_wait();
-	for (lbModule *m : gen->active_modules) {
+	for (lbModule *m : modules) {
 		map_set(&gen->modules_through_ctx, m->ctx, m);
 	}
 
@@ -4185,7 +4212,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	CheckerInfo *info = gen->info;
 
 	switch (build_context.metrics.arch) {
-	case TargetArch_amd64: 
+	case TargetArch_amd64:
 	case TargetArch_i386:
 		LLVMInitializeX86TargetInfo();
 		LLVMInitializeX86Target();
@@ -4232,13 +4259,13 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		break;
 	}
 
-	
+
 	if (build_context.microarch == "native") {
 		LLVMInitializeNativeTarget();
 	}
 
 	char const *target_triple = alloc_cstring(permanent_allocator(), build_context.metrics.target_triplet);
-	for (lbModule *m : gen->active_modules) {
+	for (lbModule *m : modules) {
 		LLVMSetTarget(m->mod, target_triple);
 	}
 
@@ -4277,7 +4304,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	// NOTE(bill): Target Machine Creation
 	// NOTE(bill, 2021-05-04): Target machines must be unique to each module because they are not thread safe
-	for (lbModule *m : gen->active_modules) {
+	for (lbModule *m : modules) {
 		LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
 			target, target_triple, (const char *)llvm_cpu.text,
 			llvm_features,
@@ -4308,7 +4335,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	#endif
 	}
 
-	for (lbModule *m : gen->active_modules) {
+	for (lbModule *m : modules) {
 		if (m->debug_builder) { // Debug Info
 			TEMPORARY_ALLOCATOR_GUARD();
 
@@ -4666,12 +4693,29 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	TIME_SECTION("LLVM Procedure Generation (queued)");
 	lb_generate_queued_procedures(gen, do_threading);
 
+	if (modules.count > active.count) {
+		TIME_SECTION("LLVM Selective Procedure Generation");
+		for (isize i = active.count; i < modules.count; i++) {
+			if (do_threading) {
+				thread_pool_add_task(lb_generate_overlay_procedures, modules[i]);
+			} else {
+				lb_generate_overlay_procedures(modules[i]);
+			}
+		}
+		thread_pool_wait();
+		lb_exit_if_worker_failed();
+	}
+
+	// Both paths use the same call analysis. Only the original modules
+	// contribute to the cache manifest and shared definitions.
+	gen->active_modules = modules;
 	// NOTE(bill): With -internal-by-reference no copies are kept, but range loops may still need to know what their calls write
 	TIME_SECTION("LLVM Drop Copies for Read-Only Calls");
 	lb_drop_copies_for_read_only_calls(gen);
 
 	TIME_SECTION("LLVM Share Copy Slots");
 	lb_share_copy_slots(gen);
+	gen->active_modules = active;
 
 	if (gen->objc_names) {
 		TIME_SECTION("Finalize objc names");
@@ -4685,7 +4729,9 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	if (build_context.ODIN_DEBUG) {
 		TIME_SECTION("LLVM Debug Info Complete Types and Finalize");
+		gen->active_modules = modules;
 		lb_debug_info_complete_types_and_finalize(gen, do_threading);
+		gen->active_modules = active;
 
 		// Custom `.raddbg` section for its debugger
 		if (!default_module->cached && build_context.metrics.os == TargetOs_windows) {
@@ -4831,6 +4877,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		thread_pool_wait();
 	}
 
+	gen->active_modules = modules;
 	TIME_SECTION("LLVM Verify Procedures");
 	lb_verify_generated_procedures(gen, do_threading);
 
@@ -4842,6 +4889,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	TIME_SECTION("LLVM Module Pass and Verification");
 	lb_llvm_module_passes_and_verification(gen, do_threading);
+	gen->active_modules = active;
 
 	TIME_SECTION("LLVM Correct Entity Linkage");
 	lb_correct_entity_linkage(gen);

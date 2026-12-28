@@ -123,6 +123,7 @@ struct lbOverlayLink {
 };
 
 struct lbOverlayModule {
+	lbModule *patch;
 	lbOverlayLink *link;
 	lbOverlayStats stats;
 	Fingerprint context;
@@ -529,6 +530,21 @@ gb_internal bool lb_ensure_cache_directory(String dir) {
 	return false;
 }
 
+gb_internal void lb_init_module_fingerprint(lbModule *m, isize index, u64 id) {
+	m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
+	for (auto &list : m->fingerprint->current.deps) {
+		list.allocator = permanent_allocator();
+	}
+	m->fingerprint->index = index;
+	m->fingerprint->id = id;
+	if (build_context.internal_profile_procedures) {
+		auto *profile = permanent_alloc_item<lbProcedureProfile>();
+		profile->bodies.allocator = permanent_allocator();
+		profile->rtti.allocator   = permanent_allocator();
+		m->fingerprint->profile = profile;
+	}
+}
+
 gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_fingerprint) {
 	if (build_context.fingerprint_mode == Fingerprint_Diagnostics && !lb_ensure_cache_directory(build_context.fingerprint_dir)) {
 		return false;
@@ -545,18 +561,9 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 	for_array(i, modules) {
 		lbModule *m = modules[i];
 		work.entities[i].allocator = temporary_allocator();
-		m->fingerprint = permanent_alloc_item<lbModuleFingerprint>();
-		for (auto &list : m->fingerprint->current.deps) {
-			list.allocator = permanent_allocator();
-		}
-		m->fingerprint->index = i;
-		m->fingerprint->id = lb_cache_module_id(m);
+		lb_init_module_fingerprint(m, i, lb_cache_module_id(m));
 		if (build_context.internal_profile_procedures) {
-			auto *profile = permanent_alloc_item<lbProcedureProfile>();
-			profile->bodies.allocator = permanent_allocator();
-			profile->rtti.allocator   = permanent_allocator();
-			profile->records          = gb_string_make(heap_allocator(), "");
-			m->fingerprint->profile = profile;
+			m->fingerprint->profile->records = gb_string_make(heap_allocator(), "");
 		}
 
 		Fingerprint *h = &m->fingerprint->current.key;
@@ -865,7 +872,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v12"));
+	fp_add(&h, str_lit("odin-modules-v14"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
@@ -1208,6 +1215,9 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 }
 
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
+	if (m->overlay_source != nullptr) {
+		return; // A verification patch must not change the reference object's linkage.
+	}
 	if (lb_using_object_cache()) {
 		auto &refs = m->fingerprint->current.deps[lbCache_References];
 		array_add(&refs, cast(u64)owner->fingerprint->index);

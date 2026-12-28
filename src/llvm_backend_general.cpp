@@ -714,14 +714,26 @@ gb_internal void lb_make_global_private_const(lbAddr const &addr) {
 	lb_make_global_private_const(addr.addr.value);
 }
 
-// NOTE(bill): A private constant for a store to copy from. It needs a name of its own:
-// ThinLTO tells globals apart by name, and every unnamed one in a module would share a single identity.
-gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, LLVMValueRef value, unsigned alignment) {
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "ccpy$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
+// A selective module can omit any preceding procedure. Number its
+// storage within the owner, including each concrete specialization.
+gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index) {
+	gbString name = gb_string_make(temporary_allocator(), prefix);
+	name = gb_string_append_length(name, m->file_stem.text, m->file_stem.len);
+	if (owner.len != 0) {
+		name = gb_string_append_fmt(name, "$%.*s", LIT(owner));
+	}
+	return gb_string_append_fmt(name, "$%x", index);
+}
 
+gb_internal gbString lb_global_name(lbModule *m, char const *prefix, lbProcedure *p) {
+	if (p != nullptr) {
+		return lb_global_name(m, prefix, p->name, ++p->global_generated_index);
+	}
+	return lb_global_name(m, prefix, {}, m->global_array_index.fetch_add(1));
+}
+
+// ThinLTO needs a distinct name for every private copy source.
+gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, char const *name, LLVMValueRef value, unsigned alignment) {
 	LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(value), name);
 	LLVMSetInitializer(global, value);
 	LLVMSetGlobalConstant(global, true);
@@ -2141,7 +2153,8 @@ gb_internal void lb_store_const_leaves(lbProcedure *p, LLVMTargetDataRef td, LLV
 		// does for big constants. This prevents LLVM from splitting a single store of the whole array
 		// into per-element stores (which slows down compilation a lot).
 		unsigned global_alignment = cast(unsigned)LLVMABIAlignmentOfType(td, t);
-		LLVMValueRef global = lb_add_private_constant(p->module, c, global_alignment);
+		gbString name = lb_global_name(p->module, "ccpy$", p);
+		LLVMValueRef global = lb_add_private_constant(p->module, name, c, global_alignment);
 		LLVMBuildMemCpy(p->builder, ptr, alignment, global, global_alignment, LLVMConstInt(i64_type, cast(u64)size, false));
 		return;
 	}
@@ -4217,92 +4230,89 @@ gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
 	return global;
 }
 
+gb_internal LLVMValueRef lb_string_data(lbModule *m, String const &str) {
+	return LLVMConstStringInContext(m->ctx, cast(char const *)str.text, cast(unsigned)str.len, false);
+}
+
+gb_internal LLVMValueRef lb_string_data(lbModule *m, String16 const &str) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
+	LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
+	for (isize i = 0; i < str.len; i++) {
+		values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
+	}
+	values[str.len] = LLVMConstInt(llvm_u16, 0, false);
+	return LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
+}
+
+gb_internal LLVMValueRef lb_string_data_ptr(lbModule *m, LLVMValueRef data, void const *bytes, isize size, unsigned alignment, bool custom_link_section) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	LLVMTypeRef type = LLVMTypeOf(data);
+	LLVMValueRef global = nullptr;
+	gbString name = nullptr;
+	if (custom_link_section) {
+		// The caller sets the section on this global, so it cannot be shared.
+		name = lb_global_name(m, "csect$", m->curr_procedure);
+	} else {
+		unsigned width = LLVMGetIntTypeWidth(LLVMGetElementType(type));
+		u64 hash = wyhash(bytes, size, 0);
+		name = gb_string_make(temporary_allocator(), "csbs$");
+		name = gb_string_append_fmt(name, "%u$%u$%016llx", width, alignment, cast(unsigned long long)hash);
+
+		// LLVM uniques constants within a context. Never share by hash alone.
+		while ((global = LLVMGetNamedGlobal(m->mod, name)) != nullptr) {
+			if (LLVMGetLinkage(global) == LLVMPrivateLinkage && LLVMIsGlobalConstant(global) &&
+			    LLVMGetInitializer(global) == data && LLVMGetAlignment(global) == alignment) {
+				break;
+			}
+			hash = wyhash(bytes, size, hash);
+			name = gb_string_append_fmt(name, "$%016llx", cast(unsigned long long)hash);
+		}
+	}
+	if (global == nullptr) {
+		global = LLVMAddGlobal(m->mod, type, name);
+		LLVMSetInitializer(global, data);
+		lb_make_global_private_const(global);
+		LLVMSetAlignment(global, alignment);
+	}
+	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
+	return LLVMConstInBoundsGEP2(type, global, indices, 2);
+}
+
 gb_internal LLVMValueRef lb_find_or_add_entity_string_ptr(lbModule *m, String const &str, bool custom_link_section) {
 	StringHashKey key = {};
-	LLVMValueRef *found = nullptr;
-
 	if (!custom_link_section) {
 		LLVMValueRef ptr = lb_load_data_ptr(m, str);
 		if (ptr != nullptr) {
 			return ptr;
 		}
 		key = string_hash_string(str);
-		found = string_map_get(&m->const_strings, key);
-	}
-	if (found != nullptr) {
-		return *found;
-	} else {
-		LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-		LLVMValueRef data = LLVMConstStringInContext(m->ctx,
-			cast(char const *)str.text,
-			cast(unsigned)str.len,
-			false);
-
-
-		u32 id = m->global_array_index.fetch_add(1);
-		gbString name = gb_string_make(temporary_allocator(), "csbs$");
-		name = gb_string_appendc(name, m->module_name);
-		name = gb_string_append_fmt(name, "$%x", id);
-
-		LLVMTypeRef type = LLVMTypeOf(data);
-		LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-		LLVMSetInitializer(global_data, data);
-		lb_make_global_private_const(global_data);
-		LLVMSetAlignment(global_data, 1);
-
-		LLVMValueRef ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-		if (!custom_link_section) {
-			string_map_set(&m->const_strings, key, ptr);
+		LLVMValueRef *found = string_map_get(&m->const_strings, key);
+		if (found != nullptr) {
+			return *found;
 		}
-		return ptr;
 	}
+
+	LLVMValueRef ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len, 1, custom_link_section);
+	if (!custom_link_section) {
+		string_map_set(&m->const_strings, key, ptr);
+	}
+	return ptr;
 }
 
 gb_internal LLVMValueRef lb_find_or_add_entity_string16_ptr(lbModule *m, String16 const &str, bool custom_link_section) {
 	String16HashKey key = {};
-	LLVMValueRef *found = nullptr;
-
 	if (!custom_link_section) {
 		key = string_hash_string(str);
-		found = string16_map_get(&m->const_string16s, key);
-	}
-	if (found != nullptr) {
-		return *found;
-	}
-
-
-
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-
-	LLVMValueRef data = nullptr;
-	{
-		LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
-
-		TEMPORARY_ALLOCATOR_GUARD();
-
-		LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
-
-		for (isize i = 0; i < str.len; i++) {
-			values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
+		LLVMValueRef *found = string16_map_get(&m->const_string16s, key);
+		if (found != nullptr) {
+			return *found;
 		}
-		values[str.len] = LLVMConstInt(llvm_u16, 0, false);
-
-		data = LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
 	}
 
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csbs$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 2);
-
-	LLVMValueRef ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
+	LLVMValueRef ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len*gb_size_of(u16), 2, custom_link_section);
 	if (!custom_link_section) {
 		string16_map_set(&m->const_string16s, key, ptr);
 	}
@@ -4332,23 +4342,13 @@ gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *
 	GB_ASSERT(size > 0);
 
 	LLVMValueRef ptr = nullptr;
-	if (!custom_link_section && align <= MINIMUM_SLICE_ALIGNMENT) {
+	if (str.len == 0) {
+		ptr = LLVMConstNull(lb_type(m, t_u8_ptr));
+	} else if (!custom_link_section && align <= MINIMUM_SLICE_ALIGNMENT) {
 		ptr = lb_load_data_ptr(m, str);
 	}
 	if (ptr == nullptr) {
-		LLVMValueRef data = LLVMConstStringInContext(m->ctx, cast(char const *)str.text, cast(unsigned)str.len, false);
-		u32 id = m->global_array_index.fetch_add(1);
-		gbString name = gb_string_make(temporary_allocator(), "csba$");
-		name = gb_string_appendc(name, m->module_name);
-		name = gb_string_append_fmt(name, "$%x", id);
-
-		LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(data), name);
-		LLVMSetInitializer(global, data);
-		lb_make_global_private_const(global);
-		LLVMSetAlignment(global, cast(unsigned)align);
-
-		LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-		ptr = str.len == 0 ? LLVMConstNull(lb_type(m, t_u8_ptr)) : LLVMConstInBoundsGEP2(LLVMTypeOf(data), global, indices, 2);
+		ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len, cast(unsigned)align, custom_link_section);
 	}
 	if (!is_type_u8_slice(slice_type)) {
 		ptr = LLVMConstPointerCast(ptr, lb_type(m, alloc_type_pointer(elem)));
@@ -4358,63 +4358,25 @@ gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *
 	return lbValue{llvm_const_slice_with_type(m, slice_type, ptr, len), slice_type};
 }
 
-gb_internal lbValue lb_find_or_add_entity_string16_slice_with_type(lbModule *m, String16 const &str, Type *slice_type) {
+gb_internal lbValue lb_find_or_add_entity_string16_slice_with_type(lbModule *m, String16 const &str, Type *slice_type, bool custom_link_section) {
 	GB_ASSERT(is_type_slice(slice_type));
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-	LLVMValueRef data = nullptr;
-	{
-		LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
+	Type *elem = base_type(slice_type)->Slice.elem;
+	i64 size   = is_type_u16_slice(slice_type) ? 1 : type_size_of(elem);
+	i64 align  = is_type_u16_slice(slice_type) ? 2 : gb_max(type_align_of(elem), MINIMUM_SLICE_ALIGNMENT);
+	GB_ASSERT(size > 0);
 
-		TEMPORARY_ALLOCATOR_GUARD();
-
-		LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
-
-		for (isize i = 0; i < str.len; i++) {
-			values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
-		}
-		values[str.len] = LLVMConstInt(llvm_u16, 0, false);
-
-		data = LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
-	}
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csba$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 2);
-
-	i64 data_len = str.len;
 	LLVMValueRef ptr = nullptr;
-	if (data_len != 0) {
-		ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-	} else {
+	if (str.len == 0) {
 		ptr = LLVMConstNull(lb_type(m, t_u8_ptr));
+	} else {
+		ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len*gb_size_of(u16), cast(unsigned)align, custom_link_section);
 	}
-	i64 align = MINIMUM_SLICE_ALIGNMENT;
 	if (!is_type_u16_slice(slice_type)) {
-		Type *bt = base_type(slice_type);
-		Type *elem = bt->Slice.elem;
-		i64 sz = type_size_of(elem);
-		align = gb_max(type_align_of(elem), align);
-		GB_ASSERT(sz > 0);
-		GB_ASSERT(align > 0);
-
-		LLVMSetAlignment(global_data, (u32)align);
 		ptr = LLVMConstPointerCast(ptr, lb_type(m, alloc_type_pointer(elem)));
-		data_len /= sz;
 	}
 
-	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), data_len, true);
-
-	lbValue res = {};
-	res.value = llvm_const_slice_with_type(m, slice_type, ptr, len);
-	res.type = slice_type;
-	return res;
+	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), str.len/size, true);
+	return lbValue{llvm_const_slice_with_type(m, slice_type, ptr, len), slice_type};
 }
 
 
@@ -4514,7 +4476,7 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 	if (!ignore_body) {
 		GB_ASSERT_MSG(!gen->modules_in_parallel, "missing procedure '%.*s' (%s)", LIT(e->token.string), token_pos_to_string(e->token.pos));
 		mpsc_enqueue(&m->procedures_to_generate, proc);
-	} else if (!other_module->cached) {
+	} else if (m->overlay_source == nullptr && !other_module->cached) {
 		rw_mutex_shared_lock(&other_module->values_mutex);
 		auto *found = map_get(&other_module->values, e);
 		rw_mutex_shared_unlock(&other_module->values_mutex);

@@ -5177,7 +5177,6 @@ int main(int arg_count, char const **arg_ptr) {
 			// have been emitted. Repeat with those consumers in the work list.
 			for (Entity *e : gen->info->entities) {
 				e->code_gen_module = nullptr;
-				e->code_gen_procedure = nullptr;
 			}
 			lbGenerator *previous = gen;
 			gen = permanent_alloc_item<lbGenerator>();

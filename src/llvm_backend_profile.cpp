@@ -56,23 +56,6 @@ struct lbProfileEdges {
 	Array<u64> inputs;    // Lowering decisions and other emission inputs
 };
 
-// Private strings and byte arrays get a new ordinal when an earlier
-// literal is inserted. The linked verifier compares their contents.
-gb_internal String lb_overlay_literal_name(String name) {
-	if (!string_starts_with(name, str_lit("csba$")) && !string_starts_with(name, str_lit("csbs$"))) {
-		return name;
-	}
-
-	isize i = name.len;
-	while (i > 0 && gb_char_is_hex_digit(name[i-1])) {
-		i--;
-	}
-	if (i > 5 && name[i-1] == '$') {
-		name.len = i;
-	}
-	return name;
-}
-
 gb_internal void lb_profile_operand(lbModule *m, LLVMValueRef v, lbProfileEdges *edges) {
 	LLVMValueKind kind = LLVMGetValueKind(v);
 	switch (kind) {
@@ -100,11 +83,6 @@ gb_internal void lb_profile_operand(lbModule *m, LLVMValueRef v, lbProfileEdges 
 	String name = make_string(cast(u8 const *)text, cast(isize)len);
 
 	auto linkage = LLVMGetLinkage(v);
-	if (build_context.internal_verify_overlay_links && kind == LLVMGlobalVariableValueKind &&
-	    (linkage == LLVMPrivateLinkage || linkage == LLVMInternalLinkage) && LLVMIsGlobalConstant(v)) {
-		name = lb_overlay_literal_name(name);
-	}
-
 	Fingerprint h = {};
 
 	fp_add(&h, kind);
@@ -140,6 +118,7 @@ gb_internal isize lb_profile_body(lbProcedure *p, lbProfileEdges *edges) {
 	// Observe emitted locations and references instead. Keep shared type
 	// definitions, initializers, file checksums and views at module scope.
 	Fingerprint locations = {};
+	unsigned always_inline = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
 	isize count = 0;
 	for (auto bb = LLVMGetFirstBasicBlock(p->value); bb != nullptr; bb = LLVMGetNextBasicBlock(bb)) {
 		for (auto inst = LLVMGetFirstInstruction(bb); inst != nullptr; inst = LLVMGetNextInstruction(inst)) {
@@ -149,6 +128,14 @@ gb_internal isize lb_profile_body(lbProcedure *p, lbProfileEdges *edges) {
 				fp_add(&locations, LLVMGetDebugLocColumn(inst));
 			}
 
+			// #force_inline can also be attached to the call alone.
+			if (LLVMIsACallInst(inst) != nullptr) {
+				LLVMValueRef fn = LLVMGetCalledValue(inst);
+				if (LLVMGetCallSiteEnumAttribute(inst, LLVMAttributeIndex_FunctionIndex, always_inline) != nullptr &&
+				    LLVMIsAFunction(fn) != nullptr && LLVMGetFirstBasicBlock(fn) != nullptr) {
+					array_add(&edges->bodies, lb_cache_call_id(p->module, fn));
+				}
+			}
 			for (int i = 0, n = LLVMGetNumOperands(inst); i < n; i++) {
 				lb_profile_operand(p->module, LLVMGetOperand(inst, i), edges);
 			}

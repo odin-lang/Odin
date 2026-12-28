@@ -248,7 +248,6 @@ struct Entity {
 	Entity *    aliased_of;
 
 	std::atomic<struct lbModule *> code_gen_module;
-	std::atomic<struct lbProcedure *> code_gen_procedure;
 	std::atomic<String *>             ir_mangled_name; // the backend's name for it, published once as modules may name it in parallel
 
 	u64         order_in_src;

@@ -858,7 +858,7 @@ gb_internal void lb_merge_aggregate_returns(lbFastIselLowering *s, LLVMValueRef 
 }
 
 // NOTE(bill): If a a constant has too many fields to store one at a time is set or copied from a constant instead
-gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueRef store) {
+gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueRef store, u32 index) {
 	lbModule *m = s->m;
 	LLVMValueRef value = LLVMGetOperand(store, 0);
 	LLVMValueRef ptr   = LLVMGetOperand(store, 1);
@@ -880,7 +880,13 @@ gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueR
 		return;
 	}
 
-	LLVMValueRef global = lb_add_private_constant(m, value, alignment);
+	// These stores are lowered after procedure generation, in function order.
+	LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(store));
+	size_t len = 0;
+	char const *text = LLVMGetValueName2(fn, &len);
+	String owner = make_string(cast(u8 const *)text, cast(isize)len);
+	gbString name = lb_global_name(m, "ccpy.fast$", owner, index);
+	LLVMValueRef global = lb_add_private_constant(m, name, value, alignment);
 	LLVMBuildMemCpy(s->builder, ptr, alignment, global, alignment, size);
 
 	LLVMInstructionEraseFromParent(store);
@@ -1166,14 +1172,15 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 				}
 			}
 		}
-		for (LLVMValueRef store : work) {
+		for_array(i, work) {
+			LLVMValueRef store = work[i];
 			if (lb_scalarize_aggregate_store(&s, store)) {
 				continue;
 			}
 			if (LLVMIsALoadInst(LLVMGetOperand(store, 0))) {
 				lb_lower_large_loaded_store(&s, store);
 			} else {
-				lb_lower_large_constant_store(&s, store);
+				lb_lower_large_constant_store(&s, store, cast(u32)i);
 			}
 		}
 

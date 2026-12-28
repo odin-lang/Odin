@@ -495,6 +495,51 @@ target :: proc() {}
             assert direct[1] != moved[1] and direct[2] != moved[2]
 
 
+def check_literal_names(odin):
+    if sys.platform != "win32":
+        return
+
+    # Exercise both the sparse aggregate copy and the later FastISel store.
+    body = """
+    a := intrinsics.constant_utf16_cstring("A")
+    b := [48]byte{0=9}
+    c := Big{data={0=1}}
+    s := "kept"
+    w := string16("wide")
+    d := #load("data.txt")
+    return int(a[i]) + int(b[i]) + int(c.data[i]) + int(s[i]) + int(w[i]) + int(d[i])
+"""
+    source = """package main
+import "base:intrinsics"
+Big :: struct {data: [80]byte, pad: [256]byte}
+first :: #force_no_inline proc(i: int) -> int {FIRST}
+second :: #force_no_inline proc(i: int) -> int {
+""" + body + """
+}
+result: int
+main :: proc() {result = first(0) + second(0)}
+"""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        main = root / "main.odin"
+        (root / "data.txt").write_bytes(b"asset")
+
+        def definitions(text):
+            main.write_text(text)
+            subprocess.run([odin, "build", main, "-file", "-use-single-module", "-o:none",
+                            "-keep-temp-files", f"-out:{root / 'main.exe'}"], check=True)
+            lines = (root / "main.ll").read_bytes().splitlines()
+            return {line for line in lines if line.startswith(b'@"csbs$') or
+                    (line.startswith((b'@"ccpy', b'@"csbw$')) and b"::second$" in line)}
+
+        before = definitions(source.replace("FIRST", "return i"))
+        assert all(any(line.startswith(prefix) for line in before)
+                   for prefix in (b'@"ccpy$', b'@"ccpy.fast$', b'@"csbw$', b'@"csbs$8$', b'@"csbs$16$'))
+        earlier = body.replace('"kept"', '"earlier"').replace('"wide"', '"new"')
+        after = definitions(source.replace("FIRST", earlier))
+        assert before <= after, before - after
+
+
 def check_overlay_links(odin):
     if sys.platform != "win32":
         return
@@ -521,7 +566,7 @@ main :: proc() {
             args = [odin, "build", main, "-file", f"-out:{exe}", "-keep-temp-files",
                     f"-internal-verify-object-cache:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
 
-            def check(text, expected, patched=0, fallback=0, static=None):
+            def check(text, expected, patched=0, fallback=0, static=None, lowered_bodies=None):
                 main.write_text(text)
                 p = subprocess.run(args, env=dict(os.environ, TEMP=temp, TMP=temp),
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -529,6 +574,13 @@ main :: proc() {
                 modules = 1 if patched else 0
                 summary = f"Overlay links: {modules} modules, {fallback} fallback, {patched} patched,"
                 assert summary in p.stdout, p.stdout
+                ir = re.search(r"Selective IR: (\d+) modules, (\d+) lowered, (\d+) full bodies", p.stdout)
+                assert ir, p.stdout
+                if patched:
+                    count, lowered, full = map(int, ir.groups())
+                    assert count == 1 and 0 < lowered <= full, p.stdout
+                    if lowered_bodies is not None:
+                        assert lowered == lowered_bodies < full, p.stdout
                 assert subprocess.run([exe]).returncode == expected
                 images = re.findall(r"Linked image (\w+): (\d+) code sections, (\d+) relocations, (\d+) unwind records", p.stdout)
                 if not patched:
@@ -554,7 +606,25 @@ main :: proc() {
             # Edits are relative to the original baseline. Changing a alone
             # retains b and both its local procedures, including the weak literal.
             for a, b, patched in [(1, 2, 0), (5, 2, 1), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
-                check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b, patched)
+                check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b,
+                      patched, lowered_bodies=patched)
+
+            # Keep the address-taken definition in the baseline. The patch
+            # still needs its body for an inline call, including a call-site
+            # directive on an otherwise ordinary procedure.
+            inline = """package main
+import "core:os"
+leaf :: proc(x: int) -> int {return x + 1}
+extra :: #force_inline proc(x: int) -> int {return x + 2}
+caller :: #force_no_inline proc(x: int) -> int {
+    f := leaf
+    return f(x) + extra(x) + (#force_inline leaf(x)) + 3
+}
+main :: proc() {os.exit(caller(1))}
+"""
+            check(inline, 10)
+            check(inline.replace("+ 3", "+ 4"), 11, patched=1, lowered_bodies=3)
+            check(inline.replace("+ 1", "+ 5"), 18, patched=2, lowered_bodies=3)
 
             # The patch owns the static's debug record. Repeated edits must
             # keep its value shared and use the current source checksum.
@@ -618,8 +688,39 @@ main :: proc() {os.exit(read(0) + add(10))}
             check(changed, 78, fallback=1)
             check(changed.replace("+ 1", "+ 2"), 79, patched=1)
 
-            # Only the edited procedure should be patched, even when inserting
-            # a literal changes the private symbols of later procedures.
+            # The retained procedure allocates a literal before the edited
+            # procedure's writable slice backing in the full module only.
+            slices = """package main
+import "core:os"
+first :: #force_no_inline proc(i: int) -> int {s := "prior"; return int(s[i])}
+second :: #force_no_inline proc(i: int) -> int {
+    @(static) names := []string{"A", "B"}
+    return int(names[i][0]) + 1
+}
+main :: proc() {os.exit(first(0) + second(1))}
+"""
+            check(slices, 179)
+            check(slices.replace("+ 1", "+ 2"), 180, patched=1, static=b"names", lowered_bodies=1)
+
+            # The two buffers have identical initializers but distinct addresses.
+            # A changed initializer cannot use the baseline's writable storage.
+            buffers = """package main
+import "core:os"
+import "base:intrinsics"
+first :: #force_no_inline proc(i: int) -> int {s := "prior"; return int(s[i])}
+second :: #force_no_inline proc() -> int {
+    a := intrinsics.constant_utf16_cstring("A")
+    b := intrinsics.constant_utf16_cstring("A")
+    a[0] = 10
+    return int(a[0] + b[0]) + 1
+}
+main :: proc() {os.exit(first(0) + second())}
+"""
+            check(buffers, 188)
+            check(buffers.replace("+ 1", "+ 2"), 189, patched=1, lowered_bodies=1)
+            check(buffers.replace('cstring("A")', 'cstring("B")'), 189, fallback=1)
+
+            # Inserting a literal must not rename unrelated private symbols.
             literals = """package main
 import "core:os"
 label :: #force_no_inline proc(x: int) -> int {s := "constant_A"; return int(s[x])}
@@ -1580,6 +1681,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
         check_shadow_overlays(odin, root)
+        check_literal_names(odin)
         check_overlay_links(odin)
 
 
