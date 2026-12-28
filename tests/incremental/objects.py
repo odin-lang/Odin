@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -483,6 +484,47 @@ target :: proc() {}
             direct = profile(text, *flags)
             moved = profile(text.replace("target ::", "\ntarget ::"), *flags)
             assert direct[1] != moved[1] and direct[2] != moved[2]
+
+
+def check_overlay_links(odin):
+    if sys.platform != "win32":
+        return
+
+    source = """package main
+import "core:os"
+a :: #force_no_inline proc(x: int) -> int {return x + 1}
+b :: #force_no_inline proc(x: int) -> int {
+    nested :: #force_no_inline proc(y: int) -> int {return y + 2}
+    identity := proc(y: int) -> int {return y}
+    return nested(identity(x))
+}
+c :: #force_no_inline proc(x: $T) -> T {return x + 3}
+saved := a
+main :: proc() {
+    os.exit(saved(10) + b(10) + c(10))
+}
+"""
+    for flags in [(), ("-debug",)]:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            main = root / "main.odin"
+            exe = root / "normal.exe"
+            args = [odin, "build", main, "-file", f"-out:{exe}", "-keep-temp-files",
+                    f"-internal-verify-object-cache:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
+            # A warm build must preserve the original baseline. Each partial build also
+            # replaces the nested and anonymous procedures without independent records.
+            for a, b, patched in [(1, 2, 0), (5, 2, 3), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
+                main.write_text(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"))
+                p = subprocess.run(args, env=dict(os.environ, TEMP=temp, TMP=temp),
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                assert p.returncode == 0, p.stdout
+                result = re.search(r"Overlay links: (\d+) modules, 0 fallback, (\d+) patched", p.stdout)
+                assert result and int(result[2]) == patched, p.stdout
+                assert subprocess.run([exe]).returncode == 33 + a + b
+                if patched:
+                    folder = Path(re.search(r"Temporary files kept in (.*)", p.stdout)[1].strip())
+                    for name in ("reference.exe", "overlay.exe"):
+                        assert subprocess.run([folder / name]).returncode == 33 + a + b
 
 
 def check_shadow_overlays(odin, root):
@@ -1420,6 +1462,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
         check_shadow_overlays(odin, root)
+        check_overlay_links(odin)
 
 
 if __name__ == "__main__":

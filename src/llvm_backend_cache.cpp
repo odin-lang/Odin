@@ -91,7 +91,27 @@ struct lbOverlayStats {
 	u64   full_ticks;
 };
 
+enum lbOverlaySymbolKind : u8 {
+	lbOverlay_Replacement,
+	lbOverlay_Retained,
+	lbOverlay_WeakODR,
+};
+
+struct lbOverlaySymbol {
+	String              name;
+	lbOverlaySymbolKind kind;
+};
+
+struct lbOverlayLink {
+	Slice<u64>              snapshot; // Previous module header, baseline object and procedure records
+	String                  baseline;
+	String                  reference;
+	String                  patch;
+	Slice<lbOverlaySymbol>  symbols;
+};
+
 struct lbOverlayModule {
+	lbOverlayLink *link;
 	lbOverlayStats stats;
 	Fingerprint context;
 	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
@@ -1234,14 +1254,21 @@ gb_internal void lb_cache_linkage(lbGenerator *gen) {
 	}
 }
 
+gb_internal void lb_cache_append_bytes(Array<u64> *words, String data) {
+	array_add(words, cast(u64)data.len);
+	if (data.len == 0) {
+		return;
+	}
+
+	isize start = words->count;
+	array_resize(words, start + (data.len+7)/8);
+	(*words)[words->count-1] = 0;
+	gb_memcopy(words->data+start, data.text, data.len);
+}
+
 gb_internal void lb_cache_view(lbModule *m, String view) {
 	if (lb_using_object_cache()) {
-		auto &views = m->fingerprint->current.deps[lbCache_Views];
-		array_add(&views, cast(u64)view.len);
-		isize start = views.count;
-		array_resize(&views, start + (view.len+7)/8);
-		views[views.count-1] = 0;
-		gb_memcopy(views.data+start, view.text, view.len);
+		lb_cache_append_bytes(&m->fingerprint->current.deps[lbCache_Views], view);
 	}
 }
 
@@ -1792,7 +1819,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	if (counts[lbFingerprint_Error] != 0 || counts[lbFingerprint_Missed] != 0) {
 		return false;
 	}
-	if (gen->cache != nullptr) {
+	if (gen->cache != nullptr && !build_context.internal_verify_overlay_links) {
 		return lb_cache_finish(gen, patched);
 	}
 	return true;

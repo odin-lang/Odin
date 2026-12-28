@@ -5023,5 +5023,11 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	array_sort(gen->foreign_libraries, foreign_library_cmp);
 
+#if defined(GB_SYSTEM_WINDOWS)
+	if (build_context.internal_verify_overlay_links) {
+		// Verification generates every module. Publish only after both links agree.
+		return lb_overlay_link(gen) && lb_cache_finish(gen, 0);
+	}
+#endif
 	return true;
 }

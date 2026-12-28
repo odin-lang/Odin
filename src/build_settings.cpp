@@ -662,6 +662,7 @@ struct BuildContext {
 	bool internal_profile_procedures;
 	bool internal_shadow_overlays;
 	bool internal_verify_overlays;
+	bool internal_verify_overlay_links;
 	bool internal_no_inline;
 	bool internal_by_reference;
 	bool internal_weak_monomorphization;
