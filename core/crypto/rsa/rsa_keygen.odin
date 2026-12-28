@@ -180,7 +180,7 @@ compute_qinv :: proc "contextless" (sk: ^Private_Key, p, q: []u32, plen: u32, t:
 	}
 
 	m0i := bigint.i31_ninv31(p[1])
-	ret := bigint.i62_modpow_opt_as_i31(q, iq, p, m0i, t)
+	ret := bigint.i62_modpow_opt_as_i31(q, iq, p, m0i, t_)
 	if ret != 0 {
 		bigint.i31_encode(iq, q)
 	}
