@@ -181,17 +181,26 @@ def check_project_caches(odin, root, cache=None):
 def check_reset(odin, root):
     out = root / "out"
     out.mkdir()
-    cache = out / ".odin-cache" / "projects"
+    cache = out / ".odin-cache"
+    obj = out / "main.obj"
     base = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}"]
-    for flag in ("-internal-object-cache", "-internal-verify-object-cache"):
-        subprocess.run([*base, flag], check=True)
-    project_cache(cache)
-    subprocess.run([odin, "clear-cache", f"-out:{out}"], check=True)
-    if cache.exists() or not (out / "main.obj").is_file():
-        raise AssertionError("clear-cache must leave build outputs intact")
-    report = subprocess.check_output([*base, "-internal-object-cache"], stderr=subprocess.STDOUT, text=True)
-    if "Object cache: 0 reused," not in report:
-        raise AssertionError(report)
+    cached = [*base, "-internal-object-cache"]
+    subprocess.run(cached, check=True)
+    subprocess.run([*base, "-internal-verify-object-cache"], check=True)
+    project_cache(cache / "projects")
+    original = obj.read_bytes()
+
+    # Clear both project snapshots and any whole-build entries left by older compilers.
+    legacy = cache / "0123456789abcdef"
+    legacy.mkdir()
+    (legacy / "output").write_bytes(b"old output")
+    for target in (out, obj):
+        subprocess.run([odin, "clear-cache", f"-out:{target}"], check=True)
+        assert not cache.exists() and obj.read_bytes() == original
+
+        cold = subprocess.check_output(cached, stderr=subprocess.STDOUT, text=True)
+        assert "Object cache: 0 reused," in cold, cold
+        check_reuse(subprocess.check_output(cached, stderr=subprocess.STDOUT, text=True))
 
 
 def check_loads(odin, root):

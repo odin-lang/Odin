@@ -582,7 +582,6 @@ enum BuildFlagKind {
 	BuildFlag_InternalIgnoreLLVMBuild,
 	BuildFlag_InternalIgnorePanic,
 	BuildFlag_InternalModulePerFile,
-	BuildFlag_InternalCached,
 	BuildFlag_InternalVerifyFingerprints,
 	BuildFlag_InternalObjectCache,
 	BuildFlag_InternalVerifyObjectCache,
@@ -858,7 +857,6 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlays,     str_lit("internal-verify-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalCached,          str_lit("internal-cached"),           BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalWeakMonomorphization, str_lit("internal-weak-monomorphization"), BuildFlagParam_None, Command_all);
@@ -2033,10 +2031,6 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.fingerprint_dir      = value.value_string;
 							build_context.use_separate_modules = true;
 							break;
-						case BuildFlag_InternalCached:
-							build_context.cached = true;
-							build_context.use_separate_modules = true;
-							break;
 						case BuildFlag_InternalVerifyOverlayLinks:
 							build_context.internal_verify_overlay_links = true;
 							/* fallthrough */
@@ -2343,13 +2337,12 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	}
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-		if (build_context.cached ||
-		    build_context.use_single_module ||
+		if (build_context.use_single_module ||
 		    build_context.ignore_llvm_build ||
 		    build_context.lto_kind != LTO_None ||
 		    build_context.build_mode == BuildMode_LLVM_IR ||
 		    build_context.build_mode == BuildMode_Assembly) {
-			gb_printf_err("Fingerprinting and object caching require separate native objects without LTO or -internal-cached\n");
+			gb_printf_err("Fingerprinting and object caching require separate native objects without LTO\n");
 			bad_flags = true;
 		}
 	}
@@ -5037,7 +5030,6 @@ int main(int arg_count, char const **arg_ptr) {
 
 	Parser * parser  = permanent_alloc_item<Parser>();
 	Checker *checker = permanent_alloc_item<Checker>();
-	bool failed_to_cache_parsing = false;
 
 	TIME_SECTION("init asm tables");
 	init_asm_tables(build_context.metrics.ptr_size);
@@ -5065,23 +5057,10 @@ int main(int arg_count, char const **arg_ptr) {
 		return 1;
 	}
 	release_held_errors();
-	bool restored_from_cache = false;
-	defer ({
-		if (!restored_from_cache) {
-			destroy_checker(checker);
-		}
-	});
+	defer (destroy_checker(checker));
 
 	if (output_overwrites_an_input(parser)) {
 		return 1;
-	}
-
-	if (build_context.cached && parser->total_seen_load_directive_count.load() == 0) {
-		MAIN_TIME_SECTION("check cached build (pre-semantic check)");
-		if (try_cached_build(checker, args)) {
-			restored_from_cache = true;
-			goto end_of_code_gen;
-		}
 	}
 
 	MAIN_TIME_SECTION("type check");
@@ -5159,15 +5138,6 @@ int main(int arg_count, char const **arg_ptr) {
 		}
 
 		return 0;
-	}
-
-	if (build_context.cached) {
-		MAIN_TIME_SECTION("check cached build");
-		if (try_cached_build(checker, args)) {
-			restored_from_cache = true;
-			goto end_of_code_gen;
-		}
-		failed_to_cache_parsing = true;
 	}
 
 	{
@@ -5256,21 +5226,8 @@ int main(int arg_count, char const **arg_ptr) {
 		print_all_errors();
 	}
 
-end_of_code_gen:;
-
 	if (build_context.export_dependencies_format != DependenciesExportUnspecified) {
 		export_dependencies(checker);
-	}
-
-	if (build_context.cached) {
-		MAIN_TIME_SECTION("write cached build");
-		if (!build_context.build_cache_data.copy_already_done) {
-			try_copy_executable_to_cache();
-		}
-
-		if (failed_to_cache_parsing) {
-			write_cached_build(checker, args);
-		}
 	}
 
 	if (build_context.show_timings) {

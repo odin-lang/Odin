@@ -999,9 +999,6 @@ gb_internal Ast *ast_basic_directive(AstFile *f, Token token, Token name) {
 	result->BasicDirective.token = token;
 	result->BasicDirective.name = name;
 	string_interner_insert(name.string);
-	if (string_starts_with(name.string, str_lit("load"))) {
-		f->seen_load_directive_count++;
-	}
 	return result;
 }
 
@@ -8147,9 +8144,6 @@ gb_internal ParseFileError parse_packages(Parser *p, String init_filename) {
 		String key = package_identity_key(heap_allocator(), pkg->fullpath);
 		pkg->is_extra = string_set_exists(&extra_fullpaths, key);
 		gb_free(heap_allocator(), key.text);
-		for (AstFile *file : pkg->files) {
-			p->total_seen_load_directive_count += file->seen_load_directive_count;
-		}
 	}
 
 	g_parsing_done.store(true, std::memory_order_relaxed);

@@ -452,20 +452,6 @@ struct PathPrefixMap {
 	String to;
 };
 
-struct BuildCacheData {
-	u64 crc;
-	String cache_dir;
-
-	// manifests
-	String files_path;
-	String args_path;
-	String env_path;
-	String outputs_path;
-
-	bool copy_already_done;
-};
-
-
 enum FingerprintMode {
 	Fingerprint_Disabled,
 	Fingerprint_Diagnostics,
@@ -653,11 +639,9 @@ struct BuildContext {
 	bool   use_separate_modules;
 	LTOKind lto_kind;
 	bool   module_per_file;
-	bool   cached;
 
 	String          fingerprint_dir; // diagnostics or local object cache
 	FingerprintMode fingerprint_mode;
-	BuildCacheData  build_cache_data;
 
 	bool internal_profile_procedures;
 	bool internal_shadow_overlays;
