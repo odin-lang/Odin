@@ -2720,7 +2720,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 		Scope * scope = e->scope;
 
 		if ((scope->flags & ScopeFlag_File) == 0) {
-			if (e->kind != Entity_Procedure || (e->flags & EntityFlag_PolyConstArg) == 0) {
+			if (e->kind != Entity_Procedure || (e->flags & EntityFlag_CreateUpFront) == 0) {
 				continue;
 			}
 		} else {

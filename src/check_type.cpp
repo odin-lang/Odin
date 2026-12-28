@@ -3813,7 +3813,7 @@ gb_internal Type *check_get_params(CheckerContext *ctx, Scope *scope, Ast *_para
 								proc_entity = nullptr;
 							}
 							if (proc_entity) {
-								proc_entity->flags |= EntityFlag_PolyConstArg;
+								proc_entity->flags |= EntityFlag_CreateUpFront;
 								poly_const = exact_value_procedure(proc_entity->identifier.load() ? proc_entity->identifier.load() : op.expr);
 								valid = true;
 							} else if (expr->kind == Ast_ProcLit) {
