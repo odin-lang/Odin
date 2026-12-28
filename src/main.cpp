@@ -587,6 +587,7 @@ enum BuildFlagKind {
 	BuildFlag_InternalVerifyObjectCache,
 	BuildFlag_InternalProfileProcedures,
 	BuildFlag_InternalShadowOverlays,
+	BuildFlag_InternalReuseOverlays,
 	BuildFlag_InternalVerifyOverlays,
 	BuildFlag_InternalVerifyOverlayLinks,
 	BuildFlag_InternalNoInline,
@@ -679,6 +680,7 @@ gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
 	// Timings and reports
 	case BuildFlag_InternalProfileProcedures:
 	case BuildFlag_InternalShadowOverlays:
+	case BuildFlag_InternalReuseOverlays:
 	case BuildFlag_InternalVerifyOverlays:
 	case BuildFlag_InternalVerifyOverlayLinks:
 	case BuildFlag_ShowTimings:
@@ -854,6 +856,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalObjectCache,        str_lit("internal-object-cache"),        BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyObjectCache,  str_lit("internal-verify-object-cache"), BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalReuseOverlays,     str_lit("internal-reuse-overlays"),      BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlays,     str_lit("internal-verify-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
@@ -2031,6 +2034,10 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.fingerprint_dir      = value.value_string;
 							build_context.use_separate_modules = true;
 							break;
+						case BuildFlag_InternalReuseOverlays:
+							build_context.internal_reuse_overlays = true;
+							build_context.internal_shadow_overlays = true;
+							break;
 						case BuildFlag_InternalVerifyOverlayLinks:
 							build_context.internal_verify_overlay_links = true;
 							/* fallthrough */
@@ -2323,9 +2330,16 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		bad_flags = true;
 	}
 
-	if (build_context.internal_verify_overlay_links &&
-	    (build_context.build_mode != BuildMode_Executable || build_context.print_linker_flags ||
-	     build_context.extra_linker_flags.len != 0 || build_context.fingerprint_mode != Fingerprint_VerifyObjects)) {
+	bool overlay_link = build_context.build_mode == BuildMode_Executable && !build_context.print_linker_flags &&
+	                    build_context.extra_linker_flags.len == 0;
+	if (build_context.internal_reuse_overlays) {
+		if (!overlay_link || build_context.fingerprint_mode != Fingerprint_ReuseObjects || build_context.internal_verify_overlays ||
+		    build_context.optimization_level > OptimizationLevel_Minimal || build_context.sanitizer_flags != 0 || build_context.keep_temp_files) {
+			gb_printf_err("-internal-reuse-overlays requires -internal-object-cache, -o:none or -o:minimal and an executable "
+			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
+			bad_flags = true;
+		}
+	} else if (build_context.internal_verify_overlay_links && (!overlay_link || build_context.fingerprint_mode != Fingerprint_VerifyObjects)) {
 		gb_printf_err("-internal-verify-overlay-links requires -internal-verify-object-cache and an executable without custom linker flags\n");
 		bad_flags = true;
 	} else if (build_context.internal_shadow_overlays && build_context.fingerprint_mode != Fingerprint_VerifyObjects) {

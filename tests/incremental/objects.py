@@ -616,6 +616,85 @@ main :: proc() {result = first(0) + second(0) + site(i32(1)) + site(i64(2))}
         assert exact[0] == exact[1]
 
 
+def check_overlay_reuse(odin):
+    if sys.platform != "win32":
+        return
+
+    source = """package main
+import "core:os"
+a :: #force_no_inline proc(x: int) -> int {return x + 1}
+b :: #force_no_inline proc(x: int) -> int {return x + 2}
+c :: #force_no_inline proc(x: int) -> int {return x + 3}
+main :: proc() {os.exit(a(10) + b(10) + c(10))}
+"""
+    for flags in [(), ("-debug",)]:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            main = root / "main.odin"
+            exe = root / "app.exe"
+            args = [odin, "build", main, "-file", f"-out:{exe}", *flags]
+
+            def check(text, expected, generated=0, cached=0):
+                main.write_text(text)
+                result = subprocess.run([*args, f"-internal-object-cache:{root / 'cache'}", "-internal-reuse-overlays"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                assert result.returncode == 0, result.stdout
+                if generated or cached:
+                    assert f"Overlay reuse: {generated} generated, {cached} cached, 0 fallback" in result.stdout, result.stdout
+                    assert re.search(r"LLVM modules: \d+ skipped, 0 generated", result.stdout), result.stdout
+                else:
+                    assert not re.search(r"Overlay reuse: [1-9]|[1-9]\d* cached,", result.stdout), result.stdout
+                assert subprocess.run([exe]).returncode == expected, result.stdout
+                subprocess.run(args, check=True)
+                assert subprocess.run([exe]).returncode == expected
+
+            check(source, 36)
+            cache = project_cache(root / "cache")
+            initial = set(cache.glob("*.obj"))
+            changed = source.replace("+ 1", "+ 4")
+            check(changed, 39, generated=1)
+            check(changed, 39, cached=1)
+            current = set(cache.glob("*.obj"))
+            assert len(current) == len(initial) + 1
+            if flags:
+                digest = hashlib.md5(main.read_bytes()).digest()
+                assert all(digest in p.read_bytes() for p in current - initial)
+
+            # Identify the delta by its contents. The baseline defines main.
+            patch, = [p for p in current - initial if b"main::main" not in p.read_bytes()]
+            patch.write_bytes(b"damaged")
+            check(changed, 39, generated=1)
+
+            # Exercise cumulative edits, partial reverts, a warm hit and a
+            # complete revert. No earlier delta may survive publication.
+            for x, y in [(4, 5), (1, 5), (6, 5), (6, 2), (4, 2)]:
+                text = source.replace("+ 1", f"+ {x}").replace("+ 2", f"+ {y}")
+                check(text, 33 + x + y, generated=1)
+                assert len(list(cache.glob("*.obj"))) == len(initial) + 1
+            check(changed, 39, cached=1)
+            check(source, 36)
+            assert set(cache.glob("*.obj")) == initial
+
+            # An unreadable baseline cannot be recovered from a warm patch.
+            check(changed, 39, generated=1)
+            module = patch.stem.rsplit("-", 1)[0]
+            base, = [p for p in cache.glob("*.obj") if p != patch and p.stem.rsplit("-", 1)[0] == module]
+            base.write_bytes(b"damaged")
+            check(changed, 39)
+            assert len(list(cache.glob("*.obj"))) == len(initial)
+            check(source, 36, generated=1)
+
+            # A changed static initializer cannot use storage from the baseline.
+            static = source.replace("return x + 1", "@(static) n := 1; return x + n")
+            check(static, 36)
+            check(static.replace("n := 1", "n := 5"), 40)
+
+            # Changing a writer's effects must invalidate any read-only answers.
+            writer = source.replace("a ::", "counter: int\na ::")
+            check(writer.replace("return x + 1", "counter = x; return counter + 1"), 36)
+            check(writer.replace("return x + 1", "return x + 7"), 42)
+
+
 def check_overlay_links(odin):
     if sys.platform != "win32":
         return
@@ -953,7 +1032,7 @@ main :: proc() {total = caller(42)}
     cache = project_cache(root / "cache")
     manifest = cache / "manifest.odinc"
     snapshot = manifest.read_bytes()
-    assert snapshot[:8] == b"ODNC\x01\x00\x02\x00"
+    assert snapshot[:8] == b"ODNC\x01\x00\x03\x00"
     obsolete = cache / "overlays.odinc"
     obsolete.write_bytes(b"obsolete")
     # Magic, invalid and unknown kinds, version, checksum and payload.
@@ -1890,6 +1969,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_shadow_overlays(odin, root)
         check_helper_names(odin)
         check_literal_names(odin)
+        check_overlay_reuse(odin)
         check_overlay_links(odin)
 
 

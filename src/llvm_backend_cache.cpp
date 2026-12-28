@@ -26,6 +26,7 @@ enum lbCacheDependency {
 	lbCache_Linkage,
 	lbCache_Locations, // Position keys of procedures that emitted runtime locations
 	lbCache_Overlay,   // Optional baseline object hash, module context and procedure records
+	lbCache_Patch,     // Current edit key and object hash, relative to the saved baseline
 	lbCache_COUNT,
 };
 
@@ -43,8 +44,7 @@ struct lbProcedureSample {
 	isize        end_rtti;
 };
 
-// The shadow plan cannot authorize object reuse. Each on-disk record is
-// followed by copy_count procedure ids of possible inline dependencies.
+// Each record is followed by copy_count possible inline dependencies.
 struct lbOverlayRecord {
 	u64 id;
 	u64 owner;
@@ -52,10 +52,11 @@ struct lbOverlayRecord {
 	u64 locations;
 	u64 emission;
 	u64 machine;
+	u64 storage;
 	u64 copy_count;
 };
 gb_global isize const LB_OVERLAY_RECORD_WORDS = gb_size_of(lbOverlayRecord)/gb_size_of(u64);
-GB_STATIC_ASSERT(LB_OVERLAY_RECORD_WORDS == 7);
+GB_STATIC_ASSERT(LB_OVERLAY_RECORD_WORDS == 8);
 
 enum lbOverlayDecision : u8 {
 	lbOverlay_Module, // Default until the complete module baseline has matched
@@ -87,6 +88,8 @@ struct lbOverlayProcedure {
 	u64        locations;
 	u64        emission;
 	u64        machine;
+	u64        storage;
+	bool       defined;
 	u64        ticks;
 	Slice<u64> copies;
 
@@ -125,7 +128,9 @@ struct lbOverlayLink {
 
 struct lbOverlayModule {
 	lbModule *                      patch;
-	String                          candidate;      // Independent object, before verification
+	String                          candidate; // Independently generated object
+	String                          patch_path;
+	u64                             patch_key;
 	Slice<String>                   statics; // Expected local static debug records
 	Array<u64>                      baseline_calls;
 	isize                           record_words; // End of the procedure records, before the optional call graph
@@ -820,7 +825,7 @@ GB_STATIC_ASSERT(gb_size_of(lbCacheHeader) == 16);
 gb_global lbCacheHeader const lb_manifest_header = {
 	{'O', 'D', 'N', 'C'},
 	lbCacheHeader_Manifest,
-	2, // Format version
+	3, // Format version
 	0, // Payload checksum
 };
 
@@ -828,6 +833,7 @@ struct lbProjectCache {
 	String dir;
 	String manifest;
 	gbFile lock;
+	bool   patches_changed;
 	bool   sweep; // Recover objects no longer accounted for by the previous manifest
 };
 
@@ -896,6 +902,7 @@ gb_internal u64 lb_cache_hash(String data) {
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
 	fp_add(&h, ODIN_VERSION);
+	fp_add(&h, build_context.internal_reuse_overlays);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
 #endif
@@ -921,7 +928,13 @@ gb_internal String lb_cache_bytes(Array<u64> const &words) {
 	return make_string(cast(u8 *)words.data, words.count * gb_size_of(u64));
 }
 
-gb_internal u64 lb_cache_baseline(lbCacheRecord const &record) {
+// Verification stores a separate COMDAT baseline. Reuse gives the
+// ordinary object that layout and stores only the current delta beside it.
+gb_internal u64 lb_cache_extra_object(lbCacheRecord const &record) {
+	auto const &patch = record.deps[lbCache_Patch];
+	if (patch.count != 0) {
+		return patch[1];
+	}
 	auto const &overlay = record.deps[lbCache_Overlay];
 	return overlay.count != 0 ? overlay[0] : 0;
 }
@@ -948,7 +961,7 @@ gb_internal bool lb_cache_sweep(lbGenerator *gen) {
 	defer (string_set_destroy(&live));
 	for (lbModule *m : gen->all_modules) {
 		auto const &record = m->fingerprint->current;
-		u64 objects[] = {record.object, lb_cache_baseline(record)};
+		u64 objects[] = {record.object, lb_cache_extra_object(record)};
 		for (u64 object : objects) {
 			if (object != 0) {
 				string_set_add(&live, remove_directory_from_path(lb_cache_path(m, object, temporary_allocator())));
@@ -983,10 +996,10 @@ gb_internal bool lb_cache_cleanup(lbGenerator *gen) {
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		// Regeneration can supersede a patch as well as the original object.
-		u64 baseline = lb_cache_baseline(fp->current);
-		u64 objects[] = {fp->previous.object, fp->patched_object, lb_cache_baseline(fp->previous)};
+		u64 extra = lb_cache_extra_object(fp->current);
+		u64 objects[] = {fp->previous.object, fp->patched_object, lb_cache_extra_object(fp->previous)};
 		for (u64 object : objects) {
-			if (object != 0 && object != fp->current.object && object != baseline) {
+			if (object != 0 && object != fp->current.object && object != extra) {
 				String path = lb_cache_path(m, object, temporary_allocator());
 				ok &= gb_file_remove(cast(char const *)path.text) != 0;
 			}
@@ -1043,7 +1056,7 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 }
 
 gb_internal bool lb_cache_finish(lbGenerator *gen, isize patched) {
-	if (gen->active_modules.count != 0 || patched != 0 || gen->cache->sweep) {
+	if (gen->active_modules.count != 0 || patched != 0 || gen->cache->patches_changed || gen->cache->sweep) {
 		if (!lb_cache_save(gen)) {
 			return false;
 		}
@@ -1169,6 +1182,10 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		}
 
 		auto &refs = r->deps[lbCache_References];
+		auto const &patch = r->deps[lbCache_Patch];
+		if (patch.count != 0 && (patch.count != 2 || patch[1] == 0 || !build_context.internal_reuse_overlays)) {
+			return false;
+		}
 		if (refs.count%2 != 0 || r->deps[lbCache_Queries].count%2 != 0) {
 			return false;
 		}
@@ -1270,15 +1287,14 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 }
 
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
-	if (m->overlay_source != nullptr) {
-		return; // A verification patch must not change the reference object's linkage.
-	}
-	if (lb_using_object_cache()) {
+	if (lb_using_object_cache() && (m->overlay_source == nullptr || build_context.internal_reuse_overlays)) {
 		auto &refs = m->fingerprint->current.deps[lbCache_References];
 		array_add(&refs, cast(u64)owner->fingerprint->index);
 		array_add(&refs, lb_cache_hash(name));
 	}
-	lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
+	if (m->overlay_source == nullptr) {
+		lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
+	}
 }
 
 // Corrections are applied after the passes. An unchanged caller still affects the linkage of a freshly emitted global and vice versa.
@@ -1393,7 +1409,10 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 			fp->result = lbFingerprint_Error;
 		}
 	} else if (lookup->changes.count != 0) {
-		fp->candidate = lb_cache_patch_object(lookup, object);
+		// Refreshing baseline checksums cannot turn a body edit into a whole-object hit.
+		if (!lb_cache_patch_object(lookup, object)) {
+			fp->candidate = false;
+		}
 	} else {
 		fp->path = path;
 	}
@@ -1457,6 +1476,26 @@ gb_internal bool lb_cache_check_debug_inputs(lbCacheLookup *lookup, PtrMap<u64, 
 	return true;
 }
 
+gb_internal void lb_cache_restore(lbModule *m) {
+	auto *gen = m->gen;
+	auto *fp = m->fingerprint;
+	m->cached = true;
+	fp->current = fp->previous;
+	if (fp->patched_object != 0) {
+		fp->current.object = fp->patched_object;
+	}
+	m->object_path = fp->path;
+	if (m->object_path.len != 0) {
+		fp->result = lbFingerprint_Reused;
+	}
+	auto &views = fp->current.deps[lbCache_Views];
+	for (isize i = 0; i < views.count; /**/) {
+		isize len = cast(isize)views[i++];
+		mpsc_enqueue(&gen->raddebug_generated_views, make_string(cast(u8 *)(views.data+i), len));
+		i += (len+7)/8;
+	}
+}
+
 // A cache hit contributes its dependencies even when no IR is built for it.
 gb_internal void lb_cache_plan(lbGenerator *gen) {
 	if (!lb_cache_read(gen)) {
@@ -1492,7 +1531,9 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		if (!lb_cache_check_debug_inputs(lookup, &inputs)) {
 			lb_cache_invalidate_shared(fp);
 		}
-		if (fp->candidate && fp->previous.object != 0) {
+		bool baseline = build_context.internal_reuse_overlays && fp->previous.deps[lbCache_Overlay].count != 0 &&
+		                !fp->profile->overlay.shared_changed;
+		if ((fp->candidate || baseline) && fp->previous.object != 0) {
 			thread_pool_add_task(lb_cache_check_object, lookup);
 		}
 	}
@@ -1508,7 +1549,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	}
 	if (full) {
 		for (lbModule *m : gen->all_modules) {
-			m->fingerprint->candidate = false;
+			lb_cache_invalidate_shared(m->fingerprint);
 		}
 		return;
 	}
@@ -1524,20 +1565,12 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 			continue;
 		}
 
-		m->cached = true;
-		fp->current = fp->previous;
-		if (fp->patched_object != 0) {
-			fp->current.object = fp->patched_object;
-		}
-		m->object_path = fp->path;
-		if (m->object_path.len != 0) {
-			fp->result = lbFingerprint_Reused;
-		}
-		auto &views = fp->current.deps[lbCache_Views];
-		for (isize i = 0; i < views.count; /**/) {
-			isize len = cast(isize)views[i++];
-			mpsc_enqueue(&gen->raddebug_generated_views, make_string(cast(u8 *)(views.data+i), len));
-			i += (len+7)/8;
+		lb_cache_restore(m);
+		// A whole-object hit means the edit was reverted. Unpublish
+		// the delta even when the entire build skipped LLVM.
+		if (fp->current.deps[lbCache_Patch].count != 0) {
+			fp->current.deps[lbCache_Patch] = {};
+			gen->cache->patches_changed = true;
 		}
 	}
 }
@@ -1904,6 +1937,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 
 	isize patched = 0;
 	isize counts[lbFingerprint_COUNT] = {};
+	isize overlays = 0;
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		if (fp->candidate && fp->previous.object != fp->current.object && fp->result == lbFingerprint_Empty) {
@@ -1912,6 +1946,9 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		}
 		if (fp->patched_object != 0 && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
 			patched++;
+		}
+		if (build_context.internal_reuse_overlays && fp->profile->overlay.patch_path.len != 0) {
+			overlays++;
 		}
 		counts[fp->result]++;
 		map_destroy(&fp->read_only_decisions);
@@ -1925,7 +1962,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	}
 	if (build_context.fingerprint_mode != Fingerprint_Diagnostics) {
 		gb_printf_err("Object cache: %td reused, %td generated, %td verified, %td IR changes, %td missed, %td errors\n",
-		              counts[lbFingerprint_Reused], gen->output_object_paths.count - counts[lbFingerprint_Reused],
+		              counts[lbFingerprint_Reused], gen->output_object_paths.count - overlays - counts[lbFingerprint_Reused],
 		              counts[lbFingerprint_Verified], counts[lbFingerprint_IRChanged],
 		              counts[lbFingerprint_Missed], counts[lbFingerprint_Error]);
 	} else {

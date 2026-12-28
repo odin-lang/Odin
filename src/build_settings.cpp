@@ -644,6 +644,7 @@ struct BuildContext {
 	FingerprintMode fingerprint_mode;
 
 	bool internal_profile_procedures;
+	bool internal_reuse_overlays;
 	bool internal_shadow_overlays;
 	bool internal_verify_overlays;
 	bool internal_verify_overlay_links;
