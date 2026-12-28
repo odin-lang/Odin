@@ -186,7 +186,7 @@ pss_sig_unpad :: proc(
 
 	// Check that the modulus is large enough for the hash value
 	// length combined with the intended salt length.
-	if hash_len > xlen || salt_len > xlen || (hash_len + salt_len + 2) > xlen {
+	if salt_len < 0 || hash_len > xlen || salt_len > xlen || (hash_len + salt_len + 2) > xlen {
 		return 0
 	}
 
@@ -251,7 +251,7 @@ pss_sig_pad :: proc(
 
 	// Check that the modulus is large enough for the hash value
 	// length combined with the intended salt length.
-	if hash_len > xlen || salt_len > xlen || (hash_len + salt_len + 2) > xlen {
+	if salt_len < 0 || hash_len > xlen || salt_len > xlen || (hash_len + salt_len + 2) > xlen {
 		return 0
 	}
 

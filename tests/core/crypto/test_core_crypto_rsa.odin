@@ -468,3 +468,18 @@ test_rsa_oaep_max_plaintext_size :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_rsa_pss_negative_salt_len :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+	pub_key: rsa.Public_Key
+	rsa.public_key_set_priv(&pub_key, &priv_key)
+
+	sig: [256]byte
+	msg := transmute([]byte)string(TEST_MSG)
+	testing.expect(t, !rsa.sign_pss(&priv_key, .SHA256, -1, msg, sig[:]))
+	testing.expect(t, !rsa.verify_pss(&pub_key, .SHA256, -1, msg, sig[:]))
+}
