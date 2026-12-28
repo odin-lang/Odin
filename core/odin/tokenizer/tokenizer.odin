@@ -28,6 +28,7 @@ Tokenizer :: struct {
 	line_offset: int,
 	line_count:  int,
 	insert_semicolon: bool,
+	line_continuation: enum {No_Continuation, Can_Continue, Continued},
 
 	// Mutable data
 	error_count: int,
@@ -679,7 +680,15 @@ scan_number :: proc(t: ^Tokenizer, seen_decimal_point: bool) -> (Token_Kind, str
 
 
 scan :: proc(t: ^Tokenizer) -> Token {
+	line_before_whitespace := t.line_count
 	skip_whitespace(t)
+	if line_before_whitespace != t.line_count && t.line_continuation != .Continued {
+		t.line_continuation = .No_Continuation
+	}
+	flags: Token_Flags
+	if t.line_continuation == .Continued && t.ch != '\n' {
+		flags += {.Line_Continuation}
+	}
 
 	offset := t.offset
 
@@ -724,15 +733,19 @@ scan :: proc(t: ^Tokenizer) -> Token {
 				t.insert_semicolon = false
 				kind = .Semicolon
 				lit = "\n"
-				return Token{kind, lit, pos}
+				return Token{kind, lit, pos, flags}
 			}
 		case '\n':
 			t.insert_semicolon = false
+			t.line_continuation = .No_Continuation
 			kind = .Semicolon
 			lit = "\n"
 		case '\\':
 			if .Insert_Semicolon in t.flags {
 				t.insert_semicolon = false
+			}
+			if t.line_continuation == .Can_Continue {
+				t.line_continuation = .Continued
 			}
 			token := scan(t)
 			if token.pos.line == pos.line {
@@ -953,8 +966,11 @@ scan :: proc(t: ^Tokenizer) -> Token {
 		}
 	}
 
+	if kind != .Comment {
+		t.line_continuation = .Can_Continue
+	}
 	if lit == "" {
 		lit = string(t.src[offset : t.offset])
 	}
-	return Token{kind, lit, pos}
+	return Token{kind, lit, pos, flags}
 }
