@@ -76,7 +76,7 @@ gb_internal String lb_get_const_string(lbModule *m, lbValue value) {
 
 
 	unsigned     ptr_indices[1] = {0};
-	unsigned     len_indices[1] = {1};
+	unsigned     len_indices[1] = {cast(unsigned)lb_convert_struct_index(m, t, 1)};
 	LLVMValueRef underlying_ptr = llvm_const_extract_value(m, value.value, ptr_indices, gb_count_of(ptr_indices));
 	LLVMValueRef underlying_len = llvm_const_extract_value(m, value.value, len_indices, gb_count_of(len_indices));
 
@@ -374,7 +374,64 @@ gb_internal lbValue lb_expr_untyped_const_to_typed(lbModule *m, Ast *expr, Type 
 }
 
 
-gb_internal lbValue lb_const_source_code_location_const(lbModule *m, String const &procedure_, TokenPos const &pos) {
+gb_internal void lb_location_name(char (&name)[40], String file, i32 line, i32 column, String procedure) {
+	SipHashContext sip = {};
+	sip_hash128_init(&sip);
+	u64 lengths[] = {cast(u64)file.len, cast(u64)procedure.len};
+	sip_hash_update(&sip, lengths, gb_size_of(lengths));
+	sip_hash_update(&sip, file.text, file.len);
+	sip_hash_update(&sip, &line, gb_size_of(line));
+	sip_hash_update(&sip, &column, gb_size_of(column));
+	sip_hash_update(&sip, procedure.text, procedure.len);
+	u64 hash[2];
+	sip_hash128_fini(&sip, hash);
+	gb_snprintf(name, gb_size_of(name), "scl$%016llx%016llx", cast(unsigned long long)hash[0], cast(unsigned long long)hash[1]);
+}
+
+gb_internal char const *lb_exact_location_name(lbModule *m, LLVMValueRef loc) {
+	auto indices = lb_get_struct_remapping(m, t_source_code_location);
+	String file = lb_get_const_string(m, {llvm_const_extract_value(m, loc, indices[0]), t_string});
+	i64 line = LLVMConstIntGetSExtValue(llvm_const_extract_value(m, loc, indices[1]));
+	i64 column = LLVMConstIntGetSExtValue(llvm_const_extract_value(m, loc, indices[2]));
+	String procedure = lb_get_const_string(m, {llvm_const_extract_value(m, loc, indices[3]), t_string});
+
+	// Paths can contain arbitrary punctuation. Keep the symbol safe for the assembler.
+	char *name = gb_alloc_array(temporary_allocator(), char, 64 + 2*(file.len + procedure.len));
+	char *p = name + gb_snprintf(name, 64, "scl$exact$%d$%d", cast(i32)line, cast(i32)column) - 1;
+	char const *hex = "0123456789abcdef";
+	String strings[] = {file, procedure};
+	for (String s : strings) {
+		*p++ = '$';
+		for (isize i = 0; i < s.len; i++) {
+			*p++ = hex[s[i] >> 4];
+			*p++ = hex[s[i] & 15];
+		}
+	}
+	*p = 0;
+	return name;
+}
+
+gb_internal void lb_use_exact_location_names(lbModule *m) {
+	// Rename earlier definitions too, so neither emission order nor the
+	// subset of procedures in an overlay determines which name survives.
+	m->exact_location_names = true;
+	for (LLVMValueRef g = LLVMGetFirstGlobal(m->mod); g != nullptr; g = LLVMGetNextGlobal(g)) {
+		size_t len = 0;
+		char const *name = LLVMGetValueName2(g, &len);
+		if (len != 36 || gb_memcompare(name, "scl$", 4) != 0 ||
+		    LLVMGetLinkage(g) != LLVMPrivateLinkage || !LLVMIsGlobalConstant(g) ||
+		    LLVMGlobalGetValueType(g) != lb_type(m, t_source_code_location)) {
+			continue;
+		}
+		TEMPORARY_ALLOCATOR_GUARD();
+		char const *exact = lb_exact_location_name(m, LLVMGetInitializer(g));
+		LLVMSetValueName2(g, exact, gb_strlen(exact));
+	}
+}
+
+gb_internal lbValue lb_const_source_code_location_as_global_ptr(lbModule *m, String const &procedure_, TokenPos const &pos) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
 	String file = get_file_path_string(pos.file_id);
 	String procedure = procedure_;
 
@@ -410,87 +467,46 @@ gb_internal lbValue lb_const_source_code_location_const(lbModule *m, String cons
 	fields[2]/*column*/    = lb_const_int(m, t_i32, column).value;
 	fields[3]/*procedure*/ = lb_find_or_add_entity_string(m, procedure, false).value;
 
-	lbValue res = {};
-	res.value = llvm_const_named_struct(m, t_source_code_location, fields, gb_count_of(fields));
-	res.type = t_source_code_location;
-	return res;
-}
+	LLVMValueRef loc = llvm_const_named_struct(m, t_source_code_location, fields, gb_count_of(fields));
 
-
-gb_internal lbValue lb_emit_source_code_location_const(lbProcedure *p, String const &procedure, TokenPos const &pos) {
-	lb_fp_runtime_location(p, pos);
-	lbModule *m = p->module;
-	return lb_const_source_code_location_const(m, procedure, pos);
-}
-
-gb_internal lbValue lb_emit_source_code_location_const(lbProcedure *p, Ast *node) {
-	String proc_name = {};
-	if (p->entity) {
-		proc_name = p->entity->token.string;
+	char short_name[40];
+	char const *name = short_name;
+	LLVMValueRef global = nullptr;
+	if (!m->exact_location_names) {
+		lb_location_name(short_name, file, line, column, procedure);
+		global = LLVMGetNamedGlobal(m->mod, name);
+		if (global != nullptr && (LLVMGetLinkage(global) != LLVMPrivateLinkage || !LLVMIsGlobalConstant(global) || LLVMGetInitializer(global) != loc)) {
+			lb_use_exact_location_names(m);
+		}
 	}
-	TokenPos pos = {};
-	if (node) {
-		pos = ast_token(node).pos;
+	if (m->exact_location_names) {
+		name = lb_exact_location_name(m, loc);
+		global = LLVMGetNamedGlobal(m->mod, name);
 	}
-	return lb_emit_source_code_location_const(p, proc_name, pos);
-}
-
-gb_internal String lb_source_code_location_gen_name(String const &procedure, TokenPos const &pos) {
-	Fingerprint h = {};
-	fp_position(&h, pos);
-	fp_add(&h, procedure);
-
-	gbString s = gb_string_make(permanent_allocator(), "scl$[");
-	s = gb_string_append_fmt(s, "%016llx]", cast(unsigned long long)h.hash);
-	return make_string_c(s);
-}
-
-gb_internal String lb_source_code_location_gen_name(lbProcedure *p, Ast *node) {
-	String proc_name = {};
-	if (p->entity) {
-		proc_name = p->entity->token.string;
+	if (global == nullptr) {
+		global = lb_add_private_constant(m, name, loc, cast(unsigned)type_align_of(t_source_code_location));
+	} else {
+		GB_ASSERT(LLVMGetLinkage(global) == LLVMPrivateLinkage && LLVMIsGlobalConstant(global) && LLVMGetInitializer(global) == loc);
 	}
-	TokenPos pos = {};
-	if (node) {
-		pos = ast_token(node).pos;
-	}
-	return lb_source_code_location_gen_name(proc_name, pos);
-}
-
-
-
-gb_internal lbValue lb_source_code_location_global_ptr(lbModule *m, lbValue loc, String const &name) {
-	// NOTE(bill): every polymorphic instance of a procedure produces the same location under the same name.
-	// Reuse it rather than letting LLVM rename the duplicate, as which instance got the new name depended
-	// on the order the instances were generated in.
-	LLVMValueRef found = LLVMGetNamedGlobal(m->mod, alloc_cstring(temporary_allocator(), name));
-	if (found != nullptr && LLVMGetInitializer(found) == loc.value) {
-		lbValue g = {};
-		g.type = alloc_type_pointer(default_type(loc.type));
-		g.value = LLVMConstPointerCast(found, lb_type(m, g.type));
-		return g;
-	}
-	lbAddr addr = lb_add_global_generated_with_name(m, loc.type, loc, name);
-	lb_make_global_private_const(addr);
-	return addr.addr;
+	return lbValue{global, alloc_type_pointer(t_source_code_location)};
 }
 
 gb_internal lbValue lb_emit_source_code_location_as_global_ptr(lbProcedure *p, String const &procedure, TokenPos const &pos) {
-	lbValue loc = lb_emit_source_code_location_const(p, procedure, pos);
-	return lb_source_code_location_global_ptr(p->module, loc, lb_source_code_location_gen_name(procedure, pos));
-}
-
-gb_internal lbValue lb_const_source_code_location_as_global_ptr(lbModule *m, String const &procedure, TokenPos const &pos) {
-	lbValue loc = lb_const_source_code_location_const(m, procedure, pos);
-	return lb_source_code_location_global_ptr(m, loc, lb_source_code_location_gen_name(procedure, pos));
+	lb_fp_runtime_location(p, pos);
+	return lb_const_source_code_location_as_global_ptr(p->module, procedure, pos);
 }
 
 gb_internal lbValue lb_emit_source_code_location_as_global_ptr(lbProcedure *p, Ast *node) {
-	lbValue loc = lb_emit_source_code_location_const(p, node);
-	return lb_source_code_location_global_ptr(p->module, loc, lb_source_code_location_gen_name(p, node));
+	String name = {};
+	if (p->entity != nullptr) {
+		name = p->entity->token.string;
+	}
+	TokenPos pos = {};
+	if (node != nullptr) {
+		pos = ast_token(node).pos;
+	}
+	return lb_emit_source_code_location_as_global_ptr(p, name, pos);
 }
-
-
 
 gb_internal lbValue lb_emit_source_code_location_as_global(lbProcedure *p, String const &procedure, TokenPos const &pos) {
 	return lb_emit_load(p, lb_emit_source_code_location_as_global_ptr(p, procedure, pos));

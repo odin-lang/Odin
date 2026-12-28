@@ -371,11 +371,13 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 
 	{
 		TEMPORARY_ALLOCATOR_GUARD();
-		char *c_link_name = alloc_cstring(temporary_allocator(), lb_procedure_symbol_name(p->name, p->type));
-		// the compiler may have declared this intrinsic itself (e.g. `llvm.memset`), and a second
-		// declaration would be renamed and so no longer be the intrinsic
+		String symbol = lb_procedure_symbol_name(p->name, p->type);
+		char *c_link_name = alloc_cstring(temporary_allocator(), symbol);
+
+		// FastISel can declare memmove first. As with LLVM intrinsics, a
+		// second declaration would silently change the symbol name.
 		LLVMValueRef existing = nullptr;
-		if (p->is_foreign && string_starts_with(p->name, str_lit("llvm."))) {
+		if (symbol == "memmove" || (p->is_foreign && string_starts_with(p->name, str_lit("llvm.")))) {
 			existing = LLVMGetNamedFunction(m->mod, c_link_name);
 		}
 		if (existing != nullptr && LLVMGlobalGetValueType(existing) == func_type) {

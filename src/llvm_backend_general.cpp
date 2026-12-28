@@ -733,7 +733,7 @@ gb_internal gbString lb_global_name(lbModule *m, char const *prefix, lbProcedure
 	return lb_global_name(m, prefix, p->name, ++p->generated_symbol_count);
 }
 
-// ThinLTO needs a distinct name for every private copy source.
+// ThinLTO needs a distinct name for each private constant.
 gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, char const *name, LLVMValueRef value, unsigned alignment) {
 	LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(value), name);
 	LLVMSetInitializer(global, value);

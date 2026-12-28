@@ -608,11 +608,9 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 		}
 	}
 
-	// The existing backend numbers consecutive runs of dynamic initializers globally.
-	// Their order and names matter in both the owner and startup code.
+	// Only startup needs the order of initializer runs across modules.
 	Fingerprint *startup  = &main_module->fingerprint->current.key;
 	lbModule    *previous = nullptr;
-	isize        run      = 0;
 
 	for (DeclInfo *d : info->variable_init_order) {
 		Entity *e = d->entity;
@@ -625,14 +623,15 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 
 		fp_name(owner, e);
 		if (d->init_expr != nullptr && !lb_global_variable_has_constant_init(e, d)) {
-			if (previous != m) {
-				run++;
+			bool first = previous != m;
+			fp_add(owner, first);
+			if (first) {
+				String name = lb_get_entity_name(m, e);
+				fp_add(owner, name);
+				fp_add(startup, m->file_stem);
+				fp_add(startup, name);
 				previous = m;
 			}
-
-			fp_add(owner, run);
-			fp_add(startup, m->file_stem);
-			fp_name(startup, e);
 		}
 	}
 
@@ -872,7 +871,7 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, str_lit("odin-modules-v15"));
+	fp_add(&h, str_lit("odin-modules-v18"));
 	fp_add(&h, ODIN_VERSION);
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));

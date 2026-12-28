@@ -495,6 +495,57 @@ target :: proc() {}
             assert direct[1] != moved[1] and direct[2] != moved[2]
 
 
+def check_helper_names(odin):
+    if sys.platform != "win32":
+        return
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        main = root / "main.odin"
+        exe = root / "test.exe"
+        # An aggregate copy can declare memmove before the explicit libc call.
+        procs = [
+            "move :: #force_no_inline proc(dst, src: ^[80]u8) {dst^ = src^}",
+            "call :: #force_no_inline proc(dst, src: ^[80]u8) {libc.memmove(dst, src, 80)}",
+        ]
+        for order in (procs, reversed(procs)):
+            main.write_text("""package main
+import "core:c/libc"
+""" + "\n".join(order) + """
+main :: proc() {
+    @(static) x: any = int(42)
+    a, b, c: [80]u8
+    a[0] = u8(x.(int))
+    move(&b, &a)
+    call(&c, &b)
+    assert(c[0] == 42)
+}
+""")
+            subprocess.run([odin, "build", main, "-file", "-o:none", "-use-separate-modules",
+                            f"-out:{exe}"], check=True)
+            subprocess.run([exe], check=True)
+
+        # Both method kinds may implement the same selector on one class.
+        main.write_text("""package main
+import "base:intrinsics"
+@(objc_class="NSObject")
+Object :: struct {using _: intrinsics.objc_object}
+@(objc_class="Counter", objc_superclass=Object, objc_implement)
+Counter :: struct {using _: Object}
+@(objc_type=Counter, objc_name="read", objc_selector="read", objc_is_class_method=true)
+class_read :: proc "c" () -> i32 {return 1}
+@(objc_type=Counter, objc_name="read", objc_selector="read")
+instance_read :: proc "c" (self: ^Counter) -> i32 {return 2}
+main :: proc() {}
+""")
+        subprocess.run([odin, "build", main, "-file", "-target:darwin_amd64", "-use-single-module",
+                        "-build-mode:llvm-ir", f"-out:{root}"], check=True)
+        ir, = root.glob("*.ll")
+        text = ir.read_bytes()
+        for method in (b"+read", b"-read"):
+            assert b'@"__$objc_method::Counter::' + method + b'"' in text
+
+
 def check_literal_names(odin):
     if sys.platform != "win32":
         return
@@ -504,10 +555,11 @@ def check_literal_names(odin):
     a := intrinsics.constant_utf16_cstring("A")
     b := [48]byte{0=9}
     c := Big{data={0=1}}
+    loc := #location()
     s := "kept"
     w := string16("wide")
     d := #load("data.txt")
-    return int(a[i]) + int(b[i]) + int(c.data[i]) + int(s[i]) + int(w[i]) + int(d[i])
+    return int(a[i]) + int(b[i]) + int(c.data[i]) + int(s[i]) + int(w[i]) + int(d[i]) + int(loc.line)
 """
     source = """package main
 import "base:intrinsics"
@@ -517,7 +569,12 @@ second :: #force_no_inline proc(i: int) -> int {
 """ + body + """
 }
 result: int
-main :: proc() {result = first(0) + second(0)}
+site :: #force_no_inline proc(v: $T) -> int {
+    a := #location()
+    b := #location()
+    return int(a.line + b.line) + int(v)
+}
+main :: proc() {result = first(0) + second(0) + site(i32(1)) + site(i64(2))}
 """
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -528,16 +585,35 @@ main :: proc() {result = first(0) + second(0)}
             main.write_text(text)
             subprocess.run([odin, "build", main, "-file", "-use-single-module", "-o:none",
                             "-keep-temp-files", f"-out:{root / 'main.exe'}"], check=True)
-            lines = (root / "main.ll").read_bytes().splitlines()
-            return {line for line in lines if line.startswith(b'@"csbs$') or
-                    (line.startswith((b'@"ccpy', b'@"csbw$')) and b"::second$" in line)}
+            ir = (root / "main.ll").read_bytes()
+            # Both specializations reference the same two distinct source locations.
+            bodies = re.findall(rb'^define [^\n]*::site:[^\n]*\n(.*?)^}', ir, re.M | re.S)
+            sites = [set(re.findall(rb'@"(scl\$[^"]+)"', body)) for body in bodies]
+            assert len(sites) == 2 and sites[0] == sites[1] and len(sites[0]) == 2, sites
+            literals = {line for line in ir.splitlines() if line.startswith(b'@"csbs$') or
+                        (line.startswith((b'@"ccpy', b'@"csbw$')) and b"::second$" in line)}
+            return literals, sites[0]
 
-        before = definitions(source.replace("FIRST", "return i"))
+        original = source.replace("FIRST", "return i")
+        before, sites = definitions(original)
         assert all(any(line.startswith(prefix) for line in before)
                    for prefix in (b'@"ccpy$', b'@"ccpy.fast$', b'@"csbw$', b'@"csbs$8$', b'@"csbs$16$'))
         earlier = body.replace('"kept"', '"earlier"').replace('"wide"', '"new"')
-        after = definitions(source.replace("FIRST", earlier))
+        after, moved = definitions(source.replace("FIRST", earlier))
         assert before <= after, before - after
+        assert sites.isdisjoint(moved)
+
+        # Reserve one short name without moving either site. Both globals must
+        # switch to exact names even if the collision occurs at the second site.
+        assert all(re.fullmatch(rb'scl\$[0-9a-f]{32}', name) for name in sites)
+        exact = []
+        for name in sorted(sites):
+            text = original.replace("result = first", "result = taken + first")
+            text += f'@(link_name="{name.decode()}") taken: int\n'
+            _, names = definitions(text)
+            assert all(name.startswith(b"scl$exact$") for name in names), names
+            exact.append(names)
+        assert exact[0] == exact[1]
 
 
 def check_overlay_links(odin):
@@ -1432,9 +1508,13 @@ def check_link(odin, root):
     main = src / "main.odin"
     cache = root / "link-cache"
     exe = root / "test.exe"
+    seed = src / "seed" / "seed.odin"
+    seed.parent.mkdir()
+    seed.write_text('package seed\nfirst :: proc "contextless" () -> int {return 1}\nn := 1\n')
     lib.write_text("""package lib
+import "../seed"
 initial :: proc "contextless" () -> int {return 41}
-state := initial()
+state := initial() + seed.n - 1
 read :: proc "contextless" ($T: typeid) -> T {return T(state)}
 """)
     main.write_text("""package main
@@ -1457,6 +1537,12 @@ main :: proc() {
     exe.unlink()
     if not re.search(r"LLVM modules: [1-9]\d* skipped, 0 generated", link()):
         raise AssertionError("warm link ran LLVM")
+
+    # A new initialization run precedes lib and main. Only seed and startup change.
+    seed.write_text(seed.read_text().replace("n := 1", "n := first()"))
+    log = link()
+    assert ", 2 generated," in log, log
+    link("verify-object-cache")
     main.write_text(main.read_text().replace("42", "43").replace("+ 1", "+ 2"))
     link()
     link("verify-object-cache")
@@ -1681,6 +1767,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_default_arguments(odin, root)
         check_procedure_profile(odin, root)
         check_shadow_overlays(odin, root)
+        check_helper_names(odin)
         check_literal_names(odin)
         check_overlay_links(odin)
 

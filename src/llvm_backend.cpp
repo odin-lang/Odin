@@ -2069,10 +2069,9 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 			GB_ASSERT(md.proc_entity->kind == Entity_Procedure);
 			Type *method_type = md.proc_entity->type;
 
-			String proc_name = make_string_c("__$objc_method::");
-			proc_name = concatenate_strings(temporary_allocator(), proc_name, g.name);
-			proc_name = concatenate_strings(temporary_allocator(), proc_name, str_lit("::"));
-			proc_name = concatenate_strings(permanent_allocator(), proc_name, md.ac.objc_name);
+			// Class and instance methods can have the same name.
+			String kind = md.ac.objc_is_class_method ? str_lit("::+") : str_lit("::-");
+			String proc_name = concatenate4_strings(permanent_allocator(), str_lit("__$objc_method::"), g.name, kind, md.ac.objc_name);
 
 			wrapper_args.count = 2;
 			wrapper_args[0] = md.ac.objc_is_class_method ? t_objc_Class : class_ptr_type;
@@ -2591,17 +2590,17 @@ gb_internal void lb_add_global_variable_to_initialize(lbModule *m, lbGlobalVaria
 		p = gen->global_init_procedures[gen->global_init_procedures.count-1];
 	}
 	if (p == nullptr || p->module != m) {
-		gbString name = gb_string_make(permanent_allocator(), LB_STARTUP_RUNTIME_PROC_NAME);
-		name = gb_string_append_fmt(name, "$%td", gen->global_init_procedures.count);
+		String first = lb_get_entity_name(m, var->decl->entity);
+		String name = concatenate_strings(permanent_allocator(), str_lit(LB_STARTUP_RUNTIME_PROC_NAME "$"), first);
 
 		if (m->cached) {
 			// Startup still declares and calls this run in its original position.
 			p = permanent_alloc_item<lbProcedure>();
-			p->name = make_string_c(name);
+			p->name   = name;
 			p->module = m;
-			p->type = alloc_type_proc(nullptr, nullptr, 0, nullptr, 0, false, ProcCC_Odin);
+			p->type   = alloc_type_proc(nullptr, nullptr, 0, nullptr, 0, false, ProcCC_Odin);
 		} else {
-			p = lb_create_startup_procedure(m, make_string_c(name));
+			p = lb_create_startup_procedure(m, name);
 			array_init(&p->global_variables, heap_allocator());
 			p->generate_body = lb_global_init_procedure_generate_body;
 			string_map_set(&m->gen_procs, p->name, p);
@@ -4708,6 +4707,14 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 		thread_pool_wait();
 		lb_exit_if_worker_failed();
+
+		for (isize i = active.count; i < modules.count; i++) {
+			lbModule *patch = modules[i];
+			lbModule *source = patch->overlay_source;
+			if (patch->exact_location_names != source->exact_location_names) {
+				lb_use_exact_location_names(source->exact_location_names ? patch : source);
+			}
+		}
 	}
 
 	// Both paths use the same call analysis. Only the original modules

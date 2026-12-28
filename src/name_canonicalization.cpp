@@ -255,13 +255,7 @@ struct SipHashContext {
 	bool  is_initialized;
 };
 
-struct TypeidHashContext {
-	SipHashContext sip;
-};
-
-
-void typeid_hash_context_init(TypeidHashContext *hash_ctx) {
-	SipHashContext *sip = &hash_ctx->sip;
+gb_internal void sip_hash_init(SipHashContext *sip) {
 	sip->c_rounds = 2;
 	sip->d_rounds = 4;
 
@@ -323,9 +317,11 @@ void sip_block(SipHashContext *sip, void const *ptr, isize len) {
 	}
 }
 
-void typeid_hash_context_update(TypeidHashContext *ctx, void const *ptr, isize len) {
-	GB_ASSERT(ctx->sip.is_initialized);
-	SipHashContext *sip = &ctx->sip;
+gb_internal void sip_hash_update(SipHashContext *sip, void const *ptr, isize len) {
+	GB_ASSERT(sip->is_initialized);
+	if (len == 0) {
+		return;
+	}
 
 	u8 const *data = cast(u8 const *)ptr;
 	sip->total_length += len;
@@ -354,26 +350,42 @@ void typeid_hash_context_update(TypeidHashContext *ctx, void const *ptr, isize l
 	}
 }
 
-u64 typeid_hash_context_fini(TypeidHashContext *ctx) {
-	GB_ASSERT(ctx->sip.is_initialized);
-	SipHashContext *sip = &ctx->sip;
+gb_internal void sip_hash_last_block(SipHashContext *sip) {
+	GB_ASSERT(sip->is_initialized);
 
 	u8 tmp[SIP_BLOCK_SIZE] = {};
 	gb_memcopy(tmp, sip->buf, gb_min(sip->last_block, SIP_BLOCK_SIZE));
 	tmp[7] = u8(sip->total_length & 0xff);
 	sip_block(sip, tmp, SIP_BLOCK_SIZE);
+}
 
-	sip->v2 ^= 0xff;
-
+gb_internal u64 sip_hash_output(SipHashContext *sip) {
 	for (isize i = 0; i < sip->d_rounds; i++) {
 		sip_compress(sip);
 	}
+	return sip->v0 ^ sip->v1 ^ sip->v2 ^ sip->v3;
+}
 
-	u64 res = sip->v0 ^ sip->v1 ^ sip->v2 ^ sip->v3;
-
+gb_internal u64 typeid_hash_context_fini(SipHashContext *sip) {
+	sip_hash_last_block(sip);
+	sip->v2 ^= 0xff;
+	u64 res = sip_hash_output(sip);
 	*sip = {};
+	return res != 0 ? res : 1;
+}
 
-	return res ? res : 1;
+gb_internal void sip_hash128_init(SipHashContext *sip) {
+	sip_hash_init(sip);
+	sip->v1 ^= 0xee;
+}
+
+gb_internal void sip_hash128_fini(SipHashContext *sip, u64 out[2]) {
+	sip_hash_last_block(sip);
+	sip->v2 ^= 0xee;
+	out[0] = sip_hash_output(sip);
+	sip->v1 ^= 0xdd;
+	out[1] = sip_hash_output(sip);
+	*sip = {};
 }
 
 
@@ -381,7 +393,7 @@ u64 typeid_hash_context_fini(TypeidHashContext *ctx) {
 struct TypeWriter {
 	TypeWriterProc *  proc;
 	void *            user_data;
-	TypeidHashContext hash_ctx;
+	SipHashContext    hash_ctx;
 	bool              has_local_type;
 };
 
@@ -430,13 +442,12 @@ void type_writer_destroy_string(TypeWriter *w) {
 
 
 TYPE_WRITER_PROC(type_writer_hasher_writer_proc) {
-	TypeidHashContext *ctx = cast(TypeidHashContext *)w->user_data;
-	typeid_hash_context_update(ctx, ptr, len);
+	sip_hash_update(cast(SipHashContext *)w->user_data, ptr, len);
 	return true;
 }
 
-void type_writer_make_hasher(TypeWriter *w, TypeidHashContext *ctx) {
-	typeid_hash_context_init(ctx);
+void type_writer_make_hasher(TypeWriter *w, SipHashContext *ctx) {
+	sip_hash_init(ctx);
 	w->user_data = ctx;
 	w->proc = type_writer_hasher_writer_proc;
 }
