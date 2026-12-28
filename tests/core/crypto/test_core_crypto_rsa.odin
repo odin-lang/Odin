@@ -412,3 +412,23 @@ test_rsa_dec_pms :: proc(t: ^testing.T) {
 		return
 	}
 }
+
+@(test)
+test_rsa_public_key_leading_zero_e :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+
+	n_buf: [256]byte
+	n_len := rsa.private_key_n(&priv_key, n_buf[:])
+	n := n_buf[:n_len]
+
+	pk1: rsa.Public_Key
+	testing.expect(t, rsa.public_key_set_bytes(&pk1, n, []byte{0x00, 0x01, 0x00, 0x01}))
+	testing.expect_value(t, rsa.public_key_e(&pk1), u32(65537))
+
+	pk2: rsa.Public_Key
+	testing.expect(t, rsa.public_key_set_bytes(&pk2, n, []byte{0x00, 0x01, 0x01, 0x01}))
+	testing.expect_value(t, rsa.public_key_e(&pk2), u32(65793))
+}

@@ -388,7 +388,7 @@ public_key_set_bytes :: proc(pub_key: ^Public_Key, n, e: []byte) -> bool {
 		return false
 	}
 	e_buf: [4]byte
-	copy(e_buf[4 - e_len:], e)
+	copy(e_buf[4 - e_len:], e_)
 	e_u32 := endian.unchecked_get_u32be(e_buf[:])
 	if e_u32 < 3 || e_u32 & 1 == 0 {
 		return false
