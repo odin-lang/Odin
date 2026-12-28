@@ -619,7 +619,7 @@ i31_muladd_small :: proc "contextless" (x: []u32, z: u32, m: []u32) {
 i31_encode :: proc "contextless" (dst: []byte, x: []u32) {
 	xlen := uint(x[0] + 31) >> 5
 	if xlen == 0 {
-		intrinsics.mem_zero(raw_data(dst[:]), len(dst) * size_of(u32))
+		intrinsics.mem_zero(raw_data(dst), len(dst))
 		return
 	}
 	_len := uint(len(dst))

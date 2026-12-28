@@ -336,3 +336,28 @@ i31_mkrand_mask :: proc(t: ^testing.T) {
 		testing.expect(t, (or_acc & 0x0fff_fff0) != 0)
 	}
 }
+
+@(test)
+i31_encode_zero :: proc(t: ^testing.T) {
+	Guard :: struct {
+		dst:    [8]byte,
+		canary: [24]byte,
+	}
+	g: Guard
+	for &b in g.dst {
+		b = 0xAA
+	}
+	for &b in g.canary {
+		b = 0xCC
+	}
+
+	zero: [4]u32
+	_bigint.i31_encode(g.dst[:], zero[:])
+
+	for b in g.dst {
+		testing.expect_value(t, b, byte(0))
+	}
+	for b in g.canary {
+		testing.expect_value(t, b, byte(0xCC))
+	}
+}
