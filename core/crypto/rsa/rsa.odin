@@ -435,7 +435,7 @@ public_key_clear :: proc "contextless" (pub_key: ^Public_Key) {
 
 // size returns the size of the key's public modulus in bytes.
 // All ciphertexts and signatures will also be this size.
-size :: proc "contextless" (key: ^$T) -> int where T == Private_Key || T == Private_Key {
+size :: proc(key: ^$T) -> int where T == Private_Key || T == Public_Key {
 	when T == Private_Key {
 		return private_key_size(key)
 	} else {
