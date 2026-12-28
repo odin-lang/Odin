@@ -365,7 +365,7 @@ i31_mkrand :: proc(x: []u32, esize: u32) {
 	for u in 1..<_len {
 		x[u] &= I31_MASK
 	}
-	m := _len & 31
+	m := esize & 31
 	if m == 0 {
 		x[_len] &= I31_MASK
 	} else {
