@@ -56,6 +56,23 @@ struct lbProfileEdges {
 	Array<u64> inputs;    // Lowering decisions and other emission inputs
 };
 
+// Private strings and byte arrays get a new ordinal when an earlier
+// literal is inserted. The linked verifier compares their contents.
+gb_internal String lb_overlay_literal_name(String name) {
+	if (!string_starts_with(name, str_lit("csba$")) && !string_starts_with(name, str_lit("csbs$"))) {
+		return name;
+	}
+
+	isize i = name.len;
+	while (i > 0 && gb_char_is_hex_digit(name[i-1])) {
+		i--;
+	}
+	if (i > 5 && name[i-1] == '$') {
+		name.len = i;
+	}
+	return name;
+}
+
 gb_internal void lb_profile_operand(lbModule *m, LLVMValueRef v, lbProfileEdges *edges) {
 	LLVMValueKind kind = LLVMGetValueKind(v);
 	switch (kind) {
@@ -77,15 +94,27 @@ gb_internal void lb_profile_operand(lbModule *m, LLVMValueRef v, lbProfileEdges 
 		return;
 	}
 
-	Fingerprint h = {};
 	size_t len = 0;
-	char const *name = LLVMGetValueName2(v, &len);
+	char const *text = LLVMGetValueName2(v, &len);
+
+	String name = make_string(cast(u8 const *)text, cast(isize)len);
+
+	auto linkage = LLVMGetLinkage(v);
+	if (build_context.internal_verify_overlay_links && kind == LLVMGlobalVariableValueKind &&
+	    (linkage == LLVMPrivateLinkage || linkage == LLVMInternalLinkage) && LLVMIsGlobalConstant(v)) {
+		name = lb_overlay_literal_name(name);
+	}
+
+	Fingerprint h = {};
+
 	fp_add(&h, kind);
-	fp_bytes(&h, name, len);
-	fp_add(&h, LLVMGetLinkage(v));
+	fp_add(&h, name);
+	fp_add(&h, linkage);
+
 	if (kind == LLVMFunctionValueKind) {
 		u64 id = lb_cache_call_id(m, v);
 		array_add(&edges->functions, id != 0 ? id : h.hash);
+
 		// Record a possible copy rather than assuming inlining occurred.
 		if (LLVMGetFirstBasicBlock(v) != nullptr &&
 		    (build_context.optimization_level > 0 || lb_proc_has_attribute(m, v, "alwaysinline"))) {

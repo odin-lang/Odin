@@ -559,7 +559,29 @@ main :: proc() {os.exit(read(0) + add(10))}
             check(words, 76)
             changed = words.replace("AAAA", "CCCC")
             check(changed, 78, fallback=1)
-            check(changed.replace("+ 1", "+ 2"), 79, patched=2)
+            check(changed.replace("+ 1", "+ 2"), 79, patched=1)
+
+            # Only the edited procedure should be patched, even when inserting
+            # a literal changes the private symbols of later procedures.
+            literals = """package main
+import "core:os"
+label :: #force_no_inline proc(x: int) -> int {s := "constant_A"; return int(s[x])}
+scale :: #force_no_inline proc(x: f64) -> int {return int(x*2.5)}
+asset :: #force_no_inline proc(x: int) -> int {s := #load("data.txt"); return int(s[x])}
+add :: #force_no_inline proc(x: int) -> int {return x+1}
+main :: proc() {os.exit(label(9) + scale(2) + asset(0) + add(3))}
+"""
+            data = root / "data.txt"
+            data.write_bytes(b"ABC")
+            check(literals, 139)
+            check(literals.replace("x+1", "x+2"), 140, patched=1)
+            check(literals.replace("constant_A", "constant_C"), 141, patched=1)
+            check(literals.replace("2.5", "4.5"), 143, patched=1)
+            data.write_bytes(b"ZBC")
+            check(literals, 164, patched=1)
+            data.write_bytes(b"ABC")
+            extra = literals.replace('s := "constant_A"', 't := "new"; s := "constant_A"')
+            check(extra.replace("return int(s[x])", "return int(s[x]) + int(t[x%3])", 1), 249, patched=1)
 
 
 def check_shadow_overlays(odin, root):
