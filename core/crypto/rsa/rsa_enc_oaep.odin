@@ -43,6 +43,9 @@ encrypt_oaep :: proc(
 	if !pub_key._is_initialized {
 		return false
 	}
+	if !crypto.HAS_RAND_BYTES {
+		return false
+	}
 	if hash_algo == .Invalid {
 		return false
 	}
