@@ -714,22 +714,23 @@ gb_internal void lb_make_global_private_const(lbAddr const &addr) {
 	lb_make_global_private_const(addr.addr.value);
 }
 
-// A selective module can omit any preceding procedure. Number its
-// storage within the owner, including each concrete specialization.
 gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index) {
 	gbString name = gb_string_make(temporary_allocator(), prefix);
 	name = gb_string_append_length(name, m->file_stem.text, m->file_stem.len);
-	if (owner.len != 0) {
-		name = gb_string_append_fmt(name, "$%.*s", LIT(owner));
-	}
-	return gb_string_append_fmt(name, "$%x", index);
+	return gb_string_append_fmt(name, "$%.*s$%x", LIT(owner), index);
 }
 
 gb_internal gbString lb_global_name(lbModule *m, char const *prefix, lbProcedure *p) {
-	if (p != nullptr) {
-		return lb_global_name(m, prefix, p->name, ++p->global_generated_index);
+	// Several global initializers can share a startup procedure. Number
+	// their symbols per declaration, just as we do for procedure bodies.
+	lbGlobalVariable *var = m->curr_global;
+	if (var != nullptr && (p == nullptr || p->is_startup)) {
+		String owner = lb_get_entity_name(m, var->decl->entity);
+		return lb_global_name(m, prefix, owner, ++var->generated_symbol_count);
 	}
-	return lb_global_name(m, prefix, {}, m->global_array_index.fetch_add(1));
+
+	GB_ASSERT(p != nullptr);
+	return lb_global_name(m, prefix, p->name, ++p->generated_symbol_count);
 }
 
 // ThinLTO needs a distinct name for every private copy source.
@@ -4635,18 +4636,8 @@ gb_internal lbAddr lb_add_global_generated_with_name(lbModule *m, Type *type, lb
 
 
 gb_internal lbAddr lb_add_global_generated_from_procedure(lbProcedure *p, Type *type, lbValue value) {
-	GB_ASSERT(type != nullptr);
-	type = default_type(type);
-
-	u32 index = ++p->global_generated_index;
-
-	gbString s = gb_string_make(temporary_allocator(), "ggv$");
-	// s = gb_string_appendc(s, p->module->module_name);
-	// s = gb_string_appendc(s, "$");
-	s = gb_string_append_length(s, p->name.text, p->name.len);
-	s = gb_string_append_fmt(s, "$%u", index);
-
-	String name = make_string(cast(u8 const *)s, gb_string_length(s));
+	gbString str = lb_global_name(p->module, "ggv$", p);
+	String name = copy_string(permanent_allocator(), make_string_c(str));
 	return lb_add_global_generated_with_name(p->module, type, value, name);
 }
 

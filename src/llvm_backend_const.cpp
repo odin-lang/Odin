@@ -925,7 +925,7 @@ gb_internal lbValue lb_const_value_using_subtype(lbModule *m, Type *dst, Type *s
 // The global holding the elements of a constant slice literal, or of an #soa slice literal
 gb_internal LLVMValueRef lb_add_const_slice_backing(lbModule *m, Type *t, ExactValue value, lbValue backing, lbConstContext const &cc) {
 	gbString str = lb_global_name(m, "csba$", m->curr_procedure);
-	String name = make_string(cast(u8 const *)str, gb_string_length(str));
+	String name = copy_string(permanent_allocator(), make_string_c(str));
 
 	Entity *e = alloc_entity_constant(nullptr, make_token_ident(name), t, value);
 	LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(backing.value), str);

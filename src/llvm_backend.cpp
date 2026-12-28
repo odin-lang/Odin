@@ -2436,7 +2436,9 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 					cc.link_section = e->Variable.link_section;
 
 					ExactValue v = tav.value;
+					m->curr_global = var;
 					lbValue init = lb_const_value(m, e->type, v, cc);
+					m->curr_global = nullptr;
 
 					LLVMDeleteGlobal(g.value);
 					g.value = nullptr;
@@ -2568,7 +2570,9 @@ gb_internal void lb_global_init_procedure_generate_body(lbModule *m, lbProcedure
 	lb_begin_procedure_body(p);
 
 	for (lbGlobalVariable *var : p->global_variables) {
+		m->curr_global = var;
 		lb_init_global_var(m, p, var->decl->entity, var->decl->init_expr, *var);
+		m->curr_global = nullptr;
 
 		lbBlock *next = lb_create_block(p, "global.init", true);
 		lb_emit_jump(p, next);

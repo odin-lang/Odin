@@ -203,8 +203,6 @@ struct lbModule {
 
 	RwMutex values_mutex;
 
-	std::atomic<u32> global_array_index;
-
 	PtrMap<Entity *, lbValue> values;
 	PtrMap<Entity *, lbAddr>  soa_values;
 	StringMap<lbValue>  members;
@@ -226,7 +224,8 @@ struct lbModule {
 	BlockingMutex generated_procedures_mutex;
 	Array<lbProcedure *> generated_procedures;
 
-	lbProcedure *curr_procedure;
+	lbProcedure *     curr_procedure;
+	lbGlobalVariable *curr_global;
 
 	LLVMBuilderRef const_dummy_builder;
 
@@ -241,7 +240,6 @@ struct lbModule {
 	StringMap<lbAddr> objc_classes;
 	StringMap<lbAddr> objc_selectors;
 	StringMap<lbAddr> objc_ivars;
-	isize             objc_next_block_id;  // Used to name objective-c blocks. Tracked per module.
 
 	PtrMap<u64/*type hash*/, lbAddr> map_cell_info_map; // address of runtime.Map_Info
 	PtrMap<u64/*type hash*/, lbAddr> soa_field_sizes_map; // address of the table from intrinsics.type_soa_field_sizes
@@ -414,10 +412,11 @@ struct lbVariadicReuseSlices {
 };
 
 struct lbGlobalVariable {
-	lbValue var;
-	lbValue init;
+	lbValue  var;
+	lbValue  init;
 	DeclInfo *decl;
-	bool is_initialized;
+	u32      generated_symbol_count;
+	bool     is_initialized;
 };
 
 
@@ -482,7 +481,7 @@ struct lbProcedure {
 	Array<lbMultiAssignCopySlot> multi_assign_copy_slots;
 	Array<LLVMValueRef> raw_input_parameters;
 
-	u32 global_generated_index;
+	u32 generated_symbol_count;
 
 	Fingerprint      runtime_locations; // Emitted positions for procedure profiling
 	bool             uses_branch_location;
