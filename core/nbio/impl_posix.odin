@@ -139,6 +139,21 @@ _init :: proc(l: ^Event_Loop, allocator: mem.Allocator) -> (rerr: General_Error)
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) {
+	for op in queue.pop_front_safe(&l.completed) {
+		if op.type == .Close && !op.canceled {
+			close_exec(op)
+		} else {
+			cleanup_op_handles(op)
+		}
+		_bufs_delete_op(op)
+	}
+	for _, entry in l.submitted {
+		for op := entry.head; op != nil; op = op._impl.next {
+			cleanup_op_handles(op)
+			_bufs_delete_op(op)
+		}
+	}
+
 	delete(l.submitted)
 	delete(l.pending)
 	delete(l.ready_ops)

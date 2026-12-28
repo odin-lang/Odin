@@ -601,6 +601,10 @@ test_set_cookie_and_heading_serialization :: proc(t: ^testing.T) {
 	testing.expect_value(t, http.set_cookie(&c.ctx, {name = "k", value = "v", path = "/app\nX-Injected: 1"}), http.Set_Cookie_Error(http.Cookie_Error.Invalid_Path))
 
 	http.set_header(&c.ctx, "X-Esc", "hell\rope\r\n\x00\x07\x7f!")
+	http.headers_add(&c.ctx.res.headers, "X-Multi", "one")
+	http.headers_add(&c.ctx.res.headers, "X-Multi", "two")
+	http.headers_add(&c.ctx.res.headers, .Vary, "Accept-Encoding")
+	http.headers_add(&c.ctx.res.headers, .Vary, "Origin")
 
 	values := make([dynamic]string, context.allocator)
 	defer delete(values)
@@ -622,6 +626,10 @@ test_set_cookie_and_heading_serialization :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(heading, "Set-Cookie: strict_tok=s; SameSite=Strict\r\n"), "expected strict Set-Cookie header line")
 	testing.expect(t, strings.contains(heading, "Set-Cookie: cross_tok=n; SameSite=None; Secure\r\n"), "expected none Set-Cookie header line")
 	testing.expect(t, strings.contains(heading, "X-Esc: hell ope     !\r\n"), "expected CRLF and CTLs sanitized in outgoing header")
+	testing.expect(t, strings.contains(heading, "X-Multi: one\r\n"), "expected first add_header value")
+	testing.expect(t, strings.contains(heading, "X-Multi: two\r\n"), "expected second add_header value")
+	testing.expect(t, strings.contains(heading, "Vary: Accept-Encoding\r\n"), "expected first Common_Header add_header value")
+	testing.expect(t, strings.contains(heading, "Vary: Origin\r\n"), "expected second Common_Header add_header value")
 }
 
 @(test)

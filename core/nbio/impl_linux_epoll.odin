@@ -103,7 +103,13 @@ epoll_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 @(private="package")
 epoll_destroy :: proc(l: ^Event_Loop) {
 	for op in queue.pop_front_safe(&l.epoll.completed) {
-		cleanup_op_handles(op, destroy = true)
+		if op.type == .Close && !op.canceled {
+			if fd, ok := closable_to_fd(op.close.subject); ok {
+				_ = linux.close(fd)
+			}
+		} else {
+			cleanup_op_handles(op, destroy = true)
+		}
 		_bufs_delete_op(op)
 	}
 	for _, state in l.epoll.fds {

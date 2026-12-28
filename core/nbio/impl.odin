@@ -90,6 +90,15 @@ _release_thread_event_loop :: proc() {
 	}
 
 	if l.refs > 0 {
+		if l.refs == 1 {
+			// Drain registered external work (e.g. cross-thread completions holding `l`)
+			// before destroying `l.queue` and `l.operation_pool`.
+			for sync.atomic_load_explicit(&l.external_work, .Acquire) > 0 {
+				if err := _tick(l, NO_TIMEOUT); err != nil {
+					break
+				}
+			}
+		}
 		l.refs -= 1
 		if l.refs == 0 {
 			_destroy(l)

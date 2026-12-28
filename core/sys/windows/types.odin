@@ -5349,9 +5349,41 @@ in6_addr :: struct {
 }
 
 
-DNS_STATUS             :: distinct DWORD // zero is success
-DNS_INFO_NO_RECORDS    :: 9501
-DNS_QUERY_NO_RECURSION :: 0x00000004
+DNS_STATUS                 :: distinct DWORD // zero is success
+DNS_INFO_NO_RECORDS        :: 9501
+DNS_REQUEST_PENDING        :: 9506
+DNS_QUERY_NO_RECURSION     :: 0x00000004
+DNS_QUERY_REQUEST_VERSION1 :: 1
+DNS_QUERY_RESULTS_VERSION1 :: 1
+DNS_FREE_RECORD_LIST       :: 1
+
+DNS_QUERY_CANCEL :: struct {
+	Reserved: [32]CHAR,
+}
+
+DNS_QUERY_RESULT :: struct {
+	Version:       ULONG,
+	QueryStatus:   DNS_STATUS,
+	QueryOptions:  ULONG64,
+	pQueryRecords: ^DNS_RECORD, // Wide-char records (DNS_RECORDW); layout matches DNS_RECORD for fixed fields, A, and AAAA.
+	Reserved:      PVOID,
+}
+
+DNS_QUERY_COMPLETION_ROUTINE :: #type proc "system" (
+	pQueryContext: PVOID,
+	pQueryResults: ^DNS_QUERY_RESULT,
+)
+
+DNS_QUERY_REQUEST :: struct {
+	Version:                  ULONG,
+	QueryName:                LPCWSTR,
+	QueryType:                WORD,
+	QueryOptions:             ULONG64,
+	pDnsServerList:           PVOID,
+	InterfaceIndex:           ULONG,
+	pQueryCompletionCallback: DNS_QUERY_COMPLETION_ROUTINE,
+	pQueryContext:            PVOID,
+}
 
 DNS_RECORD :: struct { // aka DNS_RECORDA
 	pNext:       ^DNS_RECORD,

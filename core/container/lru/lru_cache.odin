@@ -58,22 +58,28 @@ clear :: proc(c: ^$C/Cache($Key, $Value), call_on_remove: bool) {
 }
 
 // set the given key value pair. This operation updates the recent usage of the item.
+// If the key already exists, `on_remove` is called for the previous key/value before replacing it.
 set :: proc(c: ^$C/Cache($Key, $Value), key: Key, value: Value) -> runtime.Allocator_Error {
 	if e, ok := c.entries[key]; ok {
+		_remove_node(c, e)
+		e.key = key
 		e.value = value
-		_pop_node(c, e)
 		_push_front_node(c, e)
+		c.entries[key] = e
 		return nil
 	}
 
-	e : ^Node(Key, Value) = nil
+	assert(c.capacity > 0)
 	assert(c.count <= c.capacity)
+
+	e: ^Node(Key, Value)
 	if c.count == c.capacity {
 		e = c.tail
 		_remove_node(c, e)
 	} else {
-		c.count += 1
+		reserve(&c.entries, c.count + 1) or_return
 		e = new(Node(Key, Value), c.node_allocator) or_return
+		c.count += 1
 	}
 
 	e.key = key
