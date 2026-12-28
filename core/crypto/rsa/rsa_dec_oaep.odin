@@ -79,13 +79,11 @@ decrypt_oaep :: proc(
 }
 
 // oaep_max_plaintext_size returns the maximum supported plaintext size
-// for a given key, with OAEP parameterized by hash_algo and mgf1_algo.
-// If mgf1_algo is unspecified, hash_algo will be used.
+// for a given key, with OAEP parameterized by hash_algo.
 @(require_results)
 oaep_max_plaintext_size :: proc(
 	k: ^$T,
 	hash_algo: hash.Algorithm,
-	mgf1_algo := hash.Algorithm.Invalid,
 ) -> int where T == Private_Key || T == Public_Key {
 	if !k._is_initialized {
 		return 0
@@ -93,20 +91,16 @@ oaep_max_plaintext_size :: proc(
 	if hash_algo == .Invalid {
 		return 0
 	}
-	mgf1_algo_ := mgf1_algo
-	if mgf1_algo == .Invalid {
-		mgf1_algo_ = hash_algo
-	}
 
-	overhead := 2 + hash.DIGEST_SIZES[hash_algo] + hash.DIGEST_SIZES[mgf1_algo_]
+	overhead := 2 + 2 * hash.DIGEST_SIZES[hash_algo]
 
 	pub_key: ^Public_Key
 	when T == Private_Key {
-		pub_keyk = &k._pub_key
+		pub_key = &k._pub_key
 	} else {
 		pub_key = k
 	}
-	return modulus_len(&k._n) - overhead
+	return modulus_len(&pub_key._n) - overhead
 }
 
 @(private="file")
