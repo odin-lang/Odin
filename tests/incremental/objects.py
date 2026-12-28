@@ -530,10 +530,15 @@ main :: proc() {
                 summary = f"Overlay links: {modules} modules, {fallback} fallback, {patched} patched,"
                 assert summary in p.stdout, p.stdout
                 assert subprocess.run([exe]).returncode == expected
+                images = re.findall(r"Linked image (\w+): (\d+) code sections, (\d+) relocations, (\d+) unwind records", p.stdout)
                 if patched:
+                    assert [row[0] for row in images] == ["reference", "overlay"], p.stdout
+                    assert all(int(n) > 0 for row in images for n in row[1:]), p.stdout
                     folder = Path(re.search(r"Temporary files kept in (.*)", p.stdout)[1].strip())
                     for name in ("reference.exe", "overlay.exe"):
                         assert subprocess.run([folder / name]).returncode == expected
+                else:
+                    assert not images, p.stdout
 
             # A warm build must preserve the original baseline. Each partial build also
             # replaces the nested and anonymous procedures without independent records.

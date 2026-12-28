@@ -71,6 +71,7 @@ enum lbOverlayInput {
 	lbOverlay_Baseline,
 	lbOverlay_Full,
 	lbOverlay_Patch,
+	lbOverlay_Linked,
 };
 
 gb_internal bool lb_overlay_shared_symbol(lbOverlayObject const &obj, IMAGE_SYMBOL const *sym) {
@@ -115,6 +116,9 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 			return false;
 		}
 
+		if (input == lbOverlay_Linked) {
+			continue;
+		}
 		if (sym->SectionNumber <= 0 || !ISFCN(sym->Type)) {
 			if (!check_shared || !lb_overlay_shared_symbol(*obj, sym)) {
 				continue;
@@ -720,46 +724,15 @@ gb_internal WORKER_TASK_PROC(lb_overlay_worker) {
 	return 0;
 }
 
+#include "llvm_backend_pe.cpp"
+
 struct lbOverlayOwner {
 	String              reference;
 	String              expected;
 	lbOverlaySymbolKind kind;
-	bool                coalesced;
-	bool                live;
-	bool                seen;
 };
 
-gb_internal String lb_overlay_pop_field(String *line) {
-	isize end = line->len;
-	while (line->len > 0 && line->text[line->len-1] != ' ') {
-		line->len--;
-	}
-
-	String field = make_string(line->text+line->len, end-line->len);
-	*line = string_trim_trailing_whitespace(*line);
-	return field;
-}
-
-// MAP rows end with a 64-bit address, optional flags and the owning object.
-// Parse from the right because the symbol itself can contain spaces.
-gb_internal bool lb_overlay_map_row(String line, String *symbol, String *file) {
-	if (line.len < 32 || line[4] != ':') {
-		return false;
-	}
-
-	line = substring(line, 13, line.len); // Skip ssss:oooooooo
-	*file = lb_overlay_pop_field(&line);
-	while (line.len != 0) {
-		String field = lb_overlay_pop_field(&line);
-		if (field.len == 16) {
-			*symbol = string_trim_whitespace(line);
-			return symbol->len != 0;
-		}
-	}
-	return false;
-}
-
-gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, StringMap<lbOverlayOwner> *owners, StringSet *unchanged = nullptr) {
+gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, lbPEImage *pe) {
 	String image = build_temp_file(concatenate_strings(temporary_allocator(), stem, str_lit(".exe")));
 	String map   = build_temp_file(concatenate_strings(temporary_allocator(), stem, str_lit(".map")));
 
@@ -772,54 +745,24 @@ gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, StringMa
 		return false;
 	}
 
-	String data = cache_read_file(map);
-	String_Iterator it = {data};
-	String line = {};
-	bool publics = false;
-	bool reference = unchanged != nullptr;
-	while (string_split_iterator_next(&it, '\n', &line)) {
-		line = string_trim_whitespace(line);
-		if (!publics) {
-			publics = string_index(line, str_lit("Publics by Value")) >= 0;
-			continue;
-		}
+	if (!lb_pe_open(pe, image)) {
+		gb_printf_err("Invalid overlay image '%.*s'\n", LIT(image));
+		return false;
+	}
 
-		if (string_starts_with(line, str_lit("entry point at")) || line == "Static symbols") {
-			break;
-		}
+	if (!lb_pe_read_map(pe, map)) {
+		return false;
+	}
 
-		String symbol = {};
-		String file   = {};
-		if (!lb_overlay_map_row(line, &symbol, &file)) {
-			continue;
-		}
-
-		auto *owner = string_map_get(owners, symbol);
-		if (owner == nullptr) {
-			continue;
-		}
-
-		// A weak ODR definition can come from another module. Both links
-		// must then select that same unchanged object.
-		if (reference && owner->kind == lbOverlay_WeakODR && string_set_exists(unchanged, file)) {
-			owner->coalesced = true;
-			owner->reference = file;
-			owner->expected  = file;
-		}
-
-		String expected = reference ? owner->reference : owner->expected;
-		bool &found = reference ? owner->live : owner->seen;
-		if (found || file != expected) {
-			gb_printf_err("Overlay link mismatch for '%.*s': expected '%.*s', found '%.*s'\n", LIT(symbol), LIT(expected), LIT(file));
+	for (String path : inputs->output_object_paths) {
+		if (!lb_pe_verify_object(pe, path)) {
+			gb_printf_err("Cannot verify '%.*s' in '%.*s'\n", LIT(path), LIT(image));
 			return false;
 		}
-		found = true;
 	}
-
-	if (!publics) {
-		gb_printf_err("Missing public symbols in linker map '%.*s'\n", LIT(map));
-	}
-	return publics;
+	gb_printf_err("Linked image %.*s: %td code sections, %td relocations, %td unwind records\n",
+	              LIT(stem), pe->code, pe->relocations, pe->records);
+	return true;
 }
 
 gb_internal String lb_overlay_write_object(lbModule *m, char const *kind, String data) {
@@ -840,7 +783,8 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 	LinkerData full    = {};
 	LinkerData overlay = {};
 
-	full.foreign_libraries = (overlay.foreign_libraries = gen->foreign_libraries);
+	full.foreign_libraries    = gen->foreign_libraries;
+	overlay.foreign_libraries = gen->foreign_libraries;
 
 	full.output_object_paths.allocator    = temporary_allocator();
 	overlay.output_object_paths.allocator = temporary_allocator();
@@ -908,25 +852,56 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 	isize replaced  = 0;
 	isize coalesced = 0;
 	if (modules != 0) {
-		if (!lb_overlay_check_link(&full, str_lit("reference"), &owners, &unchanged) ||
-		    !lb_overlay_check_link(&overlay, str_lit("overlay"), &owners)) {
+		lbPEImage reference = {};
+		lbPEImage patched   = {};
+		defer (lb_pe_destroy(&reference));
+		defer (lb_pe_destroy(&patched));
+
+		if (!lb_overlay_check_link(&full, str_lit("reference"), &reference)) {
+			return false;
+		}
+		if (!lb_overlay_check_link(&overlay, str_lit("overlay"), &patched)) {
 			return false;
 		}
 
 		for (auto const &entry : owners) {
-			auto const &owner = entry.value;
-			if (owner.live != owner.seen) {
-				gb_printf_err("Overlay link changed liveness of '%.*s'\n", LIT(entry.key));
+			String name = entry.key;
+			auto *before = string_map_get(&reference.publics, name);
+			auto *after  = string_map_get(&patched.publics, name);
+			if (before == nullptr && after == nullptr) {
+				continue;
+			}
+			if (before == nullptr || after == nullptr) {
+				gb_printf_err("Overlay link changed liveness of '%.*s'\n", LIT(name));
 				return false;
 			}
+			live++;
 
-			if (owner.live) {
-				live++;
-				if (owner.coalesced) {
-					coalesced++;
-				} else if (owner.kind != lbOverlay_Retained) {
-					replaced++;
-				}
+			// Both links may select the same unchanged weak ODR definition.
+			auto const &owner = entry.value;
+			bool shared = owner.kind == lbOverlay_WeakODR && string_set_exists(&unchanged, before->file);
+			String expected = shared ? before->file : owner.expected;
+			if (!shared && before->file != owner.reference) {
+				gb_printf_err("Reference link mismatch for '%.*s': expected '%.*s', found '%.*s'\n",
+				              LIT(name), LIT(owner.reference), LIT(before->file));
+				return false;
+			}
+			if (after->file != expected) {
+				gb_printf_err("Overlay link mismatch for '%.*s': expected '%.*s', found '%.*s'\n",
+				              LIT(name), LIT(expected), LIT(after->file));
+				return false;
+			}
+			if (shared) {
+				coalesced++;
+				continue;
+			}
+
+			if (!lb_pe_same_unwind(&reference, before, &patched, after)) {
+				gb_printf_err("Overlay unwind mismatch for '%.*s'\n", LIT(name));
+				return false;
+			}
+			if (owner.kind != lbOverlay_Retained) {
+				replaced++;
 			}
 		}
 
