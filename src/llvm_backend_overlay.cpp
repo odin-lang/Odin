@@ -28,12 +28,14 @@ gb_internal GB_COMPARE_PROC(lb_overlay_symbol_cmp) {
 }
 
 struct lbOverlayObject {
-	String data;
-	String strings;
-	IMAGE_FILE_HEADER *header;
-	IMAGE_SECTION_HEADER *sections;
-	IMAGE_SYMBOL *symbols;
-	Array<IMAGE_SYMBOL *> functions;
+	String                    data;
+	String                    strings;
+	IMAGE_FILE_HEADER *       header;
+	IMAGE_SECTION_HEADER *    sections;
+	IMAGE_SYMBOL *            symbols;
+	Array<IMAGE_SYMBOL *>     functions; // Ordinary procedure boundaries
+	Slice<bool>               primary;   // Valid relocation targets, excluding auxiliary records
+	StringMap<IMAGE_SYMBOL *> shared;    // Public data name -> baseline or full definition
 };
 
 struct lbOverlayPair {
@@ -44,18 +46,24 @@ struct lbOverlayPair {
 };
 
 gb_internal bool lb_overlay_section_valid(lbOverlayObject const &obj, IMAGE_SECTION_HEADER const *s) {
+	isize start = IMAGE_SIZEOF_FILE_HEADER + obj.header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
 	isize table = obj.header->PointerToSymbolTable;
-	return (s->Characteristics & IMAGE_SCN_LNK_NRELOC_OVFL) == 0 &&
+	if ((s->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
+		return s->PointerToRawData == 0 && s->NumberOfRelocations == 0;
+	}
+	return (s->SizeOfRawData == 0 || s->PointerToRawData >= start) &&
+	       (s->NumberOfRelocations == 0 || s->PointerToRelocations >= start) &&
+	       (s->Characteristics & IMAGE_SCN_LNK_NRELOC_OVFL) == 0 &&
 	       cast(isize)s->PointerToRawData + s->SizeOfRawData <= table &&
 	       cast(isize)s->PointerToRelocations + s->NumberOfRelocations*gb_size_of(IMAGE_RELOCATION) <= table;
 }
 
 gb_internal IMAGE_SECTION_HEADER *lb_overlay_section(lbOverlayObject const &obj, IMAGE_SYMBOL const *symbol) {
-	if (symbol->SectionNumber <= 0 || symbol->SectionNumber > obj.header->NumberOfSections) {
+	if (symbol->SectionNumber <= 0) {
 		return nullptr;
 	}
 	auto *s = &obj.sections[symbol->SectionNumber-1];
-	return (s->Characteristics & IMAGE_SCN_LNK_COMDAT) != 0 && lb_overlay_section_valid(obj, s) ? s : nullptr;
+	return lb_overlay_section_valid(obj, s) ? s : nullptr;
 }
 
 enum lbOverlayInput {
@@ -65,34 +73,67 @@ enum lbOverlayInput {
 	lbOverlay_Patch,
 };
 
+gb_internal bool lb_overlay_shared_symbol(lbOverlayObject const &obj, IMAGE_SYMBOL const *sym) {
+	if (sym->StorageClass == IMAGE_SYM_CLASS_WEAK_EXTERNAL) {
+		return true;
+	}
+	if (sym->StorageClass != IMAGE_SYM_CLASS_EXTERNAL || sym->SectionNumber <= 0) {
+		return false;
+	}
+
+	// The patch emits its own COMDAT constants.
+	return (obj.sections[sym->SectionNumber-1].Characteristics & IMAGE_SCN_LNK_COMDAT) == 0;
+}
+
 gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInput input = lbOverlay_Ordinary, StringMap<lbOverlayPair> *pairs = nullptr) {
 	auto *header = lb_coff_header(data);
 	if (header == nullptr) {
 		return false;
 	}
 	isize table = header->PointerToSymbolTable;
-	obj->data = data;
-	obj->header = header;
+
+	obj->data     = data;
+	obj->header   = header;
 	obj->sections = cast(IMAGE_SECTION_HEADER *)(header+1);
-	obj->symbols = cast(IMAGE_SYMBOL *)(data.text+table);
-	obj->strings = substring(data, table+header->NumberOfSymbols*IMAGE_SIZEOF_SYMBOL, data.len);
+	obj->symbols  = cast(IMAGE_SYMBOL *)(data.text+table);
+	obj->strings  = substring(data, table+header->NumberOfSymbols*IMAGE_SIZEOF_SYMBOL, data.len);
 	obj->functions.allocator = temporary_allocator();
+
+	if (input != lbOverlay_Ordinary) {
+		obj->primary = slice_make<bool>(temporary_allocator(), header->NumberOfSymbols);
+	}
+
+	bool check_shared = input == lbOverlay_Full || input == lbOverlay_Baseline;
 	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
-		IMAGE_SYMBOL *sym = obj->symbols+i;
+		auto *sym = obj->symbols+i;
+		if (input != lbOverlay_Ordinary) {
+			obj->primary[i] = true;
+		}
+
 		i += 1+sym->NumberOfAuxSymbols;
 		if (i > header->NumberOfSymbols || sym->SectionNumber > header->NumberOfSections) {
 			return false;
 		}
+
 		if (sym->SectionNumber <= 0 || !ISFCN(sym->Type)) {
+			if (!check_shared || !lb_overlay_shared_symbol(*obj, sym)) {
+				continue;
+			}
+
+			String name = lb_overlay_symbol(sym, obj->strings);
+			if (name.len == 0 || string_map_get(&obj->shared, name) != nullptr) {
+				return false;
+			}
+			string_map_set(&obj->shared, name, sym);
 			continue;
 		}
 
-		// Ordinary objects need sorted symbols to find procedure boundaries.
-		// Verification objects have one COMDAT per procedure.
+		// Only ordinary objects need sorted symbols to find procedure boundaries.
 		if (input == lbOverlay_Ordinary) {
 			array_add(&obj->functions, sym);
 			continue;
 		}
+
 		auto *pair = string_map_get(pairs, lb_overlay_symbol(sym, obj->strings));
 		if (pair == nullptr) {
 			if (input == lbOverlay_Baseline && sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
@@ -100,10 +141,13 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 			}
 			continue;
 		}
+
 		auto &section = input == lbOverlay_Baseline ? pair->baseline :
 		                input == lbOverlay_Patch    ? pair->patch : pair->full;
+
 		auto *code = lb_overlay_section(*obj, sym);
-		if (code == nullptr || section != nullptr || sym->Value != 0) {
+		u32 const flags = IMAGE_SCN_LNK_COMDAT | IMAGE_SCN_CNT_CODE;
+		if (code == nullptr || (code->Characteristics & flags) != flags || section != nullptr || sym->Value != 0) {
 			return false;
 		}
 		section = code;
@@ -191,63 +235,177 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 	return true;
 }
 
-gb_internal bool lb_overlay_same_section(lbOverlayObject const &full, lbOverlayObject const &overlay, lbOverlayPair const &pair,
-                                         IMAGE_SECTION_HEADER *a, IMAGE_SECTION_HEADER *b, lbOverlayStats *stats) {
-	if (a->SizeOfRawData != b->SizeOfRawData || a->Characteristics != b->Characteristics ||
-	    a->NumberOfRelocations != b->NumberOfRelocations ||
-	    gb_memcompare(full.data.text+a->PointerToRawData, overlay.data.text+b->PointerToRawData, a->SizeOfRawData) != 0) {
+// A section can be reached through many relocations, including back edges.
+// Pair it in both directions before following any of those edges.
+struct lbOverlayComparison {
+	lbOverlayObject const *       left;
+	lbOverlayObject const *       right;
+	Slice<IMAGE_SECTION_HEADER *> forward;
+	Slice<IMAGE_SECTION_HEADER *> reverse;
+	Array<IMAGE_SECTION_HEADER *> pending;
+	lbOverlayStats *              stats;
+	bool                          patch;
+};
+
+gb_internal lbOverlayComparison lb_overlay_comparison(lbOverlayObject const &left, lbOverlayObject const &right, lbOverlayStats *stats, bool patch) {
+	lbOverlayComparison c = {};
+	auto allocator = temporary_allocator();
+	c.left    = &left;
+	c.right   = &right;
+	c.stats   = stats;
+	c.patch   = patch;
+	c.forward = slice_make<IMAGE_SECTION_HEADER *>(allocator, left.header->NumberOfSections);
+	c.reverse = slice_make<IMAGE_SECTION_HEADER *>(allocator, right.header->NumberOfSections);
+	c.pending.allocator = allocator;
+	return c;
+}
+
+gb_internal bool lb_overlay_enqueue(lbOverlayComparison *c, IMAGE_SECTION_HEADER *a, IMAGE_SECTION_HEADER *b) {
+	auto &forward = c->forward[a-c->left->sections];
+	auto &reverse = c->reverse[b-c->right->sections];
+	if (forward != nullptr || reverse != nullptr) {
+		return forward == b && reverse == a;
+	}
+	forward = b;
+	reverse = a;
+	array_add(&c->pending, a);
+	return true;
+}
+
+gb_internal IMAGE_SYMBOL *lb_overlay_target(lbOverlayObject const &obj, DWORD index) {
+	if (index >= obj.primary.count || !obj.primary[index]) {
+		return nullptr;
+	}
+	return &obj.symbols[index];
+}
+
+gb_internal IMAGE_SYMBOL *lb_overlay_alias(lbOverlayObject const &obj, IMAGE_SYMBOL *sym) {
+	if (sym->NumberOfAuxSymbols != 1 || sym->SectionNumber != 0) {
+		return nullptr;
+	}
+	auto *aux = cast(IMAGE_AUX_SYMBOL *)(sym+1);
+	if (aux->Sym.Misc.TotalSize != IMAGE_WEAK_EXTERN_SEARCH_ALIAS) {
+		return nullptr;
+	}
+	auto *target = lb_overlay_target(obj, aux->Sym.TagIndex);
+	return target != nullptr && target->StorageClass == IMAGE_SYM_CLASS_EXTERNAL ? target : nullptr;
+}
+
+gb_internal bool lb_overlay_dependency(lbOverlayComparison *c, IMAGE_SYMBOL *u, IMAGE_SYMBOL *v) {
+	if (u == nullptr || v == nullptr) {
 		return false;
 	}
 
-	auto *x = cast(IMAGE_RELOCATION *)(full.data.text+a->PointerToRelocations);
-	auto *y = cast(IMAGE_RELOCATION *)(overlay.data.text+b->PointerToRelocations);
-	for (isize i = 0; i < a->NumberOfRelocations; i++) {
-		if (x[i].VirtualAddress != y[i].VirtualAddress || x[i].Type != y[i].Type ||
-		    x[i].SymbolTableIndex >= full.header->NumberOfSymbols || y[i].SymbolTableIndex >= overlay.header->NumberOfSymbols) {
+	String name = lb_overlay_symbol(u, c->left->strings);
+
+	if (name.len == 0 || name != lb_overlay_symbol(v, c->right->strings)) {
+		return false;
+	}
+
+	// A weak definition in the full module becomes an external declaration
+	// in the patch. Check the alias against its baseline definition separately.
+	if (u->StorageClass == IMAGE_SYM_CLASS_WEAK_EXTERNAL && c->patch) {
+		return v->StorageClass == IMAGE_SYM_CLASS_EXTERNAL && v->SectionNumber == 0 && v->Value == 0;
+	}
+
+	if (u->StorageClass != v->StorageClass) {
+		return false;
+	}
+
+	if (u->StorageClass == IMAGE_SYM_CLASS_WEAK_EXTERNAL) {
+		u = lb_overlay_alias(*c->left, u);
+		v = lb_overlay_alias(*c->right, v);
+		if (u == nullptr || v == nullptr || lb_overlay_symbol(u, c->left->strings) != lb_overlay_symbol(v, c->right->strings)) {
 			return false;
 		}
-		auto *u = &full.symbols[x[i].SymbolTableIndex];
-		auto *v = &overlay.symbols[y[i].SymbolTableIndex];
-		// A shared global defined weakly in the full module is an ordinary
-		// external reference in the overlay.
-		bool shared = u->StorageClass == IMAGE_SYM_CLASS_WEAK_EXTERNAL && v->StorageClass == IMAGE_SYM_CLASS_EXTERNAL;
-		String name = lb_overlay_symbol(u, full.strings);
-		if ((!shared && u->StorageClass != v->StorageClass) || name.len == 0 || name != lb_overlay_symbol(v, overlay.strings)) {
+	}
+
+	if (u->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
+		// Calls and procedure values bind to the independently selected definition.
+		// Shared data declared by the patch is supplied by the baseline.
+		if (v->SectionNumber == 0) {
+			if (c->patch && u->SectionNumber > 0) {
+				return v->Value == 0;
+			}
+			return u->SectionNumber == 0 && u->Value == 0 && v->Value == 0;
+		}
+		if (ISFCN(u->Type)) {
+			return ISFCN(v->Type) && u->SectionNumber > 0 && v->SectionNumber > 0 && u->Value == v->Value;
+		}
+	} else if (u->StorageClass != IMAGE_SYM_CLASS_STATIC) {
+		return false;
+	}
+
+	auto *a = lb_overlay_section(*c->left, u);
+	auto *b = lb_overlay_section(*c->right, v);
+	if (a == nullptr || b == nullptr || u->Type != v->Type || u->Value != v->Value || u->Value > a->SizeOfRawData) {
+		return false;
+	}
+
+	if (c->patch && (a->Characteristics & IMAGE_SCN_MEM_WRITE) != 0) {
+		return false; // A second copy would split mutable state.
+	}
+
+	if (name == ".rdata" && c->patch) {
+		c->stats->tables++;
+	}
+
+	if (c->forward[a-c->left->sections] == nullptr) {
+		c->stats->dependencies++;
+	}
+	return lb_overlay_enqueue(c, a, b);
+}
+
+gb_internal bool lb_overlay_verify_pending(lbOverlayComparison *c) {
+	while (c->pending.count != 0) {
+		auto *a = array_pop(&c->pending);
+		auto *b = c->forward[a-c->left->sections];
+		if (a->SizeOfRawData != b->SizeOfRawData || a->Characteristics != b->Characteristics ||
+		    a->NumberOfRelocations != b->NumberOfRelocations) {
 			return false;
 		}
-		if (u->StorageClass != IMAGE_SYM_CLASS_STATIC || name[0] != '.') {
+
+		if ((a->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
 			continue;
 		}
 
-		// A switch may reference a separate jump table whose entries point
-		// back into this procedure. Identical section names alone prove nothing.
-		auto *left  = lb_overlay_section(full, u);
-		auto *right = lb_overlay_section(overlay, v);
-		if (left == nullptr || right == nullptr || u->Value != v->Value) {
+		if (gb_memcompare(c->left->data.text+a->PointerToRawData, c->right->data.text+b->PointerToRawData, a->SizeOfRawData) != 0) {
 			return false;
 		}
-		if (left == pair.full && right == pair.patch) {
-			continue;
+
+		auto *x = cast(IMAGE_RELOCATION *)(c->left->data.text+a->PointerToRelocations);
+		auto *y = cast(IMAGE_RELOCATION *)(c->right->data.text+b->PointerToRelocations);
+		for (isize i = 0; i < a->NumberOfRelocations; i++) {
+			if (x[i].VirtualAddress != y[i].VirtualAddress || x[i].Type != y[i].Type ||
+			    x[i].Type < IMAGE_REL_AMD64_ADDR64 || x[i].Type > IMAGE_REL_AMD64_SECREL) {
+				return false;
+			}
+			isize width = x[i].Type == IMAGE_REL_AMD64_ADDR64 ? 8 : x[i].Type == IMAGE_REL_AMD64_SECTION ? 2 : 4;
+			auto *u = lb_overlay_target(*c->left, x[i].SymbolTableIndex);
+			auto *v = lb_overlay_target(*c->right, y[i].SymbolTableIndex);
+			if (x[i].VirtualAddress + width > a->SizeOfRawData || !lb_overlay_dependency(c, u, v)) {
+				return false;
+			}
 		}
-		if (a != pair.full || name != ".rdata" || !lb_overlay_same_section(full, overlay, pair, left, right, stats)) {
-			return false;
-		}
-		stats->tables++;
 	}
 	return true;
 }
 
-gb_internal bool lb_overlay_matches(lbOverlayObject const &full, lbOverlayObject const &patch, lbOverlayPair const &pair, lbOverlayStats *stats) {
+gb_internal bool lb_overlay_same_section(lbOverlayComparison *c, IMAGE_SECTION_HEADER *left, IMAGE_SECTION_HEADER *right) {
+	return lb_overlay_enqueue(c, left, right) && lb_overlay_verify_pending(c);
+}
+
+gb_internal bool lb_overlay_matches(lbOverlayComparison *c, lbOverlayPair const &pair) {
 	if (pair.full == nullptr) {
 		return false;
 	}
 	if (pair.kind == lbOverlay_Retained) {
 		return pair.patch == nullptr;
 	}
-	if (pair.patch == nullptr || !lb_overlay_same_section(full, patch, pair, pair.full, pair.patch, stats)) {
+	if (pair.patch == nullptr || !lb_overlay_same_section(c, pair.full, pair.patch)) {
 		return false;
 	}
-	stats->compared++;
+	c->stats->compared++;
 	return true;
 }
 
@@ -375,14 +533,31 @@ gb_internal IMAGE_SECTION_HEADER *lb_overlay_next_writable(lbOverlayObject const
 	return nullptr;
 }
 
-gb_internal bool lb_overlay_can_link(lbOverlayLink *link, lbOverlayObject const &full, StringMap<lbOverlayPair> *pairs) {
+gb_internal bool lb_overlay_can_link(lbOverlayLink *link, lbOverlayObject const &full, StringMap<lbOverlayPair> *pairs, lbOverlayStats *stats) {
 	lbOverlayObject old = {};
+	defer (string_map_destroy(&old.shared));
+
 	if (!lb_overlay_open(&old, link->baseline, lbOverlay_Baseline, pairs)) {
 		return false;
 	}
 
-	// Shared writable storage lives in the baseline, including static locals.
-	lbOverlayStats ignored = {};
+	// The baseline supplies public data even if only the patch references it.
+	if (old.shared.count != full.shared.count) {
+		return false;
+	}
+
+	auto comparison = lb_overlay_comparison(old, full, stats, false);
+	for (auto const &entry : full.shared) {
+		auto **previous = string_map_get(&old.shared, entry.key);
+		if (previous == nullptr || !lb_overlay_dependency(&comparison, *previous, entry.value)) {
+			return false;
+		}
+	}
+	if (!lb_overlay_verify_pending(&comparison)) {
+		return false;
+	}
+
+	// Also compare writable storage without a public name.
 	isize i = 0;
 	isize j = 0;
 	for (;;) {
@@ -396,13 +571,8 @@ gb_internal bool lb_overlay_can_link(lbOverlayLink *link, lbOverlayObject const 
 			return false;
 		}
 
-		// BSS has an extent but no initialized bytes to compare.
-		if ((a->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
-			if (a->Characteristics != b->Characteristics || a->SizeOfRawData != b->SizeOfRawData) {
-				return false;
-			}
-		} else if (!lb_overlay_section_valid(old, a) || !lb_overlay_section_valid(full, b) ||
-		           !lb_overlay_same_section(old, full, lbOverlayPair{}, a, b, &ignored)) {
+		if (!lb_overlay_section_valid(old, a) || !lb_overlay_section_valid(full, b) ||
+		    !lb_overlay_same_section(&comparison, a, b)) {
 			return false;
 		}
 	}
@@ -413,16 +583,21 @@ gb_internal bool lb_overlay_can_link(lbOverlayLink *link, lbOverlayObject const 
 			return false;
 		}
 
-		if (pair.kind == lbOverlay_Retained) {
-			lbOverlayPair code = {};
-			code.full  = pair.baseline;
-			code.patch = pair.full;
-			if (!lb_overlay_same_section(old, full, code, code.full, code.patch, &ignored)) {
-				return false;
-			}
+		if (pair.kind == lbOverlay_Retained && !lb_overlay_same_section(&comparison, pair.baseline, pair.full)) {
+			return false;
 		}
 	}
 	return true;
+}
+
+gb_internal void lb_overlay_private_section(LLVMValueRef value, char const *prefix, u32 *index) {
+	if (LLVMGetLinkage(value) != LLVMInternalLinkage || LLVMGetComdat(value) != nullptr || lb_overlay_has_custom_section(value)) {
+		return;
+	}
+
+	char section[48];
+	gb_snprintf(section, gb_size_of(section), "%s$odin%08x", prefix, (*index)++);
+	LLVMSetSection(value, section);
 }
 
 // The verification links use clones. The user's link always receives the original objects.
@@ -452,12 +627,19 @@ gb_internal bool lb_overlay_generate(lbModule *m) {
 	LLVMModuleRef full = LLVMCloneModule(m->mod);
 	defer (LLVMDisposeModule(full));
 
-	// Preserve local symbol names in COFF so references can be compared
-	// even when a constant changes position within its section.
+	// Give private definitions exact boundaries in both verification clones.
+	// Otherwise removing an unrelated sibling changes the whole section.
+	u32 index = 0;
 	for (LLVMValueRef g = LLVMGetFirstGlobal(full); g != nullptr; g = LLVMGetNextGlobal(g)) {
 		if (LLVMGetLinkage(g) == LLVMPrivateLinkage) {
 			LLVMSetLinkage(g, LLVMInternalLinkage);
 		}
+		if (LLVMIsGlobalConstant(g) && !LLVMIsThreadLocal(g)) {
+			lb_overlay_private_section(g, ".rdata", &index);
+		}
+	}
+	for (LLVMValueRef fn = LLVMGetFirstFunction(full); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
+		lb_overlay_private_section(fn, ".text", &index);
 	}
 
 	for (auto const &entry : pairs) {
@@ -498,6 +680,8 @@ gb_internal bool lb_overlay_generate(lbModule *m) {
 
 	lbOverlayObject full_obj  = {};
 	lbOverlayObject patch_obj = {};
+	defer (string_map_destroy(&full_obj.shared));
+
 	if (!lb_overlay_open(&full_obj, lb_overlay_bytes(reference), lbOverlay_Full, &pairs) ||
 	    !lb_overlay_open(&patch_obj, lb_overlay_bytes(patch), lbOverlay_Patch, &pairs)) {
 		gb_printf_err("Invalid overlay object for '%.*s'\n", LIT(m->file_stem));
@@ -507,15 +691,16 @@ gb_internal bool lb_overlay_generate(lbModule *m) {
 	stats.bytes      = patch_obj.data.len;
 	stats.full_bytes = full_obj.data.len;
 
+	auto comparison = lb_overlay_comparison(full_obj, patch_obj, &stats, true);
 	for (auto const &entry : pairs) {
-		if (!lb_overlay_matches(full_obj, patch_obj, entry.value, &stats)) {
+		if (!lb_overlay_matches(&comparison, entry.value)) {
 			gb_printf_err("Overlay object mismatch in '%.*s' (%.*s)\n", LIT(entry.key), LIT(m->file_stem));
 			return false;
 		}
 	}
 
 	auto *link = module.link;
-	if (link != nullptr && lb_overlay_can_link(link, full_obj, &pairs)) {
+	if (link != nullptr && lb_overlay_can_link(link, full_obj, &pairs, &stats)) {
 		link->patch = copy_string(permanent_allocator(), patch_obj.data);
 		link->symbols = slice_make<lbOverlaySymbol>(permanent_allocator(), pairs.count);
 
@@ -791,6 +976,7 @@ gb_internal bool lb_generate_overlays(lbGenerator *gen, bool do_threading) {
 		total.selected      += s.selected;
 		total.compared      += s.compared;
 		total.tables        += s.tables;
+		total.dependencies  += s.dependencies;
 		total.bytes         += s.bytes;
 		total.full_bytes    += s.full_bytes;
 		total.prepare_ticks += s.prepare_ticks;
@@ -801,6 +987,7 @@ gb_internal bool lb_generate_overlays(lbGenerator *gen, bool do_threading) {
 	gb_printf_err("Overlay objects: %td modules, %td selected, %td verified, %td table references, %td bytes of %td, %.3f ms prepare, %.3f ms emit, %.3f ms full\n",
 	              modules, total.selected, total.compared, total.tables, total.bytes, total.full_bytes,
 	              total.prepare_ticks*ms, total.emit_ticks*ms, total.full_ticks*ms);
+	gb_printf_err("Overlay dependencies: %td sections\n", total.dependencies);
 #endif
 	return true;
 }
@@ -821,7 +1008,7 @@ gb_internal String lb_overlay_path(lbGenerator *gen) {
 }
 
 gb_internal u64 lb_overlay_version(void) {
-	return build_context.internal_verify_overlay_links ? 2 : 1;
+	return build_context.internal_verify_overlay_links ? 3 : 1;
 }
 
 gb_internal bool lb_overlay_save(lbGenerator *gen, u64 manifest) {

@@ -511,20 +511,41 @@ main :: proc() {
             exe = root / "normal.exe"
             args = [odin, "build", main, "-file", f"-out:{exe}", "-keep-temp-files",
                     f"-internal-verify-object-cache:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
-            # A warm build must preserve the original baseline. Each partial build also
-            # replaces the nested and anonymous procedures without independent records.
-            for a, b, patched in [(1, 2, 0), (5, 2, 3), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
-                main.write_text(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"))
+
+            def check(text, expected, patched=0, fallback=0):
+                main.write_text(text)
                 p = subprocess.run(args, env=dict(os.environ, TEMP=temp, TMP=temp),
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 assert p.returncode == 0, p.stdout
-                result = re.search(r"Overlay links: (\d+) modules, 0 fallback, (\d+) patched", p.stdout)
-                assert result and int(result[2]) == patched, p.stdout
-                assert subprocess.run([exe]).returncode == 33 + a + b
+                modules = 1 if patched else 0
+                summary = f"Overlay links: {modules} modules, {fallback} fallback, {patched} patched,"
+                assert summary in p.stdout, p.stdout
+                assert subprocess.run([exe]).returncode == expected
                 if patched:
                     folder = Path(re.search(r"Temporary files kept in (.*)", p.stdout)[1].strip())
                     for name in ("reference.exe", "overlay.exe"):
-                        assert subprocess.run([folder / name]).returncode == 33 + a + b
+                        assert subprocess.run([folder / name]).returncode == expected
+
+            # A warm build must preserve the original baseline. Each partial build also
+            # replaces the nested and anonymous procedures without independent records.
+            for a, b, patched in [(1, 2, 0), (5, 2, 3), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
+                check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b, patched)
+
+            # The static descriptor and its relocations are identical. Only the
+            # referenced string changes. The next patch must use the new baseline.
+            words = """package main
+import "core:os"
+read :: #force_no_inline proc(x: int) -> int {
+    @(static) words := [2]string{"AAAA", "BBBB"}
+    return int(words[x][0])
+}
+add :: #force_no_inline proc(x: int) -> int {return x + 1}
+main :: proc() {os.exit(read(0) + add(10))}
+"""
+            check(words, 76)
+            changed = words.replace("AAAA", "CCCC")
+            check(changed, 78, fallback=1)
+            check(changed.replace("+ 1", "+ 2"), 79, patched=2)
 
 
 def check_shadow_overlays(odin, root):

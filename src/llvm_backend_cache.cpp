@@ -84,6 +84,7 @@ struct lbOverlayStats {
 	isize selected;
 	isize compared;
 	isize tables;
+	isize dependencies;
 	isize bytes;
 	isize full_bytes;
 	u64   prepare_ticks;
