@@ -2451,7 +2451,7 @@ gb_internal void add_entity_and_decl_info(CheckerContext *c, Ast *identifier, En
 	if (identifier->kind != Ast_Ident) {
 		// NOTE(bill): This is a safety check
 		gbString s = expr_to_string(identifier);
-		error(identifier, "A variable declaration must be an identifer, got %s", s);
+		error(identifier, "A variable declaration must be an identifier, got %s", s);
 		gb_string_free(s);
 		return;
 	}

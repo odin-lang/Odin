@@ -4206,13 +4206,13 @@ gb_internal Type *check_get_results(CheckerContext *ctx, Scope *scope, Ast *_res
 
 				Ast *name = field->names[j];
 				if (name->kind != Ast_Ident) {
-					error(name, "Expected an identifer for as the field name");
+					error(name, "Expected an identifier as the field name");
 				} else {
 					token = name->Ident.token;
 				}
 
 				if (is_blank_ident(token))  {
-					error(name, "Result value cannot be a blank identifer `_`");
+					error(name, "Result value cannot be a blank identifier `_`");
 				}
 
 				// Entity *param = alloc_entity_param(scope, token, type, false, false);
