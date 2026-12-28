@@ -723,6 +723,38 @@ main :: proc() {os.exit(caller(1))}
             check(inline.replace("+ 3", "+ 4"), 11, patched=1, lowered_bodies=3)
             check(inline.replace("+ 1", "+ 5"), 18, patched=2, lowered_bodies=3)
 
+            # Passing the same local twice makes dropping the second copy
+            # depend on whether the retained callee writes through another call.
+            copies = """package main
+import "core:os"
+count: int
+offset :: #force_no_inline proc() -> int {return 3}
+sum :: #force_no_inline proc(a, b: [16]int) -> int {
+    return a[0] + b[1] + offset()
+}
+caller :: #force_no_inline proc(x: int) -> int {
+    values: [16]int
+    values[0], values[1] = x, x
+    return sum(values, values) + 1
+}
+main :: proc() {
+    result := caller(10)
+    os.exit(result + count)
+}
+"""
+            check(copies, 24)
+            args.append("-thread-count:1")
+            changed = copies.replace("+ 1", "+ 2")
+            check(changed, 25, patched=1, lowered_bodies=1)
+            args.pop()
+            manifest = cache / "manifest.odinc"
+            before = manifest.read_bytes()
+            writing = changed.replace("return 3", "count += 1; return 3")
+            check(writing, 26, patched=2, lowered_bodies=2)
+            check(writing.replace("+ 2", "+ 4"), 28, patched=2, lowered_bodies=2)
+            check(changed, 25, patched=1, lowered_bodies=1)
+            assert manifest.read_bytes() == before
+
             # The patch owns the static's debug record. Repeated edits must
             # keep its value shared and use the current source checksum.
             statics = """package main
@@ -921,11 +953,11 @@ main :: proc() {total = caller(42)}
     cache = project_cache(root / "cache")
     manifest = cache / "manifest.odinc"
     snapshot = manifest.read_bytes()
-    assert snapshot[:8] == b"ODNC\x01\x00\x01\x00"
+    assert snapshot[:8] == b"ODNC\x01\x00\x02\x00"
     obsolete = cache / "overlays.odinc"
     obsolete.write_bytes(b"obsolete")
     # Magic, invalid and unknown kinds, version, checksum and payload.
-    for offset, mask in [(0, 1), (4, 1), (4, 3), (6, 1), (8, 1), (-1, 1)]:
+    for offset, mask in [(0, 1), (4, 1), (4, 3), (6, 3), (8, 1), (-1, 1)]:
         damaged = bytearray(snapshot)
         damaged[offset] ^= mask
         manifest.write_bytes(damaged)

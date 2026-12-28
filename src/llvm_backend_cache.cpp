@@ -80,6 +80,7 @@ gb_global char const *const lb_overlay_decision_names[lbOverlay_COUNT] = {
 };
 
 struct lbOverlayProcedure {
+	Entity    *entity; // A root can be lowered directly from its checked declaration.
 	String     symbol;
 	u64        owner; // Concrete enclosing procedure id, zero for a group root
 	u64        body;
@@ -123,14 +124,18 @@ struct lbOverlayLink {
 };
 
 struct lbOverlayModule {
-	lbModule *patch;
-	lbOverlayLink *link;
-	lbOverlayStats stats;
-	Fingerprint context;
+	lbModule *                      patch;
+	String                          candidate;      // Independent object, before verification
+	Slice<String>                   statics; // Expected local static debug records
+	Array<u64>                      baseline_calls;
+	isize                           record_words; // End of the procedure records, before the optional call graph
+	lbOverlayLink *                 link;
+	lbOverlayStats                  stats;
+	Fingerprint                     context;
 	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
-	bool blocked;        // Current declarations or object cannot form a baseline
-	bool shared_changed; // Previous shared inputs no longer match
-	bool matched;        // All previous declarations still belong to this module
+	bool                            blocked;        // Current declarations or object cannot form a baseline
+	bool                            shared_changed; // Previous shared inputs no longer match
+	bool                            matched;        // All previous declarations still belong to this module
 };
 
 gb_internal lbOverlayProcedure *lb_overlay_lookup(lbOverlayModule *module, u64 id) {
@@ -815,7 +820,7 @@ GB_STATIC_ASSERT(gb_size_of(lbCacheHeader) == 16);
 gb_global lbCacheHeader const lb_manifest_header = {
 	{'O', 'D', 'N', 'C'},
 	lbCacheHeader_Manifest,
-	1, // Format version
+	2, // Format version
 	0, // Payload checksum
 };
 
@@ -1066,6 +1071,23 @@ struct lbCacheOwner {
 	bool      same_globals;
 };
 
+gb_internal bool lb_cache_valid_calls(Array<u64> const &calls) {
+	for (isize i = 0; i < calls.count; /**/) {
+		if (calls.count-i < 2) {
+			return false;
+		}
+		u64 callees = calls[i+1];
+		i += 2;
+		if (callees != U64_MAX) {
+			if (callees > cast(u64)(calls.count-i)) {
+				return false;
+			}
+			i += cast(isize)callees;
+		}
+	}
+	return true;
+}
+
 gb_internal bool lb_cache_read(lbGenerator *gen) {
 	String data = cache_read_file(gen->cache->manifest);
 	isize size = gb_size_of(u64);
@@ -1151,19 +1173,8 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			return false;
 		}
 
-		auto &calls = r->deps[lbCache_Calls];
-		for (isize i = 0; i < calls.count; /**/) {
-			if (calls.count-i < 2) {
-				return false;
-			}
-			u64 callees = calls[i+1];
-			i += 2;
-			if (callees != U64_MAX) {
-				if (callees > cast(u64)(calls.count-i)) {
-					return false;
-				}
-				i += cast(isize)callees;
-			}
+		if (!lb_cache_valid_calls(r->deps[lbCache_Calls])) {
+			return false;
 		}
 
 		auto &views = r->deps[lbCache_Views];
@@ -1624,6 +1635,32 @@ gb_internal bool lb_cache_query(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	return answer;
 }
 
+gb_internal bool lb_cache_queries_match(lbReadOnlyCalls *r, lbCacheRecord const &record) {
+	auto const &queries = record.deps[lbCache_Queries];
+	for (isize i = 0; i < queries.count; i += 2) {
+		if (lb_cache_read_only(r, queries[i]) != (queries[i+1] != 0)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+gb_internal void lb_cache_add_calls(lbReadOnlyCalls *r, Array<u64> const &calls) {
+	for (isize i = 0; i < calls.count; /**/) {
+		u64 id = calls[i++];
+		u64 count = calls[i++];
+		lbCachedCall node = {};
+		node.writes = count == U64_MAX;
+		node.callers.allocator = temporary_allocator();
+		if (!node.writes) {
+			node.callees = calls.data+i;
+			node.count = cast(isize)count;
+			i += node.count;
+		}
+		map_set(&r->calls, id, node);
+	}
+}
+
 gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 	lbGenerator *gen = r->gen;
 	for (lbModule *m : gen->active_modules) {
@@ -1631,27 +1668,36 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 	}
 	thread_pool_wait();
 
-	auto work = array_make<u64>(temporary_allocator());
+	auto work    = array_make<u64>           (temporary_allocator());
 	auto writers = array_make<lbCachedCall *>(temporary_allocator());
+
 	for (lbModule *m : gen->all_modules) {
-		auto &deps = m->fingerprint->current.deps;
-		auto &calls = deps[lbCache_Calls];
-		for (isize i = 0; i < calls.count; /**/) {
-			u64 id = calls[i++];
-			u64 count = calls[i++];
-			lbCachedCall node = {};
-			node.writes = count == U64_MAX;
-			node.callers.allocator = temporary_allocator();
-			if (!node.writes) {
-				node.callees = calls.data+i;
-				node.count = cast(isize)count;
-				i += node.count;
+		auto *fp = m->fingerprint;
+		if (r->overlay && !fp->candidate) {
+			auto &plan = fp->profile->overlay;
+			if (plan.patch != nullptr) {
+				lb_cache_add_calls(r, plan.baseline_calls);
 			}
-			map_set(&r->calls, id, node);
+			continue;
 		}
-		auto &roots = deps[lbCache_Roots];
+
+		auto const &record = r->overlay ? fp->previous : fp->current;
+		lb_cache_add_calls(r, record.deps[lbCache_Calls]);
+
+		auto const &roots = record.deps[lbCache_Roots];
 		if (roots.count != 0) {
 			array_add_elems(&work, roots.data, roots.count);
+		}
+	}
+	if (r->overlay) {
+		// Replace changed nodes before computing the transitive answers.
+		for (lbModule *patch : gen->active_modules) {
+			auto const &deps = patch->fingerprint->current.deps;
+			lb_cache_add_calls(r, deps[lbCache_Calls]);
+			auto const &roots = deps[lbCache_Roots];
+			if (roots.count != 0) {
+				array_add_elems(&work, roots.data, roots.count);
+			}
 		}
 	}
 
@@ -1685,14 +1731,19 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 		}
 	}
 
+	if (r->overlay) {
+		return;
+	}
+
 	for (lbModule *m : gen->all_modules) {
-		if (m->fingerprint->candidate) {
-			auto &queries = m->fingerprint->previous.deps[lbCache_Queries];
-			for (isize i = 0; i < queries.count; i += 2) {
-				if (lb_cache_read_only(r, queries[i]) != (queries[i+1] != 0)) {
-					lb_cache_invalidate(m);
-					break;
-				}
+		auto *fp = m->fingerprint;
+		if (fp->candidate && !lb_cache_queries_match(r, fp->previous)) {
+			lb_cache_invalidate(m);
+		}
+		if (build_context.internal_verify_overlays) {
+			auto &plan = fp->profile->overlay;
+			if (plan.patch != nullptr && !lb_cache_queries_match(r, plan.patch->fingerprint->current)) {
+				plan.candidate = {};
 			}
 		}
 	}

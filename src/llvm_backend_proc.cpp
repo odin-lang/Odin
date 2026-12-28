@@ -1259,6 +1259,7 @@ struct lbWriteScan {
 };
 
 struct lbReadOnlyCalls {
+	bool                                overlay;
 	lbModule *                          caller;
 	PtrMap<u64, struct lbCachedCall>    calls;
 	lbGenerator *                       gen;
@@ -1437,7 +1438,7 @@ gb_internal bool lb_is_read_only_from_ir(lbReadOnlyCalls *r, LLVMValueRef fn) {
 }
 
 gb_internal bool lb_is_read_only(lbReadOnlyCalls *r, LLVMValueRef fn) {
-	if (build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+	if (r->overlay || build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
 		return lb_cache_query(r, fn);
 	}
 	bool answer = lb_is_read_only_from_ir(r, fn);

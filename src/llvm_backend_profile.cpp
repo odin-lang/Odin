@@ -219,6 +219,7 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 		if (build_context.internal_shadow_overlays) {
 			auto &module = profile->overlay;
 			lbOverlayProcedure p = {};
+			p.entity    = e;
 			p.symbol    = symbol;
 			p.owner     = owner;
 			p.body      = body;

@@ -161,7 +161,9 @@ gb_internal void lb_add_raddbg_generated_view(lbModule *m, String const &type_na
 	s = gb_string_appendc(s, "\"}");
 	String view = copy_string(permanent_allocator(), make_string(cast(u8 *)s, gb_string_length(s)));
 	lb_cache_view(m, view);
-	mpsc_enqueue(&m->gen->raddebug_generated_views, view);
+	if (m->overlay_source == nullptr) {
+		mpsc_enqueue(&m->gen->raddebug_generated_views, view);
+	}
 }
 
 
@@ -1550,7 +1552,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 		);
 		lb_set_llvm_metadata(m, type, forward_decl);
 		lb_cache_debug_type(m, record_name, type);
-		if (!owner->cached) {
+		if (m->overlay_source == nullptr && !owner->cached) {
 			mpsc_enqueue(&owner->debug_homed_types, type);
 		}
 		return forward_decl;

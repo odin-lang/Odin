@@ -4548,7 +4548,7 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 		// NOTE: another module may be making one for the same literal at the same time
 		if (pl->decl->entity.compare_exchange_strong(e, new_e)) {
 			e = new_e;
-			pl->decl->proc->code_gen_module = target_module;
+			pl->decl->proc->code_gen_module = target_module->overlay_source != nullptr ? target_module->overlay_source : target_module;
 		}
 	}
 

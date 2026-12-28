@@ -3282,11 +3282,6 @@ gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 		return cmp;
 	}
 
-	cmp = i32_cmp(x->overlay_source != nullptr, y->overlay_source != nullptr);
-	if (cmp != 0) {
-		return cmp;
-	}
-
 	cmp = i32_cmp(lb_module_kind_order(x), lb_module_kind_order(y));
 	GB_ASSERT_MSG(cmp != 0, "Two modules cannot be told apart: %s", x->module_name);
 	return cmp;
@@ -4177,28 +4172,23 @@ gb_internal void lb_verify_generated_procedures(lbGenerator *gen, bool do_thread
 
 gb_internal WORKER_TASK_PROC(lb_generate_overlay_procedures) {
 	lbModule *m = cast(lbModule *)data;
-	lbModule *source = m->overlay_source;
-	auto &plan = source->fingerprint->profile->overlay;
+	auto &plan = m->overlay_source->fingerprint->profile->overlay;
 
-	for (Entity *e : source->global_procedures_to_create) {
-		if (e->Procedure.is_foreign) {
-			continue;
+	for (auto const &entry : plan.procedures) {
+		auto const &p = entry.value;
+		if (p.owner == 0 && p.decision != lbOverlay_Keep) {
+			array_add(&m->global_procedures_to_create, p.entity);
 		}
-		String name = lb_get_entity_name(source, e);
-		auto *p = lb_overlay_lookup(&plan, lb_procedure_id(source, e, name));
-		if (p == nullptr || p->decision != lbOverlay_Keep) {
-			mpsc_enqueue(&m->procedures_to_generate, lb_create_procedure(m, e));
-		}
+	}
+	array_sort(m->global_procedures_to_create, llvm_global_entity_cmp);
+	for (Entity *e : m->global_procedures_to_create) {
+		mpsc_enqueue(&m->procedures_to_generate, lb_create_procedure(m, e));
 	}
 	return lb_generate_queued_procedures_worker_proc(m);
 }
 
-gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
-	auto active  = gen->active_modules;
-	auto modules = active;
-	if (build_context.internal_verify_overlay_links) {
-		modules = lb_overlay_ir_modules(gen);
-	}
+gb_internal void lb_init_ir_modules(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	auto const &modules = gen->active_modules;
 	for (lbModule *m : modules) {
 		if (do_threading) {
 			thread_pool_add_task(lb_init_module_context, m);
@@ -4210,9 +4200,6 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	for (lbModule *m : modules) {
 		map_set(&gen->modules_through_ctx, m->ctx, m);
 	}
-
-	lbModule *default_module = &gen->default_module;
-	CheckerInfo *info = gen->info;
 
 	switch (build_context.metrics.arch) {
 	case TargetArch_amd64:
@@ -4373,24 +4360,95 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 			GB_ASSERT(m->debug_compile_unit != nullptr);
 		}
 	}
+}
 
+gb_internal void lb_run_ir_passes(lbGenerator *gen, bool do_threading) {
+	TIME_SECTION("LLVM Verify Procedures");
+	lb_verify_generated_procedures(gen, do_threading);
+
+	TIME_SECTION("LLVM Function Pass");
+	lb_llvm_function_passes(gen, do_threading);
+
+	TIME_SECTION("LLVM Remove Unused Functions and Globals");
+	lb_remove_unused_functions_and_globals(gen);
+
+	TIME_SECTION("LLVM Module Pass and Verification");
+	lb_llvm_module_passes_and_verification(gen, do_threading);
+}
+
+#if defined(GB_SYSTEM_WINDOWS)
+gb_internal void lb_generate_independent_overlays(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	auto patches = lb_overlay_ir_modules(gen);
+	if (patches.count == 0) {
+		return;
+	}
+
+	auto active = gen->active_modules;
+	gen->active_modules = patches;
+	defer (gen->active_modules = active);
+	lb_init_ir_modules(gen, do_threading, llvm_cpu, llvm_features);
+	for (lbModule *patch : patches) {
+		thread_pool_add_task(lb_generate_overlay_procedures, patch);
+	}
+	thread_pool_wait();
+	lb_exit_if_worker_failed();
+
+	{
+		TEMPORARY_ALLOCATOR_GUARD();
+		lbReadOnlyCalls r = {};
+		r.gen = gen;
+		r.overlay = true;
+		defer (map_destroy(&r.calls));
+		lb_cache_analyze_calls(&r);
+		lb_apply_read_only_calls(gen, r);
+	}
+	lb_share_copy_slots(gen);
+	if (build_context.ODIN_DEBUG) {
+		lb_debug_info_complete_types_and_finalize(gen, do_threading);
+	}
+	lb_run_ir_passes(gen, do_threading);
+	for (lbModule *patch : patches) {
+		thread_pool_add_task(lb_overlay_emit_patch, patch);
+	}
+	thread_pool_wait();
+	lb_exit_if_worker_failed();
+	for (lbModule *patch : patches) {
+		map_destroy(&patch->fingerprint->read_only_decisions);
+		map_remove(&gen->modules_through_ctx, patch->ctx);
+		if (patch->debug_builder != nullptr) {
+			LLVMDisposeDIBuilder(patch->debug_builder);
+		}
+		LLVMDisposeBuilder(patch->const_dummy_builder);
+		LLVMDisposeModule(patch->mod);
+		LLVMDisposeTargetMachine(patch->target_machine);
+		patch->mod = nullptr;
+	}
+}
+#endif
+
+gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	lbModule *default_module = &gen->default_module;
+	CheckerInfo *info = gen->info;
+	if (!build_context.no_rtti) {
+		Type *t = alloc_type_array(t_type_info_ptr, info->type_info_types_hash_map.count);
+		lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
+	}
+
+#if defined(GB_SYSTEM_WINDOWS)
+	if (build_context.internal_verify_overlays) {
+		// Finish the patches before any reference module has an LLVM context.
+		TIME_SECTION("LLVM Selective Procedure Generation");
+		lb_generate_independent_overlays(gen, do_threading, llvm_cpu, llvm_features);
+	}
+#endif
+	lb_init_ir_modules(gen, do_threading, llvm_cpu, llvm_features);
 	TIME_SECTION("LLVM Global Variables");
 
 	if (!build_context.no_rtti) {
 		lbModule *m = default_module;
 
 		{ // Add type info data
-			// GB_ASSERT_MSG(info->minimum_dependency_type_info_index_map.count == info->type_info_types.count, "%tu vs %tu", info->minimum_dependency_type_info_index_map.count, info->type_info_types.count);
-
-			// isize max_type_info_count = info->minimum_dependency_type_info_index_map.count+1;
-			isize max_type_info_count = info->type_info_types_hash_map.count;
-			Type *t = alloc_type_array(t_type_info_ptr, max_type_info_count);
-
-			// IMPORTANT NOTE(bill): As LLVM does not have a union type, an array of unions cannot be initialized
-			// at compile time without cheating in some way. This means to emulate an array of unions is to use
-			// a giant packed struct of "corrected" data types.
-
-			lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
+			Type *t = lb_global_type_info_data_entity->type;
 			if (!m->cached) {
 				LLVMTypeRef internal_llvm_type = lb_type(m, t);
 
@@ -4696,37 +4754,12 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	TIME_SECTION("LLVM Procedure Generation (queued)");
 	lb_generate_queued_procedures(gen, do_threading);
 
-	if (modules.count > active.count) {
-		TIME_SECTION("LLVM Selective Procedure Generation");
-		for (isize i = active.count; i < modules.count; i++) {
-			if (do_threading) {
-				thread_pool_add_task(lb_generate_overlay_procedures, modules[i]);
-			} else {
-				lb_generate_overlay_procedures(modules[i]);
-			}
-		}
-		thread_pool_wait();
-		lb_exit_if_worker_failed();
-
-		for (isize i = active.count; i < modules.count; i++) {
-			lbModule *patch = modules[i];
-			lbModule *source = patch->overlay_source;
-			if (patch->exact_location_names != source->exact_location_names) {
-				lb_use_exact_location_names(source->exact_location_names ? patch : source);
-			}
-		}
-	}
-
-	// Both paths use the same call analysis. Only the original modules
-	// contribute to the cache manifest and shared definitions.
-	gen->active_modules = modules;
 	// NOTE(bill): With -internal-by-reference no copies are kept, but range loops may still need to know what their calls write
 	TIME_SECTION("LLVM Drop Copies for Read-Only Calls");
 	lb_drop_copies_for_read_only_calls(gen);
 
 	TIME_SECTION("LLVM Share Copy Slots");
 	lb_share_copy_slots(gen);
-	gen->active_modules = active;
 
 	if (gen->objc_names) {
 		TIME_SECTION("Finalize objc names");
@@ -4740,9 +4773,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	if (build_context.ODIN_DEBUG) {
 		TIME_SECTION("LLVM Debug Info Complete Types and Finalize");
-		gen->active_modules = modules;
 		lb_debug_info_complete_types_and_finalize(gen, do_threading);
-		gen->active_modules = active;
 
 		// Custom `.raddbg` section for its debugger
 		if (!default_module->cached && build_context.metrics.os == TargetOs_windows) {
@@ -4888,19 +4919,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		thread_pool_wait();
 	}
 
-	gen->active_modules = modules;
-	TIME_SECTION("LLVM Verify Procedures");
-	lb_verify_generated_procedures(gen, do_threading);
-
-	TIME_SECTION("LLVM Function Pass");
-	lb_llvm_function_passes(gen, do_threading);
-
-	TIME_SECTION("LLVM Remove Unused Functions and Globals");
-	lb_remove_unused_functions_and_globals(gen);
-
-	TIME_SECTION("LLVM Module Pass and Verification");
-	lb_llvm_module_passes_and_verification(gen, do_threading);
-	gen->active_modules = active;
+	lb_run_ir_passes(gen, do_threading);
 
 	TIME_SECTION("LLVM Correct Entity Linkage");
 	lb_correct_entity_linkage(gen);
@@ -4914,7 +4933,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		lb_do_build_diagnostics(gen);
 	}
 
-	llvm_error = nullptr;
+	char *llvm_error = nullptr;
 	defer (LLVMDisposeMessage(llvm_error));
 
 	if (build_context.keep_temp_files ||
@@ -4946,8 +4965,14 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	defer (if (collect_procedure_profiles()) {
 		for (lbModule *m : gen->all_modules) {
-			map_destroy(&m->fingerprint->profile->overlay.procedures);
-			gb_string_free(m->fingerprint->profile->records);
+			auto *profile = m->fingerprint->profile;
+			// lb_aggregate_layouts keys types by address on each worker.
+			// Keep those addresses live until all reference code is generated.
+			if (lbModule *patch = profile->overlay.patch) {
+				LLVMContextDispose(patch->ctx);
+			}
+			map_destroy(&profile->overlay.procedures);
+			gb_string_free(profile->records);
 		}
 	});
 
@@ -5009,8 +5034,8 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return false;
 	}
 	if (build_context.internal_verify_overlays) {
-		TIME_SECTION("Generate and verify procedure overlays");
-		if (!lb_generate_overlays(gen, do_threading)) {
+		TIME_SECTION("Verify procedure overlays");
+		if (!lb_verify_overlays(gen, do_threading)) {
 			return false;
 		}
 	}
