@@ -180,7 +180,7 @@ ge_bytes :: proc "contextless" (ge: ^Group_Element, dst: []byte) {
 
 	// Copy the least significant bit of the x-coordinate to the most
 	// significant bit of the encoded y-coordinate.
-	dst_[31] |= byte((x[0] & 1) << 7)
+	dst_[31] |= byte(field.fe_is_negative(&x)) << 7
 
 	field.fe_clear_vec([]^field.Tight_Field_Element{&x, &y, &z_inv})
 }
