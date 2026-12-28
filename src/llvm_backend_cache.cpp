@@ -46,6 +46,7 @@ struct lbProcedureSample {
 // followed by copy_count procedure ids of possible inline dependencies.
 struct lbOverlayRecord {
 	u64 id;
+	u64 owner;
 	u64 body;
 	u64 locations;
 	u64 emission;
@@ -53,7 +54,7 @@ struct lbOverlayRecord {
 	u64 copy_count;
 };
 gb_global isize const LB_OVERLAY_RECORD_WORDS = gb_size_of(lbOverlayRecord)/gb_size_of(u64);
-GB_STATIC_ASSERT(LB_OVERLAY_RECORD_WORDS == 6);
+GB_STATIC_ASSERT(LB_OVERLAY_RECORD_WORDS == 7);
 
 enum lbOverlayDecision : u8 {
 	lbOverlay_Module, // Default until the complete module baseline has matched
@@ -61,14 +62,25 @@ enum lbOverlayDecision : u8 {
 	lbOverlay_Position,
 	lbOverlay_Layout,
 	lbOverlay_Inline,
+	lbOverlay_Owner,
 	lbOverlay_Keep,
+
+	lbOverlay_COUNT
 };
 
-gb_global char const *const lb_overlay_decision_names[] = {"module", "body", "position", "layout", "inline", "keep"};
-GB_STATIC_ASSERT(gb_count_of(lb_overlay_decision_names) == lbOverlay_Keep+1);
+gb_global char const *const lb_overlay_decision_names[lbOverlay_COUNT] = {
+	"module",
+	"body",
+	"position",
+	"layout",
+	"inline",
+	"owner",
+	"keep"
+};
 
 struct lbOverlayProcedure {
 	String     symbol;
+	u64        owner; // Concrete enclosing procedure id, zero for a group root
 	u64        body;
 	u64        locations;
 	u64        emission;
@@ -92,10 +104,9 @@ struct lbOverlayStats {
 	u64   full_ticks;
 };
 
-enum lbOverlaySymbolKind : u8 {
-	lbOverlay_Replacement,
-	lbOverlay_Retained,
-	lbOverlay_WeakODR,
+struct lbOverlaySymbolKind {
+	bool retained;
+	bool weak;
 };
 
 struct lbOverlaySymbol {
@@ -359,7 +370,7 @@ gb_internal u64 lb_procedure_id(lbModule *m, Entity *e, String symbol) {
 	return h.hash;
 }
 
-gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProcedureSample const *sample = nullptr);
+gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u64 owner = 0, lbProcedureSample const *sample = nullptr);
 
 struct lbFingerprintWork {
 	Array<lbModule *>      modules;
@@ -438,7 +449,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 				}
 				if (m->fingerprint->profile != nullptr && procedure) {
 					String symbol = lb_get_entity_name(m, e);
-					lb_profile_record(m, e, symbol);
+					lb_profile_record(m, e->decl_info, symbol);
 					if (overlay != nullptr && fp->procedure != nullptr) {
 						Fingerprint signature = {fp->procedure->interface_hash};
 						fp_add(&signature, fp->procedure->abi);

@@ -421,7 +421,7 @@ gb_internal bool lb_overlay_matches(lbOverlayComparison *c, lbOverlayPair const 
 	if (pair.full == nullptr) {
 		return false;
 	}
-	if (pair.kind == lbOverlay_Retained) {
+	if (pair.kind.retained) {
 		return pair.patch == nullptr;
 	}
 	if (pair.patch == nullptr || !lb_overlay_same_section(c, pair.full, pair.patch)) {
@@ -464,22 +464,28 @@ gb_internal isize lb_overlay_select(lbModule *m, StringMap<lbOverlayPair> *pairs
 	for (auto const &entry : m->fingerprint->profile->overlay.procedures) {
 		auto const &p = entry.value;
 		if (p.emission == 0) {
+			if (p.decision == lbOverlay_Keep) {
+				return -1;
+			}
 			continue;
 		}
 
 		// Keep the map keys null-terminated for LLVM lookups in both clones.
 		String name = copy_string(temporary_allocator(), p.symbol);
 		LLVMValueRef fn = LLVMGetNamedFunction(m->mod, cast(char const *)name.text);
-		if (fn == nullptr || LLVMIsDeclaration(fn) || LLVMGetLinkage(fn) != LLVMExternalLinkage ||
-		    LLVMGetComdat(fn) != nullptr || lb_overlay_has_custom_section(fn)) {
-			continue;
+		if (fn == nullptr || LLVMIsDeclaration(fn) || lb_overlay_has_custom_section(fn)) {
+			return -1;
+		}
+
+		LLVMLinkage linkage = LLVMGetLinkage(fn);
+		bool weak = p.owner != 0 && linkage == LLVMWeakODRLinkage && LLVMGetComdat(fn) != nullptr;
+		if (!weak && (linkage != LLVMExternalLinkage || LLVMGetComdat(fn) != nullptr)) {
+			return -1;
 		}
 
 		lbOverlayPair pair = {};
-		if (p.decision == lbOverlay_Keep) {
-			pair.kind = lbOverlay_Retained;
-		} else {
-			pair.kind = lbOverlay_Replacement;
+		pair.kind = {p.decision == lbOverlay_Keep, weak};
+		if (!pair.kind.retained) {
 			selected++;
 		}
 		string_map_set(pairs, name, pair);
@@ -508,7 +514,7 @@ gb_internal bool lb_overlay_add_helpers(lbModule *m, StringMap<lbOverlayPair> *p
 		}
 
 		lbOverlayPair pair = {};
-		pair.kind = weak ? lbOverlay_WeakODR : lbOverlay_Replacement;
+		pair.kind.weak = weak;
 		string_map_set(pairs, copy_string(temporary_allocator(), name), pair);
 	}
 	return true;
@@ -521,7 +527,7 @@ gb_internal void lb_overlay_declare(LLVMValueRef value) {
 
 gb_internal bool lb_overlay_prepare(LLVMModuleRef overlay, LLVMTargetMachineRef target, StringMap<lbOverlayPair> const &pairs) {
 	for (auto const &entry : pairs) {
-		if (entry.value.kind == lbOverlay_Retained) {
+		if (entry.value.kind.retained) {
 			lb_overlay_declare(LLVMGetNamedFunction(overlay, cast(char const *)entry.key.text));
 		}
 	}
@@ -605,7 +611,7 @@ gb_internal bool lb_overlay_can_link(lbOverlayLink *link, lbOverlayObject const 
 			return false;
 		}
 
-		if (pair.kind == lbOverlay_Retained && !lb_overlay_same_section(&comparison, pair.baseline, pair.full)) {
+		if (pair.kind.retained && !lb_overlay_same_section(&comparison, pair.baseline, pair.full)) {
 			return false;
 		}
 	}
@@ -636,6 +642,10 @@ gb_internal bool lb_overlay_generate(lbModule *m) {
 	defer (string_map_destroy(&pairs));
 
 	isize selected = lb_overlay_select(m, &pairs);
+	if (selected < 0) {
+		module.blocked = true;
+		return true;
+	}
 	isize retained = pairs.count - selected;
 	bool partial = selected != 0 && retained != 0;
 	if (module.link != nullptr) {
@@ -861,7 +871,7 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 			lbOverlayOwner owner = {};
 			owner.kind      = symbol.kind;
 			owner.reference = reference;
-			owner.expected  = symbol.kind == lbOverlay_Retained ? baseline : patch;
+			owner.expected  = symbol.kind.retained ? baseline : patch;
 			string_map_set(&owners, symbol.name, owner);
 		}
 	}
@@ -897,7 +907,7 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 
 			// Both links may select the same unchanged weak ODR definition.
 			auto const &owner = entry.value;
-			bool shared = owner.kind == lbOverlay_WeakODR && string_set_exists(&unchanged, before->file);
+			bool shared = owner.kind.weak && string_set_exists(&unchanged, before->file);
 			String expected = shared ? before->file : owner.expected;
 			if (!shared && before->file != owner.reference) {
 				gb_printf_err("Reference link mismatch for '%.*s': expected '%.*s', found '%.*s'\n",
@@ -918,7 +928,7 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 				gb_printf_err("Overlay unwind mismatch for '%.*s'\n", LIT(name));
 				return false;
 			}
-			if (owner.kind != lbOverlay_Retained) {
+			if (!owner.kind.retained) {
 				replaced++;
 			}
 		}
@@ -1010,7 +1020,7 @@ gb_internal String lb_overlay_path(lbGenerator *gen) {
 }
 
 gb_internal u64 lb_overlay_version(void) {
-	return build_context.internal_verify_overlay_links ? 4 : 1;
+	return build_context.internal_verify_overlay_links ? 5 : 2;
 }
 
 gb_internal bool lb_overlay_save(lbGenerator *gen, u64 manifest) {
@@ -1045,7 +1055,7 @@ gb_internal bool lb_overlay_save(lbGenerator *gen, u64 manifest) {
 		fp_sort_hashes(ids);
 		for (u64 id : ids) {
 			auto &p = map_must_get(&module.procedures, id);
-			lbOverlayRecord record = {id, p.body, p.locations, p.emission, p.machine, cast(u64)p.copies.count};
+			lbOverlayRecord record = {id, p.owner, p.body, p.locations, p.emission, p.machine, cast(u64)p.copies.count};
 			array_add_elems(&words, cast(u64 const *)&record, LB_OVERLAY_RECORD_WORDS);
 			if (p.copies.count != 0) {
 				array_add_elems(&words, p.copies.data, p.copies.count);
@@ -1077,32 +1087,105 @@ gb_internal lbOverlayDecision lb_overlay_decide(lbOverlayProcedure const &p) {
 	return lbOverlay_Keep;
 }
 
+// A local procedure passed as a polymorphic constant can have its own
+// module. Stop at the first independently emitted concrete declaration.
+// Default arguments may be emitted in callers, so leave them as helpers.
+gb_internal Entity *lb_overlay_owner(DeclInfo *decl) {
+	while (decl->proc->enclosing_signature == nullptr) {
+		decl = enclosing_proc_decl(decl);
+		if (decl == nullptr) {
+			break;
+		}
+
+		Entity *e = decl->entity.load();
+		if (e != nullptr && fp_is_live_declaration(e)) {
+			return e;
+		}
+	}
+	return nullptr;
+}
+
+gb_internal void lb_overlay_collect_nested(lbGenerator *gen) {
+	for (ProcInfo *pi : gen->info->all_procedures) {
+		DeclInfo *d = pi->decl;
+		if (d->proc_lit == nullptr || d->proc->proc_info != pi) {
+			continue;
+		}
+		if (d->fingerprint == nullptr || !d->fingerprint->sealed) {
+			continue;
+		}
+
+		// Anonymous procedures may only get an entity during lowering.
+		Entity *e = d->entity.load();
+		if (e != nullptr && fp_is_live_declaration(e)) {
+			continue;
+		}
+
+		Entity *owner = lb_overlay_owner(d);
+		if (owner == nullptr) {
+			continue;
+		}
+
+		lbModule *m = lb_module_of_entity(gen, owner);
+		u64 id = lb_procedure_id(m, owner, lb_get_entity_name(m, owner));
+		if (lb_overlay_lookup(&m->fingerprint->profile->overlay, id) != nullptr) {
+			lb_profile_record(m, d, lb_local_proc_name(m, d), id);
+		}
+	}
+}
+
+gb_internal lbOverlayProcedure *lb_overlay_root(lbOverlayModule *module, lbOverlayProcedure *p) {
+	if (p->owner != 0) {
+		return &map_must_get(&module->procedures, p->owner);
+	}
+	return p;
+}
+
 gb_internal void lb_overlay_plan_module(lbOverlayModule *module) {
 	for (auto &entry : module->procedures) {
 		entry.value.decision = lb_overlay_decide(entry.value);
 	}
 
-	// Propagate through possible inlining, including cycles. Ordinary calls
-	// already depend on the checked interface in the caller's fingerprint.
+	// Invalidate a group if any member changed or lacks a usable baseline.
+	for (auto &entry : module->procedures) {
+		auto &p = entry.value;
+		if (p.owner != 0 && p.decision != lbOverlay_Keep) {
+			auto *root = lb_overlay_root(module, &p);
+			if (root->decision == lbOverlay_Keep) {
+				root->decision = lbOverlay_Owner;
+			}
+		}
+	}
+
+	// Propagate possible inlining between groups, including cycles.
 	bool changed;
 	do {
 		changed = false;
 		for (auto &entry : module->procedures) {
 			auto &p = entry.value;
-			if (p.decision != lbOverlay_Keep) {
+			auto *root = lb_overlay_root(module, &p);
+			if (root->decision != lbOverlay_Keep) {
 				continue;
 			}
+
 			auto *copies = cast(u64 const *)(p.previous+1);
 			for (u64 i = 0; i < p.previous->copy_count; i++) {
 				auto *callee = lb_overlay_lookup(module, copies[i]);
-				if (callee == nullptr || callee->decision != lbOverlay_Keep) {
-					p.decision = lbOverlay_Inline;
+				if (callee == nullptr || lb_overlay_root(module, callee)->decision != lbOverlay_Keep) {
+					root->decision = lbOverlay_Inline;
 					changed = true;
 					break;
 				}
 			}
 		}
 	} while (changed);
+
+	for (auto &entry : module->procedures) {
+		auto &p = entry.value;
+		if (p.owner != 0 && p.decision == lbOverlay_Keep && lb_overlay_root(module, &p)->decision != lbOverlay_Keep) {
+			p.decision = lbOverlay_Owner;
+		}
+	}
 }
 
 gb_internal bool lb_overlay_read(lbGenerator *gen, String data) {
@@ -1177,8 +1260,8 @@ gb_internal bool lb_overlay_read(lbGenerator *gen, String data) {
 
 			if (module != nullptr) {
 				auto *p = lb_overlay_lookup(module, record->id);
-				if (p == nullptr) {
-					// Equal counts do not guarantee equal partition membership.
+				if (p == nullptr || p->owner != record->owner) {
+					// Equal counts do not guarantee equal membership or ownership.
 					module = nullptr;
 				} else if (p->previous != nullptr) {
 					return false;
@@ -1214,6 +1297,8 @@ gb_internal bool lb_overlay_plan(lbGenerator *gen) {
 			m->fingerprint->profile->overlay.link = permanent_alloc_item<lbOverlayLink>();
 		}
 	}
+
+	lb_overlay_collect_nested(gen);
 
 	// Keep the snapshot alive through verification, just like the object manifest.
 	bool valid = gen->cache->previous_hash != 0 && lb_overlay_read(gen, cache_read_file(lb_overlay_path(gen)));

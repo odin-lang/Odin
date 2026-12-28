@@ -540,10 +540,40 @@ main :: proc() {
                 else:
                     assert not images, p.stdout
 
-            # A warm build must preserve the original baseline. Each partial build also
-            # replaces the nested and anonymous procedures without independent records.
-            for a, b, patched in [(1, 2, 0), (5, 2, 3), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
+            # Edits are relative to the original baseline. Changing a alone
+            # retains b and both its local procedures, including the weak literal.
+            for a, b, patched in [(1, 2, 0), (5, 2, 1), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
                 check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b, patched)
+
+            # Each concrete outer owns two specializations of nested and one
+            # anonymous procedure. Only the i32 group depends on the asset.
+            groups = """package main
+import "core:os"
+a :: #force_no_inline proc(x: int) -> int {return x + 1}
+outer :: #force_no_inline proc(x: $T) -> T {
+    nested :: #force_no_inline proc(y: T, $K: int) -> T {
+        when T == i32 {
+            return y + T(K) + T(#load("data.txt")[0])
+        } else {
+            return y + T(K)
+        }
+    }
+    identity := proc(y: T) -> T {return y + 2}
+    return nested(identity(x), 3) + nested(x, 4)
+}
+main :: proc() {os.exit(a(1) + int(outer(i32(2))) + int(outer(i64(3))))}
+"""
+            data = root / "data.txt"
+            data.write_bytes(b"ABC")
+            check(groups, 160)
+            check(groups.replace("+ 1", "+ 4"), 163, patched=1)
+            data.write_bytes(b"DBC")
+            check(groups, 166, patched=4)
+            data.write_bytes(b"ABC")
+            check(groups.replace("y + 2", "y + 5"), 166, patched=8)
+            check(groups.replace("T(K)", "T(K+1)"), 164, patched=8)
+            # Same number of members, different concrete instantiations.
+            check(groups.replace("nested(x, 4)", "nested(x, 5)"), 162)
 
             # The static descriptor and its relocations are identical. Only the
             # referenced string changes. The next patch must use the new baseline.
@@ -571,8 +601,6 @@ asset :: #force_no_inline proc(x: int) -> int {s := #load("data.txt"); return in
 add :: #force_no_inline proc(x: int) -> int {return x+1}
 main :: proc() {os.exit(label(9) + scale(2) + asset(0) + add(3))}
 """
-            data = root / "data.txt"
-            data.write_bytes(b"ABC")
             check(literals, 139)
             check(literals.replace("x+1", "x+2"), 140, patched=1)
             check(literals.replace("constant_A", "constant_C"), 141, patched=1)
@@ -592,7 +620,10 @@ def check_shadow_overlays(odin, root):
 total: int
 leaf :: #force_inline proc(x: int) -> int {return x + 1}
 middle :: #force_inline proc(x: int) -> int {return leaf(x)}
-caller :: #force_no_inline proc(x: int) -> int {return middle(x)}
+caller :: #force_no_inline proc(x: int) -> int {
+    nested :: #force_no_inline proc(y: int) -> int {return middle(y)}
+    return nested(x)
+}
 regular :: #force_no_inline proc(x: int) -> int {return x - 2}
 generic :: #force_no_inline proc(x: $T) -> T {return x + 3}
 line :: #force_no_inline proc() -> int {return int(#location().line)}
@@ -624,9 +655,12 @@ main :: proc() {
         cold = plan(source, *flags)
         assert set(cold.values()) == {"module"}
         changed = source.replace("x + 1", "x + 9")
-        decisions = plan(changed, *flags, minimum_selected=3)
+        decisions = plan(changed, *flags, minimum_selected=4)
         assert decisions["main::leaf"] == "body"
+        # The copy in nested invalidates the entire caller group.
         assert decisions["main::middle"] == decisions["main::caller"] == "inline"
+        nested, = [name for name in decisions if name.startswith("main::caller.nested-")]
+        assert decisions[nested] == "owner"
         assert decisions["main::regular"] == "keep"
         instances = [name for name in decisions if name.startswith("main::generic:")]
         assert len(instances) == 2 and all(decisions[name] == "keep" for name in instances)

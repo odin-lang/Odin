@@ -178,16 +178,24 @@ gb_internal void lb_profile_edges(gbString *records, char kind, Array<u64> &edge
 
 // Both records start with the same pre-IR facts. A generated body adds the
 // lowered signature, measured cost and references observed in the emitted IR.
-gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProcedureSample const *sample) {
+gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u64 owner, lbProcedureSample const *sample) {
 	lbProcedureProfile *profile = m->fingerprint->profile;
-	DeclFingerprint *fp = e != nullptr && e->decl_info != nullptr ? e->decl_info->fingerprint : nullptr;
+	Entity *e = decl != nullptr ? decl->entity.load() : nullptr;
+	DeclFingerprint *fp = decl != nullptr ? decl->fingerprint : nullptr;
 	ProcedureFingerprint proc = {};
 	u64 body = 0;
 	if (fp != nullptr && fp->sealed) {
 		body = fp->hash;
 		if (fp->procedure != nullptr) {
 			proc = *fp->procedure;
-		} else if (sample == nullptr) {
+			if (build_context.internal_shadow_overlays) {
+				// A nested signature can change independently of its owner's.
+				Fingerprint h = {body};
+				fp_add(&h, proc.interface_hash);
+				fp_add(&h, proc.abi);
+				body = h.hash;
+			}
+		} else if (sample == nullptr && e != nullptr) {
 			proc.interface_hash = e->interface_fingerprint.load(std::memory_order_relaxed);
 		}
 	}
@@ -202,8 +210,9 @@ gb_internal void lb_profile_record(lbModule *m, Entity *e, String symbol, lbProc
 		if (build_context.internal_shadow_overlays) {
 			auto &module = profile->overlay;
 			lbOverlayProcedure p = {};
-			p.symbol = symbol;
-			p.body = body;
+			p.symbol    = symbol;
+			p.owner     = owner;
+			p.body      = body;
 			p.locations = fp != nullptr ? fp->locations : 0;
 			if (id == 0 || id == U64_MAX || body == 0 || proc.interface_hash == 0 || proc.abi == 0 ||
 			    map_set_if_not_previously_exists(&module.procedures, id, p)) {
@@ -269,7 +278,8 @@ gb_internal WORKER_TASK_PROC(lb_profile_module) {
 	lbModule *m = cast(lbModule *)data;
 	for (lbProcedureSample const &sample : m->fingerprint->profile->bodies) {
 		lbProcedure *p = sample.proc;
-		lb_profile_record(m, p->entity, p->name, &sample);
+		DeclInfo *decl = p->entity != nullptr ? p->entity->decl_info : nullptr;
+		lb_profile_record(m, decl, p->name, 0, &sample);
 	}
 	return 0;
 }
