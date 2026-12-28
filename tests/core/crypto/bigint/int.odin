@@ -361,3 +361,15 @@ i31_encode_zero :: proc(t: ^testing.T) {
 		testing.expect_value(t, b, byte(0xCC))
 	}
 }
+
+@(test)
+i31_decode_dirty_tail :: proc(t: ^testing.T) {
+	buf: [16]u32
+	for &w in buf {
+		w = _bigint.I31_MASK
+	}
+
+	_bigint.i31_decode(buf[:], []byte{0x02})
+	testing.expect_value(t, buf[0], u32(2))
+	testing.expect_value(t, buf[1], u32(2))
+}

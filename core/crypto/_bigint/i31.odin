@@ -252,7 +252,7 @@ i31_decode :: proc "contextless" (x: []u32, src: []byte) {
 		x[v] = acc
 		v += 1
 	}
-	x[0] = i31_bit_length(x[1:])
+	x[0] = i31_bit_length(x[1:v])
 }
 
 // Decode an integer from its big-endian unsigned representation.
