@@ -521,7 +521,7 @@ main :: proc() {
             args = [odin, "build", main, "-file", f"-out:{exe}", "-keep-temp-files",
                     f"-internal-verify-object-cache:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
 
-            def check(text, expected, patched=0, fallback=0):
+            def check(text, expected, patched=0, fallback=0, static=None):
                 main.write_text(text)
                 p = subprocess.run(args, env=dict(os.environ, TEMP=temp, TMP=temp),
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -531,19 +531,46 @@ main :: proc() {
                 assert summary in p.stdout, p.stdout
                 assert subprocess.run([exe]).returncode == expected
                 images = re.findall(r"Linked image (\w+): (\d+) code sections, (\d+) relocations, (\d+) unwind records", p.stdout)
-                if patched:
-                    assert [row[0] for row in images] == ["reference", "overlay"], p.stdout
-                    assert all(int(n) > 0 for row in images for n in row[1:]), p.stdout
-                    folder = Path(re.search(r"Temporary files kept in (.*)", p.stdout)[1].strip())
-                    for name in ("reference.exe", "overlay.exe"):
-                        assert subprocess.run([folder / name]).returncode == expected
-                else:
+                if not patched:
                     assert not images, p.stdout
+                    return
+
+                assert [row[0] for row in images] == ["reference", "overlay"], p.stdout
+                assert all(int(n) > 0 for row in images for n in row[1:]), p.stdout
+                folder = Path(re.search(r"Temporary files kept in (.*)", p.stdout)[1].strip())
+                for name in ("reference.exe", "overlay.exe"):
+                    assert subprocess.run([folder / name]).returncode == expected
+
+                if "-debug" in flags:
+                    digest = hashlib.md5(main.read_bytes()).digest()
+                    for kind in ("full", "base", "patch"):
+                        obj, = folder.glob(f"odin-{kind}-*.obj")
+                        data = obj.read_bytes()
+                        assert digest in data, obj
+                        if static is not None:
+                            # S_LDATA32, type index, offset, section and local name.
+                            assert re.search(rb"\x0c\x11.{10}" + static + b"\0", data, re.DOTALL), obj
 
             # Edits are relative to the original baseline. Changing a alone
             # retains b and both its local procedures, including the weak literal.
             for a, b, patched in [(1, 2, 0), (5, 2, 1), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
                 check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b, patched)
+
+            # The patch owns the static's debug record. Repeated edits must
+            # keep its value shared and use the current source checksum.
+            statics = """package main
+import "core:os"
+step :: #force_no_inline proc() -> int {
+    @(static) running_total: int = 3
+    running_total += 1
+    return running_total
+}
+read :: #force_no_inline proc() -> int {return step()}
+main :: proc() {os.exit(step() + read())}
+"""
+            check(statics, 9)
+            for delta in (2, 3):
+                check(statics.replace("+= 1", f"+= {delta}"), 6 + 3*delta, patched=1, static=b"running_total")
 
             # Each concrete outer owns two specializations of nested and one
             # anonymous procedure. Only the i32 group depends on the asset.

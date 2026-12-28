@@ -1289,11 +1289,11 @@ gb_internal bool lb_cache_store(String path, String object) {
 }
 
 gb_internal bool lb_cache_patch_object(lbCacheLookup *lookup, String object) {
-	if (!lb_cv_patch_object(lookup, object)) {
+	lbModule *m = lookup->module;
+	if (!lb_cv_patch_object(m->info, object, &lookup->changes)) {
 		return false;
 	}
 
-	lbModule *m = lookup->module;
 	lbModuleFingerprint *fp = m->fingerprint;
 	u64 hash = lb_cache_hash(object);
 	if (hash == 0 || hash == fp->previous.object) {

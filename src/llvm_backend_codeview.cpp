@@ -78,7 +78,24 @@ struct lbCodeViewMD5 {
 	u8 padding[2];
 };
 
-gb_internal bool lb_cv_patch_checksums(lbCacheLookup *lookup, String strings, String records, bool *changed) {
+struct lbCodeViewPatch {
+	CheckerInfo *            info;
+	Array<lbChecksumChange> *changes; // nullptr for an overlay with no manifest to update
+	bool                     has_checksums;
+};
+
+gb_internal bool lb_cv_record_change(Array<lbChecksumChange> &changes, String path, String old, String now) {
+	u64 key = lb_fp_debug_source(path, old);
+	for (lbChecksumChange &change : changes) {
+		if (*change.manifest_key == key) {
+			change.replacement = lb_fp_debug_source(path, now);
+			return true;
+		}
+	}
+	return false;
+}
+
+gb_internal bool lb_cv_patch_checksums(lbCodeViewPatch *patch, String strings, String records, bool *changed) {
 	if (records.len%gb_size_of(lbCodeViewMD5) != 0) {
 		return false;
 	}
@@ -88,7 +105,7 @@ gb_internal bool lb_cv_patch_checksums(lbCacheLookup *lookup, String strings, St
 		if (record->kind != 1 || record->size != gb_size_of(record->digest)) {
 			return false;
 		}
-		AstFile *file = lb_cv_source_file(lookup->module->info, strings, lb_cv_u32(record->name_offset));
+		AstFile *file = lb_cv_source_file(patch->info, strings, lb_cv_u32(record->name_offset));
 		if (file == nullptr) {
 			return false;
 		}
@@ -101,19 +118,10 @@ gb_internal bool lb_cv_patch_checksums(lbCacheLookup *lookup, String strings, St
 			continue;
 		}
 
-		// Match both path and digest. Different files can have identical contents.
-		u64 key = lb_fp_debug_source(file->fullpath, old);
-		lbChecksumChange *match = nullptr;
-		for (lbChecksumChange &change : lookup->changes) {
-			if (*change.manifest_key == key) {
-				match = &change;
-				break;
-			}
-		}
-		if (match == nullptr) {
+		if (patch->changes != nullptr && !lb_cv_record_change(*patch->changes, file->fullpath, old, now)) {
 			return false;
 		}
-		match->replacement = lb_fp_debug_source(file->fullpath, now);
+
 		for (isize j = 0; j < record->size; j++) {
 			record->digest[j] = cast(u8)((gb_hex_digit_to_int(now[2*j]) << 4) | gb_hex_digit_to_int(now[2*j+1]));
 		}
@@ -122,7 +130,7 @@ gb_internal bool lb_cv_patch_checksums(lbCacheLookup *lookup, String strings, St
 	return true;
 }
 
-gb_internal bool lb_cv_patch_section(lbCacheLookup *lookup, String data, IMAGE_AUX_SYMBOL *aux) {
+gb_internal bool lb_cv_patch_section(lbCodeViewPatch *patch, String data, IMAGE_AUX_SYMBOL *aux) {
 	if (data.len < 4 || lb_cv_u32(data.text) != 4) { // CV_SIGNATURE_C13
 		return false;
 	}
@@ -153,10 +161,13 @@ gb_internal bool lb_cv_patch_section(lbCacheLookup *lookup, String data, IMAGE_A
 		pos += cast(isize)padded_size;
 	}
 
+	patch->has_checksums |= checksums.len != 0;
+
 	bool changed = false;
-	if (!lb_cv_patch_checksums(lookup, strings, checksums, &changed)) {
+	if (!lb_cv_patch_checksums(patch, strings, checksums, &changed)) {
 		return false;
 	}
+
 	if (changed) {
 		aux->Section.CheckSum = lb_coff_section_checksum(data);
 	}
@@ -164,7 +175,7 @@ gb_internal bool lb_cv_patch_section(lbCacheLookup *lookup, String data, IMAGE_A
 }
 
 // Mutate only the worker's scratch copy. Discard it if any input cannot be accounted for.
-gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
+gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbChecksumChange> *changes = nullptr) {
 	auto *header = lb_coff_header(object);
 	if (header == nullptr) {
 		return false;
@@ -174,6 +185,7 @@ gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
 	auto *sections = cast(IMAGE_SECTION_HEADER *)(header+1);
 	auto *symbols  = cast(IMAGE_SYMBOL *)(object.text+table);
 
+	lbCodeViewPatch patch = {info, changes};
 	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
 		IMAGE_SYMBOL *sym = symbols+i;
 		i += 1+sym->NumberOfAuxSymbols;
@@ -200,18 +212,20 @@ gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
 
 		String data = substring(object, pos, pos+section->SizeOfRawData);
 		auto *aux = cast(IMAGE_AUX_SYMBOL *)(sym+1);
-		if (!lb_cv_patch_section(lookup, data, aux)) {
+		if (!lb_cv_patch_section(&patch, data, aux)) {
 			return false;
 		}
 	}
 
-	// Every changed input must have been found under its original path and digest.
-	for (lbChecksumChange const &change : lookup->changes) {
-		if (change.replacement == 0) {
-			return false;
+	if (changes != nullptr) {
+		// Every changed input must match its original path and digest.
+		for (lbChecksumChange const &change : *changes) {
+			if (change.replacement == 0) {
+				return false;
+			}
 		}
 	}
-	return true;
+	return patch.has_checksums;
 }
 
 #else
@@ -220,7 +234,7 @@ gb_internal bool lb_can_patch_codeview() {
 	return false;
 }
 
-gb_internal bool lb_cv_patch_object(lbCacheLookup *lookup, String object) {
+gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbChecksumChange> *changes = nullptr) {
 	return false;
 }
 
