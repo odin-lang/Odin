@@ -4113,7 +4113,7 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 
 	if (p->body != nullptr) { // Build Procedure
 		m->curr_procedure = p;
-		lbProcedureProfile *profile = build_context.internal_profile_procedures ? m->fingerprint->profile : nullptr;
+		lbProcedureProfile *profile = collect_procedure_profiles() ? m->fingerprint->profile : nullptr;
 		isize first = profile != nullptr ? profile->rtti.count : 0;
 		u64 start = profile != nullptr ? time_stamp_time_now() : 0;
 		lbProcedure *helper = nullptr;
@@ -4880,7 +4880,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		}
 	}
 
-	if (build_context.internal_profile_procedures) {
+	if (collect_procedure_profiles()) {
 		TIME_SECTION("Profile emitted procedures");
 		for (lbModule *m : gen->active_modules) {
 			thread_pool_add_task(lb_profile_module, m);
@@ -4944,7 +4944,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Initializtion");
 
-	defer (if (build_context.internal_profile_procedures) {
+	defer (if (collect_procedure_profiles()) {
 		for (lbModule *m : gen->all_modules) {
 			map_destroy(&m->fingerprint->profile->overlay.procedures);
 			gb_string_free(m->fingerprint->profile->records);
@@ -5019,14 +5019,12 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return false;
 	}
 
+	if (build_context.internal_shadow_overlays && !lb_overlay_verify(gen)) {
+		return false;
+	}
 	if (build_context.internal_profile_procedures) {
-		if (build_context.internal_shadow_overlays && !lb_overlay_verify(gen)) {
-			return false;
-		}
 		TIME_SECTION("Write procedure profile");
-		if (!lb_write_procedure_profile(gen)) {
-			return false;
-		}
+		lb_write_procedure_profile(gen);
 	}
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_report_fingerprints(gen)) {

@@ -1,6 +1,5 @@
-// A profile is an observation of this compilation. It is never an input to reuse.
-// D = pre-IR declaration, S = shadow decision, P = generated body, M = module.
-// Times are in timer ticks.
+// The TSV report is optional. D = declaration, S = shadow decision,
+// P = generated body, M = module. Times are in timer ticks.
 gb_internal void lb_profile_rtti(lbModule *m, u64 id, isize index) {
 	Fingerprint h = {};
 	fp_add(&h, id);
@@ -156,11 +155,32 @@ gb_internal isize lb_profile_body(lbProcedure *p, lbProfileEdges *edges) {
 	return count;
 }
 
-gb_internal void lb_profile_edges(gbString *records, char kind, Array<u64> &edges) {
-	fp_unique_hashes(edges);
-	for (u64 edge : edges) {
-		*records = gb_string_append_fmt(*records, "\t%c%016llx", kind, cast(unsigned long long)edge);
+gb_internal gbString lb_profile_text(gbString records, String text) {
+	isize start = 0;
+	for (isize i = 0; i < text.len; i++) {
+		char const *escape = nullptr;
+		switch (text[i]) {
+		case '\\': escape = "\\\\"; break;
+		case '\t': escape = "\\t";  break;
+		case '\r': escape = "\\r";  break;
+		case '\n': escape = "\\n";  break;
+		default: continue;
+		}
+		records = gb_string_append_length(records, text.text+start, i-start);
+		records = gb_string_appendc(records, escape);
+		start = i+1;
 	}
+	if (start < text.len) {
+		records = gb_string_append_length(records, text.text+start, text.len-start);
+	}
+	return records;
+}
+
+gb_internal gbString lb_profile_edges(gbString records, char kind, Array<u64> const &edges) {
+	for (u64 edge : edges) {
+		records = gb_string_append_fmt(records, "\t%c%016llx", kind, cast(unsigned long long)edge);
+	}
+	return records;
 }
 
 // Both records start with the same pre-IR facts. A generated body adds the
@@ -189,10 +209,12 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 
 	auto &records = profile->records;
 	u64 id = lb_procedure_id(m, e, symbol);
-	records = gb_string_append_fmt(records, "%c\t%016llx\t%016llx\t%016llx\t%016llx\t",
-	                               sample == nullptr ? 'D' : 'P', cast(unsigned long long)id,
-	                               cast(unsigned long long)proc.interface_hash, cast(unsigned long long)proc.abi,
-	                               cast(unsigned long long)body);
+	if (records != nullptr) {
+		records = gb_string_append_fmt(records, "%c\t%016llx\t%016llx\t%016llx\t%016llx\t",
+		                               sample == nullptr ? 'D' : 'P', cast(unsigned long long)id,
+		                               cast(unsigned long long)proc.interface_hash, cast(unsigned long long)proc.abi,
+		                               cast(unsigned long long)body);
+	}
 	if (sample == nullptr) {
 		if (build_context.internal_shadow_overlays) {
 			auto &module = profile->overlay;
@@ -206,7 +228,9 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 				module.blocked = true;
 			}
 		}
-		records = gb_string_append_fmt(records, "%.*s\n", LIT(symbol));
+		if (records != nullptr) {
+			records = gb_string_appendc(lb_profile_text(records, symbol), "\n");
+		}
 		return;
 	}
 
@@ -222,17 +246,28 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 		instructions += lb_profile_body(sample->helper, &edges);
 	}
 	u64 lowering = lb_profile_lowering(sample->proc->value);
-	records = gb_string_append_fmt(records, "%016llx\t%llu\t%td\t%.*s",
-	                               cast(unsigned long long)lowering,
-	                               cast(unsigned long long)sample->ticks, instructions, LIT(symbol));
-
-	isize first_edge = gb_string_length(records);
+	// Hash each set in a fixed order, including its length even when empty.
+	Fingerprint inputs = {lowering};
+	fp_add(&inputs, instructions);
 	auto rtti = array_slice(profile->rtti, sample->first_rtti, sample->end_rtti);
-	lb_profile_edges(&records, 'F', edges.functions);
-	lb_profile_edges(&records, 'I', edges.bodies);
-	lb_profile_edges(&records, 'G', edges.globals);
-	lb_profile_edges(&records, 'E', edges.inputs);
-	lb_profile_edges(&records, 'T', rtti);
+	Array<u64> *sets[] = {&edges.functions, &edges.bodies, &edges.globals, &edges.inputs, &rtti};
+	for (auto *set : sets) {
+		fp_unique_hashes(*set);
+		fp_bytes(&inputs, set->data, set->count * gb_size_of(u64));
+	}
+
+	if (records != nullptr) {
+		records = gb_string_append_fmt(records, "%016llx\t%llu\t%td\t",
+		                               cast(unsigned long long)lowering,
+		                               cast(unsigned long long)sample->ticks, instructions);
+		records = lb_profile_text(records, symbol);
+		records = lb_profile_edges(records, 'F', edges.functions);
+		records = lb_profile_edges(records, 'I', edges.bodies);
+		records = lb_profile_edges(records, 'G', edges.globals);
+		records = lb_profile_edges(records, 'E', edges.inputs);
+		records = lb_profile_edges(records, 'T', rtti);
+		records = gb_string_appendc(records, "\n");
+	}
 
 	if (build_context.internal_shadow_overlays) {
 		auto &module = profile->overlay;
@@ -241,10 +276,6 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 			if (p->emission != 0 || p->symbol != symbol || p->body != body) {
 				module.blocked = true;
 			}
-			Fingerprint inputs = {lowering};
-			fp_add(&inputs, instructions);
-			// The five edge lists above are sorted, unique and tagged.
-			fp_bytes(&inputs, records+first_edge, gb_string_length(records)-first_edge);
 			p->emission = inputs.hash;
 			p->ticks = sample->ticks;
 			if (edges.bodies.count != 0) {
@@ -258,7 +289,6 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 			}
 		}
 	}
-	records = gb_string_appendc(records, "\n");
 }
 
 gb_internal WORKER_TASK_PROC(lb_profile_module) {
@@ -271,7 +301,7 @@ gb_internal WORKER_TASK_PROC(lb_profile_module) {
 	return 0;
 }
 
-gb_internal bool lb_write_procedure_profile(lbGenerator *gen) {
+gb_internal void lb_write_procedure_profile(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	auto parts = array_make<String>(temporary_allocator(), 0, 1 + 2*gen->all_modules.count);
 
@@ -283,16 +313,15 @@ gb_internal bool lb_write_procedure_profile(lbGenerator *gen) {
 		auto *fp = m->fingerprint;
 		auto *profile = fp->profile;
 		gbString header = gb_string_make(temporary_allocator(), "");
-		header = gb_string_append_fmt(header, "M\t%016llx\t%d\t%llu\t%.*s\n", cast(unsigned long long)fp->id, m->cached,
-		                              cast(unsigned long long)profile->object_ticks, LIT(m->file_stem));
+		header = gb_string_append_fmt(header, "M\t%016llx\t%d\t%llu\t", cast(unsigned long long)fp->id, m->cached,
+		                              cast(unsigned long long)profile->object_ticks);
+		header = gb_string_appendc(lb_profile_text(header, m->file_stem), "\n");
 		array_add(&parts, make_string_c(header));
 		array_add(&parts, make_string(cast(u8 *)profile->records, gb_string_length(profile->records)));
 	}
 
 	String path = concatenate_strings(temporary_allocator(), gen->cache->dir, str_lit("/procedures.tsv"));
 	if (!file_write_atomic(path, parts.data, parts.count)) {
-		gb_printf_err("Cannot write procedure profile '%.*s'\n", LIT(path));
-		return false;
+		gb_printf_err("Warning: Cannot write procedure profile '%.*s'\n", LIT(path));
 	}
-	return true;
 }

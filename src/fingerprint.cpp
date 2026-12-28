@@ -736,7 +736,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	u64 interface_hash = fp_interface(c, e);
 	fp_add(&h, interface_hash);
 
-	if (build_context.internal_profile_procedures && d->proc_lit != nullptr) {
+	if (collect_procedure_profiles() && d->proc_lit != nullptr) {
 		Type *t = e != nullptr && e->kind == Entity_Procedure ? e->type : d->proc_lit->tav.type;
 		if (t != nullptr && is_type_proc(t)) {
 			Fingerprint signature = {interface_hash};
@@ -881,7 +881,7 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 
 			// Global initializers can contain anonymous procedures with no live
 			// declaration parent. fp_declaration locks and seals each body once.
-			if (build_context.internal_profile_procedures) {
+			if (collect_procedure_profiles()) {
 				for (ProcInfo *pi : c.info->all_procedures) {
 					DeclInfo *d = pi->decl;
 					if (d->entity.load() == nullptr && d->proc_lit != nullptr &&

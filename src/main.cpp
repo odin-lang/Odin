@@ -2039,7 +2039,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							/* fallthrough */
 						case BuildFlag_InternalShadowOverlays:
 							build_context.internal_shadow_overlays = true;
-							/* fallthrough */
+							break;
 						case BuildFlag_InternalProfileProcedures:
 							build_context.internal_profile_procedures = true;
 							break;

@@ -681,9 +681,30 @@ main :: proc() {
 
             # Edits are relative to the original baseline. Changing a alone
             # retains b and both its local procedures, including the weak literal.
-            for a, b, patched in [(1, 2, 0), (5, 2, 1), (5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
+            check(source, 36)
+            cache = project_cache(root / "cache")
+            assert not (cache / "overlays.odinc").exists()
+            assert not (cache / "procedures.tsv").exists()
+            original = set(cache.glob("object-*.obj"))
+            (cache / "cache.lock").write_bytes(b"\x01")
+            args.append("-internal-profile-procedures")
+            check(source.replace("+ 1", "+ 5"), 40, patched=1, lowered_bodies=1)
+            args.pop()
+            assert b"\nS\t" in (cache / "procedures.tsv").read_bytes()
+            # The changed module replaces its ordinary object but keeps its baseline.
+            current = set(cache.glob("object-*.obj"))
+            replaced, = original - current
+            module = replaced.stem.rsplit("-", 1)[0]
+            baseline, = [p for p in original & current if p.stem.rsplit("-", 1)[0] == module]
+            for a, b, patched in [(5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
                 check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b,
                       patched, lowered_bodies=patched)
+
+            # The manifest alone cannot certify a damaged COMDAT object.
+            baseline.write_bytes(b"damaged")
+            check(source.replace("+ 1", "+ 5"), 40)
+            assert not baseline.exists()
+            check(source, 36, patched=1)
 
             # Keep the address-taken definition in the baseline. The patch
             # still needs its body for an inline call, including a call-site
@@ -839,7 +860,7 @@ main :: proc() {
     def plan(text, *flags, minimum_selected=0):
         main.write_text(text)
         obj, log = build(odin, root, "verify", "-internal-verify-overlays",
-                         "-internal-shuffle-global-entities:1879", *flags)
+                         "-internal-profile-procedures", "-internal-shuffle-global-entities:1879", *flags)
         full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
         assert obj == full and "0 missed," in log, log
         result = re.search(r"Overlay objects: (\d+) modules, (\d+) selected, (\d+) verified", log)
@@ -876,12 +897,79 @@ main :: proc() {
         assert decisions["main::line"] == "position"
         assert decisions["main::regular"] == "keep"
 
-        # Bad observations must only disable predictions. Normal cache use stays valid.
-        sidecar = project_cache(root / "cache") / "overlays.odinc"
-        sidecar.write_bytes(sidecar.read_bytes()[:-1])
+        # Corruption in the overlay data invalidates the entire snapshot.
+        manifest = project_cache(root / "cache") / "manifest.odinc"
+        damaged = bytearray(manifest.read_bytes())
+        damaged[-1] ^= 1
+        manifest.write_bytes(damaged)
         assert set(plan(source, *flags).values()) == {"module"}
         _, log = build(odin, root, "cache", *flags)
         check_reuse(log)
+
+
+def check_profile_independence(odin, root):
+    flag = "-internal-profile-procedures"
+    main = root / "src" / "main.odin"
+    main.write_text("""package main
+total: int
+leaf :: #force_inline proc(x: int) -> int {return x + 1}
+caller :: #force_no_inline proc(x: int) -> int {return leaf(x)}
+main :: proc() {total = caller(42)}
+""")
+    args = ["-thread-count:1"]
+    objects, _ = build(odin, root, "cache", *args)
+    cache = project_cache(root / "cache")
+    manifest = cache / "manifest.odinc"
+    snapshot = manifest.read_bytes()
+    assert snapshot[:8] == b"ODNC\x01\x00\x01\x00"
+    obsolete = cache / "overlays.odinc"
+    obsolete.write_bytes(b"obsolete")
+    # Magic, invalid and unknown kinds, version, checksum and payload.
+    for offset, mask in [(0, 1), (4, 1), (4, 3), (6, 1), (8, 1), (-1, 1)]:
+        damaged = bytearray(snapshot)
+        damaged[offset] ^= mask
+        manifest.write_bytes(damaged)
+        rebuilt, log = build(odin, root, "cache", *args)
+        assert "Object cache: 0 reused," in log and rebuilt == objects, log
+        assert manifest.read_bytes() == snapshot
+    assert not obsolete.exists()
+
+    profile = cache / "procedures.tsv"
+    profile.unlink(missing_ok=True)
+    for mode in ["verify", "cache"]:
+        for flags in [(flag,), ()]:
+            result, log = build(odin, root, mode, *args, *flags)
+            assert result == objects and manifest.read_bytes() == snapshot, log
+            if mode == "cache":
+                check_reuse(log)
+            if flags:
+                assert profile.is_file()
+                profile.unlink()
+
+    if sys.platform != "win32":
+        return
+    args.append("-internal-verify-overlays")
+    result, log = build(odin, root, "verify", *args)
+    assert result == objects and not profile.exists(), log
+    snapshot = manifest.read_bytes()
+    assert not obsolete.exists()
+    profile.write_bytes(b"stale")
+    for flags in [(), (flag,)]:
+        for options in [args, ["-thread-count:1"]]:
+            result, log = build(odin, root, "verify", *options, *flags)
+            assert result == objects and manifest.read_bytes() == snapshot, log
+            if flags:
+                assert b"\nP\t" in profile.read_bytes()
+            else:
+                assert profile.read_bytes() == b"stale"
+    profile.unlink()
+    profile.mkdir()
+    try:
+        result, log = build(odin, root, "verify", *args, flag)
+        assert "Cannot write procedure profile" in log, log
+        assert result == objects and manifest.read_bytes() == snapshot
+    finally:
+        profile.rmdir()
 
 
 def check_procedure_profile(odin, root):
@@ -1765,6 +1853,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_private_procedures(odin, root)
         check_runtime_locations(odin, root)
         check_default_arguments(odin, root)
+        check_profile_independence(odin, root)
         check_procedure_profile(odin, root)
         check_shadow_overlays(odin, root)
         check_helper_names(odin)

@@ -733,6 +733,10 @@ struct BuildContext {
 
 gb_global BuildContext build_context = {0};
 
+gb_internal bool collect_procedure_profiles() {
+	return build_context.internal_profile_procedures || build_context.internal_shadow_overlays;
+}
+
 gb_internal bool IS_ODIN_DEBUG(void) {
 	return build_context.ODIN_DEBUG;
 }

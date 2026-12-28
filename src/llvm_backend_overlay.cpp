@@ -1152,62 +1152,51 @@ gb_internal void lb_overlay_object(lbModule *m, String object) {
 #endif
 }
 
-// This sidecar belongs to exactly one published manifest. A missing or stale
-// observation means a full baseline, including after a non-shadow build.
-gb_internal String lb_overlay_path(lbGenerator *gen) {
-	return concatenate_strings(temporary_allocator(), gen->cache->dir, str_lit("/overlays.odinc"));
-}
+// The COMDAT object and its observations always advance together. A patch
+// is relative to the original baseline, even after several successful edits.
+gb_internal bool lb_overlay_save(lbModule *m) {
+	auto *fp = m->fingerprint;
+	auto &module = fp->profile->overlay;
+	if (module.blocked || module.procedures.count == 0 || fp->current.object == 0) {
+		return true;
+	}
 
-gb_internal u64 lb_overlay_version(void) {
-	return build_context.internal_verify_overlay_links ? 5 : 2;
-}
-
-gb_internal bool lb_overlay_save(lbGenerator *gen, u64 manifest) {
-	TEMPORARY_ALLOCATOR_GUARD();
-	auto words = array_make<u64>(temporary_allocator());
-	array_add(&words, manifest);
-	for (lbModule *m : gen->all_modules) {
-		auto *fp = m->fingerprint;
-		auto &module = fp->profile->overlay;
-		if (module.blocked || module.procedures.count == 0 || fp->current.object == 0) {
-			continue;
+	auto &words = fp->current.deps[lbCache_Overlay];
+	auto *link = module.link;
+	u64 baseline = 0;
+	if (link != nullptr) {
+		if (module.matched && (fp->candidate || link->patch.len != 0)) {
+			words = fp->previous.deps[lbCache_Overlay];
+			return true;
+		}
+		if (link->reference.len == 0) {
+			return true;
 		}
 
-		auto *link = module.link;
-		if (link != nullptr && module.matched && (fp->candidate || link->patch.len != 0)) {
-			array_add_elems(&words, link->snapshot.data, link->snapshot.count);
-			continue;
-		}
-
-		array_add(&words, fp->id);
-		array_add(&words, module.context.hash);
-		array_add(&words, cast(u64)module.procedures.count);
-		if (link != nullptr) {
-			lb_cache_append_bytes(&words, link->reference);
-		}
-
-		auto ids = array_make<u64>(temporary_allocator(), 0, module.procedures.count);
-		for (auto &entry : module.procedures) {
-			array_add(&ids, entry.key);
-		}
-
-		fp_sort_hashes(ids);
-		for (u64 id : ids) {
-			auto &p = map_must_get(&module.procedures, id);
-			lbOverlayRecord record = {id, p.owner, p.body, p.locations, p.emission, p.machine, cast(u64)p.copies.count};
-			array_add_elems(&words, cast(u64 const *)&record, LB_OVERLAY_RECORD_WORDS);
-			if (p.copies.count != 0) {
-				array_add_elems(&words, p.copies.data, p.copies.count);
-			}
+		baseline = lb_cache_hash(link->reference);
+		if (baseline == 0 || !lb_cache_store(lb_cache_path(m, baseline, temporary_allocator()), link->reference)) {
+			gb_printf_err("Cannot publish overlay baseline for '%.*s'\n", LIT(m->file_stem));
+			return false;
 		}
 	}
-	String data = lb_cache_bytes(words);
-	u64 header[] = {lb_overlay_version(), lb_cache_hash(data)};
 
-	String parts[] = {make_string(cast(u8 *)header, gb_size_of(header)), data};
-	if (!file_write_atomic(lb_overlay_path(gen), parts, gb_count_of(parts))) {
-		gb_printf_err("Cannot publish shadow overlay observations\n");
-		return false;
+	TEMPORARY_ALLOCATOR_GUARD();
+	auto ids = array_make<u64>(temporary_allocator(), 0, module.procedures.count);
+	for (auto &entry : module.procedures) {
+		array_add(&ids, entry.key);
+	}
+	fp_sort_hashes(ids);
+
+	array_add(&words, baseline);
+	array_add(&words, module.context.hash);
+	array_add(&words, cast(u64)ids.count);
+	for (u64 id : ids) {
+		auto &p = map_must_get(&module.procedures, id);
+		lbOverlayRecord record = {id, p.owner, p.body, p.locations, p.emission, p.machine, cast(u64)p.copies.count};
+		array_add_elems(&words, cast(u64 const *)&record, LB_OVERLAY_RECORD_WORDS);
+		if (p.copies.count != 0) {
+			array_add_elems(&words, p.copies.data, p.copies.count);
+		}
 	}
 	return true;
 }
@@ -1327,95 +1316,51 @@ gb_internal void lb_overlay_plan_module(lbOverlayModule *module) {
 	}
 }
 
-gb_internal bool lb_overlay_read(lbGenerator *gen, String data) {
-	isize size = gb_size_of(u64);
-	if (data.len < 3*size || data.len%size != 0) {
+gb_internal bool lb_overlay_read(lbModule *m) {
+	auto *fp = m->fingerprint;
+	auto &module = fp->profile->overlay;
+	auto const &data = fp->previous.deps[lbCache_Overlay];
+	if (data.count < 3 || fp->previous.object == 0 || module.blocked || module.shared_changed) {
 		return false;
 	}
-	u64 *words = cast(u64 *)data.text;
-	u64 *end = words + data.len/size;
-	if (words[0] != lb_overlay_version() || words[2] != gen->cache->previous_hash ||
-	    words[1] != lb_cache_hash(substring(data, 2*size, data.len))) {
+
+	u64 const *words = data.data;
+	u64 const *end = words + data.count;
+	u64 baseline = *words++;
+	u64 context  = *words++;
+	u64 count    = *words++;
+	if ((baseline != 0) != (module.link != nullptr) || module.context.hash != context ||
+	    count == 0 || count != cast(u64)module.procedures.count) {
 		return false;
 	}
-	words += 3;
-	PtrMap<u64, lbOverlayModule *> modules = {}; // Module id -> eligible module
-	defer (map_destroy(&modules));
-	for (lbModule *m : gen->all_modules) {
-		auto *fp = m->fingerprint;
-		auto &module = fp->profile->overlay;
-		bool carry = module.link != nullptr && fp->patched_object == 0;
-		if ((!fp->candidate || carry) && !module.blocked && !module.shared_changed && fp->previous.object != 0) {
-			map_set(&modules, fp->id, &module);
+
+	for (u64 i = 0; i < count; i++) {
+		if (end-words < LB_OVERLAY_RECORD_WORDS) {
+			return false;
 		}
+		auto *record = cast(lbOverlayRecord const *)words;
+		words += LB_OVERLAY_RECORD_WORDS;
+		if (record->copy_count > cast(u64)(end-words)) {
+			return false;
+		}
+		words += record->copy_count;
+
+		// Equal counts do not guarantee equal membership or ownership.
+		auto *p = lb_overlay_lookup(&module, record->id);
+		if (p == nullptr || p->owner != record->owner || p->previous != nullptr) {
+			return false;
+		}
+		p->previous = record;
 	}
-
-	while (words < end) {
-		if (end-words < 3) {
+	if (words != end) {
+		return false;
+	}
+	if (module.link != nullptr) {
+		String object = cache_read_file(lb_cache_path(m, baseline, temporary_allocator()));
+		if (object.len == 0 || lb_cache_hash(object) != baseline) {
 			return false;
 		}
-		u64 *start = words;
-		u64 mid     = *words++;
-		u64 context = *words++;
-		u64 count   = *words++;
-		if (mid == 0 || mid == U64_MAX || count == 0) {
-			return false;
-		}
-
-		auto **found = map_get(&modules, mid);
-		lbOverlayModule *module = found != nullptr ? *found : nullptr;
-		if (module != nullptr && module->matched) {
-			return false;
-		}
-		if (module != nullptr && (module->context.hash != context || module->procedures.count != count)) {
-			module = nullptr;
-		}
-
-		if (build_context.internal_verify_overlay_links) {
-			if (words == end) {
-				return false;
-			}
-			u64 bytes = *words++;
-			if (bytes > cast(u64)(end-words)*8) {
-				return false;
-			}
-			if (module != nullptr) {
-				module->link->baseline = make_string(cast(u8 *)words, cast(isize)bytes);
-			}
-			words += (bytes+7)/8;
-		}
-
-		for (u64 i = 0; i < count; i++) {
-			if (end-words < LB_OVERLAY_RECORD_WORDS) {
-				return false;
-			}
-
-			auto *record = cast(lbOverlayRecord const *)words;
-			words += LB_OVERLAY_RECORD_WORDS;
-			if (record->copy_count > cast(u64)(end-words)) {
-				return false;
-			}
-			words += record->copy_count;
-
-			if (module != nullptr) {
-				auto *p = lb_overlay_lookup(module, record->id);
-				if (p == nullptr || p->owner != record->owner) {
-					// Equal counts do not guarantee equal membership or ownership.
-					module = nullptr;
-				} else if (p->previous != nullptr) {
-					return false;
-				} else {
-					p->previous = record;
-				}
-			}
-		}
-
-		if (module != nullptr) {
-			module->matched = true;
-			if (module->link != nullptr) {
-				module->link->snapshot = {start, words-start};
-			}
-		}
+		module.link->baseline = object;
 	}
 	return true;
 }
@@ -1431,25 +1376,18 @@ gb_internal bool lb_overlay_plan(lbGenerator *gen) {
 	return false;
 #endif
 
-	if (build_context.internal_verify_overlay_links) {
-		for (lbModule *m : gen->all_modules) {
-			m->fingerprint->profile->overlay.link = permanent_alloc_item<lbOverlayLink>();
-		}
-	}
-
 	lb_overlay_collect_nested(gen);
-
-	// Keep the snapshot alive through verification, just like the object manifest.
-	bool valid = gen->cache->previous_hash != 0 && lb_overlay_read(gen, cache_read_file(lb_overlay_path(gen)));
 	for (lbModule *m : gen->all_modules) {
 		auto *fp = m->fingerprint;
 		auto &module = fp->profile->overlay;
-		module.matched &= valid;
-		if (fp->candidate) {
+		if (build_context.internal_verify_overlay_links) {
+			module.link = permanent_alloc_item<lbOverlayLink>();
+		}
+		if (fp->candidate && (module.link == nullptr || fp->patched_object != 0)) {
 			continue;
 		}
-
-		if (module.matched) {
+		module.matched = lb_overlay_read(m);
+		if (module.matched && !fp->candidate) {
 			lb_overlay_plan_module(&module);
 		}
 	}
@@ -1520,8 +1458,10 @@ gb_internal bool lb_overlay_verify(lbGenerator *gen) {
 			if (fallback && p.decision == lbOverlay_Keep) {
 				p.decision = lbOverlay_Module;
 			}
-			profile->records = gb_string_append_fmt(profile->records, "S\t%016llx\t%s\n",
-			                                        cast(unsigned long long)entry.key, lb_overlay_decision_names[p.decision]);
+			if (profile->records != nullptr) {
+				profile->records = gb_string_append_fmt(profile->records, "S\t%016llx\t%s\n",
+				                                        cast(unsigned long long)entry.key, lb_overlay_decision_names[p.decision]);
+			}
 			if (p.decision != lbOverlay_Keep) {
 				continue;
 			}

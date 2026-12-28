@@ -143,7 +143,7 @@ gb_internal lbValue lb_typeid(lbModule *m, Type *type) {
 
 	u64 data = type_hash_canonical_type(type);
 	GB_ASSERT(data != 0);
-	if (build_context.internal_profile_procedures && m->curr_procedure != nullptr) {
+	if (collect_procedure_profiles() && m->curr_procedure != nullptr) {
 		lb_profile_rtti(m, data, -1);
 	}
 
@@ -161,7 +161,7 @@ gb_internal lbValue lb_type_info(lbProcedure *p, Type *type) {
 
 	isize index = lb_type_info_index(m->info, type);
 	GB_ASSERT(index >= 0);
-	if (build_context.internal_profile_procedures && m->curr_procedure != nullptr) {
+	if (collect_procedure_profiles() && m->curr_procedure != nullptr) {
 		lb_profile_rtti(m, type_hash_canonical_type(type), index);
 	}
 
