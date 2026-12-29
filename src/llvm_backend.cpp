@@ -4793,7 +4793,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		lb_finalize_objc_names(gen, gen->objc_names);
 	}
 
-	if (gen->debug_types_modules.count != 0 && !gen->debug_types_modules[0]->cached) {
+	if (gen->debug_types_modules.count != 0) {
 		TIME_SECTION("LLVM Debug Types Modules");
 		lb_debug_generate_types_modules(gen, do_threading);
 	}

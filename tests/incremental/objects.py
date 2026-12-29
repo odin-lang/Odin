@@ -1726,9 +1726,23 @@ import "base:runtime"
 get :: proc() -> typeid {return typeid_of([77]int)}
 main :: proc() {runtime.print_int(type_info_of(get()).size)}
 """)
-    compare(odin, root, "-debug")
+    original = compare(odin, root, "-debug")
+    enum, = (name for name in original if "$debug_typeid" in name)
+
+    # Only main, the runtime table and the debugger's enum need regenerating.
     main.write_text(main.read_text().replace("[77]", "[78]"))
-    compare(odin, root, "-debug")
+    edited = compare(odin, root, "-debug", generated=3)
+    if b"[77]int" not in original[enum] or b"[77]int" in edited[enum] or b"[78]int" not in edited[enum]:
+        raise AssertionError("stale typeid enumerators")
+    if any(edited.get(name) != data for name, data in original.items() if "$debug_types$" in name):
+        raise AssertionError("changing typeid changed a shared debug definition")
+
+    # No consumer will queue a debug type request when every other module is cached.
+    entry, = project_cache(root / "cache").glob("object-*$debug_typeid-*.obj")
+    entry.unlink()
+    if compare(odin, root, "-debug", generated=1) != edited:
+        raise AssertionError("failed to reconstruct the typeid enum independently")
+    compare(odin, root, "-debug", generated=0)
 
 
 def check_link(odin, root):

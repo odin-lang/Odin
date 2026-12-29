@@ -1521,7 +1521,9 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 		// Local names contain scope offsets. Keep the definition and records referring to it (e.g. []Local) with their users in incremental builds.
 		bool has_local_type = false;
 		record_name = type_to_canonical_string(temporary_allocator(), type, &has_local_type);
-		if (build_context.fingerprint_mode == Fingerprint_Disabled || !has_local_type) {
+		if (type == t_typeid && m->gen->debug_typeid_module != nullptr) {
+			owner = m->gen->debug_typeid_module;
+		} else if (build_context.fingerprint_mode == Fingerprint_Disabled || !has_local_type) {
 			owner = types_modules[string_hash(record_name) % types_modules.count];
 		}
 	}
@@ -1572,9 +1574,11 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 			cast(char const *)identifier.text, cast(size_t)identifier.len
 		);
 		lb_set_llvm_metadata(m, type, forward_decl);
-		lb_cache_debug_type(m, record_name, type);
-		if (m->overlay_source == nullptr && !owner->cached) {
-			mpsc_enqueue(&owner->debug_homed_types, type);
+		if (owner != m->gen->debug_typeid_module) {
+			lb_cache_debug_type(m, record_name, type);
+			if (m->overlay_source == nullptr && !owner->cached) {
+				mpsc_enqueue(&owner->debug_homed_types, type);
+			}
 		}
 		return forward_decl;
 	}
@@ -2126,24 +2130,35 @@ gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 }
 
 gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threading) {
-	auto parts = array_make<lbDebugTypesPart>(heap_allocator(), gen->debug_types_modules.count);
+	isize shared_count = gen->debug_types_modules[0]->cached ? 0 : gen->debug_types_modules.count;
+	lbModule *typeid_module = gen->debug_typeid_module;
+
+	bool emit_typeid = typeid_module != nullptr && !typeid_module->cached;
+	if (shared_count == 0 && !emit_typeid) {
+		return;
+	}
+
+	auto parts = array_make<lbDebugTypesPart>(heap_allocator(), shared_count + (emit_typeid ? 1 : 0));
 	defer (array_free(&parts));
-	for_array(i, parts) {
-		parts[i].m = gen->debug_types_modules[i];
-		string_set_init(&parts[i].seen);
-		array_init(&parts[i].homed, heap_allocator());
+
+	auto shared = array_slice(parts, 0, shared_count);
+
+	for_array(i, shared) {
+		shared[i].m = gen->debug_types_modules[i];
+		string_set_init(&shared[i].seen);
+		array_init(&shared[i].homed, heap_allocator());
 	}
 
 	for (;;) {
 		bool any = false;
-		for (lbDebugTypesPart &part : parts) {
+		for (lbDebugTypesPart &part : shared) {
 			part.pending = part.m->debug_homed_types.count.load();
 			any |= part.pending != 0;
 		}
 		if (!any) {
 			break;
 		}
-		for (lbDebugTypesPart &part : parts) {
+		for (lbDebugTypesPart &part : shared) {
 			if (part.pending == 0) {
 				continue;
 			}
@@ -2156,6 +2171,13 @@ gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threa
 		thread_pool_wait();
 	}
 
+	// Cached consumers never queue their types. The typeid enum needs no requests.
+	lbDebugNamedType id = {str_lit("typeid"), t_typeid};
+	if (emit_typeid) {
+		parts[shared_count].m = typeid_module;
+		parts[shared_count].homed = array_make_from_ptr(&id, 1, 1);
+	}
+
 	for (lbDebugTypesPart &part : parts) {
 		if (do_threading) {
 			thread_pool_add_task(lb_debug_types_anchor_worker_proc, &part);
@@ -2165,7 +2187,7 @@ gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threa
 	}
 	thread_pool_wait();
 
-	for (lbDebugTypesPart &part : parts) {
+	for (lbDebugTypesPart &part : shared) {
 		string_set_destroy(&part.seen);
 		array_free(&part.homed);
 	}

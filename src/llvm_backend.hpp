@@ -298,6 +298,7 @@ struct lbGenerator : LinkerData {
 	// NOTE: with separate modules, each record type's debug info is defined once in one of these, picked by its canonical name,
 	// and every other module only forward declares it
 	Array<lbModule *> debug_types_modules;
+	lbModule *debug_typeid_module; // Defined from the RTTI table independently of the shared type requests
 
 	bool modules_in_parallel;
 

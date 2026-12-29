@@ -85,7 +85,9 @@ gb_internal void lb_set_module_name(lbModule *m) {
 	if (m == m->gen->volatile_module) {
 		module_name = gb_string_appendc(module_name, "$volatile");
 	}
-	if (m->is_debug_types_module) {
+	if (m == m->gen->debug_typeid_module) {
+		module_name = gb_string_appendc(module_name, "$debug_typeid");
+	} else if (m->is_debug_types_module) {
 		module_name = gb_string_appendc(module_name, "$debug_types");
 	}
 	if (m->split_part > 0) {
@@ -597,6 +599,13 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 			m->is_debug_types_module = true;
 			mpsc_init(&m->debug_homed_types, heap_allocator());
 			array_add(&gen->debug_types_modules, m);
+		}
+
+		// Other targets define the enum in each module that uses it.
+		if (build_context.fingerprint_mode != Fingerprint_Disabled &&
+		    build_context.metrics.os == TargetOs_windows && !build_context.no_rtti) {
+			gen->debug_typeid_module = lb_new_module(gen);
+			gen->debug_typeid_module->is_debug_types_module = true;
 		}
 	}
 
