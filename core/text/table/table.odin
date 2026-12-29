@@ -81,7 +81,6 @@ init :: proc(tbl: ^Table, format_allocator := context.temp_allocator, table_allo
 }
 
 destroy :: proc(tbl: ^Table) {
-	free_all(tbl.format_allocator)
 	delete(tbl.cells)
 	delete(tbl.colw)
 }
