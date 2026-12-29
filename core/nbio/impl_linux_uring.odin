@@ -35,12 +35,12 @@ QUEUE_SIZE :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
 @(private="package")
 uring_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	params := uring.DEFAULT_PARAMS
-	params.flags += {.SUBMIT_ALL, .SINGLE_ISSUER, .DEFER_TASKRUN}
+	params.flags += {.SUBMIT_ALL, .SINGLE_ISSUER, .DEFER_TASKRUN, .TASKRUN_FLAG}
 
 	uerr := uring.init(&l.uring.ring, &params, QUEUE_SIZE)
 	if uerr == .EINVAL {
 		params = uring.DEFAULT_PARAMS
-		params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER}
+		params.flags += {.SUBMIT_ALL, .COOP_TASKRUN, .SINGLE_ISSUER, .TASKRUN_FLAG}
 		uerr = uring.init(&l.uring.ring, &params, QUEUE_SIZE)
 	}
 	used_bare_tier := false
