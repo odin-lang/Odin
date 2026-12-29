@@ -85,28 +85,26 @@ gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node, Fingerprint *
 	}
 
 	Token first = ast_token(node);
+	Token last  = ast_end_token(node);
+	GB_ASSERT_MSG(node->file_id > 0 &&
+	              node->file_id == first.pos.file_id &&
+	              first.pos.file_id == last.pos.file_id,
+	              "Invalid source file for %.*s", LIT(ast_strings[node->kind]));
+
+	AstFile *file = thread_unsafe_get_ast_file_from_id(first.pos.file_id);
+	isize    end  = last.pos.offset + last.string.len;
+	GB_ASSERT_MSG(file != nullptr &&
+	              0 <= first.pos.offset && first.pos.offset <= last.pos.offset &&
+	              first.pos.offset < end && end <= file->tokenizer.end-file->tokenizer.start,
+	              "Invalid source range for %.*s at %d:%d", LIT(ast_strings[node->kind]), first.pos.line, first.pos.column);
+
 	if (locations != nullptr) {
 		fp_position(locations, first.pos);
 	}
 
-	if (node->file_id == 0 || first.pos.file_id == 0) {
-		return {};
-	}
+	fp_bytes(h, file->tokenizer.start + first.pos.offset, end-first.pos.offset);
 
-	Token last = ast_end_token(node);
-	if (first.pos.file_id != last.pos.file_id) {
-		return {};
-	}
-
-	AstFile *file = thread_unsafe_get_ast_file_from_id(first.pos.file_id);
-	isize    end  = last.pos.offset + last.string.len;
-	if (file != nullptr &&
-	    0 <= first.pos.offset && first.pos.offset <= end &&
-	    end <= file->tokenizer.end-file->tokenizer.start) {
-		fp_bytes(h, file->tokenizer.start + first.pos.offset, end-first.pos.offset);
-		return {first.pos.file_id, first.pos.offset, end};
-	}
-	return {};
+	return {first.pos.file_id, first.pos.offset, end};
 }
 
 gb_internal void fp_binding_position(Fingerprint *h, FingerprintSource const &source, Ast *node) {
@@ -351,7 +349,7 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 // Follow embedded types since their canonical names alone do not describe layout.
 // A pointer breaks recursion. Selecting/dereferencing it records the actual use.
 gb_internal u64 fp_layout(Type *t) {
-	if (t == nullptr || t->kind == Type_Invalid) {
+	if (t == nullptr) {
 		return 0;
 	}
 
@@ -365,7 +363,12 @@ gb_internal u64 fp_layout(Type *t) {
 	}
 
 	Type *b = base_type(t);
-	if (b == nullptr || b->kind == Type_Invalid || is_type_polymorphic(t)) {
+	if (b == nullptr || b == t_invalid || b->kind == Type_Invalid) {
+		GB_ASSERT_MSG(build_context.fingerprint_mode != Fingerprint_Diagnostics && build_context.fingerprint_mode != Fingerprint_VerifyObjects,
+		              "Invalid layout for %.*s", LIT(type_strings[t->kind]));
+		return 0;
+	}
+	if (is_type_polymorphic(t)) {
 		return 0;
 	}
 
@@ -428,6 +431,11 @@ gb_internal u64 fp_layout(Type *t) {
 		array_add(type_observer->layouts, h.hash);
 	}
 	return h.hash;
+}
+
+// Builtins, imports and labels can have bindings without a runtime type.
+gb_internal u64 fp_optional_layout(Type *t) {
+	return t == t_invalid ? 0 : fp_layout(t);
 }
 
 // Defaults and specialization constants affect the interface, but only runtime
@@ -535,7 +543,7 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 	fp_add(&h, e->flags & (EntityFlag_Disabled|EntityFlag_Cold|EntityFlag_Require|EntityFlag_ByPtr|
 	                       EntityFlag_CustomLinkage_Internal|EntityFlag_CustomLinkage_Strong|
 	                       EntityFlag_CustomLinkage_Weak|EntityFlag_CustomLinkage_LinkOnce));
-	fp_add(&h, fp_layout(e->type));
+	fp_add(&h, fp_optional_layout(e->type));
 
 	switch (e->kind) {
 	case Entity_Procedure: {
@@ -586,7 +594,7 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 }
 
 gb_internal void fp_site_type(Fingerprint *h, Type *type) {
-	fp_add(h, fp_layout(type));
+	fp_add(h, fp_optional_layout(type));
 
 	Type *b = base_type(type);
 	if (b == nullptr) {
@@ -647,7 +655,7 @@ gb_internal u64 fp_site(FingerprintContext *c, FingerprintSource const &source, 
 		fp_add(&h, call.tailing);
 
 		Type *t = call.proc->tav.type;
-		fp_add(&h, fp_layout(t));
+		fp_add(&h, fp_optional_layout(t));
 
 		if (callee == nullptr || callee->kind != Entity_Procedure) {
 			fp_signature(c, &h, t);
