@@ -543,6 +543,25 @@ gb_internal void fp_signature(FingerprintContext *c, Fingerprint *h, Type *t) {
 	}
 }
 
+// Objective-C dispatch uses the runtime name even when the Odin type and layout are unchanged.
+gb_internal void fp_objc_class(Fingerprint *h, Type *t) {
+	t = type_deref(t);
+	if (t == nullptr || t->kind != Type_Named || t->Named.type_name == nullptr) {
+		return;
+	}
+	auto &tn = t->Named.type_name->TypeName;
+	if (tn.objc_class_name != "") {
+		fp_add(h, tn.objc_class_name);
+		fp_add(h, tn.objc_is_implementation);
+		if (tn.objc_superclass != nullptr) {
+			fp_add(h, tn.objc_superclass->Named.type_name->TypeName.objc_class_name);
+		}
+		if (tn.objc_ivar != nullptr) {
+			fp_add(h, fp_layout(tn.objc_ivar));
+		}
+	}
+}
+
 gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 	if (e == nullptr) {
 		return 0;
@@ -563,6 +582,11 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 	switch (e->kind) {
 	case Entity_Procedure: {
 		auto &p = e->Procedure;
+		if (p.is_objc_impl_or_import) {
+			fp_add(&h, p.objc_selector_name);
+			fp_add(&h, p.is_objc_class_method);
+			fp_objc_class(&h, p.objc_class->type);
+		}
 		fp_add(&h, p.is_foreign);
 		fp_add(&h, p.is_export);
 		fp_add(&h, p.tags);
@@ -582,6 +606,12 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 			fp_signature(c, &h, proc_entity_full_type(e));
 		}
 	} break;
+
+	case Entity_TypeName:
+		if (build_context.metrics.os == TargetOs_darwin) {
+			fp_objc_class(&h, e->type);
+		}
+		break;
 
 	case Entity_Variable:
 		fp_add(&h, e->Variable.link_name);
@@ -632,6 +662,41 @@ gb_internal void fp_site_type(Fingerprint *h, Type *type) {
 	}
 }
 
+gb_internal void fp_objc_call(CheckerInfo *info, Fingerprint *h, Ast *node, Entity *callee) {
+	auto &call = node->CallExpr;
+	if (ObjcMsgData *msg = map_get(&info->objc_msgSend_types, node)) {
+		fp_add(h, msg->kind);
+		fp_add(h, fp_procedure_abi(msg->proc_type));
+
+		// An inherited class method dispatches to the receiver named at the call site.
+		Ast *proc = unparen_expr(call.proc);
+		if (proc->kind == Ast_SelectorExpr && proc->SelectorExpr.expr->tav.mode == Addressing_Type) {
+			fp_objc_class(h, proc->SelectorExpr.expr->tav.type);
+		}
+	}
+	if (call.objc_super_target != nullptr) {
+		fp_objc_class(h, call.objc_super_target);
+	}
+	if (callee == nullptr || callee->kind != Entity_Builtin) {
+		return;
+	}
+	switch (callee->Builtin.id) {
+	case BuiltinProc_objc_send:
+		fp_objc_class(h, call.args[1]->tav.type);
+		fp_add(h, call.args[2]->tav.value().value_string);
+		break;
+	case BuiltinProc_objc_find_class:
+	case BuiltinProc_objc_register_class:
+	case BuiltinProc_objc_find_selector:
+	case BuiltinProc_objc_register_selector:
+		fp_add(h, call.args[0]->tav.value().value_string);
+		break;
+	case BuiltinProc_objc_ivar_get:
+		fp_objc_class(h, call.args[0]->tav.type);
+		break;
+	}
+}
+
 gb_internal u64 fp_site(FingerprintContext *c, FingerprintSource const &source, Ast *node) {
 	Fingerprint h = {};
 	fp_add(&h, node->kind);
@@ -658,6 +723,9 @@ gb_internal u64 fp_site(FingerprintContext *c, FingerprintSource const &source, 
 
 		if (s.expr != nullptr && s.expr->tav.type != nullptr) {
 			fp_add(&h, fp_layout(type_deref(s.expr->tav.type)));
+			if (build_context.metrics.os == TargetOs_darwin) {
+				fp_objc_class(&h, s.expr->tav.type);
+			}
 		}
 	} break;
 
@@ -670,6 +738,9 @@ gb_internal u64 fp_site(FingerprintContext *c, FingerprintSource const &source, 
 		fp_add(&h, call.optional_ok_one);
 		fp_add(&h, call.inlining);
 		fp_add(&h, call.tailing);
+		if (build_context.metrics.os == TargetOs_darwin && c->info->uses_objc.load(std::memory_order_relaxed)) {
+			fp_objc_call(c->info, &h, node, callee);
+		}
 
 		Type *t = call.proc->tav.type;
 		fp_add(&h, fp_optional_layout(t));

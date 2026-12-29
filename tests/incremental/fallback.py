@@ -55,6 +55,13 @@ struct FingerprintSource {""")
     replace("llvm_backend_cache.cpp", "lb_cache_collect_inputs(gen->info, &inputs);", """
     lb_cache_collect_inputs(gen->info, &inputs);
     if (fp_fault("lookup")) { fp_layout(t_invalid); }""")
+    replace("llvm_backend_cache.cpp", "auto &objc = r->deps[lbCache_ObjC];", """
+        auto &objc = r->deps[lbCache_ObjC];
+        if (objc.count >= 3 && fp_fault("objc-request")) { objc[2] ^= 1; }
+        if (objc.count >= 2 && fp_fault("objc-malformed")) { objc[1] = U64_MAX; }""")
+    replace("llvm_backend_cache.cpp", "if (before.entries.count != after.entries.count) {", """
+    if (fp_fault("objc-startup")) { return true; }
+    if (before.entries.count != after.entries.count) {""")
     # A cold cache allows a retry without reusing any Objective-C objects.
     replace("main.cpp", "&& checker->info.uses_objc.load(std::memory_order_relaxed)",
             '&& !fp_fault("objc-retry") && checker->info.uses_objc.load(std::memory_order_relaxed)')
@@ -135,6 +142,42 @@ def check(odin, root, overlays, debug):
     print("Passed", faults, "overlays" if overlays else "objects", flags)
 
 
+def check_objc_misses(odin, root):
+    from objects import build, project_cache
+    from unittest.mock import patch
+
+    src = root / "src"
+    (src / "lib").mkdir(parents=True)
+    (src / "main.odin").write_text('package main\nimport "lib"\nmain :: proc() {lib.use()}\n')
+    lib = src / "lib/lib.odin"
+    source = 'package lib\nimport "base:intrinsics"\nuse :: proc() {_ = intrinsics.objc_find_selector("alpha")}\n'
+    lib.write_text(source)
+    target = "-target:darwin_arm64"
+    build(odin, root, "verify", target)
+    manifest = project_cache(root / "cache") / "manifest.odinc"
+    saved = manifest.read_bytes()
+
+    # A valid but stale request must fail even if the caller's object is identical.
+    for fault, message in [("objc-request", "Objective-C request mismatch in 'lib'"),
+                           ("objc-startup", "Object cache mismatch in 'builtin'")]:
+        if fault == "objc-startup":
+            lib.write_text(source.replace("alpha", "omega"))
+        with patch.dict(os.environ, ODIN_TEST_FAULT=fault):
+            try:
+                build(odin, root, "verify", target)
+            except AssertionError as error:
+                assert message in str(error), error
+            else:
+                raise AssertionError(f"accepted {fault}")
+        assert manifest.read_bytes() == saved
+
+    with patch.dict(os.environ, ODIN_TEST_FAULT="objc-malformed"):
+        rebuilt, log = build(odin, root, "verify", target)
+    full, _ = build(odin, root, "diagnostic", target)
+    assert rebuilt == full and ", 0 verified," in log, log
+    print("Passed Objective-C stale requests, stale startup and malformed metadata")
+
+
 def check_objc_retry(odin, root):
     from objects import OBJC_COUNTER, build
     from unittest.mock import patch
@@ -158,6 +201,8 @@ def run(odin):
     os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
     with tempfile.TemporaryDirectory() as tmp:
         check_objc_retry(odin, Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        check_objc_misses(odin, Path(tmp))
     for overlays in (False, True):
         for debug in (False, True):
             with tempfile.TemporaryDirectory() as tmp:

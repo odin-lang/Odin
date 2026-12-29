@@ -8246,7 +8246,16 @@ gb_internal GB_COMPARE_PROC(fini_procedures_cmp) {
 	return init_procedures_cmp(b, a);
 }
 
+gb_internal GB_COMPARE_PROC(objc_method_data_cmp) {
+	ObjcMethodData const *x = cast(ObjcMethodData const *)a;
+	ObjcMethodData const *y = cast(ObjcMethodData const *)b;
+	return entity_source_order_cmp(x->proc_entity, y->proc_entity);
+}
+
 gb_internal void check_sort_init_and_fini_procedures(Checker *c) {
+	for (auto &kv : c->info.objc_method_implementations) {
+		array_sort(kv.value, objc_method_data_cmp);
+	}
 	array_sort(c->info.objc_class_implementations, init_procedures_cmp);
 	array_sort(c->info.init_procedures, init_procedures_cmp);
 	array_sort(c->info.fini_procedures, fini_procedures_cmp);

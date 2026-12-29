@@ -1065,7 +1065,7 @@ main :: proc() {total = caller(42)}
     cache = project_cache(root / "cache")
     manifest = cache / "manifest.odinc"
     snapshot = manifest.read_bytes()
-    assert snapshot[:8] == b"ODNC\x01\x00\x04\x00"
+    assert snapshot[:8] == b"ODNC\x01\x00\x05\x00"
     obsolete = cache / "overlays.odinc"
     obsolete.write_bytes(b"obsolete")
     # Magic, invalid and unknown kinds, version, checksum and payload.
@@ -1809,10 +1809,9 @@ def check_darwin(odin):
                 def fallback(source):
                     lib.write_text(source)
                     full, _ = build(odin, root, "diagnostic", *flags)
-                    for mode in ("cache", "verify"):
-                        objects, log = build(odin, root, mode, *flags)
-                        assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
-                        assert "LLVM modules: 0 skipped," in log and "Object cache:" not in log, log
+                    objects, log = build(odin, root, "cache", *flags)
+                    assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
+                    assert "LLVM modules: 0 skipped," in log and "Object cache:" not in log, log
                     return full["builtin.obj"]
 
                 # No Objective-C class attribute is needed to request startup globals.
@@ -1845,6 +1844,102 @@ def check_darwin(odin):
                 assert manifest.read_bytes() == snapshot
                 lib.write_text(header + value)
                 assert compare(odin, root, *flags, generated=0) == edited
+                check_objc_shadow(odin, root, flags)
+
+
+def check_objc_shadow(odin, root, flags):
+    main = root / "src/main.odin"
+    lib = root / "src/lib/value.odin"
+    manifest = project_cache(root / "cache") / "manifest.odinc"
+    header = 'package main\nimport "lib"\nimport "base:intrinsics"\n'
+    call = header + 'main :: proc() {lib.use()}\n'
+    source = 'package lib\nimport "base:intrinsics"\nuse :: proc() {_ = intrinsics.objc_find_selector("alpha")}\n'
+
+    def check(library, caller=call, misses=None):
+        lib.write_text(library)
+        main.write_text(caller)
+        full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
+        objects, log = build(odin, root, "verify", "-thread-count:8", "-internal-shuffle-global-entities:1879", *flags)
+        assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
+        assert "LLVM modules: 0 skipped," in log and "Object cache: 0 reused," in log, log
+        if misses is not None:
+            assert f", {len(full)-misses} verified," in log, log
+        return full
+
+    first = check(source)
+    assert b"alpha" in manifest.read_bytes()
+    assert check(source, misses=0) == first
+    # Requesting the same selector in two modules leaves startup unchanged.
+    duplicate = call.replace("lib.use()", 'lib.use(); _ = intrinsics.objc_find_selector("alpha")')
+    assert check(source, duplicate, 1)["builtin.obj"] == first["builtin.obj"]
+    renamed = source.replace("alpha", "omega")
+    both = check(renamed, duplicate, 2)
+    assert b"alpha" in both["builtin.obj"] and b"omega" in both["builtin.obj"]
+    # Remove the only module that requests omega.
+    single = check(renamed, duplicate.replace('import "lib"', '').replace("lib.use(); ", ""))
+    assert b"omega" not in single["builtin.obj"] and b"omega" not in manifest.read_bytes()
+    assert b"alpha" in single["builtin.obj"]
+
+    # Only the binding changes. The caller inherits a class method through using.
+    bindings = """package lib
+import "base:intrinsics"
+@(objc_class="Father")
+Parent :: struct {using _: intrinsics.objc_object}
+@(objc_class="First")
+Child :: struct {using _: Parent}
+foreign import objc "system:objc"
+foreign objc {
+    @(objc_type=Parent, objc_name="read", objc_selector="getA", objc_is_class_method=true)
+    Parent_read :: proc() -> i32 ---
+}
+"""
+    caller = header + "result: i32\nmain :: proc() {result = lib.Child.read()}\n"
+    original = check(bindings, caller)
+    changed = bindings.replace("getA", "getB")
+    method = check(changed, caller, 2)
+    receiver = check(changed.replace("First", "Other"), caller, 2)
+    for name in ("main.obj", "builtin.obj"):
+        assert original[name] != method[name] and method[name] != receiver[name]
+    direct = caller.replace("lib.Child.read()", 'intrinsics.objc_send(i32, lib.Child, "getB")')
+    check(changed, direct)
+    check(changed.replace("First", "Third"), direct)
+    poly = header + """get :: proc($T: typeid) -> i32 {return T.read()}
+result: i32
+main :: proc() {result = get(lib.Child)}
+"""
+    check(bindings, poly)
+    check(changed.replace("First", "Other"), poly)
+
+    counter = "package lib\n" + OBJC_COUNTER + "use :: proc() {}\n"
+    original = check(counter)
+    assert check(counter, misses=0) == original
+    body = check(counter.replace("return 2", "return 3"))
+    assert original["builtin.obj"] == body["builtin.obj"] and original["lib.obj"] != body["lib.obj"]
+    for edit in (counter.replace('objc_selector="NSObject"', 'objc_selector="fetch"'),
+                 counter.replace("ctx: runtime.Context", "ctx: runtime.Context, extra: int"),
+                 counter.replace("provider ::", "other ::").replace("=provider)", "=other)"),
+                 counter.replace("-> i32", "-> f32")):
+        assert check(edit)["builtin.obj"] != original["builtin.obj"]
+    subclass = counter.replace("return 2", "return intrinsics.objc_super(self)->fetch()") + """
+foreign import objc "system:objc"
+foreign objc {
+    @(objc_type=Object, objc_selector="fetch", objc_name="fetch")
+    fetch :: proc(self: ^Object) -> i32 ---
+}
+"""
+    parent = check(subclass)
+    other = check(subclass.replace('objc_class="NSObject"', 'objc_class="MyObject"'))
+    assert other["builtin.obj"] != parent["builtin.obj"]
+    ivar = call.replace("lib.use()", "self: ^lib.Counter; _ = intrinsics.objc_ivar_get(self)")
+    check(counter, ivar)
+    assert b"Counter" in manifest.read_bytes()
+    check(counter.replace('objc_class="Counter"', 'objc_class="Changed"'), ivar)
+    assert b"Changed" in manifest.read_bytes()
+
+    # A verified Objective-C snapshot must never supply hits to a plain build.
+    main.write_text("package main\nmain :: proc() {}\n")
+    plain = compare(odin, root, *flags)
+    assert compare(odin, root, *flags, generated=0) == plain
 
 
 def check_glibc_versions(odin):

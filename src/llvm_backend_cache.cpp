@@ -27,6 +27,7 @@ enum lbCacheDependency {
 	lbCache_Locations,        // Position keys of procedures that emitted runtime locations
 	lbCache_Overlay,          // Optional baseline object hash, module context and procedure records
 	lbCache_Patch,            // Current edit key and object hash, relative to the saved baseline
+	lbCache_ObjC,             // Direct class, selector and ivar requests before startup registration
 	lbCache_GlibcDefinitions, // Indices of glibc names defined by this module after optimization
 	lbCache_COUNT,
 };
@@ -584,6 +585,8 @@ gb_internal void lb_init_module_fingerprint(lbModule *m, isize index, u64 id) {
 	}
 }
 
+gb_internal void lb_fp_objc_startup(CheckerInfo *info, Fingerprint *h);
+
 gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_fingerprint) {
 	if (build_context.fingerprint_mode == Fingerprint_Diagnostics && !lb_ensure_cache_directory(build_context.fingerprint_dir)) {
 		return false;
@@ -683,6 +686,9 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			fp_add(startup, fp_type_id(view.type));
 			fp_add(startup, view.view);
 		}
+	}
+	if (info->objc_class_implementations.count != 0 && build_context.metrics.os == TargetOs_darwin) {
+		lb_fp_objc_startup(info, startup);
 	}
 	fp_name(startup, info->entry_point);
 	for (Entity *e : info->init_procedures) {
@@ -858,7 +864,7 @@ GB_STATIC_ASSERT(gb_size_of(lbCacheHeader) == 16);
 gb_global lbCacheHeader const lb_manifest_header = {
 	{'O', 'D', 'N', 'C'},
 	lbCacheHeader_Manifest,
-	4, // Format version
+	5, // Format version
 	0, // Payload checksum
 };
 
@@ -946,6 +952,10 @@ gb_internal u64 lb_cache_hash(String data) {
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
 	fp_add(&h, gen->cache->compiler);
+	if (build_context.metrics.os == TargetOs_darwin) {
+		// A verification snapshot with Objective-C requests must never supply ordinary hits.
+		fp_add(&h, gen->info->uses_objc.load(std::memory_order_relaxed));
+	}
 	fp_add(&h, build_context.minimum_glibc_version);
 	fp_add(&h, build_context.internal_reuse_overlays);
 	if (build_context.internal_reuse_overlays || build_context.internal_verify_overlay_links) {
@@ -1144,6 +1154,32 @@ gb_internal bool lb_cache_valid_calls(Array<u64> const &calls) {
 	return true;
 }
 
+enum lbObjCRequestKind : u64 {
+	lbObjCRequest_Invalid,
+	lbObjCRequest_Class,
+	lbObjCRequest_Selector,
+	lbObjCRequest_Ivar,
+	lbObjCRequest_COUNT,
+};
+
+// Keep the kind in the comparison key. A class and a selector can have the same name.
+gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requests = nullptr) {
+	for (isize i = 0; i < words.count; /**/) {
+		if (words.count-i < 2 || words[i] == lbObjCRequest_Invalid || words[i] >= lbObjCRequest_COUNT) {
+			return false;
+		}
+		u64 len = words[i+1];
+		if (len > cast(u64)(words.count-i-2)*8) {
+			return false;
+		}
+		if (requests != nullptr) {
+			string_set_add(requests, make_string(cast(u8 *)(words.data+i), 2*gb_size_of(u64)+cast(isize)len));
+		}
+		i += 2 + (cast(isize)len+7)/8;
+	}
+	return true;
+}
+
 gb_internal bool lb_cache_read(lbGenerator *gen) {
 	String data = cache_read_file(gen->cache->manifest);
 	isize size = gb_size_of(u64);
@@ -1203,6 +1239,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 	// Lists borrow the manifest. Remap its owner indices in place before
 	// replaying or publishing a hit in the new module order.
 	gen->removed_debug_types.allocator = permanent_allocator();
+	gen->removed_objc_requests.allocator = permanent_allocator();
 	bool removed_views = false;
 	for (lbCacheOwner const &entry : owners) {
 		lbModule *m = entry.module;
@@ -1233,7 +1270,8 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			return false;
 		}
 
-		if (!lb_cache_valid_calls(r->deps[lbCache_Calls])) {
+		auto &objc = r->deps[lbCache_ObjC];
+		if (!lb_cache_valid_calls(r->deps[lbCache_Calls]) || !lb_cache_objc_requests(objc)) {
 			return false;
 		}
 
@@ -1259,6 +1297,9 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 			auto &types = r->deps[lbCache_Types];
 			if (types.count != 0) {
 				array_add_elems(&gen->removed_debug_types, types.data, types.count);
+			}
+			if (objc.count != 0) {
+				array_add_elems(&gen->removed_objc_requests, objc.data, objc.count);
 			}
 			removed_views |= r->deps[lbCache_Views].count != 0;
 			continue;
@@ -1519,6 +1560,74 @@ gb_internal void lb_cache_append_bytes(Array<u64> *words, String data) {
 	array_resize(words, start + (data.len+7)/8);
 	(*words)[words->count-1] = 0;
 	gb_memcopy(words->data+start, data.text, data.len);
+}
+
+gb_internal void lb_cache_objc_names(Array<u64> *words, lbObjCRequestKind kind, StringMap<lbAddr> &map) {
+	if (map.count == 0) {
+		return;
+	}
+	auto names = array_make<String>(temporary_allocator(), 0, map.count);
+	for (auto const &entry : map) {
+		array_add(&names, entry.key);
+	}
+	array_sort(names, string_cmp);
+	for (String name : names) {
+		array_add(words, cast(u64)kind);
+		lb_cache_append_bytes(words, name);
+	}
+}
+
+// Only requests originating in the module belong in its record. Implementations,
+// superclasses and wrapper requests are derived from the current checker below.
+gb_internal bool lb_cache_objc_startup(lbGenerator *gen) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	StringSet before = {};
+	StringSet after  = {};
+	string_set_init(&before);
+	string_set_init(&after);
+	defer (string_set_destroy(&before));
+	defer (string_set_destroy(&after));
+
+	lb_cache_objc_requests(gen->removed_objc_requests, &before);
+
+	for (lbModule *m : gen->all_modules) {
+		auto *fp = m->fingerprint;
+		auto &old = fp->previous.deps[lbCache_ObjC];
+		auto &now = fp->current.deps[lbCache_ObjC];
+
+		lb_cache_objc_names(&now, lbObjCRequest_Class,    m->objc_classes);
+		lb_cache_objc_names(&now, lbObjCRequest_Selector, m->objc_selectors);
+		lb_cache_objc_names(&now, lbObjCRequest_Ivar,     m->objc_ivars);
+
+		if (fp->candidate && lb_cache_bytes(old) != lb_cache_bytes(now)) {
+			gb_printf_err("Objective-C request mismatch in '%.*s'\n", LIT(m->file_stem));
+			return false;
+		}
+
+		lb_cache_objc_requests(old, &before);
+		lb_cache_objc_requests(fp->candidate ? old : now, &after);
+	}
+
+	auto *startup = &gen->default_module;
+	if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+		for (auto const &entry : after.entries) {
+			lb_cache_input(startup, lb_cache_hash(entry.value), false);
+		}
+		return true;
+	}
+
+	if (before.entries.count != after.entries.count) {
+		lb_cache_invalidate(startup);
+	} else {
+		for (auto const &entry : after.entries) {
+			if (!string_set_exists(&before, entry.value)) {
+				lb_cache_invalidate(startup);
+				break;
+			}
+		}
+	}
+	return true;
 }
 
 gb_internal void lb_cache_view(lbModule *m, String view) {

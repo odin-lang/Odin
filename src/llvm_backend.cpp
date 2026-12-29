@@ -1754,6 +1754,27 @@ String lb_get_objc_type_encoding(Type *t, isize pointer_depth = 0) {
 	return str_lit("");
 }
 
+gb_internal String lb_objc_method_encoding(ObjcMethodData const &md) {
+	auto &proc = md.proc_entity->type->Proc;
+	GB_ASSERT(proc.result_count <= 1);
+
+	String encoding = str_lit("v");
+	if (proc.result_count != 0) {
+		encoding = lb_get_objc_type_encoding(proc.results->Tuple.variables[0]->type);
+	}
+
+	String receiver = md.ac.objc_is_class_method ? str_lit("#:") : str_lit("@:");
+	encoding = concatenate_strings(temporary_allocator(), encoding, receiver);
+
+	for (isize i = md.ac.objc_is_class_method ? 0 : 1;
+	     i < proc.param_count; i++) {
+		String param = lb_get_objc_type_encoding(proc.params->Tuple.variables[i]->type);
+		encoding = concatenate_strings(temporary_allocator(), encoding, param);
+	}
+
+	return encoding;
+}
+
 struct lbObjCGlobalClass {
 	lbObjCGlobal g;
 	union {
@@ -1843,10 +1864,32 @@ gb_internal GB_COMPARE_PROC(objc_class_type_cmp) {
 	return entity_source_order_cmp(x->Named.type_name, y->Named.type_name);
 }
 
-gb_internal GB_COMPARE_PROC(objc_method_data_cmp) {
-	ObjcMethodData const *x = cast(ObjcMethodData const *)a;
-	ObjcMethodData const *y = cast(ObjcMethodData const *)b;
-	return entity_source_order_cmp(x->proc_entity, y->proc_entity);
+gb_internal void lb_fp_objc_startup(CheckerInfo *info, Fingerprint *h) {
+	FingerprintContext c = {};
+	c.info = info;
+
+	map_init(&c.compounds);
+	defer (map_destroy(&c.compounds));
+
+	for (Entity *e : info->objc_class_implementations) {
+		auto &tn = e->TypeName;
+		fp_add(h, fp_interface(&c, e));
+		fp_add(h, fp_interface(&c, tn.objc_context_provider));
+		if (tn.objc_ivar != nullptr) {
+			fp_add(h, type_size_of(tn.objc_ivar));
+			fp_add(h, type_align_of(tn.objc_ivar));
+		}
+
+		auto *methods = map_get(&info->objc_method_implementations, e->type);
+		if (methods == nullptr) {
+			continue;
+		}
+		for (auto const &md : *methods) {
+			fp_add(h, fp_interface(&c, md.proc_entity));
+			fp_add(h, md.ac.objc_name);
+			fp_add(h, lb_objc_method_encoding(md));
+		}
+	}
 }
 
 gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
@@ -1918,10 +1961,6 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		array_add(&referenced_classes, g);
 	}
 	array_sort(referenced_classes, objc_global_cmp);
-
-	for (auto &kv : m->info->objc_method_implementations) {
-		array_sort(kv.value, objc_method_data_cmp);
-	}
 
 	// Add all class globals to a map so that we can look them up dynamically
 	// in order to resolve out-of-order because classes that are being implemented
@@ -2132,26 +2171,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 			}
 			lb_end_procedure_body(wrapper_proc);
 
-			// Add the method to the class
-			String method_encoding = str_lit("v");
-
-			GB_ASSERT(method_type->Proc.result_count <= 1);
-			if (method_type->Proc.result_count != 0) {
-				method_encoding = lb_get_objc_type_encoding(method_type->Proc.results->Tuple.variables[0]->type);
-			}
-
-			if (!md.ac.objc_is_class_method) {
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, str_lit("@:"));
-			} else {
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, str_lit("#:"));
-			}
-
-			for (isize i = 0; i < method_param_count; i++) {
-				Type *param_type = method_type->Proc.params->Tuple.variables[i + method_param_offset]->type;
-				String param_encoding = lb_get_objc_type_encoding(param_type);
-
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, param_encoding);
-			}
+			String method_encoding = lb_objc_method_encoding(md);
 
 			// Emit method registration
 			lbAddr* sel_address = string_map_get(&m->objc_selectors, md.ac.objc_selector);
@@ -4765,6 +4785,11 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	if (gen->objc_names) {
 		TIME_SECTION("Finalize objc names");
+		if (gen->cache != nullptr || build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+			if (info->uses_objc.load(std::memory_order_relaxed) && !lb_cache_objc_startup(gen)) {
+				return false;
+			}
+		}
 		lb_finalize_objc_names(gen, gen->objc_names);
 	}
 
