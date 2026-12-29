@@ -903,6 +903,9 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
 	fp_add(&h, ODIN_VERSION);
 	fp_add(&h, build_context.internal_reuse_overlays);
+	if (build_context.internal_reuse_overlays || build_context.internal_verify_overlay_links) {
+		fp_add(&h, str_lit("packed-rdata"));
+	}
 #ifdef GIT_SHA
 	fp_add(&h, str_lit(GIT_SHA));
 #endif

@@ -748,11 +748,12 @@ main :: proc() {
                 for name in ("reference.exe", "overlay.exe"):
                     assert subprocess.run([folder / name]).returncode == expected
 
-                if "-debug" in flags:
-                    digest = hashlib.md5(main.read_bytes()).digest()
-                    for kind in ("full", "base", "patch"):
-                        obj, = folder.glob(f"odin-{kind}-*.obj")
-                        data = obj.read_bytes()
+                digest = hashlib.md5(main.read_bytes()).digest()
+                for kind in ("full", "base", "patch"):
+                    obj, = folder.glob(f"odin-{kind}-*.obj")
+                    data = obj.read_bytes()
+                    assert b".rdata$odin" not in data, obj
+                    if "-debug" in flags:
                         assert digest in data, obj
                         if static is not None:
                             # S_LDATA32, type index, offset, section and local name.
@@ -927,6 +928,22 @@ main :: proc() {os.exit(first(0) + second())}
             check(buffers, 188)
             check(buffers.replace("+ 1", "+ 2"), 189, patched=1, lowered_bodies=1)
             check(buffers.replace('cstring("A")', 'cstring("B")'), 189, fallback=1)
+
+            # Growing the first string can move the retained array. When
+            # patching second, verify the array and its string relocations
+            # without requiring the preceding string in the patch.
+            packed = """package main
+import "core:os"
+first :: #force_no_inline proc(i: int) -> int {s := "apple"; return int(s[i])}
+second :: #force_no_inline proc(i: int) -> int {
+    s := [8]string{"berry", "date", "pine", "pear", "peach", "lemon", "lime", "orange"}
+    return int(s[i][0])
+}
+main :: proc() {os.exit(first(0) + second(0))}
+"""
+            check(packed, 195)
+            check(packed.replace("apple", "cranberry"), 197, patched=1)
+            check(packed.replace("berry", "fig"), 199, patched=1)
 
             # Inserting a literal must not rename unrelated private symbols.
             literals = """package main
