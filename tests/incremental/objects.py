@@ -12,8 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def build(odin, root, mode, *flags, corrupt=False, argv0=None):
-    cache = root / "cache"
+def build(odin, root, mode, *flags, corrupt=False, argv0=None, cache=None):
+    if cache is None:
+        cache = root / "cache"
     with tempfile.TemporaryDirectory(dir=root) as out:
         flag = {
             "full": "-use-separate-modules",
@@ -1806,19 +1807,6 @@ def check_darwin(odin):
                 header = 'package lib\nimport "base:intrinsics"\n'
                 value = "value :: proc() -> i32 {return 2}\n"
 
-                def fallback(source):
-                    lib.write_text(source)
-                    full, _ = build(odin, root, "diagnostic", *flags)
-                    objects, log = build(odin, root, "cache", *flags)
-                    assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
-                    assert "LLVM modules: 0 skipped," in log and "Object cache:" not in log, log
-                    return full["builtin.obj"]
-
-                # No Objective-C class attribute is needed to request startup globals.
-                selector = header + value.replace("return", '_ = intrinsics.objc_find_selector("alpha"); return')
-                assert b"alpha" in fallback(selector)
-                assert not (root / "cache").exists()
-
                 lib.write_text(header + value.replace("return 2", "return 1"))
                 original = compare(odin, root, *flags)
                 assert compare(odin, root, *flags, generated=0) == original
@@ -1832,22 +1820,10 @@ def check_darwin(odin):
                     next(cache.glob("object-*$debug_types$*-*.o")).unlink()
                     assert compare(odin, root, *flags, generated=parts) == edited
 
-                # The unchanged startup module must see requests from the edited library.
-                manifest = cache / "manifest.odinc"
-                snapshot = manifest.read_bytes()
-                assert b"alpha" in fallback(selector)
-                assert b"omega" in fallback(selector.replace("alpha", "omega"))
-                assert b"alpha" in fallback(selector.replace("find_selector", "find_class"))
-                startup = fallback("package lib\n" + OBJC_COUNTER + value)
-                for symbol in (b"objc_lookUpClass", b"sel_registerName", b"ivar_getOffset", b"objc_method::Counter::-read"):
-                    assert symbol in startup, symbol
-                assert manifest.read_bytes() == snapshot
-                lib.write_text(header + value)
-                assert compare(odin, root, *flags, generated=0) == edited
-                check_objc_shadow(odin, root, flags)
+                check_objc_reuse(odin, root, flags)
 
 
-def check_objc_shadow(odin, root, flags):
+def check_objc_reuse(odin, root, flags):
     main = root / "src/main.odin"
     lib = root / "src/lib/value.odin"
     manifest = project_cache(root / "cache") / "manifest.odinc"
@@ -1858,17 +1834,37 @@ def check_objc_shadow(odin, root, flags):
     def check(library, caller=call, misses=None):
         lib.write_text(library)
         main.write_text(caller)
+        # Verify the same edit against an independent snapshot, before it becomes a warm hit.
+        cached, log = build(odin, root, "cache", "-thread-count:8", *flags)
         full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
-        objects, log = build(odin, root, "verify", "-thread-count:8", "-internal-shuffle-global-entities:1879", *flags)
-        assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
-        assert "LLVM modules: 0 skipped," in log and "Object cache: 0 reused," in log, log
+        verified, report = build(odin, root, "verify", "-thread-count:4",
+                                 "-internal-shuffle-global-entities:1879", *flags, cache=root / "shadow")
+        assert cached == full == verified, [k for k in cached.keys() | full.keys() | verified.keys()
+                                           if not cached.get(k) == full.get(k) == verified.get(k)]
+        assert "LLVM modules: 0 skipped," in report and "Object cache: 0 reused," in report, report
         if misses is not None:
-            assert f", {len(full)-misses} verified," in log, log
+            assert f"Object cache: {len(full)-misses} reused, {misses} generated," in log, log
+            assert f", {len(full)-misses} verified," in report, report
+            if misses == 0:
+                check_reuse(log)
         return full
+
+    def replay(expected):
+        # No fresh consumer can supply the startup requests.
+        entry, = manifest.parent.glob("object-builtin-*.o")
+        entry.unlink()
+        cached, log = build(odin, root, "cache", "-thread-count:2", *flags)
+        assert cached == expected and f"Object cache: {len(expected)-1} reused, 1 generated," in log, log
+        assert re.search(r"LLVM modules: [1-9]\d* skipped, 1 generated", log), log
 
     first = check(source)
     assert b"alpha" in manifest.read_bytes()
     assert check(source, misses=0) == first
+    replay(first)
+    # Class and selector namespaces can contain the same spelling.
+    mixed = source.replace('find_selector("alpha")', 'find_class("alpha"); _ = intrinsics.objc_find_selector("alpha")')
+    replay(check(mixed))
+    assert check(source)["builtin.obj"] == first["builtin.obj"]
     # Requesting the same selector in two modules leaves startup unchanged.
     duplicate = call.replace("lib.use()", 'lib.use(); _ = intrinsics.objc_find_selector("alpha")')
     assert check(source, duplicate, 1)["builtin.obj"] == first["builtin.obj"]
@@ -1879,6 +1875,20 @@ def check_objc_shadow(odin, root, flags):
     single = check(renamed, duplicate.replace('import "lib"', '').replace("lib.use(); ", ""))
     assert b"omega" not in single["builtin.obj"] and b"omega" not in manifest.read_bytes()
     assert b"alpha" in single["builtin.obj"]
+
+    # Removing a package can leave every surviving module eligible for reuse.
+    # Only the last request for a name should invalidate startup.
+    exported = source.replace("use :: proc()", '@(export)\nuse :: proc "c" ()')
+    imported = header.replace('import "lib"', '@(require) import "lib"')
+    imported += 'main :: proc() {_ = intrinsics.objc_find_selector("keep")}\n'
+    removed = imported.replace('@(require) import "lib"', "")
+    debug_miss = int("-debug" in flags)
+    check(exported, imported)
+    dropped = check(exported, removed, 1 + debug_miss)
+    assert b"alpha" not in dropped["builtin.obj"]
+    shared = exported.replace("alpha", "keep")
+    check(shared, imported)
+    assert check(shared, removed, debug_miss) == dropped
 
     # Only the binding changes. The caller inherits a class method through using.
     bindings = """package lib
@@ -1891,15 +1901,25 @@ foreign import objc "system:objc"
 foreign objc {
     @(objc_type=Parent, objc_name="read", objc_selector="getA", objc_is_class_method=true)
     Parent_read :: proc() -> i32 ---
+    @(objc_type=Parent, objc_name="other", objc_selector="getC", objc_is_class_method=true)
+    Parent_other :: proc() -> i32 ---
 }
 """
     caller = header + "result: i32\nmain :: proc() {result = lib.Child.read()}\n"
     original = check(bindings, caller)
+    replay(original)
     changed = bindings.replace("getA", "getB")
     method = check(changed, caller, 2)
     receiver = check(changed.replace("First", "Other"), caller, 2)
     for name in ("main.obj", "builtin.obj"):
         assert original[name] != method[name] and method[name] != receiver[name]
+    # Swapping two bindings changes the caller without changing its set of requests.
+    pair = caller.replace("lib.Child.read()", "lib.Child.read() - lib.Child.other()")
+    swapped = changed.replace("getC", "getA").replace("getB", "getC")
+    before = check(bindings, pair)
+    after = check(swapped, pair, 1)
+    assert before["main.obj"] != after["main.obj"] and before["builtin.obj"] == after["builtin.obj"]
+
     direct = caller.replace("lib.Child.read()", 'intrinsics.objc_send(i32, lib.Child, "getB")')
     check(changed, direct)
     check(changed.replace("First", "Third"), direct)
@@ -1912,6 +1932,9 @@ main :: proc() {result = get(lib.Child)}
 
     counter = "package lib\n" + OBJC_COUNTER + "use :: proc() {}\n"
     original = check(counter)
+    for symbol in (b"objc_lookUpClass", b"sel_registerName", b"ivar_getOffset", b"objc_method::Counter::-read"):
+        assert symbol in original["builtin.obj"], symbol
+    replay(original)
     assert check(counter, misses=0) == original
     body = check(counter.replace("return 2", "return 3"))
     assert original["builtin.obj"] == body["builtin.obj"] and original["lib.obj"] != body["lib.obj"]
@@ -1931,12 +1954,15 @@ foreign objc {
     other = check(subclass.replace('objc_class="NSObject"', 'objc_class="MyObject"'))
     assert other["builtin.obj"] != parent["builtin.obj"]
     ivar = call.replace("lib.use()", "self: ^lib.Counter; _ = intrinsics.objc_ivar_get(self)")
-    check(counter, ivar)
+    # The explicit ivar is the sole source of an offset request without an Odin wrapper.
+    explicit = counter.replace("instance_read :: proc(", 'instance_read :: proc "c" (')
+    replay(check(explicit, ivar))
+    replay(check(counter, ivar))
     assert b"Counter" in manifest.read_bytes()
     check(counter.replace('objc_class="Counter"', 'objc_class="Changed"'), ivar)
     assert b"Changed" in manifest.read_bytes()
 
-    # A verified Objective-C snapshot must never supply hits to a plain build.
+    # Returning to plain Odin must drop all Objective-C registrations.
     main.write_text("package main\nmain :: proc() {}\n")
     plain = compare(odin, root, *flags)
     assert compare(odin, root, *flags, generated=0) == plain

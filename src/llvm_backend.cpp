@@ -4783,7 +4783,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	TIME_SECTION("LLVM Share Copy Slots");
 	lb_share_copy_slots(gen);
 
-	if (gen->objc_names) {
+	if (build_context.metrics.os == TargetOs_darwin) {
 		TIME_SECTION("Finalize objc names");
 		if (gen->cache != nullptr || build_context.fingerprint_mode == Fingerprint_Diagnostics) {
 			if (info->uses_objc.load(std::memory_order_relaxed) && !lb_cache_objc_startup(gen)) {
@@ -5043,6 +5043,12 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (lb_using_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
+		// Removing the last user can change startup even if no surviving module needs IR.
+		if (gen->active_modules.count == 0 && gen->removed_objc_requests.count != 0) {
+			if (!lb_cache_objc_startup(gen) || gen->retry) {
+				return false;
+			}
+		}
 		if (build_context.internal_shadow_overlays) {
 			TIME_SECTION("Plan procedure overlays");
 			if (!lb_overlay_plan(gen)) {

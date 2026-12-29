@@ -1827,7 +1827,7 @@ gb_internal void init_checker_info(CheckerInfo *i) {
 
 	map_init(&i->objc_msgSend_types);
 	array_init(&i->objc_class_implementations, a, 0, 0);
-	string_set_init(&i->objc_class_name_set, 0);
+	string_map_init(&i->objc_class_by_name, 0);
 	map_init(&i->objc_method_implementations);
 
 	string_map_init(&i->load_file_cache);
@@ -1898,7 +1898,7 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 
 	map_destroy(&i->objc_msgSend_types);
 	array_free(&i->objc_class_implementations);
-	string_set_destroy(&i->objc_class_name_set);
+	string_map_destroy(&i->objc_class_by_name);
 	map_destroy(&i->objc_method_implementations);
 
 	string_map_destroy(&i->load_file_cache);

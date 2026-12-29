@@ -267,6 +267,14 @@ struct lbEntityCorrection {
 	char const *cname;
 };
 
+enum lbObjCRequestKind : u64 {
+	lbObjCRequest_Invalid,
+	lbObjCRequest_Class,
+	lbObjCRequest_Selector,
+	lbObjCRequest_Ivar,
+	lbObjCRequest_COUNT,
+};
+
 struct lbObjCGlobal {
 	lbModule *module;
 	gbString  global_name;

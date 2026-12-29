@@ -58,13 +58,11 @@ struct FingerprintSource {""")
     replace("llvm_backend_cache.cpp", "auto &objc = r->deps[lbCache_ObjC];", """
         auto &objc = r->deps[lbCache_ObjC];
         if (objc.count >= 3 && fp_fault("objc-request")) { objc[2] ^= 1; }
-        if (objc.count >= 2 && fp_fault("objc-malformed")) { objc[1] = U64_MAX; }""")
+        if (objc.count >= 2 && fp_fault("objc-malformed")) { objc[1] = U64_MAX; }
+        if (objc.count >= 2 && fp_fault("objc-ivar")) { objc[0] = lbObjCRequest_Ivar; }""")
     replace("llvm_backend_cache.cpp", "if (before.entries.count != after.entries.count) {", """
     if (fp_fault("objc-startup")) { return true; }
     if (before.entries.count != after.entries.count) {""")
-    # A cold cache allows a retry without reusing any Objective-C objects.
-    replace("main.cpp", "&& checker->info.uses_objc.load(std::memory_order_relaxed)",
-            '&& !fp_fault("objc-retry") && checker->info.uses_objc.load(std::memory_order_relaxed)')
     replace("llvm_backend.cpp", "lb_cache_check_shared(gen);", """
             lb_cache_check_shared(gen);
             if (fp_fault("retry") && gen->previous == nullptr) { gen->retry = true; }
@@ -175,7 +173,15 @@ def check_objc_misses(odin, root):
         rebuilt, log = build(odin, root, "verify", target)
     full, _ = build(odin, root, "diagnostic", target)
     assert rebuilt == full and ", 0 verified," in log, log
-    print("Passed Objective-C stale requests, stale startup and malformed metadata")
+    # Force startup to consume a cached ivar request whose class cannot be resolved.
+    entry, = manifest.parent.glob("object-builtin-*.o")
+    entry.unlink()
+    with patch.dict(os.environ, ODIN_TEST_FAULT="objc-ivar"):
+        rebuilt, log = build(odin, root, "cache", target)
+    assert rebuilt == full and "Object cache: 0 reused," in log, log
+    warm, log = build(odin, root, "cache", target)
+    assert warm == full and "0 generated," in log, log
+    print("Passed Objective-C stale requests, stale startup, malformed metadata and unresolved ivars")
 
 
 def check_objc_retry(odin, root):

@@ -664,8 +664,9 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 				e->TypeName.objc_context_provider  = ac.objc_context_provider;
 
 				mutex_lock(&ctx->info->objc_class_name_mutex);
-				bool class_exists = string_set_update(&ctx->info->objc_class_name_set, ac.objc_class);
+				bool class_exists = string_map_get(&ctx->info->objc_class_by_name, ac.objc_class) != nullptr;
 				if (!class_exists) {
+					string_map_set(&ctx->info->objc_class_by_name, ac.objc_class, e->type);
 					array_add(&ctx->info->objc_class_implementations, e);
 				}
 				mutex_unlock(&ctx->info->objc_class_name_mutex);

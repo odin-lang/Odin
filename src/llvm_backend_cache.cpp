@@ -953,7 +953,6 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
 	fp_add(&h, gen->cache->compiler);
 	if (build_context.metrics.os == TargetOs_darwin) {
-		// A verification snapshot with Objective-C requests must never supply ordinary hits.
 		fp_add(&h, gen->info->uses_objc.load(std::memory_order_relaxed));
 	}
 	fp_add(&h, build_context.minimum_glibc_version);
@@ -1154,16 +1153,7 @@ gb_internal bool lb_cache_valid_calls(Array<u64> const &calls) {
 	return true;
 }
 
-enum lbObjCRequestKind : u64 {
-	lbObjCRequest_Invalid,
-	lbObjCRequest_Class,
-	lbObjCRequest_Selector,
-	lbObjCRequest_Ivar,
-	lbObjCRequest_COUNT,
-};
-
-// Keep the kind in the comparison key. A class and a selector can have the same name.
-gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requests = nullptr) {
+gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requests = nullptr, lbModule *replay = nullptr) {
 	for (isize i = 0; i < words.count; /**/) {
 		if (words.count-i < 2 || words[i] == lbObjCRequest_Invalid || words[i] >= lbObjCRequest_COUNT) {
 			return false;
@@ -1171,6 +1161,20 @@ gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requ
 		u64 len = words[i+1];
 		if (len > cast(u64)(words.count-i-2)*8) {
 			return false;
+		}
+		if (replay != nullptr) {
+			auto kind = cast(lbObjCRequestKind)words[i];
+			String name = make_string(cast(u8 *)(words.data+i+2), cast(isize)len);
+			Type *impl = nullptr;
+			if (kind != lbObjCRequest_Selector) {
+				if (Type **found = string_map_get(&replay->info->objc_class_by_name, name)) {
+					impl = *found;
+				}
+				if (kind == lbObjCRequest_Ivar && (impl == nullptr || impl->Named.type_name->TypeName.objc_ivar == nullptr)) {
+					return false;
+				}
+			}
+			lb_enqueue_objc_global(replay, kind, name, impl);
 		}
 		if (requests != nullptr) {
 			string_set_add(requests, make_string(cast(u8 *)(words.data+i), 2*gb_size_of(u64)+cast(isize)len));
@@ -1596,6 +1600,17 @@ gb_internal bool lb_cache_objc_startup(lbGenerator *gen) {
 		auto &old = fp->previous.deps[lbCache_ObjC];
 		auto &now = fp->current.deps[lbCache_ObjC];
 
+		lb_cache_objc_requests(old, &before);
+		if (m->cached) {
+			lbModule *replay = gen->default_module.cached ? nullptr : m;
+			if (!lb_cache_objc_requests(old, &after, replay)) {
+				gen->cache->rebuild = true;
+				gen->retry = true;
+				return false;
+			}
+			continue;
+		}
+
 		lb_cache_objc_names(&now, lbObjCRequest_Class,    m->objc_classes);
 		lb_cache_objc_names(&now, lbObjCRequest_Selector, m->objc_selectors);
 		lb_cache_objc_names(&now, lbObjCRequest_Ivar,     m->objc_ivars);
@@ -1605,8 +1620,7 @@ gb_internal bool lb_cache_objc_startup(lbGenerator *gen) {
 			return false;
 		}
 
-		lb_cache_objc_requests(old, &before);
-		lb_cache_objc_requests(fp->candidate ? old : now, &after);
+		lb_cache_objc_requests(now, &after);
 	}
 
 	auto *startup = &gen->default_module;

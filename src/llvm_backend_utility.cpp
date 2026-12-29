@@ -2611,101 +2611,74 @@ gb_internal void lb_set_wasm_export_attributes(LLVMValueRef value, String export
 }
 
 
-gb_internal lbAddr lb_handle_objc_find_or_register_selector(lbProcedure *p, String const &name) {
-	lbModule *m = p->module;
-	lbAddr *found = string_map_get(&m->objc_selectors, name);
-	if (found) {
+gb_internal lbObjCGlobal lb_enqueue_objc_global(lbModule *m, lbObjCRequestKind kind, String name, Type *impl) {
+	lbObjCGlobal g = {};
+	g.module = m;
+	g.name = name;
+	g.class_impl_type = impl;
+
+	MPSCQueue<lbObjCGlobal> *queue = nullptr;
+	char const *prefix = nullptr;
+	switch (kind) {
+	case lbObjCRequest_Class:
+		queue = &m->gen->objc_classes;
+		prefix = "__$objc_Class::";
+		g.type = t_objc_Class;
+		break;
+	case lbObjCRequest_Selector:
+		queue = &m->gen->objc_selectors;
+		prefix = "__$objc_SEL::";
+		g.type = t_objc_SEL;
+		break;
+	case lbObjCRequest_Ivar:
+		queue = &m->gen->objc_ivars;
+		prefix = "__$objc_ivar::";
+		g.type = t_int;
+		break;
+	default:
+		GB_PANIC("Invalid Objective-C request");
+	}
+	g.global_name = gb_string_make(permanent_allocator(), prefix);
+	g.global_name = gb_string_append_length(g.global_name, name.text, name.len);
+	mpsc_enqueue(queue, g);
+	return g;
+}
+
+gb_internal lbAddr lb_objc_global(lbModule *m, StringMap<lbAddr> *globals, lbObjCRequestKind kind, String name, Type *impl) {
+	if (lbAddr *found = string_map_get(globals, name)) {
 		return *found;
 	}
 
-	lbModule *default_module = &p->module->gen->default_module;
+	lbObjCGlobal g = lb_enqueue_objc_global(m, kind, name, impl);
+	LLVMTypeRef t = lb_type(m, g.type);
+	lbValue v = {};
+	v.value = LLVMAddGlobal(m->mod, t, g.global_name);
+	v.type = kind == lbObjCRequest_Ivar ? t_int_ptr : alloc_type_pointer(g.type);
 
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_SEL::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	LLVMTypeRef t = lb_type(m, t_objc_SEL);
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type = alloc_type_pointer(t_objc_SEL);
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstNull(t));
-		lb_add_member(m, make_string_c(global_name), g);
+	if (m == &m->gen->default_module) {
+		LLVMSetInitializer(v.value, LLVMConstNull(t));
+		lb_add_member(m, make_string_c(g.global_name), v);
 	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
+		LLVMSetLinkage(v.value, LLVMExternalLinkage);
 	}
 
-	mpsc_enqueue(&m->gen->objc_selectors, lbObjCGlobal{m, global_name, name, t_objc_SEL});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_selectors, name, addr);
+	lbAddr addr = lb_addr(v);
+	string_map_set(globals, name, addr);
 	return addr;
+}
+
+gb_internal lbAddr lb_handle_objc_find_or_register_selector(lbProcedure *p, String const &name) {
+	return lb_objc_global(p->module, &p->module->objc_selectors, lbObjCRequest_Selector, name, nullptr);
 }
 
 gb_internal lbAddr lb_handle_objc_find_or_register_class(lbProcedure *p, String const &name, Type *class_impl_type) {
-	lbModule *m = p->module;
-	lbAddr *found = string_map_get(&m->objc_classes, name);
-	if (found) {
-		return *found;
-	}
-
-	lbModule *default_module = &p->module->gen->default_module;
-
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_Class::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	LLVMTypeRef t = lb_type(m, t_objc_Class);
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type = alloc_type_pointer(t_objc_Class);
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstNull(t));
-		lb_add_member(m, make_string_c(global_name), g);
-	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
-	}
-	mpsc_enqueue(&m->gen->objc_classes, lbObjCGlobal{m, global_name, name, t_objc_Class, class_impl_type});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_classes, name, addr);
-	return addr;
+	return lb_objc_global(p->module, &p->module->objc_classes, lbObjCRequest_Class, name, class_impl_type);
 }
 
 gb_internal lbAddr lb_handle_objc_find_or_register_ivar(lbModule *m, Type *self_type) {
-
 	String name = self_type->Named.type_name->TypeName.objc_class_name;
 	GB_ASSERT(name != "");
-
-	lbAddr *found = string_map_get(&m->objc_ivars, name);
-	if (found) {
-		return *found;
-	}
-
-	lbModule *default_module = &m->gen->default_module;
-
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_ivar::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	// Create a global variable to store offset of the ivar in an instance of an object
-	LLVMTypeRef t = lb_type(m, t_int);
-
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type  = t_int_ptr;
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstInt(t, 0, true));
-		lb_add_member(m, make_string_c(global_name), g);
-	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
-	}
-
-	mpsc_enqueue(&m->gen->objc_ivars, lbObjCGlobal{m, global_name, name, t_int, self_type});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_ivars, name, addr);
-	return addr;
+	return lb_objc_global(m, &m->objc_ivars, lbObjCRequest_Ivar, name, self_type);
 }
 
 gb_internal lbValue lb_handle_objc_ivar_for_objc_object_pointer(lbProcedure *p, lbValue self) {

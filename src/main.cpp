@@ -5171,13 +5171,6 @@ int main(int arg_count, char const **arg_ptr) {
 		// Hold the lock across retries and until the linker has finished consuming this snapshot.
 		lbProjectCache cache = {};
 		bool use_cache = lb_using_object_cache() && !fp_incomplete.load();
-
-		// Verification generates all requests. Reuse still needs to replay them into startup IR.
-		if (use_cache && build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
-		    build_context.metrics.os == TargetOs_darwin && checker->info.uses_objc.load(std::memory_order_relaxed)) {
-			debugf("Object cache disabled: Objective-C startup requires all modules\n");
-			use_cache = false;
-		}
 		if (use_cache) {
 			if (!lb_cache_open(&cache, checker)) {
 				return 1;
