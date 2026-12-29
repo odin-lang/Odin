@@ -284,6 +284,9 @@ foreign kernel32 {
 	TerminateProcess          :: proc(hProcess: HANDLE, uExitCode: UINT) -> BOOL ---
 	OpenProcess               :: proc(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE ---
 	OpenThread                :: proc(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwThreadId: DWORD) -> HANDLE ---
+	GetThreadId               :: proc(Thread: HANDLE) -> DWORD ---
+	FlushInstructionCache     :: proc(hProcess: HANDLE, lpBaseAddress: LPCVOID, dwSize: SIZE_T) -> BOOL ---
+	IsDebuggerPresent         :: proc() -> BOOL ---
 	GetThreadContext :: proc(
 		hThread: HANDLE,
 		lpContext: LPCONTEXT,
@@ -503,6 +506,9 @@ foreign kernel32 {
 	HeapAlloc      :: proc(hHeap: HANDLE, dwFlags: DWORD, dwBytes: SIZE_T) -> LPVOID ---
 	HeapReAlloc    :: proc(hHeap: HANDLE, dwFlags: DWORD, lpMem: LPVOID, dwBytes: SIZE_T) -> LPVOID ---
 	HeapFree       :: proc(hHeap: HANDLE, dwFlags: DWORD, lpMem: LPVOID) -> BOOL ---
+	HeapLock       :: proc(hHeap: HANDLE) -> BOOL ---
+	HeapUnlock     :: proc(hHeap: HANDLE) -> BOOL ---
+	HeapWalk       :: proc(hHeap: HANDLE, lpEntry: LPPROCESS_HEAP_ENTRY) -> BOOL ---
 
 	LocalAlloc   :: proc(flags: UINT, bytes: SIZE_T) -> LPVOID ---
 	LocalReAlloc :: proc(mem: LPVOID, bytes: SIZE_T, flags: UINT) -> LPVOID ---
@@ -665,6 +671,18 @@ foreign kernel32 {
 	GetHandleInformation               :: proc(hObject: HANDLE, lpdwFlags: ^DWORD) -> BOOL ---
 
 	RtlCaptureStackBackTrace :: proc(FramesToSkip: ULONG, FramesToCapture: ULONG, BackTrace: [^]PVOID, BackTraceHash: PULONG) -> USHORT ---
+	RtlCaptureContext        :: proc(ContextRecord: PCONTEXT) ---
+	RtlLookupFunctionEntry   :: proc(ControlPc: DWORD64, ImageBase: PDWORD64, HistoryTable: PUNWIND_HISTORY_TABLE) -> PRUNTIME_FUNCTION ---
+	RtlVirtualUnwind         :: proc(
+		HandlerType:      DWORD,
+		ImageBase:        DWORD64,
+		ControlPc:        DWORD64,
+		FunctionEntry:    PRUNTIME_FUNCTION,
+		ContextRecord:    PCONTEXT,
+		HandlerData:      ^PVOID,
+		EstablisherFrame: PDWORD64,
+		ContextPointers:  PKNONVOLATILE_CONTEXT_POINTERS,
+	) -> PEXCEPTION_ROUTINE ---
 	RtlNtStatusToDosError :: proc(status: NTSTATUS) -> ULONG ---
 
 	GetSystemPowerStatus :: proc(lpSystemPowerStatus: ^SYSTEM_POWER_STATUS) -> BOOL ---

@@ -2805,6 +2805,38 @@ INVALID_SET_FILE_POINTER :: ~DWORD(0)
 
 HEAP_ZERO_MEMORY: DWORD : 0x00000008
 
+PROCESS_HEAP_REGION            :: 0x0001
+PROCESS_HEAP_UNCOMMITTED_RANGE :: 0x0002
+PROCESS_HEAP_ENTRY_BUSY        :: 0x0004
+PROCESS_HEAP_SEG_ALLOC         :: 0x0008
+PROCESS_HEAP_ENTRY_MOVEABLE    :: 0x0010
+PROCESS_HEAP_ENTRY_DDESHARE    :: 0x0020
+
+PROCESS_HEAP_ENTRY :: struct {
+	lpData:       PVOID,
+	cbData:       DWORD,
+	cbOverhead:   BYTE,
+	iRegionIndex: BYTE,
+	wFlags:       WORD,
+	using _: struct #raw_union {
+		Block: struct {
+			hMem:       HANDLE,
+			dwReserved: [3]DWORD,
+		},
+		Region: struct {
+			dwCommittedSize:   DWORD,
+			dwUnCommittedSize: DWORD,
+			lpFirstBlock:      LPVOID,
+			lpLastBlock:       LPVOID,
+		},
+	},
+}
+PPROCESS_HEAP_ENTRY  :: ^PROCESS_HEAP_ENTRY
+LPPROCESS_HEAP_ENTRY :: ^PROCESS_HEAP_ENTRY
+
+STATUS_PENDING :: DWORD(0x00000103)
+STILL_ACTIVE   :: STATUS_PENDING
+
 HANDLE_FLAG_INHERIT: DWORD : 0x00000001
 HANDLE_FLAG_PROTECT_FROM_CLOSE :: 0x00000002
 
@@ -3311,6 +3343,15 @@ EXCEPTION_RECORD :: struct {
 	ExceptionInformation: [EXCEPTION_MAXIMUM_PARAMETERS]LPVOID `fmt:"v,NumberParameters"`,
 }
 
+CONTEXT_AMD64           :: 0x00100000
+CONTEXT_CONTROL         :: CONTEXT_AMD64 | 0x00000001
+CONTEXT_INTEGER         :: CONTEXT_AMD64 | 0x00000002
+CONTEXT_SEGMENTS        :: CONTEXT_AMD64 | 0x00000004
+CONTEXT_FLOATING_POINT  :: CONTEXT_AMD64 | 0x00000008
+CONTEXT_DEBUG_REGISTERS :: CONTEXT_AMD64 | 0x00000010
+CONTEXT_FULL            :: CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT
+CONTEXT_ALL             :: CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_DEBUG_REGISTERS
+CONTEXT_XSTATE          :: CONTEXT_AMD64 | 0x00000040
 
 CONTEXT :: struct {
 	P1Home:       DWORD64,
@@ -3439,11 +3480,95 @@ M128A :: struct {
 	Low:  ULONGLONG,
 	High: LONGLONG,
 }
+PM128A :: ^M128A
 
 NEON128 :: struct {
 	Low:  ULONGLONG,
 	High: LONGLONG,
 }
+
+PEXCEPTION_ROUTINE :: #type proc "system" (
+	ExceptionRecord:   ^EXCEPTION_RECORD,
+	EstablisherFrame:  PVOID,
+	ContextRecord:     ^CONTEXT,
+	DispatcherContext: PVOID,
+) -> EXCEPTION_DISPOSITION
+
+RUNTIME_FUNCTION :: struct {
+	BeginAddress: DWORD,
+	EndAddress:   DWORD,
+	using _: struct #raw_union {
+		UnwindInfoAddress: DWORD,
+		UnwindData:        DWORD,
+	},
+}
+PRUNTIME_FUNCTION :: ^RUNTIME_FUNCTION
+
+UNWIND_HISTORY_TABLE_SIZE :: 12
+
+UNWIND_HISTORY_TABLE_ENTRY :: struct {
+	ImageBase:     ULONG_PTR,
+	FunctionEntry: PRUNTIME_FUNCTION,
+}
+PUNWIND_HISTORY_TABLE_ENTRY :: ^UNWIND_HISTORY_TABLE_ENTRY
+
+UNWIND_HISTORY_TABLE :: struct {
+	Count:       DWORD,
+	LocalHint:   BYTE,
+	GlobalHint:  BYTE,
+	Search:      BYTE,
+	Once:        BYTE,
+	LowAddress:  ULONG_PTR,
+	HighAddress: ULONG_PTR,
+	Entry:       [UNWIND_HISTORY_TABLE_SIZE]UNWIND_HISTORY_TABLE_ENTRY,
+}
+PUNWIND_HISTORY_TABLE :: ^UNWIND_HISTORY_TABLE
+
+KNONVOLATILE_CONTEXT_POINTERS :: struct {
+	using _: struct #raw_union {
+		FloatingContext: [16]PM128A,
+		using _: struct {
+			Xmm0:  PM128A,
+			Xmm1:  PM128A,
+			Xmm2:  PM128A,
+			Xmm3:  PM128A,
+			Xmm4:  PM128A,
+			Xmm5:  PM128A,
+			Xmm6:  PM128A,
+			Xmm7:  PM128A,
+			Xmm8:  PM128A,
+			Xmm9:  PM128A,
+			Xmm10: PM128A,
+			Xmm11: PM128A,
+			Xmm12: PM128A,
+			Xmm13: PM128A,
+			Xmm14: PM128A,
+			Xmm15: PM128A,
+		},
+	},
+	using _: struct #raw_union {
+		IntegerContext: [16]PDWORD64,
+		using _: struct {
+			Rax: PDWORD64,
+			Rcx: PDWORD64,
+			Rdx: PDWORD64,
+			Rbx: PDWORD64,
+			Rsp: PDWORD64,
+			Rbp: PDWORD64,
+			Rsi: PDWORD64,
+			Rdi: PDWORD64,
+			R8:  PDWORD64,
+			R9:  PDWORD64,
+			R10: PDWORD64,
+			R11: PDWORD64,
+			R12: PDWORD64,
+			R13: PDWORD64,
+			R14: PDWORD64,
+			R15: PDWORD64,
+		},
+	},
+}
+PKNONVOLATILE_CONTEXT_POINTERS :: ^KNONVOLATILE_CONTEXT_POINTERS
 
 EXCEPTION_POINTERS :: struct {
 	ExceptionRecord: ^EXCEPTION_RECORD,
@@ -4171,6 +4296,45 @@ IMAGE_DEBUG_DIRECTORY :: struct {
 }
 
 IMAGE_DEBUG_TYPE_CODEVIEW :: 2
+
+PIMAGE_TLS_CALLBACK :: #type proc "system" (DllHandle: PVOID, Reason: DWORD, Reserved: PVOID)
+
+IMAGE_TLS_DIRECTORY64 :: struct {
+	StartAddressOfRawData: ULONGLONG,
+	EndAddressOfRawData:   ULONGLONG,
+	AddressOfIndex:        ULONGLONG,
+	AddressOfCallBacks:    ULONGLONG,
+	SizeOfZeroFill:        DWORD,
+	using _: struct #raw_union {
+		Characteristics: DWORD,
+		using _: bit_field DWORD {
+			Reserved0: DWORD | 20,
+			Alignment: DWORD | 4,
+			Reserved1: DWORD | 8,
+		},
+	},
+}
+PIMAGE_TLS_DIRECTORY64 :: ^IMAGE_TLS_DIRECTORY64
+
+IMAGE_TLS_DIRECTORY32 :: struct {
+	StartAddressOfRawData: DWORD,
+	EndAddressOfRawData:   DWORD,
+	AddressOfIndex:        DWORD,
+	AddressOfCallBacks:    DWORD,
+	SizeOfZeroFill:        DWORD,
+	using _: struct #raw_union {
+		Characteristics: DWORD,
+		using _: bit_field DWORD {
+			Reserved0: DWORD | 20,
+			Alignment: DWORD | 4,
+			Reserved1: DWORD | 8,
+		},
+	},
+}
+PIMAGE_TLS_DIRECTORY32 :: ^IMAGE_TLS_DIRECTORY32
+
+IMAGE_TLS_DIRECTORY  :: IMAGE_TLS_DIRECTORY64 when size_of(rawptr) == 8 else IMAGE_TLS_DIRECTORY32
+PIMAGE_TLS_DIRECTORY :: ^IMAGE_TLS_DIRECTORY
 
 SICHINTF              :: DWORD
 SHCONTF               :: DWORD
