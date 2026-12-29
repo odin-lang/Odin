@@ -669,6 +669,9 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 	}
 
 	if (build_context.ODIN_DEBUG) {
+		if (gen->gdb_script.len != 0) {
+			fp_add(startup, gen->gdb_script);
+		}
 		for (RaddbgTypeView const &view : info->raddbg_type_views) {
 			fp_add(startup, fp_type_id(view.type));
 			fp_add(startup, view.view);

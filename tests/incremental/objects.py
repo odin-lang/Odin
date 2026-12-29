@@ -4,10 +4,12 @@ import concurrent.futures
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 def build(odin, root, mode, *flags, corrupt=False, argv0=None):
@@ -74,7 +76,7 @@ def compare(odin, root, *flags, generated=None):
         raise AssertionError(report)
     print(msg.strip())
     # Every completed snapshot should own exactly its current objects.
-    entries = project_cache(root / "cache").glob("object-*.obj")
+    entries = project_cache(root / "cache").glob("object-*")
     assert sorted(p.read_bytes() for p in entries) == sorted(full.values())
     return full
 
@@ -1718,6 +1720,36 @@ main :: proc() {
         raise AssertionError("the last debug type request was lost")
 
 
+def check_elf_debugger(odin):
+    # The GDB script is an optional input to the default module, outside the Odin sources.
+    flags = ("-target:linux_amd64", "-debug")
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+        root = Path(tmp)
+        odin_root = Path(os.environ.get("ODIN_ROOT", Path(odin).resolve().parent))
+        shutil.copytree(odin_root / "base", root / "base")
+        for name in ("core", "vendor", "shared", "src"):
+            (root / name).mkdir()
+        os.environ["ODIN_ROOT"] = tmp
+        (root / "src/main.odin").write_text("package main\nmain :: proc() {}\n")
+        script = root / "base/runtime/odin_debugger.py"
+        script.unlink(missing_ok=True)
+        original = compare(odin, root, *flags)
+        if b".debug_gdb_scripts" in original["builtin.obj"]:
+            raise AssertionError("embedded a missing GDB script")
+
+        # Same length so a content change cannot be detected by file size alone.
+        for contents in (b"# debugger A\n", b"# debugger B\n"):
+            script.write_bytes(contents)
+            edited = compare(odin, root, *flags, generated=1)
+            if b"odin_debugger.py\n" + contents not in edited["builtin.obj"]:
+                raise AssertionError("stale embedded GDB script")
+            compare(odin, root, *flags, generated=0)
+
+        script.unlink()
+        if compare(odin, root, *flags, generated=1) != original:
+            raise AssertionError("removing the GDB script did not restore the original objects")
+
+
 def check_debug_typeid(odin, root):
     # The debugger's typeid enum includes anonymous types even when no named type changes.
     main = root / "src/main.odin"
@@ -2002,6 +2034,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_source_locations(odin, root)
         check_debug_types(odin, root)
         check_debug_typeid(odin, root)
+        check_elf_debugger(odin)
         check_manifest(odin, root)
         check_loads(odin, root)
         check_link(odin, root)

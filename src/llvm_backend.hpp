@@ -305,6 +305,7 @@ struct lbGenerator : LinkerData {
 	String target_cpu;
 	String target_features;
 	String tune_cpu; // empty: tune for the target CPU
+	String gdb_script;
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;

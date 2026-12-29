@@ -504,6 +504,16 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 	gen->info = &c->info;
 
+	// Fingerprint and embed the same bytes, even if lowering has to be retried.
+	if (gen->previous != nullptr) {
+		gen->gdb_script = gen->previous->gdb_script;
+	} else if (build_context.ODIN_DEBUG && !string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) &&
+	           build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
+		String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
+		gbFileContents fc = gb_file_read_contents(permanent_allocator(), false, alloc_cstring(temporary_allocator(), path));
+		gen->gdb_script = make_string(cast(u8 *)fc.data, fc.size);
+	}
+
 	gen->all_modules.allocator = permanent_allocator();
 	map_init(&gen->package_modules, gen->info->packages.count);
 	map_init(&gen->modules_through_ctx, gen->info->packages.count*2);
