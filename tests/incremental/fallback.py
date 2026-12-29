@@ -1,0 +1,148 @@
+"""Run from an x64 MSVC developer prompt with python tests/incremental/fallback.py.
+
+Inject broken checker metadata into a temporary compiler. Valid Odin input cannot
+reliably trigger these failures, and the normal compiler has no fault switches.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def instrument(src):
+    def replace(file, anchor, replacement):
+        path = src / file
+        text = path.read_text(encoding="utf-8")
+        assert text.count(anchor) == 1, anchor
+        path.write_text(text.replace(anchor, replacement), encoding="utf-8")
+
+    replace("fingerprint.cpp", "struct FingerprintSource {", """
+gb_internal bool fp_fault(char const *name) {
+    static char const *fault = gb_get_env("ODIN_TEST_FAULT", heap_allocator());
+    return fault != nullptr && strcmp(fault, name) == 0;
+}
+
+struct FingerprintSource {""")
+    replace("fingerprint.cpp", "Token last  = ast_end_token(node);", """
+    Token last = ast_end_token(node);
+    if (fp_fault("file"))  { last.pos.file_id = 0; }
+    if (fp_fault("range")) { last.pos.offset = I32_MAX; }
+""")
+    replace("fingerprint.cpp", "if (b == nullptr || b == t_invalid || b->kind == Type_Invalid)", """
+    if (fp_fault("base") && t == t_u8) { b = nullptr; }
+    if (b == nullptr || b == t_invalid || b->kind == Type_Invalid)""")
+    replace("fingerprint.cpp", "if (b->Struct.soa_kind != StructSoa_None)", """
+            if (fp_fault("nested") && field->token.string == "inner_probe") {
+                fp_add(&h, fp_layout(t_invalid));
+                continue;
+            }
+            if (b->Struct.soa_kind != StructSoa_None)""")
+    replace("fingerprint.cpp", "fp_position(&locations, e->token.pos);", """
+        if (fp_fault("poly") && e->token.string == "identity") { fp_layout(nullptr); }
+        fp_position(&locations, e->token.pos);""")
+    worker = "gb_internal WORKER_TASK_PROC(lb_generate_queued_procedures_worker_proc) {\n"
+    worker += "\tlbModule *m = cast(lbModule *)data;\n\ttype_observer = m->type_observer;"
+    replace("llvm_backend.cpp", worker, worker + """
+    if ((fp_fault("lower") && m->gen->active_modules.count < m->gen->all_modules.count) ||
+        (fp_fault("overlay") && m->overlay_source != nullptr) ||
+        (fp_fault("retry") && m->gen->previous != nullptr && m->gen->cache != nullptr)) {
+        type_observe(t_invalid);
+    }
+""")
+    replace("llvm_backend_cache.cpp", "lb_cache_collect_inputs(gen->info, &inputs);", """
+    lb_cache_collect_inputs(gen->info, &inputs);
+    if (fp_fault("lookup")) { fp_layout(t_invalid); }""")
+    replace("llvm_backend.cpp", "lb_cache_check_shared(gen);", """
+            lb_cache_check_shared(gen);
+            if (fp_fault("retry") && gen->previous == nullptr) { gen->retry = true; }""")
+
+
+SOURCE = """package main
+import "core:os"
+Outer :: struct {inner_probe: struct {n: int}}
+identity :: proc(x: $T) -> T {return x}
+a :: #force_no_inline proc(x: int) -> int {return x + 1}
+b :: #force_no_inline proc(x: int) -> int {return x + 2}
+main :: proc() {
+    x: Outer
+    x.inner_probe.n = identity(10)
+    os.exit(a(x.inner_probe.n) + b(10))
+}
+"""
+
+
+def check(odin, root, overlays, debug):
+    main = root / "main.odin"
+    cache = root / "cache"
+    flags = ["-debug"] if debug else []
+
+    def build(directory, fault=""):
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            out = Path(tmp) / "app.exe" if overlays else Path(tmp)
+            mode = "-internal-reuse-overlays" if overlays else "-build-mode:obj"
+            args = [odin, "build", main, "-file", mode, f"-out:{out}", "-show-debug-messages",
+                    f"-internal-object-cache:{directory}", *flags]
+            p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            assert p.returncode == 0, (fault, p.stdout)
+            if fault:
+                assert "Object cache disabled:" in p.stdout and "Object cache:" not in p.stdout, (fault, p.stdout)
+                assert re.search(r"LLVM modules: 0 skipped, [1-9]", p.stdout), p.stdout
+            if overlays:
+                return subprocess.run([out]).returncode, p.stdout
+            objects = {f.name: f.read_bytes() for f in out.glob("*.obj")}
+            assert objects, p.stdout
+            return objects, p.stdout
+
+    main.write_text(SOURCE)
+    baseline, _ = build(cache)
+    main.write_text(SOURCE.replace("+ 1", "+ 4"))
+    expected, log = build(root / "full")
+    assert "Object cache: 0 reused," in log and expected != baseline
+    if overlays:
+        assert expected == 26
+        _, log = build(cache)
+        assert "Overlay reuse: 1 generated" in log, log
+        main.write_text(SOURCE.replace("+ 1", "+ 5"))
+        expected, _ = build(root / "next")
+        assert expected == 27
+
+    manifest, = cache.glob("*/manifest.odinc")
+    snapshot = manifest.read_bytes()
+    faults = ["file", "range", "base", "nested", "poly", "lookup"]
+    faults += ["overlay"] if overlays else ["lower", "retry"]
+    for fault in faults:
+        result, log = build(cache, fault)
+        assert result == expected and manifest.read_bytes() == snapshot, (fault, log)
+
+    main.write_text(SOURCE.replace("+ 1", "+ 4") if overlays else SOURCE)
+    result, log = build(cache)
+    assert re.search(r"LLVM modules: [1-9]\d* skipped, 0 generated", log), log
+    if overlays:
+        assert result == 26 and "1 cached" in log, log
+    else:
+        assert result == baseline
+    print("Passed", faults, "overlays" if overlays else "objects", flags)
+
+
+def run(odin):
+    os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
+    for overlays in (False, True):
+        for debug in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                check(odin, Path(tmp), overlays, debug)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src"
+        shutil.copytree("src", src)
+        instrument(src)
+        subprocess.run(["cl", "/nologo", "/Isrc", "/TP", "/utf-8", "/O2", "/MT", "/DNDEBUG",
+                        '/DODIN_VERSION_RAW="fallback-test"', "src/main.cpp", "src/libtommath.cpp",
+                        "/link", "kernel32.lib", "Synchronization.lib", Path.cwd() / "bin/llvm/windows/LLVM-C.lib",
+                        "/OUT:odin.exe"], cwd=tmp, check=True)
+        run(Path(tmp) / "odin.exe")

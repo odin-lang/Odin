@@ -1674,8 +1674,11 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 
 	lb_cache_collect_inputs(gen->info, &inputs);
 
-	// Keep the original candidates across retries. Lowering must not add new ones.
 	active_debug_type_queue = nullptr;
+	if (fp_incomplete.load()) {
+		gen->cache = nullptr;
+		return;
+	}
 
 	if (!lb_cache_read(gen)) {
 		gen->cache->sweep = true;

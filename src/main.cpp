@@ -5167,16 +5167,17 @@ int main(int arg_count, char const **arg_ptr) {
 			}
 		}
 
-		// The linker reads cache hits directly. Hold the lock across retries
-		// and until the linker has finished consuming this snapshot.
+		// NOTE(bill): The linker reads cache hits directly.
+		// Hold the lock across retries and until the linker has finished consuming this snapshot.
 		lbProjectCache cache = {};
-		if (lb_using_object_cache()) {
+		bool use_cache = lb_using_object_cache() && !fp_incomplete.load();
+		if (use_cache) {
 			if (!lb_cache_open(&cache, checker)) {
 				return 1;
 			}
 			gen->cache = &cache;
 		}
-		defer (if (gen->cache != nullptr) {
+		defer (if (use_cache) {
 			gb_file_close(&cache.lock);
 		});
 
@@ -5186,9 +5187,12 @@ int main(int arg_count, char const **arg_ptr) {
 		}
 		MAIN_TIME_SECTION_WITH_LEN(label_code_gen, gb_string_length(label_code_gen));
 		bool generated = lb_generate_code(gen);
-		if (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
-			// A changed module invalidated a consumer during lowering. No objects
-			// have been emitted. Repeat with those consumers in the work list.
+		while (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+			// Retry once for changed consumers.
+			// If lowering discovers an incomplete fingerprint on either attempt, start over without any cache hits.
+			if (gen->cache == nullptr || (gen->previous != nullptr && !fp_incomplete.load())) {
+				return 1;
+			}
 			for (Entity *e : gen->info->entities) {
 				e->code_gen_module = nullptr;
 			}

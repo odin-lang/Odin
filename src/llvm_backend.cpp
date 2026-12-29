@@ -2946,7 +2946,7 @@ gb_internal bool lb_emit_to_file(lbModule *m) {
 			break;
 		case Fingerprint_ReuseObjects:
 		case Fingerprint_VerifyObjects:
-			ok = lb_emit_cached_object(m);
+			ok = m->gen->cache != nullptr ? lb_emit_cached_object(m) : lb_emit_llvm_file(m);
 			break;
 		}
 	}
@@ -4455,6 +4455,10 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		// Finish the patches before any reference module has an LLVM context.
 		TIME_SECTION("LLVM Selective Procedure Generation");
 		lb_generate_independent_overlays(gen, do_threading, llvm_cpu, llvm_features);
+		if (gen->cache != nullptr && fp_incomplete.load()) {
+			gen->retry = true;
+			return false;
+		}
 		if (build_context.internal_reuse_overlays) {
 			lb_overlay_reuse(gen);
 			if (gen->active_modules.count == 0) {
@@ -5045,6 +5049,11 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
 		return false;
 	}
+	// Lowering can discover a missing layout after the cache lookup.
+	if (gen->cache != nullptr && fp_incomplete.load()) {
+		gen->retry = true;
+		return false;
+	}
 	if (lb_using_object_cache()) {
 		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->active_modules.count, cast(isize)gen->active_modules.count);
 	}
@@ -5073,12 +5082,12 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (build_context.internal_shadow_overlays && !build_context.internal_reuse_overlays && !lb_overlay_verify(gen)) {
 		return false;
 	}
-	if (build_context.internal_profile_procedures) {
+	if (build_context.internal_profile_procedures && gen->cache != nullptr) {
 		TIME_SECTION("Write procedure profile");
 		lb_write_procedure_profile(gen);
 	}
 
-	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_report_fingerprints(gen)) {
+	if ((gen->cache != nullptr || build_context.fingerprint_mode == Fingerprint_Diagnostics) && !lb_report_fingerprints(gen)) {
 		return false;
 	}
 

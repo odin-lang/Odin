@@ -72,13 +72,24 @@ gb_internal void fp_position(Fingerprint *h, TokenPos pos) {
 	fp_add(h, pos.column);
 }
 
+gb_global std::atomic<bool> fp_incomplete;
+
+gb_internal void fp_fail(char const *reason, String kind, TokenPos pos = {}) {
+	if (fp_incomplete.exchange(true)) {
+		return;
+	}
+
+	char const *location = pos.line != 0 ? gb_bprintf(" at %d:%d", pos.line, pos.column) : "";
+	GB_ASSERT_MSG(build_context.fingerprint_mode == Fingerprint_ReuseObjects, "%s for %.*s%s", reason, LIT(kind), location);
+	debugf("Object cache disabled: %s for %.*s%s\n", reason, LIT(kind), location);
+}
+
 struct FingerprintSource {
 	i32   file_id;
 	i32   begin;
 	isize end;
 };
 
-// Pass a separate hash for declaration positions, or h itself when evaluating the expression can expose its source location.
 gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node, Fingerprint *locations = nullptr) {
 	if (node == nullptr) {
 		return {};
@@ -86,17 +97,20 @@ gb_internal FingerprintSource fp_source(Fingerprint *h, Ast *node, Fingerprint *
 
 	Token first = ast_token(node);
 	Token last  = ast_end_token(node);
-	GB_ASSERT_MSG(node->file_id > 0 &&
-	              node->file_id == first.pos.file_id &&
-	              first.pos.file_id == last.pos.file_id,
-	              "Invalid source file for %.*s", LIT(ast_strings[node->kind]));
+	if (node->file_id <= 0 || node->file_id != first.pos.file_id || node->file_id != last.pos.file_id) {
+		fp_fail("Invalid source file", ast_strings[node->kind], first.pos);
+		return {};
+	}
 
-	AstFile *file = thread_unsafe_get_ast_file_from_id(first.pos.file_id);
-	isize    end  = last.pos.offset + last.string.len;
-	GB_ASSERT_MSG(file != nullptr &&
-	              0 <= first.pos.offset && first.pos.offset <= last.pos.offset &&
-	              first.pos.offset < end && end <= file->tokenizer.end-file->tokenizer.start,
-	              "Invalid source range for %.*s at %d:%d", LIT(ast_strings[node->kind]), first.pos.line, first.pos.column);
+	AstFile *file = thread_unsafe_get_ast_file_from_id(node->file_id);
+	isize size = file != nullptr ? file->tokenizer.end - file->tokenizer.start : 0;
+	if (first.pos.offset < 0 || first.pos.offset > last.pos.offset ||
+	    last.string.len < 0 || last.string.len > size-last.pos.offset ||
+	    (first.pos.offset == last.pos.offset && last.string.len == 0)) {
+		fp_fail("Invalid source range", ast_strings[node->kind], first.pos);
+		return {};
+	}
+	isize end = last.pos.offset + last.string.len;
 
 	if (locations != nullptr) {
 		fp_position(locations, first.pos);
@@ -350,6 +364,7 @@ gb_internal void fp_value(FingerprintContext *c, Fingerprint *h, ExactValue cons
 // A pointer breaks recursion. Selecting/dereferencing it records the actual use.
 gb_internal u64 fp_layout(Type *t) {
 	if (t == nullptr) {
+		fp_fail("Missing layout", str_lit("concrete type"));
 		return 0;
 	}
 
@@ -364,8 +379,7 @@ gb_internal u64 fp_layout(Type *t) {
 
 	Type *b = base_type(t);
 	if (b == nullptr || b == t_invalid || b->kind == Type_Invalid) {
-		GB_ASSERT_MSG(build_context.fingerprint_mode != Fingerprint_Diagnostics && build_context.fingerprint_mode != Fingerprint_VerifyObjects,
-		              "Invalid layout for %.*s", LIT(type_strings[t->kind]));
+		fp_fail("Invalid layout", t == t_invalid ? str_lit("t_invalid") : type_strings[t->kind]);
 		return 0;
 	}
 	if (is_type_polymorphic(t)) {
@@ -416,7 +430,7 @@ gb_internal u64 fp_layout(Type *t) {
 		break;
 	case Type_BitSet:
 		fp_add(&h, fp_layout(b->BitSet.elem));
-		fp_add(&h, fp_layout(b->BitSet.underlying));
+		fp_add(&h, b->BitSet.underlying != nullptr ? fp_layout(b->BitSet.underlying) : 0);
 		break;
 	case Type_SimdVector:
 		fp_add(&h, fp_layout(b->SimdVector.elem));
@@ -436,7 +450,7 @@ gb_internal u64 fp_layout(Type *t) {
 
 // Builtins, imports and labels can have bindings without a runtime type.
 gb_internal u64 fp_optional_layout(Type *t) {
-	return t == t_invalid ? 0 : fp_layout(t);
+	return t == nullptr || t == t_invalid ? 0 : fp_layout(t);
 }
 
 // Defaults and specialization constants affect the interface, but only runtime
@@ -788,8 +802,10 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	}
 
 	// Neither a file's tags nor the instrumentation hooks are named by the procedures they affect.
-	if (node != nullptr && node->file() != nullptr) {
-		fp_add(&h, node->file()->feature_flags);
+	if (node != nullptr && node->file_id > 0) {
+		if (AstFile *file = thread_unsafe_get_ast_file_from_id(node->file_id)) {
+			fp_add(&h, file->feature_flags);
+		}
 	}
 	if (e != nullptr && e->kind == Entity_Procedure && e->Procedure.has_instrumentation) {
 		fp_add(&h, fp_interface(c, c->info->instrumentation_enter_entity));
