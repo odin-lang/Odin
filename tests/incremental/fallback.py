@@ -55,9 +55,16 @@ struct FingerprintSource {""")
     replace("llvm_backend_cache.cpp", "lb_cache_collect_inputs(gen->info, &inputs);", """
     lb_cache_collect_inputs(gen->info, &inputs);
     if (fp_fault("lookup")) { fp_layout(t_invalid); }""")
+    # A cold cache allows a retry without reusing any Objective-C objects.
+    replace("main.cpp", "&& checker->info.uses_objc.load(std::memory_order_relaxed)",
+            '&& !fp_fault("objc-retry") && checker->info.uses_objc.load(std::memory_order_relaxed)')
     replace("llvm_backend.cpp", "lb_cache_check_shared(gen);", """
             lb_cache_check_shared(gen);
-            if (fp_fault("retry") && gen->previous == nullptr) { gen->retry = true; }""")
+            if (fp_fault("retry") && gen->previous == nullptr) { gen->retry = true; }
+            if (fp_fault("objc-retry") && gen->previous == nullptr) {
+                gb_printf_err("Retrying Objective-C startup\\n");
+                gen->retry = true;
+            }""")
 
 
 SOURCE = """package main
@@ -128,8 +135,29 @@ def check(odin, root, overlays, debug):
     print("Passed", faults, "overlays" if overlays else "objects", flags)
 
 
+def check_objc_retry(odin, root):
+    from objects import OBJC_COUNTER, build
+    from unittest.mock import patch
+
+    src = root / "src"
+    src.mkdir()
+    (src / "main.odin").write_text("package main\n" + OBJC_COUNTER + "main :: proc() {}\n")
+    for arch in ("amd64", "arm64"):
+        for debug in [(), ("-debug",)]:
+            flags = [f"-target:darwin_{arch}", *debug]
+            full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
+            assert b"objc_method::Counter::-read" in full["builtin.obj"]
+            with patch.dict(os.environ, ODIN_TEST_FAULT="objc-retry"):
+                retry, log = build(odin, root, "cache", "-thread-count:8", *flags)
+            assert "Retrying Objective-C startup" in log and "Object cache: 0 reused," in log, log
+            assert retry == full, [k for k in retry.keys() | full.keys() if retry.get(k) != full.get(k)]
+            print("Passed Objective-C retry", flags)
+
+
 def run(odin):
     os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
+    with tempfile.TemporaryDirectory() as tmp:
+        check_objc_retry(odin, Path(tmp))
     for overlays in (False, True):
         for debug in (False, True):
             with tempfile.TemporaryDirectory() as tmp:

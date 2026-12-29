@@ -498,14 +498,17 @@ target :: proc() {}
 
 
 OBJC_COUNTER = """import "base:intrinsics"
+import "base:runtime"
+State :: struct {ctx: runtime.Context}
+provider :: proc "contextless" (self: ^State) -> runtime.Context {return self.ctx}
 @(objc_class="NSObject")
 Object :: struct {using _: intrinsics.objc_object}
-@(objc_class="Counter", objc_superclass=Object, objc_implement)
+@(objc_class="Counter", objc_superclass=Object, objc_implement, objc_ivar=State, objc_context_provider=provider)
 Counter :: struct {using _: Object}
-@(objc_type=Counter, objc_name="read", objc_selector="read", objc_is_class_method=true)
+@(objc_type=Counter, objc_name="read", objc_selector="NSObject", objc_is_class_method=true)
 class_read :: proc "c" () -> i32 {return 1}
-@(objc_type=Counter, objc_name="read", objc_selector="read")
-instance_read :: proc "c" (self: ^Counter) -> i32 {return 2}
+@(objc_type=Counter, objc_name="read", objc_selector="NSObject")
+instance_read :: proc(self: ^Counter) -> i32 {return 2}
 """
 
 
@@ -547,6 +550,16 @@ main :: proc() {
         text = ir.read_bytes()
         for method in (b"+read", b"-read"):
             assert b'@"__$objc_method::Counter::' + method + b'"' in text
+
+        # The selector has the same spelling as the superclass. Both must be registered.
+        parent, = re.findall(rb"(%\w+) = call ptr @objc_lookUpClass\(", text)
+        assert b"call ptr @objc_allocateClassPair(ptr " + parent + b"," in text
+        selector, = re.findall(rb"(%\w+) = call ptr @sel_registerName\(", text)
+        assert b'store ptr ' + selector + b', ptr @"__$objc_SEL::NSObject"' in text
+
+        # Only the generated wrapper requests this offset, via its context provider.
+        offset, = re.findall(rb"(%\w+) = call i64 @ivar_getOffset\(", text)
+        assert b'store i64 ' + offset + b', ptr @"__$objc_ivar::Counter"' in text
 
 
 def check_literal_names(odin):
@@ -1826,7 +1839,9 @@ def check_darwin(odin):
                 assert b"alpha" in fallback(selector)
                 assert b"omega" in fallback(selector.replace("alpha", "omega"))
                 assert b"alpha" in fallback(selector.replace("find_selector", "find_class"))
-                assert b"Counter" in fallback("package lib\n" + OBJC_COUNTER + value)
+                startup = fallback("package lib\n" + OBJC_COUNTER + value)
+                for symbol in (b"objc_lookUpClass", b"sel_registerName", b"ivar_getOffset", b"objc_method::Counter::-read"):
+                    assert symbol in startup, symbol
                 assert manifest.read_bytes() == snapshot
                 lib.write_text(header + value)
                 assert compare(odin, root, *flags, generated=0) == edited

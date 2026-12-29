@@ -900,8 +900,8 @@ struct CheckerInfo {
 	PtrMap<Ast *, ObjcMsgData> objc_msgSend_types;
 
 	BlockingMutex objc_class_name_mutex;
-	StringSet obcj_class_name_set;
-	MPSCQueue<Entity *> objc_class_implementations;
+	StringSet objc_class_name_set;
+	Array<Entity *> objc_class_implementations;
 
 	BlockingMutex objc_method_mutex;
 	PtrMap<Type *, Array<ObjcMethodData>> objc_method_implementations;

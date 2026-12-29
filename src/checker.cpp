@@ -1826,8 +1826,8 @@ gb_internal void init_checker_info(CheckerInfo *i) {
 	ptr_set_init(&i->global_config_deps, 0);
 
 	map_init(&i->objc_msgSend_types);
-	mpsc_init(&i->objc_class_implementations, a);
-	string_set_init(&i->obcj_class_name_set, 0);
+	array_init(&i->objc_class_implementations, a, 0, 0);
+	string_set_init(&i->objc_class_name_set, 0);
 	map_init(&i->objc_method_implementations);
 
 	string_map_init(&i->load_file_cache);
@@ -1897,12 +1897,9 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	array_free(&i->raddbg_type_views);
 
 	map_destroy(&i->objc_msgSend_types);
-	string_set_destroy(&i->obcj_class_name_set);
+	array_free(&i->objc_class_implementations);
+	string_set_destroy(&i->objc_class_name_set);
 	map_destroy(&i->objc_method_implementations);
-
-	// NOTE(harold): Disabling this: It can cause the 'count == 0' assert to trigger
-	//               when there's checker errors and the queue is still full as it did not reach the generation stage.
-	// mpsc_destroy(&i->objc_class_implementations);
 
 	string_map_destroy(&i->load_file_cache);
 	string_map_destroy(&i->load_directory_cache);
@@ -3666,7 +3663,7 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 		str_lit("multi_pointer_slice_expr_error"),
 	);
 
-	FORCE_ADD_RUNTIME_ENTITIES(c->info.objc_class_implementations.count.load(std::memory_order_relaxed) > 0,
+	FORCE_ADD_RUNTIME_ENTITIES(c->info.objc_class_implementations.count != 0,
 		str_lit("objc_lookUpClass"),
 		str_lit("sel_registerName"),
 		str_lit("objc_allocateClassPair"),
@@ -8250,6 +8247,7 @@ gb_internal GB_COMPARE_PROC(fini_procedures_cmp) {
 }
 
 gb_internal void check_sort_init_and_fini_procedures(Checker *c) {
+	array_sort(c->info.objc_class_implementations, init_procedures_cmp);
 	array_sort(c->info.init_procedures, init_procedures_cmp);
 	array_sort(c->info.fini_procedures, fini_procedures_cmp);
 

@@ -1762,71 +1762,52 @@ struct lbObjCGlobalClass {
 	};
 };
 
-gb_internal void lb_register_objc_thing(
+gb_internal lbAddr lb_objc_global_addr(lbModule *m, lbObjCGlobal const &g) {
+	if (lbValue *found = string_map_get(&m->members, g.global_name)) {
+		return lb_addr(*found);
+	}
+
+	// A different module requested the global. Define it here in the startup module.
+	LLVMTypeRef t = lb_type(m, g.type);
+	lbValue v = {};
+	v.value = LLVMAddGlobal(m->mod, t, g.global_name);
+	v.type = alloc_type_pointer(g.type);
+	LLVMSetInitializer(v.value, LLVMConstNull(t));
+	return lb_addr(v);
+}
+
+gb_internal void lb_register_objc_class(
+	lbProcedure *p,
 	StringSet &handled,
-	lbModule *m,
 	Array<lbValue> &args,
 	Array<lbObjCGlobalClass> &class_impls,
 	StringMap<lbObjCGlobalClass> &class_map,
-	lbProcedure *p,
-	lbObjCGlobal const &g,
-	char const *call
+	lbObjCGlobalClass &cls
 ) {
+	auto const &g = cls.g;
 	if (string_set_update(&handled, g.name)) {
 		return;
 	}
 
-	lbAddr addr = {};
-	lbValue *found = string_map_get(&m->members, g.global_name);
-	if (found) {
-		addr = lb_addr(*found);
-	} else {
-		lbValue v = {};
-		LLVMTypeRef t = lb_type(m, g.type);
-		v.value = LLVMAddGlobal(m->mod, t, g.global_name);
-		v.type = alloc_type_pointer(g.type);
-		addr = lb_addr(v);
-		LLVMSetInitializer(v.value, LLVMConstNull(t));
-	}
-
-	// If this class requires an implementation, save it for registration below.
-	if (g.class_impl_type != nullptr) {
-
-		// Make sure the superclass has been initialized before us
-		auto &tn = g.class_impl_type->Named.type_name->TypeName;
-		Type *superclass = tn.objc_superclass;
-		if (superclass != nullptr) {
-			auto &superclass_global = string_map_must_get(&class_map, superclass->Named.type_name->TypeName.objc_class_name);
-			lb_register_objc_thing(handled, m, args, class_impls, class_map, p, superclass_global.g, call);
-			GB_ASSERT(superclass_global.class_global.addr.value);
-		}
-
-		lbObjCGlobalClass impl_global = {};
-		impl_global.g            = g;
-		impl_global.class_global = addr;
-
-		array_add(&class_impls, impl_global);
-
-		lbObjCGlobalClass* class_global = string_map_get(&class_map, g.name);
-		if (class_global != nullptr) {
-			class_global->class_global = addr;
-		}
-	}
-	else {
-		lbValue class_ptr  = {};
-		lbValue class_name = lb_const_value(m, t_cstring, exact_value_string(g.name));
-
+	lbModule *m = p->module;
+	lbAddr addr = lb_objc_global_addr(m, g);
+	if (g.class_impl_type == nullptr) {
 		args.count = 1;
-		args[0] = class_name;
-		class_ptr = lb_emit_runtime_call(p, call, args);
-
-		lb_addr_store(p, addr, class_ptr);
-
-		lbObjCGlobalClass* class_global = string_map_get(&class_map, g.name);
-		if (class_global != nullptr) {
-			class_global->class_value = class_ptr;
-		}
+		args[0] = lb_const_value(m, t_cstring, exact_value_string(g.name));
+		cls.class_value = lb_emit_runtime_call(p, "objc_lookUpClass", args);
+		lb_addr_store(p, addr, cls.class_value);
+		return;
 	}
+
+	// Superclasses must be registered before their subclasses.
+	Type *superclass = g.class_impl_type->Named.type_name->TypeName.objc_superclass;
+	if (superclass != nullptr) {
+		auto &parent = string_map_must_get(&class_map, superclass->Named.type_name->TypeName.objc_class_name);
+		lb_register_objc_class(p, handled, args, class_impls, class_map, parent);
+	}
+
+	cls.class_global = addr;
+	array_add(&class_impls, cls);
 }
 
 gb_internal GB_COMPARE_PROC(objc_global_cmp) {
@@ -1837,6 +1818,23 @@ gb_internal GB_COMPARE_PROC(objc_global_cmp) {
 		cmp = (x->class_impl_type != nullptr) - (y->class_impl_type != nullptr);
 	}
 	return cmp;
+}
+
+gb_internal Array<lbObjCGlobal> lb_collect_objc_globals(MPSCQueue<lbObjCGlobal> *queue) {
+	auto globals = array_make<lbObjCGlobal>(temporary_allocator(), 0, queue->count);
+	for (lbObjCGlobal g = {}; mpsc_dequeue(queue, &g); /**/) {
+		array_add(&globals, g);
+	}
+	array_sort(globals, objc_global_cmp);
+
+	isize count = 0;
+	for (auto const &g : globals) {
+		if (count == 0 || globals[count-1].name != g.name) {
+			globals[count++] = g;
+		}
+	}
+	globals.count = count;
+	return globals;
 }
 
 gb_internal GB_COMPARE_PROC(objc_class_type_cmp) {
@@ -1868,13 +1866,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 	auto class_impls = array_make<lbObjCGlobalClass>(temporary_allocator(), 0, 16);
 
 	// Register all class implementations unconditionally, even if not statically referenced
-	auto implementations = array_make<Entity *>(temporary_allocator(), 0, 16);
-	for (Entity *e = {}; mpsc_dequeue(&gen->info->objc_class_implementations, &e); /**/) {
-		array_add(&implementations, e);
-	}
-	array_sort(implementations, init_procedures_cmp);
-
-	for (Entity *e : implementations) {
+	for (Entity *e : gen->info->objc_class_implementations) {
 		GB_ASSERT(e->kind == Entity_TypeName && e->TypeName.objc_is_implementation);
 		lb_handle_objc_find_or_register_class(p, e->TypeName.objc_class_name, e->type);
 
@@ -1947,7 +1939,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 
 	// Register class globals, gathering classes that must be implemented
 	for (auto &kv : global_class_map) {
-		lb_register_objc_thing(handled, m, args, class_impls, global_class_map, p, kv.value.g, "objc_lookUpClass");
+		lb_register_objc_class(p, handled, args, class_impls, global_class_map, kv.value);
 	}
 
 	// Prefetch selectors for implemented methods so that they can also be registered.
@@ -1965,28 +1957,17 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		}
 	}
 
-	// Now we can register all referenced selectors
-	auto selectors = array_make<lbObjCGlobal>(temporary_allocator());
-	for (lbObjCGlobal g = {}; mpsc_dequeue(&gen->objc_selectors, &g); /**/) {
-		array_add(&selectors, g);
+	// Class and selector names occupy separate namespaces.
+	for (auto const &g : lb_collect_objc_globals(&gen->objc_selectors)) {
+		lbAddr addr = lb_objc_global_addr(m, g);
+		args.count = 1;
+		args[0] = lb_const_value(m, t_cstring, exact_value_string(g.name));
+		lb_addr_store(p, addr, lb_emit_runtime_call(p, "sel_registerName", args));
 	}
-	array_sort(selectors, objc_global_cmp);
-	for (lbObjCGlobal const &g : selectors) {
-		lb_register_objc_thing(handled, m, args, class_impls, global_class_map, p, g, "sel_registerName");
-	}
-
 
 	// Emit method wrapper implementations and registration
 	auto wrapper_args     = array_make<Type *>(temporary_allocator(), 2, 8);
 	auto get_context_args = array_make<lbValue>(temporary_allocator(), 1);
-
-
-	PtrMap<Type *, lbObjCGlobal> ivar_map{};
-	map_init(&ivar_map, gen->objc_ivars.count);
-
-	for (lbObjCGlobal g = {}; mpsc_dequeue(&gen->objc_ivars, &g); /**/) {
-		map_set(&ivar_map, g.class_impl_type, g);
-	}
 
 	for (auto const &cd : class_impls) {
 		auto &g = cd.g;
@@ -2220,37 +2201,10 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		lb_emit_runtime_call(p, "objc_registerClassPair", args);
 	}
 
-	// Register ivar offsets for any `objc_ivar_get` expressions emitted.
-	auto ivars = array_make<lbObjCGlobal>(temporary_allocator(), 0, ivar_map.count);
-	for (auto const& kv : ivar_map) {
-		array_add(&ivars, kv.value);
-	}
-	array_sort(ivars, objc_global_cmp);
-	for (lbObjCGlobal const& g : ivars) {
-		lbAddr ivar_addr = {};
-		lbValue *found = string_map_get(&m->members, g.global_name);
-
-		if (found) {
-			ivar_addr = lb_addr(*found);
-			GB_ASSERT(ivar_addr.addr.type == t_int_ptr);
-		} else {
-			// Defined in an external package, define it now in the main package
-			LLVMTypeRef t = lb_type(m, t_int);
-
-			lbValue global = {};
-			global.value = LLVMAddGlobal(m->mod, t, g.global_name);
-			global.type  = t_int_ptr;
-
-			LLVMSetInitializer(global.value, LLVMConstInt(t, 0, true));
-
-			ivar_addr = lb_addr(global);
-		}
-
-		Entity *e = g.class_impl_type->Named.type_name;
-		GB_ASSERT(e->kind == Entity_TypeName);
-
-		String class_name = e->TypeName.objc_class_name;
-		lbValue class_value = string_map_must_get(&global_class_map, class_name).class_value;
+	// A method wrapper can be the first user of an ivar through its context provider.
+	for (auto const &g : lb_collect_objc_globals(&gen->objc_ivars)) {
+		lbAddr ivar_addr = lb_objc_global_addr(m, g);
+		lbValue class_value = string_map_must_get(&global_class_map, g.name).class_value;
 
 		args.count = 2;
 		args[0] = class_value;
@@ -2265,6 +2219,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		lb_addr_store(p, ivar_addr, ivar_offset_int);
 
 		if (build_context.bedrock) {
+			Entity *e = g.class_impl_type->Named.type_name;
 			error(e->token, "Objective-C related things are not allowed with '-bedrock'");
 		}
 	}

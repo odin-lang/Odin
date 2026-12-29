@@ -664,13 +664,14 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 				e->TypeName.objc_context_provider  = ac.objc_context_provider;
 
 				mutex_lock(&ctx->info->objc_class_name_mutex);
-				bool class_exists = string_set_update(&ctx->info->obcj_class_name_set, ac.objc_class);
+				bool class_exists = string_set_update(&ctx->info->objc_class_name_set, ac.objc_class);
+				if (!class_exists) {
+					array_add(&ctx->info->objc_class_implementations, e);
+				}
 				mutex_unlock(&ctx->info->objc_class_name_mutex);
 				if (class_exists) {
 					error(e->token, "@(objc_class) name '%.*s' has already been used elsewhere", LIT(ac.objc_class));
 				}
-
-				mpsc_enqueue(&ctx->info->objc_class_implementations, e);
 
 				GB_ASSERT(e->TypeName.objc_ivar == nullptr || e->TypeName.objc_ivar->kind == Type_Named);
 
