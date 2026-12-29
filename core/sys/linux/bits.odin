@@ -2036,9 +2036,9 @@ IO_Uring_Setup_Flags_Bits :: enum {
 	// than force an inter-processor interrupt reschedule. This avoids interrupting
 	// a task running in userspace, and saves an IPI.
 	COOP_TASKRUN,
-	// If COOP_TASKRUN is set, get notified if task work is available for
+	// If COOP_TASKRUN or DEFER_TASKRUN is set, get notified if task work is available for
 	// running and a kernel transition would be needed to run it. This sets
-	// IORING_SQ_TASKRUN in the sq ring flags. Not valid with COOP_TASKRUN.
+	// IORING_SQ_TASKRUN in the sq ring flags. Not valid without COOP_TASKRUN or DEFER_TASKRUN.
 	TASKRUN_FLAG,
 	// SQEs are 128 bytes.
 	SQE128,
