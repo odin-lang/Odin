@@ -426,6 +426,7 @@ gb_internal u64 fp_layout(Type *t) {
 		break;
 	}
 
+	record_debug_type(t);
 	t->layout_fingerprint.store(h.hash, std::memory_order_relaxed);
 	if (observe && t->kind == Type_Named && t->Named.type_name != nullptr && t->Named.type_name->file != nullptr) {
 		array_add(type_observer->layouts, h.hash);

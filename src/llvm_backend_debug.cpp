@@ -1454,6 +1454,55 @@ gb_internal bool lb_debug_type_is_defined_everywhere(Type *bt) {
 	return false;
 }
 
+gb_internal bool lb_debug_type_is_record(Type *type, Type *bt) {
+	switch (bt->kind) {
+	case Type_Struct:
+	case Type_Union:
+	case Type_Slice:
+	case Type_DynamicArray:
+	case Type_FixedCapacityDynamicArray:
+	case Type_Map:
+	case Type_BitSet:
+	case Type_BitField:
+	case Type_Enum:
+	case Type_Matrix:
+		return true;
+	case Type_Tuple:
+		return bt->Tuple.variables.count != 1;
+	case Type_Basic:
+		// NOTE(bill): the `typeid` debug-info enum is as mahussive as the type table
+		// This means we defined once like the record/any types or else its `id` differs between the module defining `typeid` and the rest
+		if (type->kind == Type_Basic) {
+			switch (type->Basic.kind) {
+			case Basic_typeid: return !build_context.no_rtti;
+			case Basic_any:    return true;
+			}
+		}
+		break;
+	}
+	return false;
+}
+
+gb_internal lbModule *lb_debug_type_owner(lbGenerator *gen, Type *type, Type *bt, String *name) {
+	auto &modules = gen->debug_types_modules;
+	if (modules.count == 0 || bt->kind == Type_Tuple || lb_debug_type_is_defined_everywhere(bt)) {
+		return nullptr;
+	}
+
+	// Keep local definitions and records referring to them with their users.
+	bool local = false;
+	*name = type_to_canonical_string(temporary_allocator(), type, &local);
+	if (type == t_typeid && gen->debug_typeid_module != nullptr) {
+		return gen->debug_typeid_module;
+	}
+
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && local) {
+		return nullptr;
+	}
+
+	return modules[string_hash(*name) % modules.count];
+}
+
 gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 	GB_ASSERT(type != nullptr);
 
@@ -1483,50 +1532,10 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 	type_observer = m->type_observer;
 	defer (type_observer = prev_type_observer);
 
-	bool is_record = false;
 	Type *record_bt = base_type(type);
-	switch (record_bt->kind) {
-	case Type_Struct:
-	case Type_Union:
-	case Type_Slice:
-	case Type_DynamicArray:
-	case Type_FixedCapacityDynamicArray:
-	case Type_Map:
-	case Type_BitSet:
-	case Type_BitField:
-	case Type_Enum:
-	case Type_Matrix:
-		is_record = true;
-		break;
-	case Type_Tuple:
-		is_record = record_bt->Tuple.variables.count != 1;
-		break;
-	case Type_Basic:
-		// NOTE(bill): the `typeid` debug-info enum is as mahussive as the type table
-		// This means we defined once like the record/any types or else its `id` differs between the module defining `typeid` and the rest
-		if (type->kind == Type_Basic) {
-			switch (type->Basic.kind) {
-			case Basic_typeid: is_record = !build_context.no_rtti; break;
-			case Basic_any:    is_record = true;                   break;
-			}
-		}
-		break;
-	}
-
-	Array<lbModule *> const &types_modules = m->gen->debug_types_modules;
+	bool is_record = lb_debug_type_is_record(type, record_bt);
 	String record_name = {};
-	lbModule *owner = nullptr;
-	if (is_record && types_modules.count != 0 &&
-	    record_bt->kind != Type_Tuple && !lb_debug_type_is_defined_everywhere(record_bt)) {
-		// Local names contain scope offsets. Keep the definition and records referring to it (e.g. []Local) with their users in incremental builds.
-		bool has_local_type = false;
-		record_name = type_to_canonical_string(temporary_allocator(), type, &has_local_type);
-		if (type == t_typeid && m->gen->debug_typeid_module != nullptr) {
-			owner = m->gen->debug_typeid_module;
-		} else if (build_context.fingerprint_mode == Fingerprint_Disabled || !has_local_type) {
-			owner = types_modules[string_hash(record_name) % types_modules.count];
-		}
-	}
+	lbModule *owner = is_record ? lb_debug_type_owner(m->gen, type, record_bt, &record_name) : nullptr;
 	if (owner != nullptr && owner != m) {
 		// NOTE(bill): The record is defined once in its debug types module and only forward declared here.
 		// Enums are matched by name, as the C API cannot give an enumeration an identifier.
@@ -2171,7 +2180,7 @@ gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threa
 		thread_pool_wait();
 	}
 
-	// Cached consumers never queue their types. The typeid enum needs no requests.
+	// The typeid enum needs no requests from consumers.
 	lbDebugNamedType id = {str_lit("typeid"), t_typeid};
 	if (emit_typeid) {
 		parts[shared_count].m = typeid_module;

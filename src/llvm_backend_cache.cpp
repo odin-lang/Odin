@@ -466,6 +466,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 				}
 
 				fp_name(&decl, e);
+				record_debug_type(type);
 				fp_add(&decl, fp_type_id(type));
 				fp_add(&decl, value);
 			} else {
@@ -628,6 +629,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 		}
 
 		lbModule *m = e == table ? main_module : lb_module_of_entity(gen, e);
+		record_debug_type(e->type);
 		array_add(&work.entities[m->fingerprint->index], e);
 	}
 
@@ -1283,12 +1285,123 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 	return true;
 }
 
+gb_internal u64 lb_cache_debug_type_key(String name, Type *type) {
+	Fingerprint h = {};
+	fp_add(&h, name);
+	fp_add(&h, fp_type_id(base_type(type)));
+
+	// A forward declaration names its file, but only the definition names its line.
+	if (type->kind == Type_Named && type->Named.type_name != nullptr) {
+		if (AstFile *file = type->Named.type_name->file) {
+			fp_add(&h, file->fullpath);
+		}
+	}
+	return h.hash;
+}
+
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type) {
 	if (lb_using_object_cache() && !m->is_debug_types_module) {
-		Fingerprint h = {};
-		fp_add(&h, name);
-		fp_add(&h, fp_type_id(base_type(type)));
-		array_add(&m->fingerprint->current.deps[lbCache_Types], h.hash);
+		array_add(&m->fingerprint->current.deps[lbCache_Types], lb_cache_debug_type_key(name, type));
+	}
+}
+
+struct lbDebugTypeRequest {
+	Type *    type; // null if missing, t_invalid if ambiguous
+	String    name;
+	lbModule *owner;
+};
+
+gb_internal void lb_cache_replay_debug_types(lbGenerator *gen) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	PtrMap<u64, lbDebugTypeRequest> requests = {};
+	defer (map_destroy(&requests));
+
+	for (lbModule *m : gen->all_modules) {
+		auto *fp = m->fingerprint;
+		auto &types = fp->previous.deps[lbCache_Types];
+		if (!fp->candidate) {
+			// An overlay could restore the baseline after we have replayed the requests.
+			if (types.count != 0 && build_context.internal_reuse_overlays) {
+				lb_cache_invalidate_shared(fp);
+			}
+			continue;
+		}
+		for (u64 key : types) {
+			if (key == 0 || key == U64_MAX) {
+				lb_cache_invalidate_shared(fp);
+				break;
+			}
+			map_set_if_not_previously_exists(&requests, key, lbDebugTypeRequest{});
+		}
+	}
+	if (requests.count == 0) {
+		return;
+	}
+
+	PtrSet<Type *> seen = {};
+	defer (ptr_set_destroy(&seen));
+	auto const resolve = [&](Type *t) {
+		if (t == nullptr || t == t_invalid || t->failure || ptr_set_update(&seen, t)) {
+			return;
+		}
+		Type *bt = base_type(t);
+		if (bt == nullptr || !lb_debug_type_is_record(t, bt) || is_type_polymorphic(t)) {
+			return;
+		}
+		String name = {};
+		lbModule *owner = lb_debug_type_owner(gen, t, bt, &name);
+		if (owner == nullptr || owner == gen->debug_typeid_module) {
+			return;
+		}
+		u64 key = lb_cache_debug_type_key(name, t);
+		if (key == 0 || key == U64_MAX) {
+			return;
+		}
+		if (lbDebugTypeRequest *r = map_get(&requests, key)) {
+			if (r->type == nullptr) {
+				*r = {t, name, owner};
+			} else if (r->type != t_invalid && (r->name != name || !are_types_identical_unique_tuples(r->type, t))) {
+				r->type = t_invalid;
+			}
+		}
+	};
+
+	resolve(t_any);
+	for (TypeInfoPair const &tt : gen->info->type_info_types_hash_map) {
+		resolve(tt.type);
+	}
+	for (auto const &slot : gen->info->debug_type_queue.slots) {
+		for (Type *t : slot.array) {
+			resolve(t);
+		}
+	}
+
+	// Validate the whole consumer first. Regenerated consumers queue their own
+	// requests, which may no longer include some of the old definitions.
+	for (lbModule *m : gen->all_modules) {
+		auto *fp = m->fingerprint;
+		if (!fp->candidate) {
+			continue;
+		}
+		auto &types = fp->previous.deps[lbCache_Types];
+		for (u64 key : types) {
+			Type *t = map_get(&requests, key)->type;
+			if (t == nullptr || t == t_invalid) {
+				debugf("Rebuilding '%.*s' for %s debug type %016llx\n", LIT(m->file_stem),
+				       t == nullptr ? "missing" : "ambiguous", cast(unsigned long long)key);
+				lb_cache_invalidate_shared(fp);
+				break;
+			}
+		}
+		if (fp->candidate) {
+			for (u64 key : types) {
+				lbDebugTypeRequest *r = map_get(&requests, key);
+				if (r->owner != nullptr) {
+					mpsc_enqueue(&r->owner->debug_homed_types, r->type);
+					r->owner = nullptr;
+				}
+			}
+		}
 	}
 }
 
@@ -1558,7 +1671,11 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	// Lowering marks parameters, so hash every interface before it starts, even without a manifest.
 	PtrMap<u64, bool> inputs = {};
 	defer (map_destroy(&inputs));
+
 	lb_cache_collect_inputs(gen->info, &inputs);
+
+	// Keep the original candidates across retries. Lowering must not add new ones.
+	active_debug_type_queue = nullptr;
 
 	if (!lb_cache_read(gen)) {
 		gen->cache->sweep = true;
@@ -1596,22 +1713,34 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	}
 	thread_pool_wait();
 
-	// Shared debug type definitions need all their consumers when rebuilt.
-	bool full = build_context.build_diagnostics ||
-	            build_context.metrics.os == TargetOs_darwin || glibc_version_is_given();
-	for (lbModule *m : gen->debug_types_modules) {
-		if (!m->fingerprint->candidate) {
-			full = true;
-		}
-	}
-	if (full) {
+	if (build_context.build_diagnostics ||
+	    build_context.metrics.os == TargetOs_darwin ||
+	    glibc_version_is_given()) {
 		for (lbModule *m : gen->all_modules) {
 			lb_cache_invalidate_shared(m->fingerprint);
 		}
 		return;
 	}
+
+	// Definitions can request definitions in other parts. Rebuild the set together.
+	bool rebuild_types = false;
+	for (lbModule *m : gen->debug_types_modules) {
+		rebuild_types |= !m->fingerprint->candidate;
+	}
+
+	if (rebuild_types) {
+		for (lbModule *m : gen->debug_types_modules) {
+			lb_cache_invalidate_shared(m->fingerprint);
+		}
+	}
+
 	if (build_context.keep_temp_files || build_context.fingerprint_mode == Fingerprint_VerifyObjects) {
 		return;
+	}
+
+	if (rebuild_types) {
+		TIME_SECTION("Replay shared debug types");
+		lb_cache_replay_debug_types(gen);
 	}
 
 	gen->active_modules = array_make<lbModule *>(permanent_allocator(), 0, gen->all_modules.count);

@@ -2689,6 +2689,11 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 	ctx->type_hint_expr = vd->type;
 
 	check_init_variables(ctx, entities, entity_count, vd->values, str_lit("variable declaration"));
+	if (active_debug_type_queue != nullptr) {
+		for (isize i = 0; i < entity_count; i++) {
+			record_debug_type(entities[i]->type);
+		}
+	}
 
 	ctx->type_hint_expr = prev_type_hint_expr;
 

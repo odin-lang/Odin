@@ -1788,6 +1788,20 @@ gb_internal void init_universal(void) {
 
 
 
+// NOTE(bill): Only populated during checking and fingerprinting before LLVM starts.
+// A type can occur on several workers.
+// Deduplicate only if we need to replay it.
+gb_global PerThreadArray<Type *> *active_debug_type_queue;
+
+gb_internal void record_debug_type(Type *t) {
+	if (active_debug_type_queue == nullptr || t == nullptr) {
+		return;
+	}
+	if (t->kind != Type_Basic && t->kind != Type_Generic && t != t_invalid) {
+		per_thread_array_add(active_debug_type_queue, t);
+	}
+}
+
 gb_internal void init_checker_info(CheckerInfo *i) {
 	gbAllocator a = heap_allocator();
 
@@ -1849,6 +1863,8 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	map_destroy(&i->global_untyped);
 	array_free(&i->link_names);
 
+	active_debug_type_queue = nullptr;
+	per_thread_array_destroy(&i->debug_type_queue);
 	per_thread_array_destroy(&i->min_dep_type_info_queue);
 	map_destroy(&i->min_dep_type_info_index_map);
 
@@ -8319,6 +8335,16 @@ gb_internal void check_export_entities_post(Checker *c) {
 
 gb_internal void check_parsed_files(Checker *c) {
 	global_checker_ptr.store(c, std::memory_order_relaxed);
+
+	if (build_context.ODIN_DEBUG &&
+	    build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
+	    !build_context.keep_temp_files &&
+	    !build_context.build_diagnostics &&
+	    build_context.metrics.os != TargetOs_darwin &&
+	    !glibc_version_is_given()) {
+		per_thread_array_init(&c->info.debug_type_queue, global_thread_pool.threads.count);
+		active_debug_type_queue = &c->info.debug_type_queue;
+	}
 
 	TIME_SECTION("map full filepaths to scope");
 	add_type_info_type(&c->builtin_ctx, t_invalid);

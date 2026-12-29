@@ -838,7 +838,8 @@ struct CheckerInfo {
 	RwMutex minimum_dependency_type_info_mutex;
 	PtrMap</*type info hash*/u64, /*min dep index*/isize> min_dep_type_info_index_map;
 
-	PerThreadArray<TypeInfoPair> min_dep_type_info_queue; // hashed and deduplicated after the minimum dependency set
+	PerThreadArray<Type *>       debug_type_queue;         // Candidates for replaying cached debug type requests
+	PerThreadArray<TypeInfoPair> min_dep_type_info_queue;  // hashed and deduplicated after the minimum dependency set
 	Array<TypeInfoPair>          type_info_types_hash_map; // 2 * type_info_types.count
 
 

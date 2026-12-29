@@ -1739,6 +1739,47 @@ main :: proc() {
         raise AssertionError("the last debug type request was lost")
 
 
+def check_debug_type_replay(odin, root):
+    # The consumer sees the file of the forward declaration. Only the shared
+    # definition sees its line. Keep both files present when moving the type.
+    lib = root / "src/lib/lib.odin"
+    other = lib.with_name("other.odin")
+    header = "package lib\n"
+    node = "Node :: struct {next: ^Node, value: int}\n"
+    lib.write_text(header + node)
+    other.write_text(header)
+    (root / "src/main.odin").write_text("""package main
+import "lib"
+result: int
+main :: proc() {
+    p: ^lib.Node
+    if p != nil {result = p.value}
+}
+""")
+    original = compare(odin, root, "-debug")
+    parts = [k for k in original if "$debug_types$" in k]
+    assert parts
+
+    # No fresh consumer will supply the initial requests.
+    cache = project_cache(root / "cache")
+    entry = next(cache.glob("object-*$debug_types$*-*.obj"))
+    entry.unlink()
+    assert compare(odin, root, "-debug", generated=len(parts)) == original
+    entry.write_bytes(b"broken")
+    assert compare(odin, root, "-debug", generated=len(parts)) == original
+
+    lib.write_text(header + "\n" + node)
+    moved = compare(odin, root, "-debug", generated=len(parts))
+    assert any(original[k] != moved[k] for k in parts)
+
+    # The old request can no longer be resolved. Regenerate its consumer too.
+    lib.write_text(header)
+    other.write_text(header + node)
+    compare(odin, root, "-debug", generated=len(parts) + 1)
+    compare(odin, root, "-debug", generated=0)
+    other.unlink()
+
+
 def check_elf_debugger(odin):
     # The GDB script is an optional input to the default module, outside the Odin sources.
     flags = ("-target:linux_amd64", "-debug")
@@ -2053,6 +2094,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_codeview_checksums(odin, root)
         check_source_locations(odin, root)
         check_debug_types(odin, root)
+        check_debug_type_replay(odin, root)
         check_debug_typeid(odin, root)
         check_elf_debugger(odin)
         check_manifest(odin, root)
