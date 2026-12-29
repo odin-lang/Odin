@@ -562,6 +562,8 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		}
 
 		if (e->decl_info != nullptr && e->decl_info->proc != nullptr) {
+			// Callers inherit this directive, which precedes a specialization's source range.
+			fp_add(&h, e->decl_info->proc_lit->ProcLit.inlining);
 			fp_signature(c, &h, proc_entity_full_type(e));
 		}
 	} break;

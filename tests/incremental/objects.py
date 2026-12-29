@@ -1155,6 +1155,25 @@ main :: proc() {
     assert before[2] != abi[2] and before[4] != abi[4]
 
 
+def check_inlining(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    (src / "main.odin").write_text("""package main
+import "lib"
+result: int
+main :: proc() {result = lib.local(2) + lib.add(1)}
+""")
+    for param in ("int", "$T"):
+        # Keep all token positions from 'proc' onwards fixed. The local call
+        # exercises inlining. The external call inherits the same directive.
+        for i, directive in enumerate(("#force_no_inline", "#force_inline", "", "#force_no_inline")):
+            lib.write_text(f"""package lib
+add :: {directive:16} proc(v: {param}) -> int {{return int(v) + 3}}
+local :: proc(v: int) -> int {{return add(v)}}
+""")
+            compare(odin, root, "-o:speed", generated=None if i == 0 else 2)
+
+
 def check_instances(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -2025,6 +2044,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         if writing["main.obj"] == reading["main.obj"]:
             raise AssertionError("missed a transitive change in a callee's writes")
 
+        check_inlining(odin, root)
         check_instances(odin, root)
         check_partition_boundaries(odin, root)
         check_lexical_scopes(odin, root)
