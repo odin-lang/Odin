@@ -13,7 +13,6 @@ import "core:io"
 import "core:fmt"
 import "core:log"
 import "core:mem"
-import "core:mem/virtual"
 import "core:unicode/utf8"
 import "base:runtime"
 
@@ -73,20 +72,12 @@ unicode_width_proc :: proc(str: string) -> (width: int) {
 	return
 }
 
-init :: proc{init_with_allocator, init_with_virtual_arena, init_with_mem_arena}
-
-init_with_allocator :: proc(tbl: ^Table, format_allocator := context.temp_allocator, table_allocator := context.allocator) -> ^Table {
+init :: proc(tbl: ^Table, format_allocator := context.temp_allocator, table_allocator := context.allocator) -> ^Table {
 	tbl.table_allocator = table_allocator
 	tbl.cells = make([dynamic]Cell, tbl.table_allocator)
 	tbl.colw = make([dynamic]int, tbl.table_allocator)
 	tbl.format_allocator = format_allocator
 	return tbl
-}
-init_with_virtual_arena :: proc(tbl: ^Table, format_arena: ^virtual.Arena, table_allocator := context.allocator) -> ^Table {
-	return init_with_allocator(tbl, virtual.arena_allocator(format_arena), table_allocator)
-}
-init_with_mem_arena :: proc(tbl: ^Table, format_arena: ^mem.Arena, table_allocator := context.allocator) -> ^Table {
-	return init_with_allocator(tbl, mem.arena_allocator(format_arena), table_allocator)
 }
 
 destroy :: proc(tbl: ^Table) {
