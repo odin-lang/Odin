@@ -1692,7 +1692,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	lb_cache_collect_inputs(gen->info, &inputs);
 
 	active_debug_type_queue = nullptr;
-	if (fp_incomplete.load()) {
+	if (gen->cache == nullptr || fp_incomplete.load()) {
 		gen->cache = nullptr;
 		return;
 	}
@@ -1733,7 +1733,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	}
 	thread_pool_wait();
 
-	if (build_context.build_diagnostics || build_context.metrics.os == TargetOs_darwin) {
+	if (build_context.build_diagnostics) {
 		for (lbModule *m : gen->all_modules) {
 			lb_cache_invalidate_shared(m->fingerprint);
 		}

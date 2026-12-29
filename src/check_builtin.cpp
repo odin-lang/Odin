@@ -290,6 +290,7 @@ gb_internal bool check_builtin_objc_procedure(CheckerContext *c, Operand *operan
 		}
 	}
 
+	c->info->uses_objc.store(true, std::memory_order_relaxed);
 
 	ast_node(ce, CallExpr, call);
 	switch (id) {

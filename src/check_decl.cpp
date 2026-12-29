@@ -654,7 +654,7 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 		e->deprecated_message = ac.deprecated_message;
 
 		if (e->kind == Entity_TypeName && ac.objc_class != "") {
-
+			ctx->info->uses_objc.store(true, std::memory_order_relaxed);
 			e->TypeName.objc_class_name = ac.objc_class;
 
 			if (ac.objc_is_implementation) {

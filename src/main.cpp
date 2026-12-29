@@ -5171,6 +5171,12 @@ int main(int arg_count, char const **arg_ptr) {
 		// Hold the lock across retries and until the linker has finished consuming this snapshot.
 		lbProjectCache cache = {};
 		bool use_cache = lb_using_object_cache() && !fp_incomplete.load();
+		// Objective-C startup collects class, selector, and ivar requests during IR generation.
+		// Skipped modules cannot replay those requests yet.
+		if (use_cache && build_context.metrics.os == TargetOs_darwin && checker->info.uses_objc.load(std::memory_order_relaxed)) {
+			debugf("Object cache disabled: Objective-C startup requires all modules\n");
+			use_cache = false;
+		}
 		if (use_cache) {
 			if (!lb_cache_open(&cache, checker)) {
 				return 1;

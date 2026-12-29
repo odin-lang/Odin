@@ -8339,8 +8339,7 @@ gb_internal void check_parsed_files(Checker *c) {
 	if (build_context.ODIN_DEBUG &&
 	    build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
 	    !build_context.keep_temp_files &&
-	    !build_context.build_diagnostics &&
-	    build_context.metrics.os != TargetOs_darwin) {
+	    !build_context.build_diagnostics) {
 		per_thread_array_init(&c->info.debug_type_queue, global_thread_pool.threads.count);
 		active_debug_type_queue = &c->info.debug_type_queue;
 	}

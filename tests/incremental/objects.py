@@ -497,6 +497,18 @@ target :: proc() {}
             assert direct[1] != moved[1] and direct[2] != moved[2]
 
 
+OBJC_COUNTER = """import "base:intrinsics"
+@(objc_class="NSObject")
+Object :: struct {using _: intrinsics.objc_object}
+@(objc_class="Counter", objc_superclass=Object, objc_implement)
+Counter :: struct {using _: Object}
+@(objc_type=Counter, objc_name="read", objc_selector="read", objc_is_class_method=true)
+class_read :: proc "c" () -> i32 {return 1}
+@(objc_type=Counter, objc_name="read", objc_selector="read")
+instance_read :: proc "c" (self: ^Counter) -> i32 {return 2}
+"""
+
+
 def check_helper_names(odin):
     if sys.platform != "win32":
         return
@@ -528,18 +540,7 @@ main :: proc() {
             subprocess.run([exe], check=True)
 
         # Both method kinds may implement the same selector on one class.
-        main.write_text("""package main
-import "base:intrinsics"
-@(objc_class="NSObject")
-Object :: struct {using _: intrinsics.objc_object}
-@(objc_class="Counter", objc_superclass=Object, objc_implement)
-Counter :: struct {using _: Object}
-@(objc_type=Counter, objc_name="read", objc_selector="read", objc_is_class_method=true)
-class_read :: proc "c" () -> i32 {return 1}
-@(objc_type=Counter, objc_name="read", objc_selector="read")
-instance_read :: proc "c" (self: ^Counter) -> i32 {return 2}
-main :: proc() {}
-""")
+        main.write_text("package main\n" + OBJC_COUNTER + "main :: proc() {}\n")
         subprocess.run([odin, "build", main, "-file", "-target:darwin_amd64", "-use-single-module",
                         "-build-mode:llvm-ir", f"-out:{root}"], check=True)
         ir, = root.glob("*.ll")
@@ -1780,6 +1781,57 @@ main :: proc() {
     other.unlink()
 
 
+def check_darwin(odin):
+    for arch in ("amd64", "arm64"):
+        for debug in [(), ("-debug",)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                flags = [f"-target:darwin_{arch}", *debug]
+                lib = root / "src/lib/value.odin"
+                lib.parent.mkdir(parents=True)
+                (root / "src/main.odin").write_text('package main\nimport "lib"\nmain :: proc() {_ = lib.value()}\n')
+                header = 'package lib\nimport "base:intrinsics"\n'
+                value = "value :: proc() -> i32 {return 2}\n"
+
+                def fallback(source):
+                    lib.write_text(source)
+                    full, _ = build(odin, root, "diagnostic", *flags)
+                    for mode in ("cache", "verify"):
+                        objects, log = build(odin, root, mode, *flags)
+                        assert objects == full, [k for k in objects.keys() | full.keys() if objects.get(k) != full.get(k)]
+                        assert "LLVM modules: 0 skipped," in log and "Object cache:" not in log, log
+                    return full["builtin.obj"]
+
+                # No Objective-C class attribute is needed to request startup globals.
+                selector = header + value.replace("return", '_ = intrinsics.objc_find_selector("alpha"); return')
+                assert b"alpha" in fallback(selector)
+                assert not (root / "cache").exists()
+
+                lib.write_text(header + value.replace("return 2", "return 1"))
+                original = compare(odin, root, *flags)
+                assert compare(odin, root, *flags, generated=0) == original
+                lib.write_text(header + value)
+                edited = compare(odin, root, *flags, generated=1)
+                assert edited["lib.obj"] != original["lib.obj"]
+
+                cache = project_cache(root / "cache")
+                if debug:
+                    parts = sum("$debug_types$" in name for name in edited)
+                    next(cache.glob("object-*$debug_types$*-*.o")).unlink()
+                    assert compare(odin, root, *flags, generated=parts) == edited
+
+                # The unchanged startup module must see requests from the edited library.
+                manifest = cache / "manifest.odinc"
+                snapshot = manifest.read_bytes()
+                assert b"alpha" in fallback(selector)
+                assert b"omega" in fallback(selector.replace("alpha", "omega"))
+                assert b"alpha" in fallback(selector.replace("find_selector", "find_class"))
+                assert b"Counter" in fallback("package lib\n" + OBJC_COUNTER + value)
+                assert manifest.read_bytes() == snapshot
+                lib.write_text(header + value)
+                assert compare(odin, root, *flags, generated=0) == edited
+
+
 def check_glibc_versions(odin):
     # LLVM lowers this intrinsic to a call without declaring memcpy in the IR.
     consumer = """package consumer
@@ -2183,6 +2235,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_debug_typeid(odin, root)
         check_elf_debugger(odin)
         check_glibc_versions(odin)
+        check_darwin(odin)
         check_manifest(odin, root)
         check_loads(odin, root)
         check_link(odin, root)
