@@ -972,9 +972,25 @@ gb_internal GB_COMPARE_PROC(lb_debug_named_type_cmp) {
 	return string_compare(x->name, y->name);
 }
 
+gb_internal u64 lb_debug_typeid_key(CheckerInfo *info) {
+	Fingerprint h = {};
+	fp_add(&h, str_lit("debug-typeid"));
+	for (TypeInfoPair const &tt : info->type_info_types_hash_map) {
+		if (tt.type != nullptr && tt.type != t_invalid) {
+			fp_add(&h, tt.hash);
+		}
+	}
+	return h.hash;
+}
+
 // NOTE(bill): `typeid` is an enum of every type in the type table, named by its canonical name.
 // Meaning that a debugger shows which type a `typeid` is.
 gb_internal LLVMMetadataRef lb_debug_typeid_enum(lbModule *m) {
+	// The enum also changes when a type is added, so individual slot dependencies are insufficient.
+	if (lb_using_object_cache()) {
+		lb_cache_input(m, lb_debug_typeid_key(m->info));
+	}
+
 	auto types = array_make<lbDebugNamedType>(heap_allocator(), 0, m->info->type_info_types_hash_map.count);
 	defer (array_free(&types));
 	for (TypeInfoPair const &tt : m->info->type_info_types_hash_map) {

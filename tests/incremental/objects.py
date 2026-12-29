@@ -1718,6 +1718,19 @@ main :: proc() {
         raise AssertionError("the last debug type request was lost")
 
 
+def check_debug_typeid(odin, root):
+    # The debugger's typeid enum includes anonymous types even when no named type changes.
+    main = root / "src/main.odin"
+    main.write_text("""package main
+import "base:runtime"
+get :: proc() -> typeid {return typeid_of([77]int)}
+main :: proc() {runtime.print_int(type_info_of(get()).size)}
+""")
+    compare(odin, root, "-debug")
+    main.write_text(main.read_text().replace("[77]", "[78]"))
+    compare(odin, root, "-debug")
+
+
 def check_link(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -1974,6 +1987,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_codeview_checksums(odin, root)
         check_source_locations(odin, root)
         check_debug_types(odin, root)
+        check_debug_typeid(odin, root)
         check_manifest(odin, root)
         check_loads(odin, root)
         check_link(odin, root)

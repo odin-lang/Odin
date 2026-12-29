@@ -381,9 +381,7 @@ gb_internal void lb_fp_debug_types(lbDebugTypesPart *part) {
 		fp_add(&h, type.name);
 		fp_add(&h, fp_layout(type.type));
 		if (type.type == t_typeid) {
-			for (TypeInfoPair const &tt : m->info->type_info_types_hash_map) {
-				fp_add(&h, tt.hash);
-			}
+			fp_add(&h, lb_debug_typeid_key(m->info));
 		}
 	}
 
@@ -1454,6 +1452,7 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	if (build_context.ODIN_DEBUG) {
+		map_set(inputs, lb_debug_typeid_key(info), true);
 		for (auto const &entry : info->packages) {
 			for (AstFile *f : entry.value->files) {
 				String path = path_prefix_map_apply(f->fullpath);

@@ -422,7 +422,10 @@ gb_internal void lb_setup_type_info_data_giant_array(lbModule *m, i64 global_typ
 		GB_ASSERT(index >= 0);
 
 		if (giant_const_values[index] == nullptr) {
-			giant_const_values[index] = DECLARE_GLOBAL_TYPE_INFO_ENTRY(m, entry_type(info->type_info_types_hash_map[index].type), index);
+			// A record in another module can move even when all our own slots stay put.
+			TypeInfoPair const &tt = info->type_info_types_hash_map[index];
+			lb_cache_rtti_input(m, tt.hash, index);
+			giant_const_values[index] = DECLARE_GLOBAL_TYPE_INFO_ENTRY(m, entry_type(tt.type), index);
 		}
 		return giant_const_values[index];
 	};

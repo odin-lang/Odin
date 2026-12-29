@@ -199,7 +199,28 @@ main :: proc() {
 NO_HOOKS = re.sub(r"@\(instrumentation_enter\).*?(?=main ::)", "", HOOKS, flags=re.S)
 WORK = "package user\nwork :: proc() {n += 1}\nn: int\n"
 
+# Enough entries to split RTTI across modules. Changing one array bound moves another
+# array's slot without moving the pointer record that references it.
+RTTI = """package main
+import "base:runtime"
+main :: proc() {
+	a := [?]typeid{
+		%s
+		typeid_of([4018]int),
+	}
+	for id, i in a[:len(a)-1] {
+		p := type_info_of(id).variant.(^runtime.Type_Info_Pointer)
+		if p.elem.size != (1000+i)*size_of(int) {
+			runtime.print_int(1000+i)
+			return
+		}
+	}
+	runtime.print_int(0)
+}
+""" % "\n\t\t".join(f"typeid_of(^[{i}]int)," for i in range(1000, 2700))
+
 OTHERS = {
+    "cross-module RTTI reference": ({"src/main.odin": RTTI}, {"src/main.odin": RTTI.replace("[4018]", "[4019]")}, 0, 0),
     "feature flag of a file": tags("#+feature integer-division-by-zero:zero", (":zero", ":self"),
         '@(optimization_mode="none")\ndiv :: proc "contextless" (a, b: int) -> int {return a / b}',
         'package main\nimport "base:runtime"\nimport "user"\nmain :: proc() {\n\tz := 0\n\truntime.print_int(user.div(7, z))\n}\n',
