@@ -985,7 +985,6 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	} else {
 		success = check_procedure_type(&nctx, final_proc_type, clone_ast(pt->node), &operands);
 	}
-	nctx.poly_dep_capture = old_c->poly_dep_capture;
 
 	if (!success) {
 		record_lookup(nullptr);
@@ -1001,6 +1000,51 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 			return false;
 		}
 	}
+
+	Ast *ident = nullptr;
+	DeferredProcedure dp = base_entity->Procedure.deferred_procedure;
+	if (Entity *dst = dp.entity) {
+		if (dst == base_entity || entity_has_deferred_procedure(dst)) {
+			dp = {};
+		} else if (is_type_polymorphic(dst->type)) {
+			bool by_ptr  = dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out_by_ptr;
+			bool use_in  = dp.kind == DeferredProcedure_in         || dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
+			bool use_out = dp.kind == DeferredProcedure_out        || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
+
+			auto dst_ops = array_make<Operand>(heap_allocator(), 0, operands.count + 4);
+			defer (array_free(&dst_ops));
+
+			if (use_in) {
+				for (Operand const &o : operands) {
+					Operand po = o;
+					if (by_ptr && po.type != nullptr) {
+						po.type = alloc_type_pointer(po.type);
+					}
+					array_add(&dst_ops, po);
+				}
+			}
+			if (use_out) {
+				ident = clone_ast(base_entity->identifier);
+				Type *res = base_type(final_proc_type)->Proc.results;
+				if (res != nullptr && res->kind == Type_Tuple) {
+					for (Entity *rv : res->Tuple.variables) {
+						Operand po = {Addressing_Value};
+						po.type = by_ptr ? alloc_type_pointer(rv->type) : rv->type;
+						po.expr = ident;
+						array_add(&dst_ops, po);
+					}
+				}
+			}
+			PolyProcData dpd = {};
+			if (find_or_generate_polymorphic_procedure(&nctx, dst, nullptr, &dst_ops, poly_def_node, &dpd)) {
+				dp.entity = dpd.gen_entity;
+			} else {
+				dp = {};
+			}
+		}
+	}
+
+	nctx.poly_dep_capture = old_c->poly_dep_capture;
 
 	u64 final_hash = proc_type_identity_hash(final_proc_type);
 	rw_mutex_shared_lock(&gen_procs->mutex); // @local-mutex
@@ -1030,7 +1074,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 
 	// NOTE(bill): Clone a polymorphic procedure's body before taking `gen_procs`' exclusive lock so lookups of it don't wait on the clone
 	Ast *proc_lit = clone_ast(old_decl->proc_lit);
-	Ast *ident = clone_ast(base_entity->identifier);
+	if (ident == nullptr) {
+		ident = clone_ast(base_entity->identifier);
+	}
 
 	// Re-check under the exclusive lock (the lookups above ran under a released shared lock) and
 	// hold it across construction + array_add so find-then-publish is atomic. (@local-mutex)
@@ -1086,6 +1132,7 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 		entity_type = strip_poly_specialized_proc_type(final_proc_type);
 	}
 	Entity *entity = alloc_entity_procedure(nullptr, token, entity_type, tags);
+	entity->Procedure.deferred_procedure = dp;
 	entity->state.store(EntityState_Resolved);
 	entity->identifier = ident;
 
@@ -1142,52 +1189,6 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	if (poly_proc_data) {
 		poly_proc_data->gen_entity = entity;
 		poly_proc_data->proc_info  = proc_info;
-	}
-
-	if (base_entity->Procedure.deferred_procedure.entity != nullptr) {
-		DeferredProcedure dp = base_entity->Procedure.deferred_procedure;
-		Entity *dst = dp.entity;
-		// NOTE(bill): Skip self-deferral and chaining (both invalid, reported by check_deferred_procedures).
-		// handling them here would otherwise recurse through find_or_generate_polymorphic_procedure.
-		if (dst == nullptr || dst == base_entity || dst->Procedure.deferred_procedure.entity != nullptr) {
-			// Leave this instantiation without a deferred procedure
-			// The error is reported during validation
-		} else if (!is_type_polymorphic(dst->type)) {
-			entity->Procedure.deferred_procedure = dp;
-		} else {
-			bool by_ptr  = dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out_by_ptr;
-			bool use_in  = dp.kind == DeferredProcedure_in         || dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
-			bool use_out = dp.kind == DeferredProcedure_out        || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
-
-			auto dst_ops = array_make<Operand>(heap_allocator(), 0, operands.count + 4);
-			defer (array_free(&dst_ops));
-
-			if (use_in) {
-				for (Operand const &o : operands) {
-					Operand po = o;
-					if (by_ptr && po.type != nullptr) {
-						po.type = alloc_type_pointer(po.type);
-					}
-					array_add(&dst_ops, po);
-				}
-			}
-			if (use_out) {
-				Type *res = base_type(final_proc_type)->Proc.results;
-				if (res != nullptr && res->kind == Type_Tuple) {
-					for (Entity *rv : res->Tuple.variables) {
-						Operand po = {Addressing_Value};
-						po.type = by_ptr ? alloc_type_pointer(rv->type) : rv->type;
-						po.expr = ident;
-						array_add(&dst_ops, po);
-					}
-				}
-			}
-			PolyProcData dpd = {};
-			if (find_or_generate_polymorphic_procedure(&nctx, dst, nullptr, &dst_ops, poly_def_node, &dpd)) {
-				entity->Procedure.deferred_procedure.kind   = dp.kind;
-				entity->Procedure.deferred_procedure.entity = dpd.gen_entity;
-			}
-		}
 	}
 
 	return true;
