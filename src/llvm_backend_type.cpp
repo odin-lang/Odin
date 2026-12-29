@@ -161,6 +161,7 @@ gb_internal lbValue lb_type_info(lbProcedure *p, Type *type) {
 
 	isize index = lb_type_info_index(m->info, type);
 	GB_ASSERT(index >= 0);
+	lb_cache_rtti_input(m, type_hash_canonical_type(type), index);
 	if (collect_procedure_profiles() && m->curr_procedure != nullptr) {
 		lb_profile_rtti(m, type_hash_canonical_type(type), index);
 	}

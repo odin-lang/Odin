@@ -974,7 +974,7 @@ gb_internal bool lb_overlay_inputs_match(lbModuleFingerprint *fp, lbCacheRecord 
 	PtrMap<u64, bool> exports = {};
 	defer (map_destroy(&exports));
 	lbCacheDependency const kinds[] = {
-		lbCache_DebugInputs, lbCache_Checksums, lbCache_Types, lbCache_Loads,
+		lbCache_Inputs, lbCache_Checksums, lbCache_Types, lbCache_Loads,
 		lbCache_References, lbCache_Queries,
 	};
 	for (lbCacheDependency kind : kinds) {

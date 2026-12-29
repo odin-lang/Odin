@@ -1198,7 +1198,7 @@ gb_global String const SEPARATOR_STRING =
 
 gb_global String const WASM_MODULE_NAME_SEPARATOR = str_lit("..");
 
-gb_internal String internal_odin_root_dir(void);
+gb_internal String odin_executable_path(void);
 
 gb_internal String odin_root_dir(void) {
 	if (global_module_path_set) {
@@ -1219,19 +1219,22 @@ gb_internal String odin_root_dir(void) {
 		global_module_path_set = true;
 		return global_module_path;
 	}
-	return internal_odin_root_dir();
+
+	// The directory of the executable, with its trailing separator
+	String path = odin_executable_path();
+	while (path.len != 0 && path[path.len-1] != '/' && path[path.len-1] != '\\') {
+		path.len--;
+	}
+	global_module_path = path;
+	global_module_path_set = true;
+	return path;
 }
 
 
 #if defined(GB_SYSTEM_WINDOWS)
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	wchar_t *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<wchar_t>(heap_allocator(), 300);
 
@@ -1254,23 +1257,8 @@ gb_internal String internal_odin_root_dir(void) {
 	text = permanent_alloc_array<wchar_t>(len+1);
 
 	GetModuleFileNameW(nullptr, text, cast(int)len);
-	path = string16_to_string(heap_allocator(), make_string16(cast(u16 *)text, len));
-
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-
 	array_free(&path_buf);
-
-	return path;
+	return string16_to_string(heap_allocator(), make_string16(cast(u16 *)text, len-1));
 }
 
 #elif defined(GB_SYSTEM_OSX)
@@ -1279,14 +1267,9 @@ gb_internal String internal_odin_root_dir(void) {
 
 gb_internal String path_to_fullpath(gbAllocator a, String s, bool *ok_);
 
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	u8 *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<char>(heap_allocator(), 300);
 	defer (array_free(&path_buf));
@@ -1309,20 +1292,7 @@ gb_internal String internal_odin_root_dir(void) {
 	text = permanent_alloc_array<u8>(len + 1);
 	gb_memmove(text, &path_buf[0], len);
 
-	path = path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
-
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-	return path;
+	return path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
 }
 #else
 
@@ -1331,14 +1301,9 @@ gb_internal String internal_odin_root_dir(void) {
 
 gb_internal String path_to_fullpath(gbAllocator a, String s, bool *ok_);
 
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	u8 *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<char>(heap_allocator(), 300);
 	defer (array_free(&path_buf));
@@ -1471,19 +1436,7 @@ gb_internal String internal_odin_root_dir(void) {
 
 	gb_memmove(text, &path_buf[0], len);
 
-	path = path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-	return path;
+	return path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
 }
 #endif
 

@@ -3320,6 +3320,8 @@ gb_internal i64 lb_module_cost(lbModule *m) {
 
 gb_internal WORKER_TASK_PROC(lb_generate_procedures_worker_proc) {
 	lbModule *m = cast(lbModule *)data;
+	type_observer = m->type_observer;
+	defer (type_observer = nullptr);
 	for (lbGlobalVariable *var : m->global_variables) {
 		lb_create_global_variable(m, var);
 	}
@@ -3357,6 +3359,8 @@ gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 
 gb_internal WORKER_TASK_PROC(lb_generate_queued_procedures_worker_proc) {
 	lbModule *m = cast(lbModule *)data;
+	type_observer = m->type_observer;
+	defer (type_observer = nullptr);
 	for (lbProcedure *p = nullptr; mpsc_dequeue(&m->procedures_to_generate, &p); /**/) {
 		lb_generate_procedure(m, p);
 	}
@@ -4732,6 +4736,9 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 			}
 		}
 
+		type_observer = default_module->type_observer;
+		defer (type_observer = nullptr);
+
 		TIME_SECTION("LLVM Runtime Objective-C Names Creation");
 		gen->objc_names = lb_create_objc_names(default_module);
 
@@ -4766,6 +4773,8 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	if (!default_module->cached && build_context.command_kind == Command_test && !already_has_entry_point) {
 		TIME_SECTION("LLVM main");
+		type_observer = default_module->type_observer;
+		defer (type_observer = nullptr);
 		lb_create_main_procedure(default_module, gen->startup_runtime, gen->cleanup_runtime);
 	}
 

@@ -75,9 +75,9 @@ gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
 	return pkg != nullptr && pkg->files.count != 0 ? pkg->files[0] : nullptr;
 }
 
-gb_internal void lb_cache_debug_input(lbModule *m, u64 key, bool checksum = false);
-gb_internal void lb_cache_debug_type (lbModule *m, String name, Type *type);
-gb_internal void lb_cache_view       (lbModule *m, String view);
+gb_internal void lb_cache_input     (lbModule *m, u64 key, bool checksum = false);
+gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
+gb_internal void lb_cache_view      (lbModule *m, String view);
 
 gb_internal u64 lb_fp_debug_source(String path, String checksum) {
 	Fingerprint source = {};
@@ -121,7 +121,7 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool s
 			if (scope_only) {
 				checksum = {};
 			}
-			lb_cache_debug_input(m, lb_fp_debug_source(path, checksum), checksum.len != 0);
+			lb_cache_input(m, lb_fp_debug_source(path, checksum), checksum.len != 0);
 		}
 		lb_set_llvm_metadata(m, key, res);
 	}
@@ -1463,6 +1463,10 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 		return found;
 	}
 
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
+
 	bool is_record = false;
 	Type *record_bt = base_type(type);
 	switch (record_bt->kind) {
@@ -1496,7 +1500,8 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 	Array<lbModule *> const &types_modules = m->gen->debug_types_modules;
 	String record_name = {};
 	lbModule *owner = nullptr;
-	if (is_record && types_modules.count != 0 && record_bt->kind != Type_Tuple && !lb_debug_type_is_defined_everywhere(record_bt)) {
+	if (is_record && types_modules.count != 0 &&
+	    record_bt->kind != Type_Tuple && !lb_debug_type_is_defined_everywhere(record_bt)) {
 		// Local names contain scope offsets. Keep the definition and records referring to it (e.g. []Local) with their users in incremental builds.
 		bool has_local_type = false;
 		record_name = type_to_canonical_string(temporary_allocator(), type, &has_local_type);
@@ -1581,7 +1586,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 			// NOTE(bill): CodeView stores definition locations even in type-only objects with no checksums
 			if (lb_using_object_cache() && build_context.metrics.os == TargetOs_windows && e->file != nullptr &&
 			    (is_record || e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr)) {
-				lb_cache_debug_input(m, lb_debug_type_key(e));
+				lb_cache_input(m, lb_debug_type_key(e));
 			}
 			scope = lb_get_base_scope_metadata(m, e);
 			if (scope != nullptr) {

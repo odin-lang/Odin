@@ -180,6 +180,7 @@ struct lbModule {
 	isize metadata_kind_count;
 
 	struct lbModuleFingerprint *fingerprint;
+	TypeObserver *type_observer; // only for the object cache
 	bool cached; // its LLVM context is never created
 
 	LoadFileCache *   load_file;
@@ -735,6 +736,8 @@ gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValue
 gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
 gb_internal bool lb_using_object_cache(void);
+gb_internal void lb_cache_entity_input(lbModule *m, Entity *e);
+gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index);
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner);
 gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos);
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name);

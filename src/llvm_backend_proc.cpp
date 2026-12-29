@@ -284,6 +284,11 @@ gb_internal void lb_set_procedure_body_attributes(lbProcedure *p) {
 gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool ignore_body) {
 	GB_ASSERT(entity != nullptr);
 	GB_ASSERT(entity->kind == Entity_Procedure);
+
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
+
 	// Skip codegen for unspecialized polymorphic procedures
 	if (is_type_polymorphic(entity->type) && !entity->Procedure.is_foreign) {
 		Type *bt = base_type(entity->type);

@@ -14,7 +14,7 @@ enum lbFingerprintResult {
 };
 
 enum lbCacheDependency {
-	lbCache_DebugInputs, // Changes to these files, scopes or types require regeneration
+	lbCache_Inputs,      // What lowering used. Each hash must still exist or the object is regenerated
 	lbCache_Checksums,   // Patchable CodeView file checksums, keyed by source path and MD5
 	lbCache_Loads,
 	lbCache_Types, // Sorted, unique requests for shared debug definitions
@@ -240,9 +240,30 @@ gb_internal String lb_fp_checksum(AstFile *file) {
 	return {};
 }
 
-gb_internal void lb_cache_debug_input(lbModule *m, u64 key, bool checksum) {
-	auto kind = checksum && lb_can_patch_codeview() ? lbCache_Checksums : lbCache_DebugInputs;
+gb_internal void lb_cache_input(lbModule *m, u64 key, bool checksum) {
+	auto kind = checksum && lb_can_patch_codeview() ? lbCache_Checksums : lbCache_Inputs;
 	array_add(&m->fingerprint->current.deps[kind], key);
+}
+
+// Lowering calls runtime procedures which nothing in the module names.
+gb_internal void lb_cache_entity_input(lbModule *m, Entity *e) {
+	// The backend makes the RTTI table itself. Each index into it is an input instead.
+	if (lb_using_object_cache() && e != lb_global_type_info_data_entity) {
+		lb_cache_input(m, e->interface_fingerprint.load(std::memory_order_relaxed));
+	}
+}
+
+gb_internal u64 lb_rtti_key(u64 id, isize index) {
+	Fingerprint h = {};
+	fp_add(&h, id);
+	fp_add(&h, index);
+	return h.hash;
+}
+
+gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index) {
+	if (lb_using_object_cache()) {
+		lb_cache_input(m, lb_rtti_key(id, index));
+	}
 }
 
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
@@ -313,7 +334,7 @@ gb_internal bool lb_cache_locations_match(lbModuleFingerprint const *fp) {
 gb_internal u64 lb_fp_module_key(lbModule *m) {
 	lbModuleFingerprint *fp = m->fingerprint;
 	auto &deps = fp->current.deps;
-	auto &inputs    = deps[lbCache_DebugInputs];
+	auto &inputs    = deps[lbCache_Inputs];
 	auto &loads     = deps[lbCache_Loads];
 	auto &locations = deps[lbCache_Locations];
 	if (inputs.count == 0 && fp->read_only_decisions.count == 0 && loads.count == 0 && locations.count == 0) {
@@ -547,6 +568,10 @@ gb_internal void lb_init_module_fingerprint(lbModule *m, isize index, u64 id) {
 	}
 	m->fingerprint->index = index;
 	m->fingerprint->id = id;
+	if (lb_using_object_cache()) {
+		m->type_observer = permanent_alloc_item<TypeObserver>();
+		m->type_observer->layouts = &m->fingerprint->current.deps[lbCache_Inputs];
+	}
 	if (collect_procedure_profiles()) {
 		auto *profile = permanent_alloc_item<lbProcedureProfile>();
 		profile->bodies.allocator = permanent_allocator();
@@ -833,6 +858,7 @@ struct lbProjectCache {
 	String dir;
 	String manifest;
 	gbFile lock;
+	u64    compiler; // Rebuilding it can change any object without changing its version
 	bool   patches_changed;
 	bool   sweep; // Recover objects no longer accounted for by the previous manifest
 };
@@ -866,6 +892,15 @@ gb_internal bool lb_cache_open(lbProjectCache *cache, Checker *checker) {
 	if (!lb_ensure_cache_directory(root) || !lb_ensure_cache_directory(cache->dir)) {
 		return false;
 	}
+	String compiler = cache_read_file(odin_executable_path());
+	if (compiler.len == 0) {
+		gb_printf_err("Cannot read the compiler to identify its cached objects\n");
+		return false;
+	}
+	Fingerprint h = {};
+	fp_add(&h, compiler);
+	cache->compiler = h.hash;
+
 	cache->manifest = concatenate_strings(permanent_allocator(), cache->dir, str_lit("/manifest.odinc"));
 	String lock = concatenate_strings(temporary_allocator(), cache->dir, str_lit("/cache.lock"));
 	if (!file_open_locked(&cache->lock, lock)) {
@@ -901,29 +936,20 @@ gb_internal u64 lb_cache_hash(String data) {
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
-	fp_add(&h, ODIN_VERSION);
+	fp_add(&h, gen->cache->compiler);
 	fp_add(&h, build_context.internal_reuse_overlays);
 	if (build_context.internal_reuse_overlays || build_context.internal_verify_overlay_links) {
 		fp_add(&h, str_lit("packed-rdata"));
 	}
-#ifdef GIT_SHA
-	fp_add(&h, str_lit(GIT_SHA));
-#endif
 	unsigned major, minor, patch;
 	LLVMGetVersion(&major, &minor, &patch);
 	fp_add(&h, major);
 	fp_add(&h, minor);
 	fp_add(&h, patch);
-	fp_add(&h, LLVM_VERSION_MAJOR);
 	fp_add(&h, gen->target_cpu);
 	fp_add(&h, gen->tune_cpu);
 	fp_add(&h, gen->target_features);
 	fp_add(&h, get_reloc_mode());
-
-	// RTTI indices are still global and can be embedded in any object.
-	for (TypeInfoPair const &tt : gen->info->type_info_types_hash_map) {
-		fp_add(&h, tt.hash);
-	}
 	return h.hash;
 }
 
@@ -1035,6 +1061,7 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 				// Ordinary verification leaves an unchanged baseline intact.
 				r->deps[lbCache_Overlay] = fp->previous.deps[lbCache_Overlay];
 			}
+			fp_unique_hashes(r->deps[lbCache_Inputs]);
 			fp_unique_hashes(r->deps[lbCache_Checksums]);
 			fp_unique_hashes(r->deps[lbCache_Locations]);
 		}
@@ -1295,6 +1322,7 @@ gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, St
 		array_add(&refs, cast(u64)owner->fingerprint->index);
 		array_add(&refs, lb_cache_hash(name));
 	}
+	lb_cache_entity_input(m, e);
 	if (m->overlay_source == nullptr) {
 		lb_set_entity_from_other_modules_linkage_correctly(owner, e, name);
 	}
@@ -1422,20 +1450,44 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 	return 0;
 }
 
-gb_internal void lb_cache_collect_debug_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
-	for (auto const &entry : info->packages) {
-		for (AstFile *f : entry.value->files) {
-			String path = path_prefix_map_apply(f->fullpath);
-			map_set(inputs, lb_fp_debug_source(path, lb_fp_checksum(f)), true);
-			map_set(inputs, lb_fp_debug_source(path, {}), true);
+// Every input this program can offer. A changed one has a different hash, and its old hash is missing.
+gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	if (build_context.ODIN_DEBUG) {
+		for (auto const &entry : info->packages) {
+			for (AstFile *f : entry.value->files) {
+				String path = path_prefix_map_apply(f->fullpath);
+				map_set(inputs, lb_fp_debug_source(path, lb_fp_checksum(f)), true);
+				map_set(inputs, lb_fp_debug_source(path, {}), true);
+			}
 		}
 	}
 
-	if (build_context.metrics.os != TargetOs_windows) {
-		return;
+	for_array(i, info->type_info_types_hash_map) {
+		map_set(inputs, lb_rtti_key(info->type_info_types_hash_map[i].hash, i), true);
 	}
 
+	bool codeview = build_context.ODIN_DEBUG && build_context.metrics.os == TargetOs_windows;
+	auto const add_type = [&](Entity *e) {
+		u64 layout = fp_layout(e->type);
+		if (layout != 0) {
+			map_set(inputs, layout, true);
+		}
+		if (codeview) {
+			map_set(inputs, lb_debug_type_key(e), true);
+		}
+	};
+
+	FingerprintContext c = {};
+	c.info = info;
+	map_init(&c.compounds);
+	defer (map_destroy(&c.compounds));
+
 	for (Entity *e : info->entities) {
+		if ((e->kind == Entity_Procedure || e->kind == Entity_Variable) && e->min_dep_count.load(std::memory_order_relaxed) != 0) {
+			map_set(inputs, fp_interface(&c, e), true);
+			continue;
+		}
 		if (e->kind != Entity_TypeName || e->state != EntityState_Resolved || e->file == nullptr) {
 			continue;
 		}
@@ -1446,21 +1498,21 @@ gb_internal void lb_cache_collect_debug_inputs(CheckerInfo *info, PtrMap<u64, bo
 		}
 
 		if (!is_type_polymorphic(t)) {
-			map_set(inputs, lb_debug_type_key(e), true);
+			add_type(e);
 		}
 
 		if (GenTypesData *instances = t->Named.gen_types_data) {
 			for (Entity *instance : instances->types) {
-				map_set(inputs, lb_debug_type_key(instance), true);
+				add_type(instance);
 			}
 		}
 	}
 }
 
-// A changed scope or type requires LLVM. Only file checksums can be repaired.
-gb_internal bool lb_cache_check_debug_inputs(lbCacheLookup *lookup, PtrMap<u64, bool> *inputs) {
+// A changed input requires LLVM. Only file checksums can be repaired.
+gb_internal bool lb_cache_check_inputs(lbCacheLookup *lookup, PtrMap<u64, bool> *inputs) {
 	lbCacheRecord &record = lookup->module->fingerprint->previous;
-	for (u64 key : record.deps[lbCache_DebugInputs]) {
+	for (u64 key : record.deps[lbCache_Inputs]) {
 		if (map_get(inputs, key) == nullptr) {
 			return false;
 		}
@@ -1501,6 +1553,11 @@ gb_internal void lb_cache_restore(lbModule *m) {
 
 // A cache hit contributes its dependencies even when no IR is built for it.
 gb_internal void lb_cache_plan(lbGenerator *gen) {
+	// Lowering marks parameters, so hash every interface before it starts, even without a manifest.
+	PtrMap<u64, bool> inputs = {};
+	defer (map_destroy(&inputs));
+	lb_cache_collect_inputs(gen->info, &inputs);
+
 	if (!lb_cache_read(gen)) {
 		gen->cache->sweep = true;
 		for (lbModule *m : gen->all_modules) {
@@ -1510,11 +1567,6 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		return;
 	}
 	TEMPORARY_ALLOCATOR_GUARD();
-	PtrMap<u64, bool> inputs = {};
-	defer (map_destroy(&inputs));
-	if (build_context.ODIN_DEBUG) {
-		lb_cache_collect_debug_inputs(gen->info, &inputs);
-	}
 
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
@@ -1531,7 +1583,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 
 		auto *lookup = temporary_alloc_item<lbCacheLookup>();
 		lookup->module = m;
-		if (!lb_cache_check_debug_inputs(lookup, &inputs)) {
+		if (!lb_cache_check_inputs(lookup, &inputs)) {
 			lb_cache_invalidate_shared(fp);
 		}
 		bool baseline = build_context.internal_reuse_overlays && fp->previous.deps[lbCache_Overlay].count != 0 &&

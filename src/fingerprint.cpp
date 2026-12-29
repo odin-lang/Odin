@@ -355,8 +355,12 @@ gb_internal u64 fp_layout(Type *t) {
 		return 0;
 	}
 
+	// The first look inside a type also records the named types stored in it.
+	// An unnamed type caches its size and hash, which would otherwise hide them.
+	bool observe = type_observer != nullptr && !ptr_set_update(&type_observer->types, t);
+
 	u64 cached = t->layout_fingerprint.load(std::memory_order_relaxed);
-	if (cached != 0) {
+	if (cached != 0 && !observe) {
 		return cached;
 	}
 
@@ -372,6 +376,9 @@ gb_internal u64 fp_layout(Type *t) {
 	switch (b->kind) {
 	case Type_Struct:
 		for (Entity *field : b->Struct.fields) {
+			if (b->Struct.soa_kind != StructSoa_None) {
+				fp_add(&h, field->token.string); // The canonical name only has the element type
+			}
 			fp_add(&h, fp_layout(field->type));
 		}
 		break;
@@ -417,6 +424,9 @@ gb_internal u64 fp_layout(Type *t) {
 	}
 
 	t->layout_fingerprint.store(h.hash, std::memory_order_relaxed);
+	if (observe && t->kind == Type_Named && t->Named.type_name != nullptr && t->Named.type_name->file != nullptr) {
+		array_add(type_observer->layouts, h.hash);
+	}
 	return h.hash;
 }
 
@@ -764,6 +774,15 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	Ast *node = d->decl_node;
 	if (node == nullptr) {
 		node = d->proc_lit != nullptr ? d->proc_lit : d->init_expr;
+	}
+
+	// Neither a file's tags nor the instrumentation hooks are named by the procedures they affect.
+	if (node != nullptr && node->file() != nullptr) {
+		fp_add(&h, node->file()->feature_flags);
+	}
+	if (e != nullptr && e->kind == Entity_Procedure && e->Procedure.has_instrumentation) {
+		fp_add(&h, fp_interface(c, c->info->instrumentation_enter_entity));
+		fp_add(&h, fp_interface(c, c->info->instrumentation_exit_entity));
 	}
 
 	FingerprintSource source = fp_source(&h, node, &locations);

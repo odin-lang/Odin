@@ -1917,7 +1917,7 @@ gb_internal bool lb_is_type_proc_recursive(Type *t) {
 		}
 		switch (t->kind) {
 		case Type_Named:
-			t = t->Named.base;
+			t = base_type(t);
 			break;
 		case Type_Pointer:
 			t = t->Pointer.elem;
@@ -3279,7 +3279,7 @@ gb_internal LLVMTypeRef lb_type_internal(lbModule *m, Type *type) {
 		break;
 	case Type_Named:
 		{
-			Type *base = base_type(type->Named.base);
+			Type *base = base_type(type);
 
 			switch (base->kind) {
 			case Type_Basic:
@@ -3709,6 +3709,10 @@ gb_internal LLVMTypeRef lb_type(lbModule *m, Type *type) {
 	}
 
 	LLVMTypeRef llvm_type = nullptr;
+
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
 
 	m->internal_type_level += 1;
 	llvm_type = lb_type_internal(m, type);
@@ -4462,6 +4466,9 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 		other_module = lb_module_of_entity(gen, e);
 	}
 	bool ignore_body = other_module != m;
+	if (ignore_body) {
+		lb_cache_entity_input(m, e);
+	}
 
 	lbProcedure *proc = lb_create_procedure(m, e, ignore_body);
 	if (proc == nullptr) {

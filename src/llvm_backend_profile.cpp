@@ -1,10 +1,7 @@
 // The TSV report is optional. D = declaration, S = shadow decision,
 // P = generated body, M = module. Times are in timer ticks.
 gb_internal void lb_profile_rtti(lbModule *m, u64 id, isize index) {
-	Fingerprint h = {};
-	fp_add(&h, id);
-	fp_add(&h, index);
-	array_add(&m->fingerprint->profile->rtti, h.hash);
+	array_add(&m->fingerprint->profile->rtti, lb_rtti_key(id, index));
 }
 
 gb_internal void lb_profile_type(Fingerprint *h, LLVMTypeRef type) {
