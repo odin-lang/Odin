@@ -7621,6 +7621,14 @@ gb_internal void check_deferred_procedures(Checker *c) {
 			continue;
 		}
 
+		if (GenProcsData *gen = src->Procedure.gen_procs) {
+			for (Entity *e : gen->procs) {
+				if ((e->flags & EntityFlag_Used) != 0 && entity_has_deferred_procedure(e)) {
+					mpsc_enqueue(&c->procs_with_deferred_to_check, e);
+				}
+			}
+		}
+
 		if (dst->flags & EntityFlag_Disabled) {
 			// Prevent procedures that have been disabled from acting as deferrals.
 			src->Procedure.deferred_procedure = {};
@@ -7771,7 +7779,7 @@ gb_internal void check_deferred_procedures(Checker *c) {
 				} else {
 					gbString s = type_to_string(tsrc);
 					gbString d = type_to_string(dst_params);
-					error(src->token, "Deferred procedure '%.*s' parameters do not match the results of initial procedure '%.*s':\n\t(%s) =/= (%s)",
+					error(src->token, "Deferred procedure '%.*s' parameters do not match the inputs and results of initial procedure '%.*s':\n\t(%s) =/= (%s)",
 					      LIT(dst->token.string), LIT(src->token.string),
 					      d, s
 					);
