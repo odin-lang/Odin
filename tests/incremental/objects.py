@@ -1051,7 +1051,7 @@ main :: proc() {total = caller(42)}
     cache = project_cache(root / "cache")
     manifest = cache / "manifest.odinc"
     snapshot = manifest.read_bytes()
-    assert snapshot[:8] == b"ODNC\x01\x00\x03\x00"
+    assert snapshot[:8] == b"ODNC\x01\x00\x04\x00"
     obsolete = cache / "overlays.odinc"
     obsolete.write_bytes(b"obsolete")
     # Magic, invalid and unknown kinds, version, checksum and payload.
@@ -1780,6 +1780,91 @@ main :: proc() {
     other.unlink()
 
 
+def check_glibc_versions(odin):
+    # LLVM lowers this intrinsic to a call without declaring memcpy in the IR.
+    consumer = """package consumer
+import "base:intrinsics"
+foreign import dl "system:dl"
+foreign dl {dlopen :: proc "c" (file: cstring, flags: i32) -> rawptr ---}
+@(export)
+open_library :: proc "c" () -> rawptr {return dlopen(nil, 0)}
+@(export)
+copy_bytes :: proc "c" (dst, src: rawptr, n: int) {intrinsics.mem_copy_non_overlapping(dst, src, n)}
+"""
+    base = "package owner\ntouch :: proc() {}\n"
+    definition = base + """@(link_name="memcpy", linkage="strong", require)
+my_copy :: proc "c" (dst, src: rawptr, n: int) -> rawptr {return dst}
+"""
+    binding = """package owner
+foreign import custom "system:c"
+foreign custom {
+    @(link_name="memcpy")
+    my_copy :: proc "c" (dst, src: rawptr, n: int) -> rawptr ---
+}
+touch :: proc() {my_copy(nil, nil, 0)}
+"""
+    for flags in [(), ("-debug",)]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            (src / "consumer").mkdir(parents=True)
+            (src / "owner").mkdir()
+            main = src / "main.odin"
+            caller = src / "consumer/copy.odin"
+            owner = src / "owner/provider.odin"
+            main.write_text('package main\nimport "consumer"\nimport "owner"\nmain :: proc() {owner.touch()}\n')
+            caller.write_text(consumer)
+            owner.write_text(base)
+
+            def check(version="2.17", *, pinned=True, generated=None):
+                args = ["-target:linux_amd64", f"-minimum-glibc-version:{version}", *flags]
+                cached, log = build(odin, root, "cache", *args)
+                full, _ = build(odin, root, "diagnostic", *args)
+                assert cached == full, [k for k in cached.keys() | full.keys() if cached.get(k) != full.get(k)]
+                if generated is None:
+                    assert "Object cache: 0 reused," in log, log
+                elif generated == 0:
+                    check_reuse(log)
+                else:
+                    assert f" reused, {generated} generated," in log, log
+                obj = cached["consumer.obj"]
+                assert (b"memcpy@GLIBC_2.14\0" if pinned else b"memcpy\0") in obj
+                assert (b"memcpy@GLIBC_" in obj) == pinned
+                assert (b"dlopen@GLIBC_2.34\0" if version == "2.34" else b"dlopen@GLIBC_2.2.5\0") in obj
+
+            check()
+            check(generated=0)
+            check("2.34")
+            check("2.34", generated=0)
+            check()
+
+            # Editing the owner changes the pin in the otherwise unchanged caller.
+            owner.write_text(definition)
+            check(pinned=False)
+            check(pinned=False, generated=0)
+            # Only the caller regenerates. The cached owner must still suppress the pin.
+            caller.write_text(consumer.replace("src, n)", "src, n+1)"))
+            check(pinned=False, generated=1)
+            owner.write_text(base)
+            check()
+
+            # Changing just the library binding leaves the procedure signature intact.
+            owner.write_text(binding)
+            check(generated=1)
+            owner.write_text(binding.replace("system:c", "system:other"))
+            check(pinned=False)
+            check(pinned=False, generated=0)
+            owner.write_text(binding)
+            check()
+
+            # Removing the entire defining package also removes its exclusions.
+            owner.write_text(definition)
+            check(pinned=False)
+            main.write_text('package main\nimport "consumer"\nmain :: proc() {}\n')
+            check()
+            check(generated=0)
+
+
 def check_elf_debugger(odin):
     # The GDB script is an optional input to the default module, outside the Odin sources.
     flags = ("-target:linux_amd64", "-debug")
@@ -2097,6 +2182,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_debug_type_replay(odin, root)
         check_debug_typeid(odin, root)
         check_elf_debugger(odin)
+        check_glibc_versions(odin)
         check_manifest(odin, root)
         check_loads(odin, root)
         check_link(odin, root)

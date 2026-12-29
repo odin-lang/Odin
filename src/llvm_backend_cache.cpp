@@ -14,19 +14,20 @@ enum lbFingerprintResult {
 };
 
 enum lbCacheDependency {
-	lbCache_Inputs,      // What lowering used. Each hash must still exist or the object is regenerated
-	lbCache_Checksums,   // Patchable CodeView file checksums, keyed by source path and MD5
+	lbCache_Inputs,           // What lowering used. Each hash must still exist or the object is regenerated
+	lbCache_Checksums,        // Patchable CodeView file checksums, keyed by source path and MD5
 	lbCache_Loads,
-	lbCache_Types, // Sorted, unique requests for shared debug definitions
+	lbCache_Types,            // Sorted, unique requests for shared debug definitions
 	lbCache_Views,
 	lbCache_Calls,
 	lbCache_Roots,
 	lbCache_Queries,
 	lbCache_References,
 	lbCache_Linkage,
-	lbCache_Locations, // Position keys of procedures that emitted runtime locations
-	lbCache_Overlay,   // Optional baseline object hash, module context and procedure records
-	lbCache_Patch,     // Current edit key and object hash, relative to the saved baseline
+	lbCache_Locations,        // Position keys of procedures that emitted runtime locations
+	lbCache_Overlay,          // Optional baseline object hash, module context and procedure records
+	lbCache_Patch,            // Current edit key and object hash, relative to the saved baseline
+	lbCache_GlibcDefinitions, // Indices of glibc names defined by this module after optimization
 	lbCache_COUNT,
 };
 
@@ -190,7 +191,7 @@ struct lbCacheLookup {
 
 #include "llvm_backend_codeview.cpp"
 
-gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
+gb_internal u64 lb_fp_settings(lbGenerator *gen, Fingerprint settings) {
 	fp_add(&settings, build_context.metrics.target_triplet);
 	fp_add(&settings, build_context.optimization_level);
 	fp_add(&settings, build_context.ODIN_DEBUG);
@@ -200,7 +201,7 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
 	// #config sites and constant interfaces already fingerprint their resolved values.
 	// Only unowned uses have to invalidate every module.
 	auto config = array_make<u64>(temporary_allocator());
-	FOR_PTR_SET(name, info->global_config_deps) {
+	FOR_PTR_SET(name, gen->info->global_config_deps) {
 		Fingerprint entry = {};
 		fp_add(&entry, make_string_c(name));
 		fp_add(&entry, *map_get(&build_context.defined_values, name));
@@ -208,6 +209,10 @@ gb_internal u64 lb_fp_settings(CheckerInfo *info, Fingerprint settings) {
 	}
 	fp_flush_set(&settings, config);
 
+	if (glibc_version_is_given()) {
+		auto bindings = gen->glibc_other_bindings;
+		fp_bytes(&settings, bindings.data, bindings.count * gb_size_of(u64));
+	}
 	return settings.hash;
 }
 
@@ -591,7 +596,7 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 	work.entities = temporary_slice_make<Array<Entity *>>(work.modules.count);
 
 	auto &modules = work.modules;
-	u64 config = lb_fp_settings(gen->info, args_fingerprint);
+	u64 config = lb_fp_settings(gen, args_fingerprint);
 	for_array(i, modules) {
 		lbModule *m = modules[i];
 		work.entities[i].allocator = temporary_allocator();
@@ -853,7 +858,7 @@ GB_STATIC_ASSERT(gb_size_of(lbCacheHeader) == 16);
 gb_global lbCacheHeader const lb_manifest_header = {
 	{'O', 'D', 'N', 'C'},
 	lbCacheHeader_Manifest,
-	3, // Format version
+	4, // Format version
 	0, // Payload checksum
 };
 
@@ -863,7 +868,8 @@ struct lbProjectCache {
 	gbFile lock;
 	u64    compiler; // Rebuilding it can change any object without changing its version
 	bool   patches_changed;
-	bool   sweep; // Recover objects no longer accounted for by the previous manifest
+	bool   rebuild;  // A late change requires a new snapshot with no cache hits
+	bool   sweep;    // Recover objects no longer accounted for by the previous manifest
 };
 
 gb_internal String lb_cache_project_directory(Checker *checker, String root) {
@@ -940,6 +946,7 @@ gb_internal u64 lb_cache_hash(String data) {
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	Fingerprint h = {};
 	fp_add(&h, gen->cache->compiler);
+	fp_add(&h, build_context.minimum_glibc_version);
 	fp_add(&h, build_context.internal_reuse_overlays);
 	if (build_context.internal_reuse_overlays || build_context.internal_verify_overlay_links) {
 		fp_add(&h, str_lit("packed-rdata"));
@@ -1067,6 +1074,9 @@ gb_internal bool lb_cache_save(lbGenerator *gen) {
 			fp_unique_hashes(r->deps[lbCache_Inputs]);
 			fp_unique_hashes(r->deps[lbCache_Checksums]);
 			fp_unique_hashes(r->deps[lbCache_Locations]);
+			if (glibc_version_is_given()) {
+				fp_unique_hashes(r->deps[lbCache_GlibcDefinitions]);
+			}
 		}
 		array_add(&words, r->key.hash);
 		array_add(&words, r->object);
@@ -1234,6 +1244,13 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 				return false;
 			}
 			i += (cast(isize)len+7)/8;
+		}
+
+		for (u64 index : r->deps[lbCache_GlibcDefinitions]) {
+			if (m == nullptr || index >= cast(u64)glibc_symbols.count) {
+				// A removed definition may change the pins in any surviving module.
+				return false;
+			}
 		}
 
 		if (m == nullptr) {
@@ -1680,7 +1697,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		return;
 	}
 
-	if (!lb_cache_read(gen)) {
+	if (gen->cache->rebuild || !lb_cache_read(gen)) {
 		gen->cache->sweep = true;
 		for (lbModule *m : gen->all_modules) {
 			m->fingerprint->candidate = false;
@@ -1716,9 +1733,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	}
 	thread_pool_wait();
 
-	if (build_context.build_diagnostics ||
-	    build_context.metrics.os == TargetOs_darwin ||
-	    glibc_version_is_given()) {
+	if (build_context.build_diagnostics || build_context.metrics.os == TargetOs_darwin) {
 		for (lbModule *m : gen->all_modules) {
 			lb_cache_invalidate_shared(m->fingerprint);
 		}
@@ -1971,6 +1986,29 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 	}
 }
 
+gb_internal bool lb_cache_union_changed(lbGenerator *gen, lbCacheDependency kind, Array<u64> removed = {}) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	auto before = array_clone(temporary_allocator(), removed);
+	auto after  = array_make<u64>(temporary_allocator());
+
+	for (lbModule *m : gen->all_modules) {
+		auto &old = m->fingerprint->previous.deps[kind];
+		auto &now = m->fingerprint->current.deps[kind];
+		if (old.count != 0) {
+			array_add_elems(&before, old.data, old.count);
+		}
+		if (now.count != 0) {
+			array_add_elems(&after, now.data, now.count);
+		}
+	}
+
+	fp_unique_hashes(before);
+	fp_unique_hashes(after);
+
+	return lb_cache_bytes(before) != lb_cache_bytes(after);
+}
+
 // A change in a consumer can change a shared output after the initial lookup.
 gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 	lb_cache_linkage(gen);
@@ -1988,33 +2026,12 @@ gb_internal void lb_cache_check_shared(lbGenerator *gen) {
 		}
 	}
 
-	// Shared definitions depend on the union of requests.
-	// Moving a procedure between modules can change both consumers without changing that union.
 	auto &debug = gen->debug_types_modules;
 	if (!types_changed || debug.count == 0 || !debug[0]->fingerprint->candidate) {
 		return;
 	}
 
-	TEMPORARY_ALLOCATOR_GUARD();
-
-	auto before = array_clone(temporary_allocator(), gen->removed_debug_types);
-	auto after  = array_make<u64>(temporary_allocator());
-
-	for (lbModule *m : gen->all_modules) {
-		auto &old = m->fingerprint->previous.deps[lbCache_Types];
-		auto &now = m->fingerprint->current.deps[lbCache_Types];
-		if (old.count != 0) {
-			array_add_elems(&before, old.data, old.count);
-		}
-		if (now.count != 0) {
-			array_add_elems(&after, now.data, now.count);
-		}
-	}
-
-	fp_unique_hashes(before);
-	fp_unique_hashes(after);
-
-	if (lb_cache_bytes(before) != lb_cache_bytes(after)) {
+	if (lb_cache_union_changed(gen, lbCache_Types, gen->removed_debug_types)) {
 		for (lbModule *part : debug) {
 			lb_cache_invalidate(part);
 		}

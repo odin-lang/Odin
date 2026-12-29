@@ -3580,38 +3580,59 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 	StringSet not_glibc = {};
 	string_set_init(&not_glibc, 64);
 	defer (string_set_destroy(&not_glibc));
-	auto exclude = [&](String name) {
-		if (glibc_symbol_versions(name).count != 0) {
-			string_set_add(&not_glibc, name);
-		}
-	};
-
-	for (Entity *e : gen->info->entities) {
-		String name = {};
-		if (glibc_binding_of(e, &name) == GlibcBinding_Other) {
-			exclude(name);
-		}
+	for (u64 index : gen->glibc_other_bindings) {
+		string_set_add(&not_glibc, glibc_symbols[cast(isize)index].name);
 	}
-	for (lbModule *m : gen->active_modules) {
+	for (lbModule *m : gen->all_modules) {
+		if (m->cached) {
+			for (u64 index : m->fingerprint->current.deps[lbCache_GlibcDefinitions]) {
+				string_set_add(&not_glibc, glibc_symbols[cast(isize)index].name);
+			}
+			continue;
+		}
+
+		auto exclude = [&](LLVMValueRef v) {
+			String name = value_name(v);
+			auto versions = glibc_symbol_versions(name);
+			if (versions.count != 0) {
+				string_set_add(&not_glibc, name);
+				if (gen->cache != nullptr) {
+					auto &defs = m->fingerprint->current.deps[lbCache_GlibcDefinitions];
+					array_add(&defs, cast(u64)(versions.data - glibc_symbols.data));
+				}
+			}
+		};
 		LLVMModuleRef mod = m->mod;
 		for (LLVMValueRef v = LLVMGetFirstFunction(mod); v != nullptr; v = LLVMGetNextFunction(v)) {
 			if (!LLVMIsDeclaration(v)) {
-				exclude(value_name(v));
+				exclude(v);
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobal(mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
 			if (!LLVMIsDeclaration(v)) {
-				exclude(value_name(v));
+				exclude(v);
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobalAlias(mod); v != nullptr; v = LLVMGetNextGlobalAlias(v)) {
-			exclude(value_name(v));
+			exclude(v);
 		}
 		for (char const *name : glibc_stat_wrappers) {
 			LLVMValueRef v = LLVMGetNamedFunction(mod, name);
 			if (floor < 23300 && v != nullptr && !LLVMIsDeclaration(v)) {
 				LLVMSetVisibility(v, LLVMHiddenVisibility);
 			}
+		}
+	}
+
+	// A changed definition can affect even an implicit libcall in an otherwise
+	// unchanged module. Retry before emitting any objects.
+	if (gen->cache != nullptr && lb_cache_union_changed(gen, lbCache_GlibcDefinitions)) {
+		for (lbModule *m : gen->all_modules) {
+			lb_cache_invalidate(m);
+		}
+		if (gen->retry) {
+			gen->cache->rebuild = true;
+			return;
 		}
 	}
 
@@ -4953,6 +4974,9 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	if (glibc_version_is_given()) {
 		TIME_SECTION("LLVM glibc Symbol Versions");
 		lb_add_glibc_symbol_versions(gen);
+		if (gen->retry) {
+			return false;
+		}
 	}
 
 	if (build_context.build_diagnostics) {

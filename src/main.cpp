@@ -5189,8 +5189,8 @@ int main(int arg_count, char const **arg_ptr) {
 		bool generated = lb_generate_code(gen);
 		while (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
 			// Retry once for changed consumers.
-			// If lowering discovers an incomplete fingerprint on either attempt, start over without any cache hits.
-			if (gen->cache == nullptr || (gen->previous != nullptr && !fp_incomplete.load())) {
+			// Either attempt may discover a reason to regenerate the whole program.
+			if (gen->cache == nullptr || (gen->previous != nullptr && !cache.rebuild && !fp_incomplete.load())) {
 				return 1;
 			}
 			for (Entity *e : gen->info->entities) {

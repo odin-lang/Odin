@@ -302,10 +302,11 @@ struct lbGenerator : LinkerData {
 
 	bool modules_in_parallel;
 
-	String target_cpu;
-	String target_features;
-	String tune_cpu; // empty: tune for the target CPU
-	String gdb_script;
+	String     target_cpu;
+	String     target_features;
+	String     tune_cpu;             // empty: tune for the target CPU
+	String     gdb_script;
+	Slice<u64> glibc_other_bindings; // glibc_symbols indices bound to other libraries
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;

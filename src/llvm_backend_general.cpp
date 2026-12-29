@@ -514,6 +514,23 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		gen->gdb_script = make_string(cast(u8 *)fc.data, fc.size);
 	}
 
+	// Even an unused binding to another library suppresses .symver in every module.
+	// Collect it once for both the fingerprint and the symbol version pass.
+	if (glibc_version_is_given()) {
+		auto bindings = array_make<u64>(permanent_allocator());
+		for (Entity *e : gen->info->entities) {
+			String name = {};
+			if (glibc_binding_of(e, &name) == GlibcBinding_Other) {
+				auto versions = glibc_symbol_versions(name);
+				if (versions.count != 0) {
+					array_add(&bindings, cast(u64)(versions.data - glibc_symbols.data));
+				}
+			}
+		}
+		fp_unique_hashes(bindings);
+		gen->glibc_other_bindings = slice_from_array(bindings);
+	}
+
 	gen->all_modules.allocator = permanent_allocator();
 	map_init(&gen->package_modules, gen->info->packages.count);
 	map_init(&gen->modules_through_ctx, gen->info->packages.count*2);
