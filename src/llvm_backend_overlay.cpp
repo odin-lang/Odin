@@ -39,6 +39,23 @@ struct lbOverlayObject {
 	StringMap<IMAGE_SYMBOL *> shared;    // Public data name -> baseline or full definition
 };
 
+// Sorted COFF symbols bound each definition by its next neighbour.
+// Aliases have no unambiguous extent, so give every symbol at that address zero bytes.
+gb_internal u32 lb_overlay_symbol_end(Array<IMAGE_SYMBOL *> const &symbols, isize i, IMAGE_SECTION_HEADER const *section) {
+	auto *sym = symbols[i];
+	if (i > 0 && symbols[i-1]->SectionNumber == sym->SectionNumber && symbols[i-1]->Value == sym->Value) {
+		return sym->Value;
+	}
+	if (i+1 < symbols.count && symbols[i+1]->SectionNumber == sym->SectionNumber) {
+		return symbols[i+1]->Value;
+	}
+	return section->SizeOfRawData;
+}
+
+gb_internal bool lb_overlay_is_rdata(IMAGE_SECTION_HEADER const *section) {
+	return gb_memcompare(section->Name, ".rdata\0", IMAGE_SIZEOF_SHORT_NAME) == 0;
+}
+
 struct lbOverlayPair {
 	IMAGE_SECTION_HEADER *baseline;
 	IMAGE_SECTION_HEADER *full;
@@ -108,10 +125,7 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 	constants.allocator = temporary_allocator();
 
 	bool check_shared = input == lbOverlay_Full || input == lbOverlay_Baseline;
-	bool check_constants = check_shared;
-	if (input == lbOverlay_Patch && !build_context.internal_reuse_overlays) {
-		check_constants = true;
-	}
+	bool check_constants = check_shared || (input == lbOverlay_Patch && !build_context.internal_reuse_overlays);
 
 	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
 		auto *sym = obj->symbols+i;
@@ -127,7 +141,7 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 		}
 		if (sym->SectionNumber <= 0 || !ISFCN(sym->Type)) {
 			if (check_constants && sym->SectionNumber > 0 && sym->NumberOfAuxSymbols == 0 &&
-			    gb_memcompare(obj->sections[sym->SectionNumber-1].Name, ".rdata\0", IMAGE_SIZEOF_SHORT_NAME) == 0) {
+			    lb_overlay_is_rdata(&obj->sections[sym->SectionNumber-1])) {
 				array_add(&constants, sym);
 			}
 			if (!check_shared || !lb_overlay_shared_symbol(*obj, sym)) {
@@ -167,19 +181,13 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 		section = code;
 	}
 
-	// A constant must fit before the next symbol. Give aliases an empty range so we cannot accidentally verify a sibling's bytes.
 	if (constants.count != 0) {
 		obj->limits = slice_make<u32>(temporary_allocator(), header->NumberOfSymbols);
 		array_sort(constants, lb_overlay_symbol_cmp);
 		for_array(i, constants) {
 			auto *sym = constants[i];
-			u32 end = obj->sections[sym->SectionNumber-1].SizeOfRawData;
-			if (i+1 < constants.count && constants[i+1]->SectionNumber == sym->SectionNumber) {
-				end = gb_min(end, constants[i+1]->Value);
-			}
-			if (i == 0 || constants[i-1]->SectionNumber != sym->SectionNumber || constants[i-1]->Value != sym->Value) {
-				obj->limits[sym-obj->symbols] = end;
-			}
+			auto *section = &obj->sections[sym->SectionNumber-1];
+			obj->limits[sym-obj->symbols] = gb_min(section->SizeOfRawData, lb_overlay_symbol_end(constants, i, section));
 		}
 	}
 	return true;
@@ -198,8 +206,6 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 		return false;
 	}
 
-	isize start = IMAGE_SIZEOF_FILE_HEADER + obj.header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
-	isize table = obj.header->PointerToSymbolTable;
 	auto &functions = obj.functions;
 	array_sort(functions, lb_overlay_symbol_cmp);
 
@@ -225,11 +231,8 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 		}
 
 		isize begin = sym->Value;
-		isize end = s->SizeOfRawData;
-		if (i+1 < functions.count && functions[i+1]->SectionNumber == sym->SectionNumber) {
-			end = functions[i+1]->Value;
-		}
-		if (begin == end || (i > 0 && functions[i-1]->SectionNumber == sym->SectionNumber && functions[i-1]->Value == begin)) {
+		isize end = lb_overlay_symbol_end(functions, i, s);
+		if (begin == end) {
 			continue;
 		}
 
@@ -248,8 +251,7 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 			p->machine = U64_MAX;
 			continue;
 		}
-		if (end > s->SizeOfRawData || s->PointerToRawData < start || s->PointerToRawData+end > table ||
-		    cast(isize)s->PointerToRelocations + s->NumberOfRelocations*gb_size_of(IMAGE_RELOCATION) > table) {
+		if (begin > end || end > s->SizeOfRawData || s->PointerToRawData == 0 || !lb_overlay_section_valid(obj, s)) {
 			return false;
 		}
 
@@ -290,14 +292,12 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 	return true;
 }
 
-struct lbOverlayRange {
-	IMAGE_SECTION_HEADER *section;
-	u32                   offset;
-	u32                   size;
-};
-
 struct lbOverlayMatch {
-	lbOverlayRange left, right;
+	IMAGE_SECTION_HEADER *left;
+	IMAGE_SECTION_HEADER *right;
+	u32                   size;
+	u32                   left_offset;
+	u32                   right_offset;
 };
 
 struct lbOverlayComparison {
@@ -325,7 +325,9 @@ gb_internal lbOverlayComparison lb_overlay_comparison(lbOverlayObject const &lef
 	return c;
 }
 
-gb_internal bool lb_overlay_enqueue(lbOverlayComparison *c, isize i, isize j, lbOverlayRange a, lbOverlayRange b) {
+// Whole sections and individual constants share a worklist. Record both
+// directions before following relocations, which can lead back to this pair.
+gb_internal bool lb_overlay_enqueue(lbOverlayComparison *c, isize i, isize j, lbOverlayMatch match, bool dependency) {
 	auto &forward = c->forward[i];
 	auto &reverse = c->reverse[j];
 	if (forward != 0 || reverse != 0) {
@@ -333,22 +335,18 @@ gb_internal bool lb_overlay_enqueue(lbOverlayComparison *c, isize i, isize j, lb
 	}
 	forward = j+1;
 	reverse = i+1;
-	array_add(&c->pending, lbOverlayMatch{a, b});
+	if (dependency) {
+		c->stats->dependencies++;
+	}
+	array_add(&c->pending, match);
 	return true;
 }
 
-gb_internal bool lb_overlay_enqueue_section(lbOverlayComparison *c, IMAGE_SECTION_HEADER *a, IMAGE_SECTION_HEADER *b) {
-	if (a->SizeOfRawData != b->SizeOfRawData) {
+gb_internal bool lb_overlay_enqueue_section(lbOverlayComparison *c, IMAGE_SECTION_HEADER *a, IMAGE_SECTION_HEADER *b, bool dependency) {
+	if (a->SizeOfRawData != b->SizeOfRawData || a->Characteristics != b->Characteristics) {
 		return false;
 	}
-	if (a->Characteristics != b->Characteristics) {
-		return false;
-	}
-	if (a->NumberOfRelocations != b->NumberOfRelocations) {
-		return false;
-	}
-	return lb_overlay_enqueue(c, a-c->left->sections, b-c->right->sections,
-	                          {a, 0, a->SizeOfRawData}, {b, 0, b->SizeOfRawData});
+	return lb_overlay_enqueue(c, a-c->left->sections, b-c->right->sections, {a, b, a->SizeOfRawData}, dependency);
 }
 
 gb_internal IMAGE_SYMBOL *lb_overlay_alias(lbOverlayObject const &obj, IMAGE_SYMBOL *sym) {
@@ -364,7 +362,8 @@ gb_internal IMAGE_SYMBOL *lb_overlay_alias(lbOverlayObject const &obj, IMAGE_SYM
 }
 
 gb_internal bool lb_overlay_constant_fits(lbOverlayObject const &obj, IMAGE_SYMBOL *sym, u64 size, u32 alignment) {
-	if (sym->NumberOfAuxSymbols != 0 || obj.limits.count == 0) {
+	// Only primary .rdata definitions have a nonzero limit.
+	if (obj.limits.count == 0) {
 		return false;
 	}
 	u32 flags = obj.sections[sym->SectionNumber-1].Characteristics;
@@ -379,7 +378,7 @@ gb_internal bool lb_overlay_constant_fits(lbOverlayObject const &obj, IMAGE_SYMB
 
 // Private constants can move within .rdata when the patch omits siblings.
 // COFF has no symbol sizes. Use the full definition, excluding any padding.
-gb_internal bool lb_overlay_constant(lbOverlayComparison *c, LLVMValueRef g, IMAGE_SYMBOL *u, IMAGE_SYMBOL *v) {
+gb_internal bool lb_overlay_enqueue_constant(lbOverlayComparison *c, LLVMValueRef g, IMAGE_SYMBOL *u, IMAGE_SYMBOL *v) {
 	auto layout = LLVMGetModuleDataLayout(c->full);
 	auto type = LLVMGlobalGetValueType(g);
 	u64 size = LLVMABISizeOfType(layout, type);
@@ -393,11 +392,9 @@ gb_internal bool lb_overlay_constant(lbOverlayComparison *c, LLVMValueRef g, IMA
 
 	isize i = c->left->header->NumberOfSections + (u-c->left->symbols);
 	isize j = c->right->header->NumberOfSections + (v-c->right->symbols);
-	if (c->forward[i] == 0) {
-		c->stats->dependencies++;
-	}
-	return lb_overlay_enqueue(c, i, j, {c->left->sections+u->SectionNumber-1, u->Value, cast(u32)size},
-	                                   {c->right->sections+v->SectionNumber-1, v->Value, cast(u32)size});
+	auto *a = &c->left->sections[u->SectionNumber-1];
+	auto *b = &c->right->sections[v->SectionNumber-1];
+	return lb_overlay_enqueue(c, i, j, {a, b, cast(u32)size, u->Value, v->Value}, true);
 }
 
 gb_internal bool lb_overlay_dependency(lbOverlayComparison *c, IMAGE_SYMBOL *u, IMAGE_SYMBOL *v) {
@@ -451,11 +448,10 @@ gb_internal bool lb_overlay_dependency(lbOverlayComparison *c, IMAGE_SYMBOL *u, 
 		return false;
 	}
 
-	if (u->StorageClass == IMAGE_SYM_CLASS_STATIC && name[0] != '.' &&
-	    gb_memcompare(a->Name, ".rdata\0", IMAGE_SIZEOF_SHORT_NAME) == 0 && gb_memcompare(b->Name, ".rdata\0", IMAGE_SIZEOF_SHORT_NAME) == 0) {
+	if (u->StorageClass == IMAGE_SYM_CLASS_STATIC && name[0] != '.' && lb_overlay_is_rdata(a) && lb_overlay_is_rdata(b)) {
 		LLVMValueRef g = LLVMGetNamedGlobalWithLength(c->full, cast(char const *)name.text, name.len);
 		if (g != nullptr && LLVMIsGlobalConstant(g) && LLVMGetLinkage(g) == LLVMInternalLinkage) {
-			return lb_overlay_constant(c, g, u, v);
+			return lb_overlay_enqueue_constant(c, g, u, v);
 		}
 	}
 	if (u->Value != v->Value || u->Value > a->SizeOfRawData) {
@@ -474,35 +470,29 @@ gb_internal bool lb_overlay_dependency(lbOverlayComparison *c, IMAGE_SYMBOL *u, 
 		c->stats->tables++;
 	}
 
-	if (c->forward[a-c->left->sections] == 0) {
-		c->stats->dependencies++;
-	}
-	return lb_overlay_enqueue_section(c, a, b);
+	return lb_overlay_enqueue_section(c, a, b, true);
 }
 
-gb_internal bool lb_overlay_relocations(lbOverlayObject const &obj, lbOverlayRange range, Slice<IMAGE_RELOCATION> *out) {
-	auto *section = range.section;
+// Return exactly the relocations contained in the range. A fixup crossing
+// either boundary, or a non-contiguous run, cannot be compared independently.
+gb_internal bool lb_overlay_relocations(lbOverlayObject const &obj, IMAGE_SECTION_HEADER *section, isize begin, isize size, Slice<IMAGE_RELOCATION> *out) {
 	auto *relocs = cast(IMAGE_RELOCATION *)(obj.data.text+section->PointerToRelocations);
 	for (isize i = 0; i < section->NumberOfRelocations; i++) {
 		auto &r = relocs[i];
 		if (r.Type < IMAGE_REL_AMD64_ADDR64 || r.Type > IMAGE_REL_AMD64_SECREL) {
 			return false;
 		}
-
 		isize width = r.Type == IMAGE_REL_AMD64_ADDR64 ? 8 : r.Type == IMAGE_REL_AMD64_SECTION ? 2 : 4;
-		if (r.VirtualAddress + width > section->SizeOfRawData) {
+		isize end = r.VirtualAddress + width;
+		if (end > section->SizeOfRawData) {
 			return false;
 		}
-
-		isize offset = cast(isize)r.VirtualAddress - range.offset;
-		if (offset+width <= 0 || offset >= range.size) {
+		if (end <= begin || r.VirtualAddress >= begin+size) {
 			continue;
 		}
-
-		if (offset < 0 || offset+width > range.size) {
+		if (r.VirtualAddress < begin || end > begin+size) {
 			return false;
 		}
-
 		if (out->count == 0) {
 			out->data = &r;
 		} else if (out->data+out->count != &r) {
@@ -516,24 +506,24 @@ gb_internal bool lb_overlay_relocations(lbOverlayObject const &obj, lbOverlayRan
 gb_internal bool lb_overlay_verify_pending(lbOverlayComparison *c) {
 	while (c->pending.count != 0) {
 		auto match = array_pop(&c->pending);
-		auto a = match.left;
-		auto b = match.right;
-		if ((a.section->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
+		if ((match.left->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
 			continue;
 		}
 
-		auto *left  = c->left->data.text+a.section->PointerToRawData+a.offset;
-		auto *right = c->right->data.text+b.section->PointerToRawData+b.offset;
-		if (gb_memcompare(left, right, a.size) != 0) {
+		auto *left  = c->left->data.text+match.left->PointerToRawData+match.left_offset;
+		auto *right = c->right->data.text+match.right->PointerToRawData+match.right_offset;
+		if (gb_memcompare(left, right, match.size) != 0) {
 			return false;
 		}
 
 		Slice<IMAGE_RELOCATION> x = {}, y = {};
-		if (!lb_overlay_relocations(*c->left, a, &x) || !lb_overlay_relocations(*c->right, b, &y) || x.count != y.count) {
+		if (!lb_overlay_relocations(*c->left,  match.left,  match.left_offset,  match.size, &x) ||
+		    !lb_overlay_relocations(*c->right, match.right, match.right_offset, match.size, &y) ||
+		    x.count != y.count) {
 			return false;
 		}
 		for_array(i, x) {
-			if (x[i].VirtualAddress-a.offset != y[i].VirtualAddress-b.offset || x[i].Type != y[i].Type) {
+			if (x[i].VirtualAddress-match.left_offset != y[i].VirtualAddress-match.right_offset || x[i].Type != y[i].Type) {
 				return false;
 			}
 			auto *u = lb_overlay_target(*c->left, x[i].SymbolTableIndex);
@@ -547,7 +537,7 @@ gb_internal bool lb_overlay_verify_pending(lbOverlayComparison *c) {
 }
 
 gb_internal bool lb_overlay_same_section(lbOverlayComparison *c, IMAGE_SECTION_HEADER *left, IMAGE_SECTION_HEADER *right) {
-	return lb_overlay_enqueue_section(c, left, right) && lb_overlay_verify_pending(c);
+	return lb_overlay_enqueue_section(c, left, right, false) && lb_overlay_verify_pending(c);
 }
 
 gb_internal bool lb_overlay_matches(lbOverlayComparison *c, lbOverlayPair const &pair) {
