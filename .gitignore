@@ -313,6 +313,9 @@ build.sh
 
 misc/featuregen/featuregen
 
+# Local compiler cache
+.odin-cache/
+
 # Clangd stuff
 .cache/
 .clangd

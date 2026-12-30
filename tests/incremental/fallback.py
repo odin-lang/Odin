@@ -52,6 +52,22 @@ struct FingerprintSource {""")
         type_observe(t_invalid);
     }
 """)
+    # Change the writer before checksumming, so the normal reader must validate
+    # the table itself and map every module's lists by name.
+    replace("llvm_backend_cache.cpp", "for (String name : lb_cache_dependency_names) {", """
+    for (int i = 0; i < lbCache_COUNT; i++) {
+        String name = lb_cache_dependency_names[fp_fault("reverse") ? lbCache_COUNT-1-i : i];
+        if (fp_fault("duplicate") && name == "Types") { name = str_lit("Roots"); }""")
+    replace("llvm_backend_cache.cpp", "gb_memcopy(words->data, &header, gb_size_of(header));", """
+    if (fp_fault("unknown")) { header.names[1] = '?'; }
+    if (fp_fault("empty"))   { header.names[0] = 0; }
+    if (fp_fault("length"))  { header.names[0] = 255; }
+    if (fp_fault("missing")) { header.dependency_count--; }
+    if (fp_fault("extra"))   { header.dependency_count++; }
+    gb_memcopy(words->data, &header, gb_size_of(header));""")
+    replace("llvm_backend_cache.cpp", "for (auto &list : r->deps) {", """
+        for (int i = 0; i < lbCache_COUNT; i++) {
+            auto &list = r->deps[fp_fault("reverse") ? lbCache_COUNT-1-i : i];""")
     replace("llvm_backend_cache.cpp", "lb_cache_collect_inputs(gen->info, &inputs);", """
     lb_cache_collect_inputs(gen->info, &inputs);
     if (fp_fault("lookup")) { fp_layout(t_invalid); }""")
@@ -140,6 +156,38 @@ def check(odin, root, overlays, debug):
     print("Passed", faults, "overlays" if overlays else "objects", flags)
 
 
+def check_dependency_table(odin, root):
+    from objects import build, check_manifest_layout, check_reuse, compare, project_cache
+    from unittest.mock import patch
+
+    src = root / "src"
+    (src / "lib").mkdir(parents=True)
+    lib = src / "lib/lib.odin"
+    lib.write_text("package lib\nstep :: #force_inline proc(x: int) -> int {return x + 1}\n")
+    (src / "main.odin").write_text('package main\nimport "lib"\ntotal: int\nmain :: proc() {total = lib.step(42)}\n')
+    flags = ("-o:speed", "-debug")
+    full, _ = build(odin, root, "diagnostic", *flags)
+    for fault in ("unknown", "duplicate", "empty", "length", "missing", "extra", "reverse"):
+        cache = root / ("cache" if fault == "reverse" else fault)
+        with patch.dict(os.environ, ODIN_TEST_FAULT=fault):
+            build(odin, root, "cache", *flags, cache=cache)
+        manifest = project_cache(cache) / "manifest.odinc"
+        snapshot = manifest.read_bytes()
+        result, log = build(odin, root, "cache", *flags, cache=cache)
+        assert result == full, (fault, log)
+        if fault == "reverse":
+            check_manifest_layout(snapshot)
+            check_reuse(log)
+        else:
+            assert "Object cache: 0 reused," in log and manifest.read_bytes() != snapshot, (fault, log)
+
+    # An imported body in a reordered snapshot must still invalidate its caller.
+    lib.write_text(lib.read_text().replace("+ 1", "+ 2"))
+    changed = compare(odin, root, *flags)
+    assert changed["main.obj"] != full["main.obj"]
+    print("Passed reordered and incompatible ODNC dependency tables")
+
+
 def check_objc_misses(odin, root):
     from objects import build, project_cache
     from unittest.mock import patch
@@ -205,6 +253,8 @@ def check_objc_retry(odin, root):
 
 def run(odin):
     os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
+    with tempfile.TemporaryDirectory() as tmp:
+        check_dependency_table(odin, Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         check_objc_retry(odin, Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:

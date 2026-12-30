@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,7 +123,7 @@ def check_flags(odin, root, original):
 def check_project_caches(odin, root, cache=None):
     out = root / "projects"
     out.mkdir(exist_ok=True)
-    base = cache or out / ".odin-cache" / "projects"
+    base = cache or out / ".odin-cache"
     foo, bar = out / "foo.odin", out / "bar.odin"
     for src in (foo, bar):
         src.write_text('package main\nimport "core:fmt"\nmain :: proc() {fmt.println(#config(VALUE, 0))}\n')
@@ -144,6 +145,9 @@ def check_project_caches(odin, root, cache=None):
 
     link(foo, 1)
     first = project_cache(base)
+    assert first.name.startswith("foo.odin-")
+    lock = first / "cache.lock"
+    assert lock.read_bytes() == b"\x00"
     link(bar, 2)
     second, = {p.parent for p in base.glob("*/manifest.odinc")} - {first}
     untouched = {p: p.read_bytes() for p in second.iterdir()}
@@ -156,9 +160,9 @@ def check_project_caches(odin, root, cache=None):
     # Simulate interruption after object publication but before cleanup.
     orphan = first / "object-unused-0123456789abcdef.obj"
     orphan.write_bytes(b"orphan")
-    (first / "cache.lock").write_bytes(b"\x01")
+    lock.write_bytes(b"\x01")
     check_reuse(link(foo, 3, "-debug"))
-    assert not orphan.exists()
+    assert not orphan.exists() and lock.read_bytes() == b"\x00"
 
     # With the default cache, contend for the exact same executable.
     # With a shared root, keep each output so we can run every variant.
@@ -191,7 +195,8 @@ def check_reset(odin, root):
     cached = [*base, "-internal-object-cache"]
     subprocess.run(cached, check=True)
     subprocess.run([*base, "-internal-verify-object-cache"], check=True)
-    project_cache(cache / "projects")
+    project_cache(cache)
+    assert not (cache / "projects").exists()
     original = obj.read_bytes()
 
     # Clear both project snapshots and any whole-build entries left by older compilers.
@@ -1053,6 +1058,38 @@ main :: proc() {
         check_reuse(log)
 
 
+def check_manifest_layout(snapshot):
+    # Walk the on-disk format independently of the compiler's enum order.
+    magic, kind, version, _, _, count, modules = struct.unpack_from("=4sHHQQQQ", snapshot)
+    assert (magic, kind, version) == (b"ODNC", 1, 1)
+    offset = 40
+    names = []
+    for _ in range(count):
+        size = snapshot[offset]
+        offset += 1
+        names.append(snapshot[offset:offset+size].decode("ascii"))
+        offset += size
+    assert len(set(names)) == count
+    assert set(names) == set("Inputs Checksums Loads Types Views Calls Roots Queries References "
+                             "Linkage Locations Overlay Patch ObjC GlibcDefinitions".split())
+    padding = -offset % 8
+    assert snapshot[offset:offset+padding] == bytes(padding)
+    words = memoryview(snapshot)[offset+padding:].cast("Q")
+    ids = words[:2*modules:2]
+    assert len(set(ids)) == modules and 0 not in ids
+    pos = 2*modules
+    for _ in range(modules):
+        pos += 2  # Module fingerprint and object hash.
+        for name in names:
+            length = words[pos]
+            if name in ("References", "Queries"):
+                assert length % 2 == 0
+            if name == "Patch":
+                assert length in (0, 2)
+            pos += 1 + length
+    assert pos == len(words)
+
+
 def check_profile_independence(odin, root):
     flag = "-internal-profile-procedures"
     main = root / "src" / "main.odin"
@@ -1067,9 +1104,7 @@ main :: proc() {total = caller(42)}
     cache = project_cache(root / "cache")
     manifest = cache / "manifest.odinc"
     snapshot = manifest.read_bytes()
-    assert snapshot[:8] == b"ODNC\x01\x00\x05\x00"
-    obsolete = cache / "overlays.odinc"
-    obsolete.write_bytes(b"obsolete")
+    check_manifest_layout(snapshot)
     # Magic, invalid and unknown kinds, version, checksum and payload.
     for offset, mask in [(0, 1), (4, 1), (4, 3), (6, 3), (8, 1), (-1, 1)]:
         damaged = bytearray(snapshot)
@@ -1078,7 +1113,6 @@ main :: proc() {total = caller(42)}
         rebuilt, log = build(odin, root, "cache", *args)
         assert "Object cache: 0 reused," in log and rebuilt == objects, log
         assert manifest.read_bytes() == snapshot
-    assert not obsolete.exists()
 
     profile = cache / "procedures.tsv"
     profile.unlink(missing_ok=True)
@@ -1098,7 +1132,7 @@ main :: proc() {total = caller(42)}
     result, log = build(odin, root, "verify", *args)
     assert result == objects and not profile.exists(), log
     snapshot = manifest.read_bytes()
-    assert not obsolete.exists()
+    check_manifest_layout(snapshot)
     profile.write_bytes(b"stale")
     for flags in [(), (flag,)]:
         for options in [args, ["-thread-count:1"]]:
@@ -1650,6 +1684,7 @@ main :: proc() {result = lib.read()}
     # Inserting alpha shifts the cached indices of state and the #load payload.
     main.write_text(source)
     first = compare(odin, root, "-debug")
+    check_manifest_layout((project_cache(root / "cache") / "manifest.odinc").read_bytes())
     main.write_text(extended)
     added = compare(odin, root, "-debug", generated=2)
     compare(odin, root, "-debug", generated=0)

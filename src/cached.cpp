@@ -178,7 +178,5 @@ gb_internal bool cache_write_file(String path, void const *data, isize size) {
 
 gb_internal String cache_base_directory() {
 	String output = build_context.build_paths[BuildPath_Output].basename;
-	String dir    = concatenate_strings(permanent_allocator(), output, str_lit("/.odin-cache"));
-	(void)check_if_exists_directory_otherwise_create(dir);
-	return dir;
+	return concatenate_strings(permanent_allocator(), output, str_lit("/.odin-cache"));
 }
