@@ -388,7 +388,7 @@ public_key_set_bytes :: proc(pub_key: ^Public_Key, n, e: []byte) -> bool {
 		return false
 	}
 	e_buf: [4]byte
-	copy(e_buf[4 - e_len:], e)
+	copy(e_buf[4 - e_len:], e_)
 	e_u32 := endian.unchecked_get_u32be(e_buf[:])
 	if e_u32 < 3 || e_u32 & 1 == 0 {
 		return false
@@ -435,7 +435,7 @@ public_key_clear :: proc "contextless" (pub_key: ^Public_Key) {
 
 // size returns the size of the key's public modulus in bytes.
 // All ciphertexts and signatures will also be this size.
-size :: proc "contextless" (key: ^$T) -> int where T == Private_Key || T == Private_Key {
+size :: proc(key: ^$T) -> int where T == Private_Key || T == Public_Key {
 	when T == Private_Key {
 		return private_key_size(key)
 	} else {

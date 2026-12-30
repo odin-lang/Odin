@@ -43,6 +43,9 @@ encrypt_oaep :: proc(
 	if !pub_key._is_initialized {
 		return false
 	}
+	if !crypto.HAS_RAND_BYTES {
+		return false
+	}
 	if hash_algo == .Invalid {
 		return false
 	}
@@ -53,7 +56,7 @@ encrypt_oaep :: proc(
 	if len(dst) != modulus_len(&pub_key._n) {
 		return false
 	}
-	if len(plaintext) > oaep_max_plaintext_size(pub_key, hash_algo, mgf1_algo_) {
+	if len(plaintext) > oaep_max_plaintext_size(pub_key, hash_algo) {
 		return false
 	}
 

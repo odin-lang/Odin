@@ -412,3 +412,87 @@ test_rsa_dec_pms :: proc(t: ^testing.T) {
 		return
 	}
 }
+
+@(test)
+test_rsa_public_key_leading_zero_e :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+
+	n_buf: [256]byte
+	n_len := rsa.private_key_n(&priv_key, n_buf[:])
+	n := n_buf[:n_len]
+
+	pk1: rsa.Public_Key
+	testing.expect(t, rsa.public_key_set_bytes(&pk1, n, []byte{0x00, 0x01, 0x00, 0x01}))
+	testing.expect_value(t, rsa.public_key_e(&pk1), u32(65537))
+
+	pk2: rsa.Public_Key
+	testing.expect(t, rsa.public_key_set_bytes(&pk2, n, []byte{0x00, 0x01, 0x01, 0x01}))
+	testing.expect_value(t, rsa.public_key_e(&pk2), u32(65793))
+}
+
+@(test)
+test_rsa_oaep_max_plaintext_size :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+	pub_key: rsa.Public_Key
+	rsa.public_key_set_priv(&pub_key, &priv_key)
+
+	// RFC 8017 §7.1.1: k - 2*hLen - 2 (independent of mgf1_algo).
+	testing.expect_value(t, rsa.oaep_max_plaintext_size(&priv_key, .SHA256), 190)
+	testing.expect_value(t, rsa.oaep_max_plaintext_size(&pub_key, .SHA512), 126)
+	testing.expect_value(t, rsa.oaep_max_plaintext_size(&pub_key, .SHA256), 190)
+
+	if crypto.HAS_RAND_BYTES {
+		pt: [190]byte
+		ct, out: [256]byte
+		for &b, i in pt {
+			b = byte(i)
+		}
+		testing.expect(t, rsa.encrypt_oaep(&pub_key, .SHA256, pt[:], ct[:], nil, .SHA512))
+		dec, ok := rsa.decrypt_oaep(&priv_key, .SHA256, ct[:], out[:], nil, .SHA512)
+		testing.expect(t, ok && bytes.equal(dec, pt[:]))
+
+		sk1024: rsa.Private_Key
+		if testing.expect(t, rsa.private_key_generate(&sk1024, 1024)) {
+			pk1024: rsa.Public_Key
+			rsa.public_key_set_priv(&pk1024, &sk1024)
+			ct128: [128]byte
+			testing.expect(t, rsa.oaep_max_plaintext_size(&pk1024, .SHA512) < 0)
+			testing.expect(t, !rsa.encrypt_oaep(&pk1024, .SHA512, transmute([]byte)string("hi"), ct128[:], nil, .SHA256))
+			testing.expect(t, !rsa.encrypt_oaep(&pk1024, .SHA512, nil, ct128[:], nil, .SHA256))
+		}
+	}
+}
+
+@(test)
+test_rsa_pss_negative_salt_len :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+	pub_key: rsa.Public_Key
+	rsa.public_key_set_priv(&pub_key, &priv_key)
+
+	sig: [256]byte
+	msg := transmute([]byte)string(TEST_MSG)
+	testing.expect(t, !rsa.sign_pss(&priv_key, .SHA256, -1, msg, sig[:]))
+	testing.expect(t, !rsa.verify_pss(&pub_key, .SHA256, -1, msg, sig[:]))
+}
+
+@(test)
+test_rsa_size :: proc(t: ^testing.T) {
+	priv_key: rsa.Private_Key
+	if !testing.expect(t, rsa.private_key_set_insecure_test(&priv_key)) {
+		return
+	}
+	pub_key: rsa.Public_Key
+	rsa.public_key_set_priv(&pub_key, &priv_key)
+
+	testing.expect_value(t, rsa.size(&priv_key), 256)
+	testing.expect_value(t, rsa.size(&pub_key), 256)
+}
