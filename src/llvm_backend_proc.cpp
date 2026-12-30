@@ -2196,6 +2196,11 @@ gb_internal void lb_build_nested_proc(lbProcedure *p, AstProcLit *pd, Entity *e)
 		return;
 	}
 
+	// A copy of the enclosing literal in another module only needs a declaration.
+	if (USE_SEPARATE_MODULES && (e->flags & EntityFlag_PolyConstArg) != 0 && lb_module_of_entity(m->gen, e) != m) {
+		return;
+	}
+
 	// NOTE(bil): Nested procedures are named by `lb_get_entity_name` from its enclosing declarations
 	lbProcedure *nested_proc = lb_create_procedure(p->module, e);
 	if (nested_proc == nullptr) {

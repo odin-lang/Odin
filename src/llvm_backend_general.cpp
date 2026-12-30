@@ -933,11 +933,20 @@ gb_internal bool lb_is_volatile_entity(Entity *e) {
 	}
 	// Internal symbols and their users must stay in the same module.
 	DeclFingerprint *fp = e->decl_info->fingerprint;
-	return fp != nullptr && fp->uses_volatile_constant && !fp->uses_internal_linkage &&
+	return fp != nullptr && (fp->flags & DeclFingerprint_Inherited) == DeclFingerprint_VolatileConstant &&
 	       (e->flags & EntityFlag_CustomLinkage_Internal) == 0 && fp_is_live_declaration(e);
 }
 
 gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e) {
+	if (e->kind == Entity_Procedure && (e->flags & EntityFlag_PolyConstArg) != 0 && (e->scope->flags & ScopeFlag_File) == 0) {
+		for (DeclInfo *d = enclosing_proc_decl(e->decl_info); d != nullptr; d = enclosing_proc_decl(d)) {
+			Entity *parent = d->entity.load();
+			if (parent != nullptr && !parent->Procedure.is_anonymous && (parent->scope->flags & ScopeFlag_File) != 0) {
+				e = parent;
+				break;
+			}
+		}
+	}
 	if (gen->volatile_module != nullptr && lb_is_volatile_entity(e)) {
 		return gen->volatile_module;
 	}

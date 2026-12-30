@@ -188,7 +188,7 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 	DeclFingerprint *fp = decl != nullptr ? decl->fingerprint : nullptr;
 	ProcedureFingerprint proc = {};
 	u64 body = 0;
-	if (fp != nullptr && fp->sealed) {
+	if (fp != nullptr && (fp->flags & DeclFingerprint_Sealed) != 0) {
 		body = fp->hash;
 		if (fp->procedure != nullptr) {
 			proc = *fp->procedure;

@@ -1627,7 +1627,7 @@ gb_internal void lb_overlay_collect_nested(lbGenerator *gen) {
 		if (d->proc_lit == nullptr || d->proc->proc_info != pi) {
 			continue;
 		}
-		if (d->fingerprint == nullptr || !d->fingerprint->sealed) {
+		if (d->fingerprint == nullptr || (d->fingerprint->flags & DeclFingerprint_Sealed) == 0) {
 			continue;
 		}
 

@@ -2690,15 +2690,21 @@ gb_internal GB_COMPARE_PROC(llvm_global_entity_cmp) {
 		return cast(i32)(x->kind - y->kind);
 	}
 
-	i32 cmp = 0;
-	cmp = token_pos_cmp(x->token.pos, y->token.pos);
-	if (cmp) {
+	i32 cmp = token_pos_cmp(x->token.pos, y->token.pos);
+	if (cmp != 0) {
 		return cmp;
 	}
-	// NOTE(bill): polymorphic instances share their declaration's token,
-	// so order them by their type, otherwise their order (and every name numbered after them)
-	// follows the checking order
-	return lb_entity_type_cmp(x, y);
+	// Instances share their declaration's token. Nested helpers can also
+	// share a type when only the enclosing specialization differs.
+	cmp = lb_entity_type_cmp(x, y);
+	if (cmp != 0 || x->kind != Entity_Procedure || (x->scope->flags & ScopeFlag_File) != 0) {
+		return cmp;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	gbString a_name = string_canonical_entity_name(temporary_allocator(), x);
+	gbString b_name = string_canonical_entity_name(temporary_allocator(), y);
+	return string_compare(make_string_c(a_name), make_string_c(b_name));
 }
 
 gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen);
@@ -4114,6 +4120,14 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 
 	if (p->body != nullptr) { // Build Procedure
 		m->curr_procedure = p;
+		// Each copy of a $ argument's body depends on its resolved bindings
+		// and source positions, even in a different specialization's module.
+		if (lb_using_object_cache() && p->entity != nullptr && p->entity->Procedure.is_anonymous) {
+			DeclFingerprint *fp = p->entity->decl_info->fingerprint;
+			if (fp != nullptr && (fp->flags & DeclFingerprint_ConstantProcLiteral) != 0) {
+				lb_cache_input(m, fp->locations);
+			}
+		}
 		lbProcedureProfile *profile = collect_procedure_profiles() ? m->fingerprint->profile : nullptr;
 		isize first = profile != nullptr ? profile->rtti.count : 0;
 		u64 start = profile != nullptr ? time_stamp_time_now() : 0;

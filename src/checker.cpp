@@ -923,15 +923,22 @@ struct ProcedureFingerprint {
 	u64 abi;
 };
 
+enum DeclFingerprintFlag : u64 {
+	DeclFingerprint_Sealed              = 1<<0,
+	DeclFingerprint_VolatileConstant    = 1<<1,
+	DeclFingerprint_InternalLinkage     = 1<<2,
+	DeclFingerprint_ConstantProcLiteral = 1<<3,
+
+	DeclFingerprint_Inherited = DeclFingerprint_VolatileConstant | DeclFingerprint_InternalLinkage,
+};
+
 // The dependency sets answer reachability. Keep binding sites separately so swapping
 // two uses of the same pair of entities changes the fingerprint, not the live set.
 struct DeclFingerprint {
 	Array<Ast *>          sites;
 	Array<DeclInfo *>     children;
-	bool                  sealed;
-	bool                  uses_volatile_constant;
-	bool                  uses_internal_linkage;
-	i64                   procedure_weight;
+	u64                   flags;
+	u64                   procedure_weight;
 	ProcedureFingerprint *procedure; // Only collected for procedure profiling
 	u64                   hash;      // Source bytes and resolved semantics
 	u64                   locations; // Declaration and child positions bound to that hash
@@ -1832,6 +1839,7 @@ gb_internal void init_checker_info(CheckerInfo *i) {
 
 	string_map_init(&i->load_file_cache);
 	array_init(&i->all_procedures, a);
+	array_init(&i->constant_proc_literals, a);
 	mpsc_init(&i->all_procedures_queue, a);
 
 	per_thread_array_init(&i->entity_queue,     global_thread_pool.threads.count);
@@ -1876,6 +1884,7 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	ptr_set_destroy(&i->global_config_deps);
 
 	array_free(&i->all_procedures);
+	array_free(&i->constant_proc_literals);
 
 	mpsc_destroy(&i->all_procedures_queue);
 
@@ -7307,6 +7316,39 @@ gb_internal void check_glibc_versions(Checker *c) {
 	}
 }
 
+// A procedure literal passed to a $ parameter can be emitted in the
+// specialization's module before its enclosing procedure has been lowered.
+// Predeclare the named locals it references, just like named $ arguments.
+gb_internal void mark_literal_proc_dependencies(CheckerInfo *info, TypeProc *pt) {
+	for (isize i = 0; i < pt->param_count; i++) {
+		Entity *param = pt->params->Tuple.variables[i];
+		if (param->kind != Entity_Constant || param->Constant.value.kind != ExactValue_Procedure) {
+			continue;
+		}
+
+		Ast *expr = unparen_expr(param->Constant.value.value_procedure);
+		if (expr == nullptr || expr->kind != Ast_ProcLit) {
+			continue;
+		}
+
+		DeclInfo *literal = expr->ProcLit.decl;
+		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+			DeclFingerprint *fp = decl_fingerprint(literal);
+			if ((fp->flags & DeclFingerprint_ConstantProcLiteral) != 0) {
+				continue;
+			}
+			fp->flags |= DeclFingerprint_ConstantProcLiteral;
+			array_add(&info->constant_proc_literals, literal);
+		}
+
+		FOR_PTR_SET(dep, literal->deps) {
+			if (dep->kind == Entity_Procedure && !dep->Procedure.is_foreign && (dep->scope->flags & ScopeFlag_File) == 0) {
+				dep->flags |= EntityFlag_PolyConstArg;
+			}
+		}
+	}
+}
+
 gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 	GB_ASSERT(c->procs_to_check.count == 0);
 	global_after_checking_procedure_bodies = true;
@@ -7322,6 +7364,9 @@ gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 		}
 		Entity *original = e;
 		e = entity_alias_target(e);
+		if (build_context.use_separate_modules && e->Procedure.generated_from_polymorphic) {
+			mark_literal_proc_dependencies(&c->info, &proc_entity_full_type(e)->Proc);
+		}
 		if (e->Procedure.is_foreign || (e->flags & EntityFlag_ProcBodyChecked) != 0) {
 			continue;
 		}

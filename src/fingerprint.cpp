@@ -833,7 +833,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	defer (rw_mutex_unlock(&d->deps_mutex));
 
 	DeclFingerprint *fp = decl_fingerprint(d);
-	if (fp->sealed) {
+	if ((fp->flags & DeclFingerprint_Sealed) != 0) {
 		return fp->hash;
 	}
 
@@ -906,8 +906,12 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	FOR_PTR_SET(dep, d->deps) {
 		array_add(&facts, fp_interface(c, dep));
 		// Follow folded values, never the bodies of procedures called here.
-		fp->uses_volatile_constant |= is_volatile_constant(dep);
-		fp->uses_internal_linkage |= (dep->flags & EntityFlag_CustomLinkage_Internal) != 0;
+		if (is_volatile_constant(dep)) {
+			fp->flags |= DeclFingerprint_VolatileConstant;
+		}
+		if ((dep->flags & EntityFlag_CustomLinkage_Internal) != 0) {
+			fp->flags |= DeclFingerprint_InternalLinkage;
+		}
 	}
 	i64 deps = fp_flush_set(&h, facts);
 
@@ -929,8 +933,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 
 	for (DeclInfo *child : fp->children) {
 		array_add(&facts, fp_declaration(c, child));
-		fp->uses_volatile_constant |= child->fingerprint->uses_volatile_constant;
-		fp->uses_internal_linkage |= child->fingerprint->uses_internal_linkage;
+		fp->flags |= child->fingerprint->flags & DeclFingerprint_Inherited;
 	}
 	fp_flush_set(&h, facts);
 
@@ -944,8 +947,8 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	fp->locations = locations.hash;
 	array_free(&fp->children);
 
-	fp->hash   = h.hash;
-	fp->sealed = true;
+	fp->hash = h.hash;
+	fp->flags |= DeclFingerprint_Sealed;
 
 	return fp->hash;
 }
@@ -994,6 +997,10 @@ gb_internal WORKER_TASK_PROC(fp_declarations_worker) {
 				if (d != nullptr && d->fingerprint != nullptr) {
 					fp_declaration(&c, d);
 				}
+			}
+
+			for (DeclInfo *d : c.info->constant_proc_literals) {
+				fp_declaration(&c, d);
 			}
 
 			// Global initializers can contain anonymous procedures with no live

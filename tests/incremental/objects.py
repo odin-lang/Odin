@@ -1189,6 +1189,74 @@ local :: proc(v: int) -> int {{return add(v)}}
             compare(odin, root, "-o:speed", generated=None if i == 0 else 2)
 
 
+def check_literal_dependencies(odin, root):
+    src = root / "src"
+    lib = src / "lib" / "lib.odin"
+    lib.write_text("""package lib
+apply :: #force_no_inline proc(x: $T, $f: proc(v: T) -> T) -> T {return f(x)}
+""")
+    main = src / "main.odin"
+    source = """package main
+import "lib"
+
+plain :: proc(x: int) -> int {
+    offset :: 3
+    distance :: #force_no_inline proc(v: int) -> int {return v + 7}
+    return lib.apply(x, proc(v: int) -> int {return distance(v) + offset})
+}
+
+outer :: proc(x: $T, $K: int) -> T {
+    distance :: #force_no_inline proc(v: T, $n: int) -> T {return v + T(K+n)}
+    return lib.apply(x, proc(v: T) -> T {return distance(v, 1) + distance(v, 2)})
+}
+
+main :: proc() {
+    assert(plain(2) == 12)
+    assert(outer(i32(4), 3) == 17)
+    assert(outer(i64(5), 4) == 21)
+}
+"""
+    main.write_text(source)
+    # One thread can lower lib before main, even without parallel workers.
+    for threads in (1, 32):
+        build(odin, root, "full", "-o:speed", f"-thread-count:{threads}")
+
+    first = compare(odin, root, "-o:speed")
+    compare(odin, root, "-o:speed", generated=0)
+    # Only the enclosing constant changes. The literal copied into lib must
+    # see its new value even though its own source is unchanged.
+    updated = source.replace("offset :: 3", "offset :: 4")
+    main.write_text(updated)
+    changed = compare(odin, root, "-o:speed")
+    assert first["lib.obj"] != changed["lib.obj"]
+
+    # Rebuild each side while the other module is cached.
+    main.write_text(updated.replace("v + 7", "v + 6"))
+    owner = compare(odin, root, "-o:speed", generated=1)
+    assert owner["lib.obj"] == changed["lib.obj"]
+    original = lib.read_text()
+    lib.write_text(original.replace("return f(x)", "return f(x) + 1"))
+    caller = compare(odin, root, "-o:speed", generated=1)
+    assert caller["lib.obj"] != owner["lib.obj"]
+    lib.write_text(original)
+
+    # Force multiple partitions with identical helper types in distinct parents.
+    calls = "\n".join(f"    assert(outer(i32(4), {i}) == {11+2*i})" for i in range(55))
+    main.write_text(source.replace("    assert(plain(2) == 12)", calls))
+    objects = compare(odin, root, "-o:speed")
+    assert sum(name.startswith("main-") for name in objects) > 1
+
+    # A helper declared inside a copied literal must still have one definition.
+    main.write_text(source.replace("return distance(v) + offset", """
+        helper :: proc(x: int) -> int {return distance(x)}
+        return helper(v) + offset
+    """))
+    exe = root / "literal.exe"
+    for flag in ("-use-separate-modules", f"-internal-object-cache:{root}/literal-cache"):
+        subprocess.run([odin, "build", src, "-o:speed", flag, f"-out:{exe}"], check=True)
+        subprocess.run([exe], check=True)
+
+
 def check_instances(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -2359,6 +2427,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
             raise AssertionError("missed a transitive change in a callee's writes")
 
         check_inlining(odin, root)
+        check_literal_dependencies(odin, root)
         check_instances(odin, root)
         check_partition_boundaries(odin, root)
         check_lexical_scopes(odin, root)

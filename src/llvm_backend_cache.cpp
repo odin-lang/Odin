@@ -1707,6 +1707,9 @@ gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 // Every input this program can offer. A changed one has a different hash, and its old hash is missing.
 gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *inputs) {
 	TEMPORARY_ALLOCATOR_GUARD();
+	for (DeclInfo *d : info->constant_proc_literals) {
+		map_set(inputs, d->fingerprint->locations, true);
+	}
 	if (build_context.ODIN_DEBUG) {
 		map_set(inputs, lb_debug_typeid_key(info), true);
 		for (auto const &entry : info->packages) {

@@ -912,6 +912,7 @@ struct CheckerInfo {
 
 	MPSCQueue<ProcInfo *> all_procedures_queue;
 	Array<ProcInfo *> all_procedures;
+	Array<DeclInfo *> constant_proc_literals; // Live procedure literals passed to $ parameters
 
 	PerThreadArray<ProcInfo *>   checked_bodies_queue; // for `check_escapes`
 	PerThreadArray<CheckedCall>  checked_calls_queue;  // for `check_escapes`
