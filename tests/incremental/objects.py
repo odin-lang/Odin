@@ -61,7 +61,13 @@ def check_reuse(log, patched=0):
         raise AssertionError(log)
 
 
-def compare(odin, root, *flags, generated=None):
+def check_retry(log, count):
+    assert log.count("[Section] Object Cache Lookup") == 2, log
+    assert "LLVM modules: 0 skipped," in log, log
+    assert f"Object cache: 0 reused, {count} generated," in log, log
+
+
+def compare(odin, root, *flags, generated=None, retry=False):
     cached, msg = build(odin, root, "cache", "-thread-count:8", *flags)
     # Diagnostics force fresh emission with the same incremental module partition.
     full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
@@ -73,6 +79,8 @@ def compare(odin, root, *flags, generated=None):
     match = re.search(r"Object cache: (\d+) reused, (\d+) generated", msg)
     if not match or sum(map(int, match.groups())) != len(full) or ", 0 IR changes," not in msg:
         raise AssertionError(msg)
+    if retry:
+        check_retry(msg, len(full))
     if generated == 0:
         check_reuse(msg)
     if generated is not None and int(match[2]) != generated:
@@ -2310,7 +2318,7 @@ def check_objc_reuse(odin, root, flags):
     call = header + 'main :: proc() {lib.use()}\n'
     source = 'package lib\nimport "base:intrinsics"\nuse :: proc() {_ = intrinsics.objc_find_selector("alpha")}\n'
 
-    def check(library, caller=call, misses=None):
+    def check(library, caller=call, misses=None, *, retry=False):
         lib.write_text(library)
         main.write_text(caller)
         # Verify the same edit against an independent snapshot, before it becomes a warm hit.
@@ -2322,8 +2330,12 @@ def check_objc_reuse(odin, root, flags):
                                            if not cached.get(k) == full.get(k) == verified.get(k)]
         assert "LLVM modules: 0 skipped," in report and "Object cache: 0 reused," in report, report
         if misses is not None:
-            assert f"Object cache: {len(full)-misses} reused, {misses} generated," in log, log
+            # Verification emits all modules up front and can still check individual candidates.
             assert f", {len(full)-misses} verified," in report, report
+            if retry:
+                check_retry(log, len(full))
+            else:
+                assert f"Object cache: {len(full)-misses} reused, {misses} generated," in log, log
             if misses == 0:
                 check_reuse(log)
         return full
@@ -2348,7 +2360,7 @@ def check_objc_reuse(odin, root, flags):
     duplicate = call.replace("lib.use()", 'lib.use(); _ = intrinsics.objc_find_selector("alpha")')
     assert check(source, duplicate, 1)["builtin.obj"] == first["builtin.obj"]
     renamed = source.replace("alpha", "omega")
-    both = check(renamed, duplicate, 2)
+    both = check(renamed, duplicate, 2, retry=True)
     assert b"alpha" in both["builtin.obj"] and b"omega" in both["builtin.obj"]
     # Remove the only module that requests omega.
     single = check(renamed, duplicate.replace('import "lib"', '').replace("lib.use(); ", ""))
@@ -2363,7 +2375,7 @@ def check_objc_reuse(odin, root, flags):
     removed = imported.replace('@(require) import "lib"', "")
     debug_miss = int("-debug" in flags)
     check(exported, imported)
-    dropped = check(exported, removed, 1 + debug_miss)
+    dropped = check(exported, removed, 1 + debug_miss, retry=True)
     assert b"alpha" not in dropped["builtin.obj"]
     shared = exported.replace("alpha", "keep")
     check(shared, imported)
@@ -2388,8 +2400,8 @@ foreign objc {
     original = check(bindings, caller)
     replay(original)
     changed = bindings.replace("getA", "getB")
-    method = check(changed, caller, 2)
-    receiver = check(changed.replace("First", "Other"), caller, 2)
+    method = check(changed, caller, 2, retry=True)
+    receiver = check(changed.replace("First", "Other"), caller, 2, retry=True)
     for name in ("main.obj", "builtin.obj"):
         assert original[name] != method[name] and method[name] != receiver[name]
     # Swapping two bindings changes the caller without changing its set of requests.
@@ -2483,12 +2495,14 @@ touch :: proc() {my_copy(nil, nil, 0)}
             caller.write_text(consumer)
             owner.write_text(base)
 
-            def check(version="2.17", *, pinned=True, generated=None):
+            def check(version="2.17", *, pinned=True, generated=None, retry=False):
                 args = ["-target:linux_amd64", f"-minimum-glibc-version:{version}", *flags]
                 cached, log = build(odin, root, "cache", *args)
                 full, _ = build(odin, root, "diagnostic", *args)
                 assert cached == full, [k for k in cached.keys() | full.keys() if cached.get(k) != full.get(k)]
-                if generated is None:
+                if retry:
+                    check_retry(log, len(full))
+                elif generated is None:
                     assert "Object cache: 0 reused," in log, log
                 elif generated == 0:
                     check_reuse(log)
@@ -2507,13 +2521,13 @@ touch :: proc() {my_copy(nil, nil, 0)}
 
             # Editing the owner changes the pin in the otherwise unchanged caller.
             owner.write_text(definition)
-            check(pinned=False)
+            check(pinned=False, retry=True)
             check(pinned=False, generated=0)
             # Only the caller regenerates. The cached owner must still suppress the pin.
             caller.write_text(consumer.replace("src, n)", "src, n+1)"))
             check(pinned=False, generated=1)
             owner.write_text(base)
-            check()
+            check(retry=True)
 
             # Changing just the library binding leaves the procedure signature intact.
             owner.write_text(binding)
@@ -2526,7 +2540,7 @@ touch :: proc() {my_copy(nil, nil, 0)}
 
             # Removing the entire defining package also removes its exclusions.
             owner.write_text(definition)
-            check(pinned=False)
+            check(pinned=False, retry=True)
             main.write_text('package main\nimport "consumer"\nmain :: proc() {}\n')
             check()
             check(generated=0)
@@ -2818,7 +2832,8 @@ main :: proc() {total = sum(items)}
         lib.write_text(lib.read_text().replace("+ 1", "+ 2"))
         second = compare(odin, root, "-o:size", generated=1)
         lib.write_text(lib.read_text().replace("return x", "count += 1; return x"))
-        third = compare(odin, root, "-o:size", generated=2)
+        third = compare(odin, root, "-o:size", retry=True)
+        assert compare(odin, root, "-o:size", generated=0) == third
         if first["main.obj"] != second["main.obj"] or second["main.obj"] == third["main.obj"]:
             raise AssertionError("range snapshot did not track the callee's writes")
 

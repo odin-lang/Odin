@@ -79,9 +79,28 @@ struct FingerprintSource {""")
     replace("llvm_backend_cache.cpp", "if (before.entries.count != after.entries.count) {", """
     if (fp_fault("objc-startup")) { return true; }
     if (before.entries.count != after.entries.count) {""")
+    # Force each late dependency check independently, keeping the normal invalidation path.
+    for fault, condition in [
+        ("linkage", "lb_cache_bytes(names) != lb_cache_bytes(old)"),
+        ("calls", "!lb_cache_queries_match(r, fp->previous)"),
+        ("load", "live != (fp->previous.object != 0)"),
+        ("views", "lb_cache_bytes(fp->current.deps[lbCache_Views]) != lb_cache_bytes(fp->previous.deps[lbCache_Views])"),
+        ("types", "gen->removed_debug_types.count != 0"),
+        ("types", "lb_cache_union_changed(gen, lbCache_Types, gen->removed_debug_types)"),
+    ]:
+        replace("llvm_backend_cache.cpp", condition, f'(fp_fault("{fault}") || {condition})')
+    glibc = "lb_cache_union_changed(gen, lbCache_GlibcDefinitions)"
+    replace("llvm_backend.cpp", glibc, f'(fp_fault("glibc") || {glibc})')
+
+    # Request a retry after partial IR, then fail fingerprinting in the worker above.
+    check = "gb_internal bool lb_cache_check_fingerprints(lbGenerator *gen) {"
+    replace("llvm_backend_cache.cpp", check, check + """
+    if (fp_fault("stuck") || (fp_fault("retry") && gen->previous == nullptr)) {
+        gen->retry = true;
+        return false;
+    }""")
     replace("llvm_backend.cpp", "lb_cache_check_shared(gen);", """
             lb_cache_check_shared(gen);
-            if (fp_fault("retry") && gen->previous == nullptr) { gen->retry = true; }
             if (fp_fault("objc-retry") && gen->previous == nullptr) {
                 gb_printf_err("Retrying Objective-C startup\\n");
                 gen->retry = true;
@@ -115,6 +134,10 @@ def check(odin, root, overlays, debug):
                     f"-incremental:{directory}", *flags]
             p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if fault == "stuck":
+                assert p.returncode != 0, p.stdout
+                assert p.stdout.count("[Section] Object Cache Lookup") == 2, p.stdout
+                return None, p.stdout
             assert p.returncode == 0, (fault, p.stdout)
             if fault:
                 assert "Object cache disabled:" in p.stdout and "Object cache:" not in p.stdout, (fault, p.stdout)
@@ -140,10 +163,15 @@ def check(odin, root, overlays, debug):
 
     manifest, = cache.glob("*/manifest.odinc")
     snapshot = manifest.read_bytes()
-    faults = ["file", "range", "base", "nested", "poly", "lookup"]
-    faults += ["overlay"] if overlays else ["lower", "retry"]
+    # A second retry request must fail without publishing a new snapshot.
+    build(cache, "stuck")
+    assert manifest.read_bytes() == snapshot
+    faults = ["file", "range", "base", "nested", "poly", "lookup", "retry"]
+    faults.append("overlay" if overlays else "lower")
     for fault in faults:
         result, log = build(cache, fault)
+        attempts = 2 if fault in ("lower", "retry", "overlay") else 1
+        assert log.count("[Section] Object Cache Lookup") == attempts, (fault, log)
         assert result == expected and manifest.read_bytes() == snapshot, (fault, log)
 
     main.write_text(SOURCE.replace("+ 1", "+ 4") if overlays else SOURCE)
@@ -154,6 +182,38 @@ def check(odin, root, overlays, debug):
     else:
         assert result == baseline
     print("Passed", faults, "overlays" if overlays else "objects", flags)
+
+
+def check_invalidations(odin, tmp):
+    from objects import build, check_retry, compare
+    from unittest.mock import patch
+
+    for fault in ("linkage", "calls", "load", "views", "types", "glibc"):
+        root = tmp / fault
+        src = root / "src"
+        (src / "lib").mkdir(parents=True)
+        (src / "payload.bin").write_bytes(bytes(1024 * 1024))
+        (src / "main.odin").write_text("""package main
+import "lib"
+data: []byte
+result: int
+main :: proc() {data = #load("payload.bin"); result = lib.read()}
+""")
+        lib = src / "lib/lib.odin"
+        source = "package lib\nread :: #force_no_inline proc() -> int {return 1}\n"
+        flags = ["-debug"]
+        if fault == "glibc":
+            flags += ["-target:linux_amd64", "-minimum-glibc-version:2.17"]
+        lib.write_text(source)
+        baseline, _ = build(odin, root, "cache", *flags)
+        lib.write_text(source.replace("return 1", "return 2"))
+        with patch.dict(os.environ, ODIN_TEST_FAULT=fault):
+            result, log = build(odin, root, "cache", "-thread-count:8", *flags)
+        check_retry(log, len(result))
+        assert result != baseline, fault
+        # Check the new snapshot against both a fresh build and verification mode.
+        assert compare(odin, root, *flags, generated=0) == result
+        print("Passed forced invalidation", fault)
 
 
 def check_dependency_table(odin, root):
@@ -189,7 +249,7 @@ def check_dependency_table(odin, root):
 
 
 def check_objc_misses(odin, root):
-    from objects import build, project_cache
+    from objects import build, check_retry, project_cache
     from unittest.mock import patch
 
     src = root / "src"
@@ -226,14 +286,15 @@ def check_objc_misses(odin, root):
     entry.unlink()
     with patch.dict(os.environ, ODIN_TEST_FAULT="objc-ivar"):
         rebuilt, log = build(odin, root, "cache", target)
-    assert rebuilt == full and "Object cache: 0 reused," in log, log
+    check_retry(log, len(full))
+    assert rebuilt == full, log
     warm, log = build(odin, root, "cache", target)
     assert warm == full and "0 generated," in log, log
     print("Passed Objective-C stale requests, stale startup, malformed metadata and unresolved ivars")
 
 
 def check_objc_retry(odin, root):
-    from objects import OBJC_COUNTER, build
+    from objects import OBJC_COUNTER, build, check_retry
     from unittest.mock import patch
 
     src = root / "src"
@@ -246,13 +307,16 @@ def check_objc_retry(odin, root):
             assert b"objc_method::Counter::-read" in full["builtin.obj"]
             with patch.dict(os.environ, ODIN_TEST_FAULT="objc-retry"):
                 retry, log = build(odin, root, "cache", "-thread-count:8", *flags)
-            assert "Retrying Objective-C startup" in log and "Object cache: 0 reused," in log, log
+            assert "Retrying Objective-C startup" in log, log
+            check_retry(log, len(full))
             assert retry == full, [k for k in retry.keys() | full.keys() if retry.get(k) != full.get(k)]
             print("Passed Objective-C retry", flags)
 
 
 def run(odin):
     os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
+    with tempfile.TemporaryDirectory() as tmp:
+        check_invalidations(odin, Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         check_dependency_table(odin, Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:

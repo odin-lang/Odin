@@ -3611,7 +3611,6 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 			lb_cache_invalidate(m);
 		}
 		if (gen->retry) {
-			gen->cache->rebuild = true;
 			return;
 		}
 	}
@@ -4464,8 +4463,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 		// Finish the patches before any reference module has an LLVM context.
 		TIME_SECTION("LLVM Selective Procedure Generation");
 		lb_generate_independent_overlays(gen, do_threading, llvm_cpu, llvm_features);
-		if (gen->cache != nullptr && fp_incomplete.load()) {
-			gen->retry = true;
+		if (!lb_cache_check_fingerprints(gen)) {
 			return false;
 		}
 		if (build_context.internal_reuse_overlays) {
@@ -5072,9 +5070,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
 		return false;
 	}
-	// Lowering can discover a missing layout after the cache lookup.
-	if (gen->cache != nullptr && fp_incomplete.load()) {
-		gen->retry = true;
+	if (!lb_cache_check_fingerprints(gen)) {
 		return false;
 	}
 	if (lb_show_object_cache_stats()) {
@@ -5230,36 +5226,19 @@ gb_internal bool lb_build(lbBuild *build, Checker *checker, Fingerprint args_fin
 	}
 	MAIN_TIME_SECTION_WITH_LEN(label, gb_string_length(label));
 
-	// Each retry must discard more of the previous snapshot.
-	enum BuildPass {
-		BuildPass_Initial,
-		BuildPass_ChangedConsumers,
-		BuildPass_RebuildCache,
-		BuildPass_Uncached,
-	};
-	BuildPass pass = BuildPass_Initial;
 	bool generated = lb_generate_code(gen);
-	while (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
-		if (gen->cache == nullptr) {
+	if (gen->retry) {
+		if (gen->cache == nullptr || build_context.fingerprint_mode != Fingerprint_ReuseObjects) {
 			return false;
 		}
-
-		BuildPass next = BuildPass_ChangedConsumers;
-		if (fp_incomplete.load()) {
-			next = BuildPass_Uncached;
-		} else if (gen->cache->rebuild) {
-			next = BuildPass_RebuildCache;
-		}
-		if (next <= pass) {
-			return false;
-		}
-		pass = next;
-
 		gen = lb_prepare_generator(checker, args_fingerprint, gen);
 		if (gen == nullptr) {
 			return false;
 		}
 		generated = lb_generate_code(gen);
+		if (gen->retry) {
+			return false;
+		}
 	}
 
 	// A normal build can intentionally stop before emitting objects.

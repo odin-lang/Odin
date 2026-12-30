@@ -1002,7 +1002,6 @@ struct lbProjectCache {
 	gbFile lock;
 	u64    compiler; // Rebuilding it can change any object without changing its version
 	bool   patches_changed;
-	bool   rebuild;  // A late change requires a new snapshot with no cache hits
 	bool   sweep;    // Recover objects no longer accounted for by the previous manifest
 };
 
@@ -1410,8 +1409,7 @@ gb_internal bool lb_cache_sweep(lbGenerator *gen) {
 }
 
 gb_internal bool lb_cache_cleanup(lbGenerator *gen) {
-	// A retried generator can leave behind patches from its first attempt.
-	if (gen->cache->sweep || gen->previous != nullptr) {
+	if (gen->cache->sweep) {
 		return lb_cache_sweep(gen);
 	}
 
@@ -1706,7 +1704,6 @@ gb_internal bool lb_cache_objc_startup(lbGenerator *gen) {
 		if (m->cached) {
 			lbModule *replay = gen->default_module.cached ? nullptr : m;
 			if (!lb_cache_objc_requests(old, &after, replay)) {
-				gen->cache->rebuild = true;
 				gen->retry = true;
 				return false;
 			}
@@ -1934,7 +1931,8 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		return;
 	}
 
-	if (gen->cache->rebuild || !lb_cache_read(gen)) {
+	// A retry regenerates every module without reading the previous snapshot.
+	if (gen->previous != nullptr || !lb_cache_read(gen)) {
 		gen->cache->sweep = true;
 		for (lbModule *m : gen->all_modules) {
 			m->fingerprint->candidate = false;
@@ -1946,12 +1944,6 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
-
-		// A retry is part of this same build and uses the same partition.
-		if (gen->previous != nullptr) {
-			lbModuleFingerprint *prior = gen->previous->all_modules[fp->index]->fingerprint;
-			fp->candidate &= prior->candidate && prior->id == fp->id;
-		}
 
 		if (!fp->candidate && !build_context.internal_shadow_overlays) {
 			continue;
@@ -2014,6 +2006,20 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 			gen->cache->patches_changed = true;
 		}
 	}
+}
+
+// Lowering can discover a missing layout after lookup. A retry already has
+// fresh IR for every module, so it can finish without publishing a snapshot.
+gb_internal bool lb_cache_check_fingerprints(lbGenerator *gen) {
+	if (gen->cache == nullptr || !fp_incomplete.load()) {
+		return true;
+	}
+	if (gen->previous == nullptr) {
+		gen->retry = true;
+		return false;
+	}
+	gen->cache = nullptr;
+	return true;
 }
 
 // A declaration and its definition need the same identity across LLVM contexts.
