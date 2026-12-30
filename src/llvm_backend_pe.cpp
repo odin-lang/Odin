@@ -44,9 +44,9 @@ gb_internal IMAGE_SECTION_HEADER *lb_pe_section(lbPEImage *image, u32 rva) {
 gb_internal String lb_pe_bytes(lbPEImage *image, u32 rva, IMAGE_SECTION_HEADER *section = nullptr) {
 	if (section == nullptr) {
 		section = lb_pe_section(image, rva);
-		if (section == nullptr) {
-			return {};
-		}
+	}
+	if (section == nullptr) {
+		return {};
 	}
 
 	u32 offset = rva-section->VirtualAddress;
@@ -344,24 +344,25 @@ gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
 	isize offset = 0;
 	for (auto const &rel : lb_coff_relocations(obj, section)) {
 		isize pos = rel.VirtualAddress;
-		lbCOFFFixup fixup = {};
-		if (pos < offset || !lb_coff_fixup(obj, section, rel, &fixup)) {
+		isize width = lb_coff_relocation_width(rel, size);
+		auto *symbol = lb_coff_target(obj, rel.SymbolTableIndex);
+		if (symbol == nullptr || width == 0 || pos < offset) {
 			return false;
 		}
 		if (gb_memcompare(raw+offset, data.text+offset, pos-offset) != 0) {
 			return false;
 		}
 
-		u64 linked = 0;
-		gb_memcopy(&linked, data.text+pos, fixup.width);
-
+		u64 linked = 0, addend = 0;
+		gb_memcopy(&linked, data.text+pos, width);
+		gb_memcopy(&addend, raw+pos, width);
 		u32 site = rva+rel.VirtualAddress;
-		if (!lb_pe_relocation(input, fixup.symbol, rel.Type, site, linked-fixup.addend)) {
-			String name = lb_coff_symbol(fixup.symbol, obj.strings);
+		if (!lb_pe_relocation(input, symbol, rel.Type, site, linked-addend)) {
+			String name = lb_coff_symbol(symbol, obj.strings);
 			gb_printf_err("Linked relocation mismatch at RVA %08x (type %u, '%.*s')\n", site, rel.Type, LIT(name));
 			return false;
 		}
-		offset = pos+fixup.width;
+		offset = pos+width;
 	}
 
 	image->relocations += section->NumberOfRelocations;
@@ -370,7 +371,7 @@ gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
 
 // Exception records are sorted by RVA. Include an entry which starts before
 // the section but overlaps it, so a missing boundary cannot look like a leaf.
-gb_internal isize lb_pe_first_unwind(lbPEImage *image, u32 rva) {
+gb_internal Slice<lbPEUnwind> lb_pe_unwind_range(lbPEImage *image, u32 rva, u32 size) {
 	isize lo = 0;
 	isize hi = image->unwind.count;
 	while (lo < hi) {
@@ -381,19 +382,12 @@ gb_internal isize lb_pe_first_unwind(lbPEImage *image, u32 rva) {
 			hi = mid;
 		}
 	}
-	return lo;
-}
 
-gb_internal Slice<lbPEUnwind> lb_pe_unwind_range(lbPEImage *image, u32 rva, u32 size) {
-	isize first = lb_pe_first_unwind(image, rva);
-	isize end = first;
+	isize end = lo;
 	while (end < image->unwind.count && image->unwind[end].BeginAddress < rva+size) {
 		end++;
 	}
-	if (first == end) {
-		return {};
-	}
-	return {image->unwind.data+first, end-first};
+	return slice(image->unwind, lo, end);
 }
 
 gb_internal String lb_pe_unwind_info(lbPEImage *image, u32 rva) {
@@ -435,15 +429,15 @@ gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pda
 			if (rel.Type != IMAGE_REL_AMD64_ADDR32NB || rel.VirtualAddress != (i+j)*gb_size_of(u32)) {
 				return false;
 			}
-			lbCOFFFixup fixup = {};
-			if (!lb_coff_fixup(obj, pdata, rel, &fixup)) {
+			auto *sym = lb_coff_target(obj, rel.SymbolTableIndex);
+			if (sym == nullptr || sym->SectionNumber <= 0) {
 				return false;
 			}
-			u64 offset = fixup.symbol->Value + fixup.addend;
-			if (fixup.symbol->SectionNumber <= 0 || offset > U32_MAX) {
+			u32 addend = lb_coff_u32(obj.data.text+pdata->PointerToRawData+rel.VirtualAddress);
+			if (sym->Value > U32_MAX-addend) {
 				return false;
 			}
-			fields[j] = {fixup.symbol->SectionNumber-1, cast(u32)offset};
+			fields[j] = {sym->SectionNumber-1, sym->Value+addend};
 		}
 
 		auto const &begin = fields[0];
@@ -460,13 +454,13 @@ gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pda
 			return false;
 		}
 
-		isize index = lb_pe_first_unwind(image, rva+begin.offset);
-		if (index == image->unwind.count || image->checked[index]) {
+		auto entries = lb_pe_unwind_range(image, rva+begin.offset, end.offset-begin.offset);
+		if (entries.count != 1) {
 			return false;
 		}
-
-		auto &entry = image->unwind[index];
-		if (entry.BeginAddress != rva+begin.offset || entry.EndAddress != rva+end.offset) {
+		auto &entry = entries[0];
+		isize index = &entry-image->unwind.data;
+		if (image->checked[index] || entry.BeginAddress != rva+begin.offset || entry.EndAddress != rva+end.offset) {
 			return false;
 		}
 		auto *section = obj.sections+xdata.section;
@@ -515,28 +509,22 @@ gb_internal bool lb_pe_verify_object(lbPEImage *image, String path) {
 		}
 
 		String name = lb_coff_symbol(sym, obj.strings);
-		u32 rva = 0;
 		if (sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
 			auto *addr = string_map_get(&image->publics, name);
 			if (addr == nullptr || addr->file != file) {
 				continue;
 			}
-			rva = addr->rva;
+			if (!lb_pe_bind(&input, sym, addr->rva)) {
+				return false;
+			}
 			if (ISFCN(sym->Type) && sym->Value == 0) {
 				addr->size = obj.sections[sym->SectionNumber-1].SizeOfRawData;
 			}
 		} else if (sym->StorageClass == IMAGE_SYM_CLASS_STATIC && locals != nullptr) {
-			auto *addr = string_map_get(locals, name);
-			if (addr == nullptr) {
-				continue;
+			auto *rva = string_map_get(locals, name);
+			if (rva != nullptr && !lb_pe_bind(&input, sym, *rva)) {
+				return false;
 			}
-			rva = *addr;
-		} else {
-			continue;
-		}
-
-		if (!lb_pe_bind(&input, sym, rva)) {
-			return false;
 		}
 	}
 

@@ -1,4 +1,10 @@
 // AMD64 COFF objects. All views borrow the input bytes.
+gb_internal u32 lb_coff_u32(u8 const *p) {
+	u32 value;
+	gb_memcopy(&value, p, gb_size_of(value));
+	return value;
+}
+
 gb_internal String lb_coff_string(String table, u32 offset) {
 	if (offset >= table.len) {
 		return {};
@@ -20,19 +26,20 @@ gb_internal String lb_coff_symbol(IMAGE_SYMBOL const *sym, String strings) {
 struct lbCOFFObject {
 	String                    data;
 	String                    strings;
-	isize                     data_start;
+	u32                       data_start;
 	IMAGE_FILE_HEADER *       header;
 	IMAGE_SECTION_HEADER *    sections;
 	IMAGE_SYMBOL *            symbols;
 	Slice<bool>               primary; // Valid relocation targets, excluding auxiliary records
 
-	// Only needed when comparing definitions from two objects.
-	Slice<u32>                limits; // Symbol index -> exclusive bound of a packed constant
-	StringMap<IMAGE_SYMBOL *> shared; // Public data name -> definition
+	// Only the indexes requested by the caller are populated.
+	Array<IMAGE_SYMBOL *>     functions; // Definitions in section and offset order
+	PtrMap<u64, bool>         exports;   // Exported symbol name hash -> present
+	Slice<u32>                limits;    // Symbol index -> exclusive bound of a packed constant
+	StringMap<IMAGE_SYMBOL *> shared;    // Public data name -> definition
 };
 
-// CodeView and export lookup only walk the symbols.
-// Relocations also need an index that distinguishes primary symbols from auxiliary records.
+// Build the relocation target index only for readers that follow relocations.
 gb_internal bool lb_coff_open(lbCOFFObject *obj, String data, bool index_symbols = true) {
 	if (data.len < IMAGE_SIZEOF_FILE_HEADER) {
 		return false;
@@ -45,20 +52,17 @@ gb_internal bool lb_coff_open(lbCOFFObject *obj, String data, bool index_symbols
 
 	isize start = IMAGE_SIZEOF_FILE_HEADER + header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
 	isize table = header->PointerToSymbolTable;
-	if (table < start || table > data.len) {
+	u64 end = table + cast(u64)header->NumberOfSymbols*IMAGE_SIZEOF_SYMBOL;
+	if (table < start || end > cast(u64)data.len) {
 		return false;
 	}
 
-	if (header->NumberOfSymbols > (data.len-table)/IMAGE_SIZEOF_SYMBOL) {
-		return false;
-	}
-
-	obj->data_start = start;
+	obj->data_start = cast(u32)start;
 	obj->data       = data;
 	obj->header     = header;
 	obj->sections   = cast(IMAGE_SECTION_HEADER *)(header+1);
 	obj->symbols    = cast(IMAGE_SYMBOL *)(data.text+table);
-	obj->strings    = substring(data, table+cast(isize)header->NumberOfSymbols*IMAGE_SIZEOF_SYMBOL, data.len);
+	obj->strings    = substring(data, cast(isize)end, data.len);
 	if (index_symbols) {
 		obj->primary = slice_make<bool>(temporary_allocator(), header->NumberOfSymbols);
 	}
@@ -88,7 +92,7 @@ gb_internal IMAGE_SYMBOL *lb_coff_target(lbCOFFObject const &obj, DWORD index) {
 }
 
 gb_internal bool lb_coff_range_valid(lbCOFFObject const &obj, u32 offset, u32 size) {
-	if (size != 0 && offset < cast(u32)obj.data_start) {
+	if (size != 0 && offset < obj.data_start) {
 		return false;
 	}
 	return cast(u64)offset + size <= obj.header->PointerToSymbolTable;
@@ -157,29 +161,11 @@ gb_internal isize lb_coff_relocation_width(IMAGE_RELOCATION const &rel, isize si
 	}
 
 	isize width = 4;
-	if (type == IMAGE_REL_AMD64_ADDR64) {
-		width = 8;
-	} else if (type == IMAGE_REL_AMD64_SECTION) {
-		width = 2;
+	switch (type) {
+	case IMAGE_REL_AMD64_ADDR64:  width = 8; break;
+	case IMAGE_REL_AMD64_SECTION: width = 2; break;
 	}
 	return cast(u64)rel.VirtualAddress + width <= cast(u64)size ? width : 0;
-}
-
-struct lbCOFFFixup {
-	IMAGE_SYMBOL *symbol;
-	isize         width;
-	u64           addend;
-};
-
-gb_internal bool lb_coff_fixup(lbCOFFObject const &obj, IMAGE_SECTION_HEADER const *section, IMAGE_RELOCATION const &rel, lbCOFFFixup *fixup) {
-	fixup->symbol = lb_coff_target(obj, rel.SymbolTableIndex);
-	fixup->width = lb_coff_relocation_width(rel, section->SizeOfRawData);
-	if (fixup->symbol == nullptr || fixup->width == 0) {
-		return false;
-	}
-	fixup->addend = 0;
-	gb_memcopy(&fixup->addend, obj.data.text+section->PointerToRawData+rel.VirtualAddress, fixup->width);
-	return true;
 }
 
 // Return exactly the relocations contained in the range. A fixup crossing

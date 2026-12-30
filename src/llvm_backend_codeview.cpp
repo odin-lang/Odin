@@ -15,12 +15,6 @@ gb_internal u32 lb_coff_section_checksum(String data) {
 	return crc;
 }
 
-gb_internal u32 lb_cv_u32(u8 const *p) {
-	u32 value;
-	gb_memcopy(&value, p, gb_size_of(value));
-	return value;
-}
-
 gb_internal AstFile *lb_cv_source_file(CheckerInfo *info, String strings, u32 offset) {
 	String path = lb_coff_string(strings, offset);
 	if (path.len == 0) {
@@ -51,7 +45,7 @@ struct lbCodeViewMD5 {
 };
 
 gb_internal bool lb_cv_patch_section(CheckerInfo *info, String data, IMAGE_AUX_SYMBOL *aux, Array<lbChecksumChange> *changes, bool *has_checksums) {
-	if (data.len < 4 || lb_cv_u32(data.text) != 4) { // CV_SIGNATURE_C13
+	if (data.len < 4 || lb_coff_u32(data.text) != 4) { // CV_SIGNATURE_C13
 		return false;
 	}
 	if (aux->Section.CheckSum != lb_coff_section_checksum(data)) {
@@ -64,8 +58,8 @@ gb_internal bool lb_cv_patch_section(CheckerInfo *info, String data, IMAGE_AUX_S
 		if (data.len-pos < 8) {
 			return false;
 		}
-		u32 kind = lb_cv_u32(data.text+pos);
-		u32 size = lb_cv_u32(data.text+pos+4);
+		u32 kind = lb_coff_u32(data.text+pos);
+		u32 size = lb_coff_u32(data.text+pos+4);
 		pos += 8;
 		i64 padded_size = align_formula(size, 4);
 		if (padded_size > data.len-pos) {
@@ -92,7 +86,7 @@ gb_internal bool lb_cv_patch_section(CheckerInfo *info, String data, IMAGE_AUX_S
 		if (record->kind != 1 || record->size != gb_size_of(record->digest)) {
 			return false;
 		}
-		AstFile *file = lb_cv_source_file(info, strings, lb_cv_u32(record->name_offset));
+		AstFile *file = lb_cv_source_file(info, strings, lb_coff_u32(record->name_offset));
 		if (file == nullptr) {
 			return false;
 		}
@@ -152,10 +146,8 @@ gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbCh
 		}
 
 		auto *section = &obj.sections[sym->SectionNumber-1];
-		if (gb_memcompare(section->Name, ".debug$S", 8) != 0 || section->SizeOfRawData == 0) {
-			return false;
-		}
-		if (!lb_coff_range_valid(obj, section->PointerToRawData, section->SizeOfRawData)) {
+		if (gb_memcompare(section->Name, ".debug$S", 8) != 0 ||
+		    !lb_coff_range_valid(obj, section->PointerToRawData, section->SizeOfRawData)) {
 			return false;
 		}
 
