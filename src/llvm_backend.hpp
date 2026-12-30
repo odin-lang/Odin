@@ -417,7 +417,8 @@ struct lbTupleFix {
 
 enum lbProcedureFlag : u32 {
 	lbProcedureFlag_WithoutMemcpyPass = 1<<0,
-	lbProcedureFlag_DebugAllocaCopy = 1<<1,
+	lbProcedureFlag_DebugAllocaCopy   = 1<<1,
+	lbProcedureFlag_Imported          = 1<<2,
 };
 
 struct lbVariadicReuseSlices {

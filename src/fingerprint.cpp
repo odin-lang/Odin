@@ -934,6 +934,9 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	for (DeclInfo *child : fp->children) {
 		array_add(&facts, fp_declaration(c, child));
 		fp->flags |= child->fingerprint->flags & DeclFingerprint_Inherited;
+		if (child->proc_lit != nullptr || (child->fingerprint->flags & DeclFingerprint_LocalDefinition) != 0) {
+			fp->flags |= DeclFingerprint_LocalDefinition;
+		}
 	}
 	fp_flush_set(&h, facts);
 

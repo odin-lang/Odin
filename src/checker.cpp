@@ -928,6 +928,7 @@ enum DeclFingerprintFlag : u64 {
 	DeclFingerprint_VolatileConstant    = 1<<1,
 	DeclFingerprint_InternalLinkage     = 1<<2,
 	DeclFingerprint_ConstantProcLiteral = 1<<3,
+	DeclFingerprint_LocalDefinition     = 1<<4,
 
 	DeclFingerprint_Inherited = DeclFingerprint_VolatileConstant | DeclFingerprint_InternalLinkage,
 };

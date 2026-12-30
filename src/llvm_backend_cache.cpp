@@ -306,8 +306,7 @@ gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos) {
 		fp_position(&p->runtime_locations, pos);
 	}
 
-	// Debug objects already depend on every declaration position.
-	if (fp->location_keys.count == 0) {
+	if (fp->location_keys.count == 0 || (p->flags & lbProcedureFlag_Imported) != 0) {
 		return;
 	}
 
@@ -1744,6 +1743,11 @@ gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *i
 	for (Entity *e : info->entities) {
 		if ((e->kind == Entity_Procedure || e->kind == Entity_Variable) && e->min_dep_count.load(std::memory_order_relaxed) != 0) {
 			map_set(inputs, fp_interface(&c, e), true);
+			if (lb_import_forced_inline_bodies() && e->kind == Entity_Procedure && e->decl_info != nullptr) {
+				u64 key = 0;
+				lb_inline_body_key(e, &key);
+				map_set(inputs, key, true);
+			}
 			continue;
 		}
 		if (e->kind != Entity_TypeName || e->state != EntityState_Resolved || e->file == nullptr) {
@@ -1947,13 +1951,21 @@ gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
 		if (p == nullptr || p->value == nullptr || LLVMGetFirstBasicBlock(p->value) == nullptr || lb_may_be_replaced(p)) {
 			continue;
 		}
+
+		if ((p->flags & lbProcedureFlag_Imported) != 0) {
+			continue;
+		}
+
 		u64 id = lb_cache_call_id(m, p->value);
 		if (id == 0) {
 			continue;
 		}
+
 		lb_scan_writes(p, &scan);
+
 		array_add(&calls, id);
 		array_add(&calls, scan.writes ? U64_MAX : cast(u64)scan.callees.count);
+
 		if (!scan.writes) {
 			for (LLVMValueRef fn : scan.callees) {
 				array_add(&calls, lb_cache_call_id(m, fn));

@@ -2719,6 +2719,11 @@ gb_internal void check_value_decl_stmt(CheckerContext *ctx, Ast *node, u32 mod_f
 
 			add_link_name_use(ctx->info, name, e, ctx->decl, LinkNameUse_Variable);
 		} else if (e->flags & EntityFlag_Static) {
+			if (build_context.fingerprint_mode != Fingerprint_Disabled && can_record_fingerprint_site(ctx)) {
+				rw_mutex_lock(&ctx->decl->deps_mutex);
+				decl_fingerprint(ctx->decl)->flags |= DeclFingerprint_LocalDefinition;
+				rw_mutex_unlock(&ctx->decl->deps_mutex);
+			}
 			if (vd->values.count > 0) {
 				if (entity_count != vd->values.count) {
 					error(e->token, "A static variable declaration with a default value must be constant");

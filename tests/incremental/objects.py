@@ -1189,6 +1189,63 @@ local :: proc(v: int) -> int {{return add(v)}}
             compare(odin, root, "-o:speed", generated=None if i == 0 else 2)
 
 
+def check_forced_imports(odin, root):
+    src = root / "src"
+    leaf = src / "leaf" / "leaf.odin"
+    lib = src / "lib" / "lib.odin"
+    main = src / "main.odin"
+    main.write_text("""package main
+import "lib"
+result: int
+main :: proc() {result = lib.inc(41)}
+""")
+    lib.write_text("""package lib
+import "../leaf"
+inc :: #force_inline proc(x: $T) -> T {return #force_inline leaf.add(x)}
+""")
+    source = "package leaf\nadd :: proc(x: $T) -> T {return x + 1}\n"
+    for flags in (("-o:speed",), ("-o:size", "-debug")):
+        # The leaf is forced at the call site, the intermediate at its definition.
+        leaf.write_text(source)
+        first = compare(odin, root, *flags)
+        compare(odin, root, *flags, generated=0)
+        leaf.write_text(source.replace("+ 1", "+ 2"))
+        changed = compare(odin, root, *flags, generated=3)
+        assert first["main.obj"] != changed["main.obj"]
+
+        # Adding or removing a static changes import eligibility alone.
+        static = source.replace("return x + 1", "@(static) n: int = 3; return x + T(n)")
+        leaf.write_text(static)
+        compare(odin, root, *flags, generated=3)
+        leaf.write_text(static.replace("= 3", "= 4"))
+        compare(odin, root, *flags, generated=1)
+        leaf.write_text(source)
+        assert compare(odin, root, *flags, generated=3) == first
+
+    # A direct call must still import the body after taking its address.
+    # An ordinary call to a different procedure only depends on its interface.
+    main.write_text("""package main
+import "lib"
+saved: proc(x: int) -> int
+result: int
+main :: proc() {
+    saved = lib.add
+    result = lib.add(1) + lib.other(2)
+}
+""")
+    source = """package lib
+add :: #force_inline proc(x: int) -> int {return x + 3}
+other :: proc(x: int) -> int {return x + 4}
+"""
+    lib.write_text(source)
+    first = compare(odin, root, "-o:speed")
+    lib.write_text(source.replace("+ 4", "+ 5"))
+    compare(odin, root, "-o:speed", generated=1)
+    lib.write_text(source.replace("+ 4", "+ 5").replace("+ 3", "+ 6"))
+    changed = compare(odin, root, "-o:speed", generated=2)
+    assert first["main.obj"] != changed["main.obj"]
+
+
 def check_literal_dependencies(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -2427,6 +2484,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
             raise AssertionError("missed a transitive change in a callee's writes")
 
         check_inlining(odin, root)
+        check_forced_imports(odin, root)
         check_literal_dependencies(odin, root)
         check_instances(odin, root)
         check_partition_boundaries(odin, root)

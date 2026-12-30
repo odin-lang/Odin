@@ -2350,25 +2350,82 @@ gb_internal LLVMValueRef lb_join_vector(lbProcedure *p, LLVMValueRef value, LLVM
 	return pieces[0];
 }
 
-// A retained callee can still be needed by the inliner. Its external
-// definition stays in the baseline, even if its address was taken first.
-gb_internal void lb_overlay_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inlining) {
+gb_internal bool lb_import_forced_inline_bodies(void) {
+	return build_context.optimization_level >= OptimizationLevel_Size &&
+	       build_context.fingerprint_mode != Fingerprint_Disabled &&
+	       build_context.lto_kind == LTO_None && !build_context.internal_no_inline;
+}
+
+gb_internal bool lb_inline_body_key(Entity *e, u64 *key) {
+	DeclFingerprint *fp = e->decl_info->fingerprint;
+	u64 const excluded = EntityFlag_CustomLinkage_Internal |
+	                     EntityFlag_CustomLinkage_Strong   |
+	                     EntityFlag_CustomLinkage_Weak     |
+	                     EntityFlag_CustomLinkage_LinkOnce;
+
+	auto const &proc = e->Procedure;
+
+	if (fp != nullptr                                                                          &&
+	    (fp->flags & DeclFingerprint_Sealed) != 0                                              &&
+	    (fp->flags & (DeclFingerprint_InternalLinkage | DeclFingerprint_LocalDefinition)) == 0 &&
+	    (e->flags & excluded) == 0                                                             &&
+	    (e->scope->flags & ScopeFlag_File) != 0                                                &&
+	    !proc.is_export                                                                        &&
+	    !proc.is_foreign                                                                       &&
+	    !proc.is_objc_impl_or_import                                                           &&
+	    !proc.is_memcpy_like                                                                   &&
+	    proc.optimization_mode != ProcedureOptimizationMode_None                               &&
+	    proc.link_section.len == 0) {
+		*key = fp->locations;
+		return true;
+	}
+
+	Fingerprint rejected = {e->interface_fingerprint.load(std::memory_order_relaxed)};
+	fp_add(&rejected, str_lit("no import"));
+	*key = rejected.hash;
+	return false;
+}
+
+gb_internal void lb_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inlining) {
 	Entity **found = map_get(&m->procedure_values, fn);
 	if (found == nullptr) {
 		return;
 	}
 
 	Entity *e = *found;
-	if (e->Procedure.is_foreign || lb_module_of_entity(m->gen, e) != m->overlay_source) {
+	if (e->Procedure.is_foreign) {
+		return;
+	}
+	AstProcLit *lit = &e->decl_info->proc_lit->ProcLit;
+	if (inlining != ProcInlining_inline && lit->inlining != ProcInlining_inline) {
 		return;
 	}
 
-	auto *callee = string_map_must_get(&m->procedures, lb_get_entity_name(m, e));
-	if (callee->body != nullptr || (inlining != ProcInlining_inline && callee->inlining != ProcInlining_inline)) {
+	lbModule *owner = lb_module_of_entity(m->gen, e);
+	if (owner == m || (m->overlay_source != nullptr && owner != m->overlay_source)) {
 		return;
 	}
 
-	callee->body = e->decl_info->proc_lit->ProcLit.body;
+	auto *callee = string_map_must_get(&m->procedures, lb_get_entity_name(owner, e));
+	if (callee->body != nullptr) {
+		return;
+	}
+
+	if (m->overlay_source == nullptr) {
+		if (inlining == ProcInlining_no_inline || callee->inlining == ProcInlining_no_inline) {
+			return;
+		}
+		u64 key = 0;
+		bool allowed = lb_inline_body_key(e, &key);
+		lb_cache_input(m, key);
+		if (!allowed) {
+			return;
+		}
+		callee->flags |= lbProcedureFlag_Imported;
+		LLVMSetLinkage(fn, LLVMAvailableExternallyLinkage);
+	}
+
+	callee->body = lit->body;
 	lb_set_procedure_body_attributes(callee);
 	mpsc_enqueue(&m->procedures_to_generate, callee);
 }
@@ -2466,8 +2523,8 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 			}
 		}
 
-		if (p->module->overlay_source != nullptr) {
-			lb_overlay_inline_callee(p->module, fn, inlining);
+		if (p->module->overlay_source != nullptr || lb_import_forced_inline_bodies()) {
+			lb_inline_callee(p->module, fn, inlining);
 		}
 		LLVMValueRef ret = LLVMBuildCall2(p->builder, fnp, fn, args, arg_count, "");
 
