@@ -6,7 +6,10 @@ struct lbPEAddress {
 	u32    size; // Filled for procedure COMDATs
 };
 
-typedef IMAGE_AMD64_RUNTIME_FUNCTION_ENTRY lbPEUnwind;
+struct lbPEUnwind {
+	IMAGE_AMD64_RUNTIME_FUNCTION_ENTRY *range;
+	String info; // Empty until the linked bytes match the object's .xdata
+};
 
 struct lbPEImage {
 	String                      data;
@@ -15,7 +18,6 @@ struct lbPEImage {
 	u32                         tls_end;
 	Slice<IMAGE_SECTION_HEADER> sections;
 	Slice<lbPEUnwind>           unwind;
-	Slice<bool>                 checked;
 	StringMap<lbPEAddress>      publics;
 	StringMap<StringMap<u32>>   locals; // Object name -> private symbol -> RVA
 	isize                       code;
@@ -31,30 +33,29 @@ gb_internal void lb_pe_destroy(lbPEImage *image) {
 	string_map_destroy(&image->publics);
 }
 
-gb_internal IMAGE_SECTION_HEADER *lb_pe_section(lbPEImage *image, u32 rva) {
+struct lbPEView {
+	IMAGE_SECTION_HEADER *section;
+	String                bytes;
+};
+
+// The range must fit in one virtual section. Only its file-backed prefix has bytes.
+gb_internal lbPEView lb_pe_resolve(lbPEImage *image, u32 rva, u32 size = 0) {
 	for (auto &section : image->sections) {
-		if (rva >= section.VirtualAddress && rva-section.VirtualAddress < section.Misc.VirtualSize) {
-			return &section;
+		if (rva < section.VirtualAddress) {
+			break;
 		}
+		u32 offset = rva-section.VirtualAddress;
+		if (offset >= section.Misc.VirtualSize || size > section.Misc.VirtualSize-offset) {
+			continue;
+		}
+		u32 end = gb_min(section.SizeOfRawData, section.Misc.VirtualSize);
+		if (offset > end) {
+			return {&section};
+		}
+		auto *data = image->data.text + section.PointerToRawData;
+		return {&section, make_string(data+offset, end-offset)};
 	}
-	return nullptr;
-}
-
-// Return only the part of the section backed by bytes in the image.
-gb_internal String lb_pe_bytes(lbPEImage *image, u32 rva, IMAGE_SECTION_HEADER *section = nullptr) {
-	if (section == nullptr) {
-		section = lb_pe_section(image, rva);
-	}
-	if (section == nullptr) {
-		return {};
-	}
-
-	u32 offset = rva-section->VirtualAddress;
-	u32 end    = gb_min(section->SizeOfRawData, section->Misc.VirtualSize);
-	if (offset > end) {
-		return {};
-	}
-	return make_string(image->data.text+section->PointerToRawData+offset, end-offset);
+	return {};
 }
 
 gb_internal bool lb_pe_open(lbPEImage *image, String path) {
@@ -108,7 +109,7 @@ gb_internal bool lb_pe_open(lbPEImage *image, String path) {
 	// LINK can merge .tls into .rdata. TLS offsets are relative to the template.
 	auto &tls = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
 	if (opt.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS && tls.Size != 0) {
-		String bytes = lb_pe_bytes(image, tls.VirtualAddress);
+		String bytes = lb_pe_resolve(image, tls.VirtualAddress).bytes;
 		if (gb_min(tls.Size, bytes.len) < gb_size_of(IMAGE_TLS_DIRECTORY64)) {
 			return false;
 		}
@@ -126,18 +127,20 @@ gb_internal bool lb_pe_open(lbPEImage *image, String path) {
 	if (dir.Size == 0) {
 		return true;
 	}
-	String bytes = lb_pe_bytes(image, dir.VirtualAddress);
-	if ((dir.VirtualAddress & 3) != 0 || dir.Size % gb_size_of(lbPEUnwind) != 0 || dir.Size > bytes.len) {
+	String bytes = lb_pe_resolve(image, dir.VirtualAddress).bytes;
+	auto *entries = cast(IMAGE_AMD64_RUNTIME_FUNCTION_ENTRY *)bytes.text;
+	if ((dir.VirtualAddress & 3) != 0 || dir.Size > bytes.len || dir.Size % gb_size_of(*entries) != 0) {
 		return false;
 	}
-	image->unwind  = {cast(lbPEUnwind *)bytes.text, dir.Size/gb_size_of(lbPEUnwind)};
-	image->checked = slice_make<bool>(temporary_allocator(), image->unwind.count);
 
 	u32 previous_end = 0;
-	for (auto &entry : image->unwind) {
+	image->unwind = slice_make<lbPEUnwind>(temporary_allocator(), dir.Size/gb_size_of(*entries));
+	for_array(i, image->unwind) {
+		auto &entry = entries[i];
 		if (entry.BeginAddress < previous_end || entry.BeginAddress >= entry.EndAddress) {
 			return false;
 		}
+		image->unwind[i].range = &entry;
 		previous_end = entry.EndAddress;
 	}
 	return true;
@@ -295,7 +298,7 @@ gb_internal bool lb_pe_relocation(lbPEObject *input, IMAGE_SYMBOL *symbol, u16 t
 	if (rva >= image->tls_start && rva < image->tls_end) {
 		return target == rva-image->tls_start;
 	}
-	auto *section = lb_pe_section(image, rva);
+	auto *section = lb_pe_resolve(image, rva).section;
 	return section != nullptr && target == rva-section->VirtualAddress;
 }
 
@@ -307,24 +310,20 @@ gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
 		return false;
 	}
 
-	u32 rva = input->rvas[index];
-	auto *output = lb_pe_section(image, rva);
-	if (output == nullptr) {
-		return false;
-	}
-
-	isize size = section->SizeOfRawData;
-	if (size > output->Misc.VirtualSize - (rva-output->VirtualAddress)) {
+	u32 rva  = input->rvas[index];
+	u32 size = section->SizeOfRawData;
+	auto output = lb_pe_resolve(image, rva, size);
+	if (output.section == nullptr) {
 		return false;
 	}
 	if ((section->Characteristics & IMAGE_SCN_CNT_CODE) != 0) {
-		if ((output->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) {
+		if ((output.section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) {
 			return false;
 		}
 		image->code++;
 	}
 
-	String data = lb_pe_bytes(image, rva, output);
+	String data = output.bytes;
 	if ((section->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
 		// Only the part backed by file bytes needs an explicit zero check.
 		isize count = gb_min(size, data.len);
@@ -376,7 +375,7 @@ gb_internal Slice<lbPEUnwind> lb_pe_unwind_range(lbPEImage *image, u32 rva, u32 
 	isize hi = image->unwind.count;
 	while (lo < hi) {
 		isize mid = lo + (hi-lo)/2;
-		if (image->unwind[mid].EndAddress <= rva) {
+		if (image->unwind[mid].range->EndAddress <= rva) {
 			lo = mid+1;
 		} else {
 			hi = mid;
@@ -384,26 +383,10 @@ gb_internal Slice<lbPEUnwind> lb_pe_unwind_range(lbPEImage *image, u32 rva, u32 
 	}
 
 	isize end = lo;
-	while (end < image->unwind.count && image->unwind[end].BeginAddress < rva+size) {
+	while (end < image->unwind.count && image->unwind[end].range->BeginAddress < rva+size) {
 		end++;
 	}
 	return slice(image->unwind, lo, end);
-}
-
-gb_internal String lb_pe_unwind_info(lbPEImage *image, u32 rva) {
-	// Only plain AMD64 version 1 records have a known extent here.
-	// Reject handlers and chained unwind data until we can verify them.
-	String info = lb_pe_bytes(image, rva);
-	if ((rva & 3) != 0 || info.len < 4 || info[0] != 1) {
-		return {};
-	}
-
-	isize code_count = info[2];
-	isize size = 4 + 2*code_count;
-	if (size > info.len) {
-		return {};
-	}
-	return make_string(info.text, size);
 }
 
 gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pdata) {
@@ -447,37 +430,40 @@ gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pda
 		if (rva == 0) {
 			continue; // Discarded COMDAT
 		}
-		if (begin.section != end.section || begin.offset >= end.offset) {
-			return false;
-		}
-		if (end.offset > obj.sections[begin.section].SizeOfRawData) {
+		if (begin.section != end.section || begin.offset >= end.offset ||
+		    end.offset > obj.sections[begin.section].SizeOfRawData) {
 			return false;
 		}
 
 		auto entries = lb_pe_unwind_range(image, rva+begin.offset, end.offset-begin.offset);
-		if (entries.count != 1) {
+		if (entries.count != 1 || entries[0].info.len != 0) {
 			return false;
 		}
 		auto &entry = entries[0];
-		isize index = &entry-image->unwind.data;
-		if (image->checked[index] || entry.BeginAddress != rva+begin.offset || entry.EndAddress != rva+end.offset) {
+		if (entry.range->BeginAddress != rva+begin.offset || entry.range->EndAddress != rva+end.offset) {
+			return false;
+		}
+
+		// Only plain AMD64 version 1 records have a known extent here.
+		u32 address = entry.range->UnwindData;
+		String info = lb_pe_resolve(image, address).bytes;
+		if ((address & 3) != 0 || info.len < 4 || info[0] != 1) {
 			return false;
 		}
 		auto *section = obj.sections+xdata.section;
 		if (!lb_coff_section_valid(obj, section) || section->NumberOfRelocations != 0) {
 			return false;
 		}
-		String info = lb_pe_unwind_info(image, entry.UnwindData);
+		isize size = 4 + 2*info[2];
 		if ((section->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) == 0 ||
-		    info.len == 0 || xdata.offset+info.len > section->SizeOfRawData) {
+		    size > info.len || xdata.offset+size > section->SizeOfRawData) {
 			return false;
 		}
 		auto *raw = obj.data.text + section->PointerToRawData + xdata.offset;
-		if (gb_memcompare(raw, info.text, info.len) != 0) {
+		if (gb_memcompare(raw, info.text, size) != 0) {
 			return false;
 		}
-
-		image->checked[index] = true;
+		entry.info = make_string(info.text, size);
 		image->records++;
 	}
 	return true;
@@ -570,8 +556,7 @@ gb_internal bool lb_pe_verify_object(lbPEImage *image, String path) {
 		}
 
 		for (auto &entry : lb_pe_unwind_range(image, rva, size)) {
-			isize index = &entry - image->unwind.data;
-			if (!image->checked[index] || entry.BeginAddress < rva || entry.EndAddress > rva+size) {
+			if (entry.info.len == 0 || entry.range->BeginAddress < rva || entry.range->EndAddress > rva+size) {
 				return false;
 			}
 		}
@@ -595,13 +580,11 @@ gb_internal bool lb_pe_same_unwind(lbPEImage *reference, lbPEAddress *before, lb
 	for (isize i = 0; i < original.count; i++) {
 		auto &a = original[i];
 		auto &b = overlay[i];
-		if (a.BeginAddress-before->rva != b.BeginAddress-after->rva) {
+		if (a.info.len == 0 || a.info != b.info) {
 			return false;
 		}
-		if (a.EndAddress-before->rva != b.EndAddress-after->rva) {
-			return false;
-		}
-		if (lb_pe_unwind_info(reference, a.UnwindData) != lb_pe_unwind_info(patched, b.UnwindData)) {
+		if (a.range->BeginAddress-before->rva != b.range->BeginAddress-after->rva ||
+		    a.range->EndAddress-before->rva != b.range->EndAddress-after->rva) {
 			return false;
 		}
 	}
