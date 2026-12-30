@@ -163,6 +163,16 @@ def check(odin, root, overlays, debug):
 
     manifest, = cache.glob("*/manifest.odinc")
     snapshot = manifest.read_bytes()
+    if overlays:
+        # Verification cannot fall back to an unchecked link.
+        args = [odin, "build", main, "-file", f"-out:{root / 'verify.exe'}",
+                f"-verify-incremental:{cache}", "-internal-verify-overlay-links", *flags]
+        for fault in ("file", "lookup"):
+            p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            assert p.returncode == 1 and "Cannot verify fingerprints:" in p.stdout, p.stdout
+            assert manifest.read_bytes() == snapshot
+
     # A second retry request must fail without publishing a new snapshot.
     build(cache, "stuck")
     assert manifest.read_bytes() == snapshot

@@ -80,7 +80,10 @@ gb_internal void fp_fail(char const *reason, String kind, TokenPos pos = {}) {
 	}
 
 	char const *location = pos.line != 0 ? gb_bprintf(" at %d:%d", pos.line, pos.column) : "";
-	GB_ASSERT_MSG(build_context.fingerprint_mode == Fingerprint_ReuseObjects, "%s for %.*s%s", reason, LIT(kind), location);
+	if (build_context.fingerprint_mode != Fingerprint_ReuseObjects) {
+		gb_printf_err("Cannot verify fingerprints: %s for %.*s%s\n", reason, LIT(kind), location);
+		exit_with_errors();
+	}
 	debugf("Object cache disabled: %s for %.*s%s\n", reason, LIT(kind), location);
 }
 
