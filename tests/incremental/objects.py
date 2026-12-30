@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -1246,6 +1247,121 @@ other :: proc(x: int) -> int {return x + 4}
     assert first["main.obj"] != changed["main.obj"]
 
 
+def check_runtime_checks(odin, root):
+    source = """package main
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+
+failure :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
+    fmt.println(prefix, message, loc.line)
+    os.exit(1)
+}
+
+main :: proc() {
+    context.assertion_failure_proc = failure
+    i := len(os.args)
+    data: [2]int
+    m: matrix[2, 2]f32
+    switch os.args[1] {
+    case "index": data[i] = 1
+    case "negative": data[-i] = 1
+    case "matrix": m[0, i] = 1
+    case "slice": _ = data[:i+1]
+    case "range": _ = data[i:1]
+    case "multi": _ = raw_data(data[:])[i:1]
+    case "tail": #unroll(3, tail=.None) for j in 0..<i {data[j] = j}
+    case "assert": assert(i == 1)
+    case "ensure": ensure(i == 1)
+    case "assertf": fmt.assertf(i == 1, "i=%d", i)
+    case "ensuref": fmt.ensuref(i == 1, "i=%d", i)
+    case "pass":
+        assert_contextless(i == 2)
+        ensure_contextless(i == 2)
+        _ = data[i:i]
+        data[i-1] = 1
+    }
+}
+"""
+    (root / "src/main.odin").write_text(source)
+    cases = {
+        "index": "Bounds check failed 2 is out of range 0..<2",
+        "negative": "Bounds check failed -2 is out of range 0..<2",
+        "matrix": "Invalid matrix indices [0, 2] is out of range [0..<2, 0..<2]",
+        "slice": "Invalid slice indices 0:3 is out of range 0..<2",
+        "range": "Invalid slice indices 2:1 is out of range 0..<2",
+        "multi": "Invalid slice indices 2:1",
+        "tail": "Unroll tail check failed #unroll(3, tail=.None): 2 left over after the last group",
+        "assert": "runtime assertion i == 1",
+        "ensure": "unsatisfied ensure i == 1",
+        "assertf": "runtime assertion i=2",
+        "ensuref": "unsatisfied ensure i=2",
+        "pass": "",
+    }
+    exe = root / "checks.exe"
+    for flags in (("-o:speed",), ("-o:size", "-disable-assert", "-no-bounds-check")):
+        subprocess.run([odin, "build", root / "src", *flags, f"-out:{exe}",
+                        f"-internal-object-cache:{root / 'checks'}"], check=True)
+        for case, message in cases.items():
+            if "-no-bounds-check" in flags and case not in ("assert", "assertf", "ensure", "ensuref", "pass"):
+                continue
+            if "-disable-assert" in flags and case.startswith("assert"):
+                message = ""
+            line = next(n for n, s in enumerate(source.splitlines(), 1) if f'case "{case}"' in s)
+            result = subprocess.run([exe, case], capture_output=True, text=True, timeout=10)
+            assert result.returncode == (1 if message else 0), (case, result)
+            assert result.stdout.strip() == (f"{message} {line}" if message else ""), (case, result)
+
+    # Only lib.get's bounds check is reached by the read-only analysis.
+    # The check between copying a and calling lib.get is a distinct import.
+    (root / "src/lib/lib.odin").write_text("""package lib
+get :: #force_no_inline proc(a: [8]int, i: int) -> int {return a[i]}
+""")
+    (root / "src/main.odin").write_text("""package main
+import "lib"
+saved: ^[8]int
+index: int
+result: int
+main :: proc() {
+    a: [8]int
+    saved = &a
+    defer saved = nil
+    assert(index >= 0)
+    result = lib.get(a, a[index])
+}
+""")
+    odin_root = Path(os.environ.get("ODIN_ROOT", Path(odin).resolve().parent))
+    overlay = root / "checks.json"
+    errors = root / "error_checks.odin"
+    builtins = root / "core_builtin.odin"
+    overlay.write_text(json.dumps({"Replace": {
+        (odin_root / "base/runtime" / p.name).as_posix(): p.as_posix() for p in (errors, builtins)
+    }}))
+    original = (odin_root / "base/runtime/error_checks.odin").read_bytes()
+    checks = (odin_root / "base/runtime/core_builtin.odin").read_bytes()
+    errors.write_bytes(original)
+    builtins.write_bytes(checks)
+    for flags in (("-o:speed",), ("-o:size", "-debug")):
+        options = (*flags, f"-overlay:{overlay}")
+        first = compare(odin, root, *options)
+        handler = original.replace(b"Bounds check failed", b"Bounds check FAILED")
+        errors.write_bytes(handler)
+        cold = compare(odin, root, *options, generated=1)
+        assert cold != first
+        if "-debug" not in flags:
+            assert cold["main.obj"] == first["main.obj"]
+        errors.write_bytes(handler.replace(b"uint(index) < uint(count)", b"uint(index) > uint(count)"))
+        hot = compare(odin, root, *options)
+        for name in ("main.obj", "lib.obj"):
+            assert hot[name] != cold[name]
+        builtins.write_bytes(checks.replace(b'"runtime assertion"', b'"RUNTIME assertion"'))
+        changed = compare(odin, root, *options)
+        assert changed["main.obj"] != hot["main.obj"]
+        errors.write_bytes(original)
+        builtins.write_bytes(checks)
+        assert compare(odin, root, *options) == first
+
+
 def check_literal_dependencies(odin, root):
     src = root / "src"
     lib = src / "lib" / "lib.odin"
@@ -2485,6 +2601,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
 
         check_inlining(odin, root)
         check_forced_imports(odin, root)
+        check_runtime_checks(odin, root)
         check_literal_dependencies(odin, root)
         check_instances(odin, root)
         check_partition_boundaries(odin, root)

@@ -240,16 +240,15 @@ def check_runtime_call(odin, flags, root):
     """The backend calls the bounds check itself. Nothing in the caller's source refers to it."""
     path = "base/runtime/error_checks.odin"
     text = (root / path).read_text()
-    old = '\nbounds_check_error_contextless :: proc "contextless" ('
-    if text.count(old) != 1:
+    edited, count = re.subn(r'(?m)^(bounds_check_error_contextless :: .*?proc )"contextless"', r'\1"c"', text)
+    if count != 1:
         raise AssertionError("cannot find bounds_check_error_contextless")
     files = {
         "src/user/user.odin": 'package user\nat :: proc "contextless" (a: []int, i: int) -> int {return a[i]}\n',
         "src/main.odin": 'package main\nimport "base:runtime"\nimport "user"\nmain :: proc() {\n'
                          "\ta := [3]int{1, 2, 3}\n\truntime.print_int(user.at(a[:], 1))\n}\n",
     }
-    edited = {"root/" + path: text.replace(old, old.replace('"contextless"', '"c"'))}
-    return check_edit(odin, flags, files, edited, 2, 2, root)
+    return check_edit(odin, flags, files, {"root/" + path: edited}, 2, 2, root)
 
 
 def check_overlay(odin, flags, root):

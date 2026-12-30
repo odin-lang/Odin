@@ -1924,16 +1924,22 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 		return 0;
 	}
 
-	Entity *e = (*found)->entity;
+	lbProcedure *p = *found;
+	Entity *e = p->entity;
 	if (LLVMGetFirstBasicBlock(fn) == nullptr) {
 		if (e == nullptr) {
 			return 0;
 		}
 		m = lb_module_of_entity(m->gen, e);
-	} else if ((*found)->value != fn) {
+	} else if (p->value != fn) {
 		return 0;
 	}
 
+	// The IR analysis visits each imported body independently. Reaching
+	// the owner's definition does not reach the copy in this module.
+	if ((p->flags & lbProcedureFlag_Imported) != 0) {
+		return lb_procedure_id(m, nullptr, symbol);
+	}
 	return lb_procedure_id(m, e, symbol);
 }
 
@@ -1949,10 +1955,6 @@ gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
 	for (auto const &entry : m->procedures) {
 		lbProcedure *p = entry.value;
 		if (p == nullptr || p->value == nullptr || LLVMGetFirstBasicBlock(p->value) == nullptr || lb_may_be_replaced(p)) {
-			continue;
-		}
-
-		if ((p->flags & lbProcedureFlag_Imported) != 0) {
 			continue;
 		}
 

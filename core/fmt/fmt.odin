@@ -313,22 +313,9 @@ bprintfln :: proc(buf: []byte, fmt: string, args: ..any) -> string {
 // - loc: The location of the caller
 //
 @(disabled=ODIN_DISABLE_ASSERT)
-assertf :: proc(condition: bool, fmt: string, args: ..any, loc := #caller_location) {
+assertf :: #force_inline proc(condition: bool, fmt: string, args: ..any, loc := #caller_location) {
 	if !condition {
-		// NOTE(dragos): We are using the same trick as in builtin.assert
-		// to improve performance to make the CPU not
-		// execute speculatively, making it about an order of
-		// magnitude faster
-		@(cold)
-		internal :: proc(loc: runtime.Source_Code_Location, fmt: string, args: ..any) {
-			p := context.assertion_failure_proc
-			if p == nil {
-				p = runtime.default_assertion_failure_proc
-			}
-			message := tprintf(fmt, ..args)
-			p("runtime assertion", message, loc)
-		}
-		internal(loc, fmt, ..args)
+		formatted_assertion_failure("runtime assertion", fmt, args, loc)
 	}
 }
 // Runtime ensure with a formatted message
@@ -339,20 +326,22 @@ assertf :: proc(condition: bool, fmt: string, args: ..any, loc := #caller_locati
 // - args: A variadic list of arguments to be formatted
 // - loc: The location of the caller
 //
-ensuref :: proc(condition: bool, fmt: string, args: ..any, loc := #caller_location) {
+ensuref :: #force_inline proc(condition: bool, fmt: string, args: ..any, loc := #caller_location) {
 	if !condition {
-		@(cold)
-		internal :: proc(loc: runtime.Source_Code_Location, fmt: string, args: ..any) {
-			p := context.assertion_failure_proc
-			if p == nil {
-				p = runtime.default_assertion_failure_proc
-			}
-			message := tprintf(fmt, ..args)
-			p("unsatisfied ensure", message, loc)
-		}
-		internal(loc, fmt, ..args)
+		formatted_assertion_failure("unsatisfied ensure", fmt, args, loc)
 	}
 }
+
+@(private="file", cold)
+formatted_assertion_failure :: #force_no_inline proc(prefix, fmt: string, args: []any, loc: runtime.Source_Code_Location) -> ! {
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = runtime.default_assertion_failure_proc
+	}
+	message := tprintf(fmt, ..args)
+	p(prefix, message, loc)
+}
+
 // Runtime panic with a formatted message
 //
 // Inputs:
