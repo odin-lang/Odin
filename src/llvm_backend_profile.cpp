@@ -189,7 +189,7 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 		body = fp->hash;
 		if (fp->procedure != nullptr) {
 			proc = *fp->procedure;
-			if (build_context.internal_shadow_overlays) {
+			if (build_context.overlay_mode != OverlayMode_Disabled) {
 				// A nested signature can change independently of its owner's.
 				Fingerprint h = {body};
 				fp_add(&h, proc.interface_hash);
@@ -210,7 +210,7 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 		                               cast(unsigned long long)body);
 	}
 	if (sample == nullptr) {
-		if (build_context.internal_shadow_overlays) {
+		if (build_context.overlay_mode != OverlayMode_Disabled) {
 			auto &module = profile->overlay;
 			lbOverlayProcedure p = {};
 			p.entity    = e;
@@ -264,7 +264,7 @@ gb_internal void lb_profile_record(lbModule *m, DeclInfo *decl, String symbol, u
 		records = gb_string_appendc(records, "\n");
 	}
 
-	if (build_context.internal_shadow_overlays) {
+	if (build_context.overlay_mode != OverlayMode_Disabled) {
 		auto &module = profile->overlay;
 		lbOverlayProcedure *p = lb_overlay_lookup(&module, id);
 		if (p != nullptr) {

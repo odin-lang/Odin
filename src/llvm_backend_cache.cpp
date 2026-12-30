@@ -260,11 +260,11 @@ struct lbOverlaySymbol {
 	lbOverlaySymbolKind kind;
 };
 
-struct lbOverlayLink {
-	String                  baseline;
-	String                  reference;
-	String                  patch;
-	Slice<lbOverlaySymbol>  symbols;
+struct lbOverlayBaseline {
+	u64        object;  // Zero until all procedure records match.
+	Array<u64> records; // Manifest prefix through the last procedure.
+	Array<u64> calls;   // May outlive the ordinary object's call graph.
+	String     data;    // Loaded for link verification only.
 };
 
 struct lbOverlayModule {
@@ -273,16 +273,15 @@ struct lbOverlayModule {
 	String                          patch_path;
 	u64                             patch_key;
 	Slice<String>                   statics; // Expected local static debug records
-	Array<u64>                      baseline_calls;
-	isize                           record_words; // End of the procedure records, before the optional call graph
-	lbOverlayLink *                 link;
+	lbOverlayBaseline               baseline;
+	String                          reference; // Fresh COMDAT object for the reference link
+	Slice<lbOverlaySymbol>          symbols;   // Nonempty only after the patch and baseline both passed
 	lbOverlayStats                  stats;
 	Fingerprint                     context;
 	Slice<Entity *>                 declarations; // Populated before lookup, expanded only for active modules
 	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
 	bool                            blocked;        // Current declarations or object cannot form a baseline
 	bool                            shared_changed; // Previous shared inputs no longer match
-	bool                            matched;        // All previous declarations still belong to this module
 };
 
 gb_internal lbOverlayProcedure *lb_overlay_lookup(lbOverlayModule *module, u64 id) {
@@ -539,7 +538,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		auto &entities = work->entities[i];
 		lbOverlayModule *overlay = nullptr;
 		Array<u64> shared = {};
-		if (build_context.internal_shadow_overlays) {
+		if (build_context.overlay_mode != OverlayMode_Disabled) {
 			overlay = &m->fingerprint->profile->overlay;
 			overlay->context = *h;
 			shared.allocator = temporary_allocator();
@@ -1066,8 +1065,8 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 		fp_add(&h, gen->info->uses_objc.load(std::memory_order_relaxed));
 	}
 	fp_add(&h, build_context.minimum_glibc_version);
-	fp_add(&h, build_context.procedure_overlays);
-	fp_add(&h, build_context.internal_verify_overlay_links && !build_context.procedure_overlays);
+	fp_add(&h, use_overlay_cache());
+	fp_add(&h, build_context.overlay_mode == OverlayMode_VerifyLinks);
 	unsigned major, minor, patch;
 	LLVMGetVersion(&major, &minor, &patch);
 	fp_add(&h, major);
@@ -1096,7 +1095,7 @@ gb_internal void lb_cache_append(Array<u64> *dst, Array<u64> const &words) {
 
 gb_internal void lb_cache_invalidate_shared(lbModuleFingerprint *fp) {
 	fp->candidate = false;
-	if (build_context.internal_shadow_overlays) {
+	if (build_context.overlay_mode != OverlayMode_Disabled) {
 		fp->profile->overlay.shared_changed = true;
 	}
 }
@@ -1198,7 +1197,7 @@ gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requ
 }
 
 gb_internal bool lb_cache_has_patch(lbModuleFingerprint const *fp) {
-	return build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0;
+	return use_overlay_cache() && fp->profile->overlay.patch_path.len != 0;
 }
 
 gb_internal bool lb_cache_write(lbGenerator *gen) {
@@ -1218,7 +1217,7 @@ gb_internal bool lb_cache_write(lbGenerator *gen) {
 			// Verification emitted a temporary full object. Preserve the verified pair.
 			*r = fp->previous;
 		} else if (!m->cached) {
-			if (build_context.internal_shadow_overlays) {
+			if (build_context.overlay_mode != OverlayMode_Disabled) {
 				if (!lb_overlay_save(m)) {
 					return false;
 				}
@@ -1338,7 +1337,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 
 		auto &refs = r->deps[lbCache_References];
 		auto const &patch = r->deps[lbCache_Patch];
-		if (patch.count != 0 && (patch.count < 2 || patch[1] == 0 || !build_context.procedure_overlays)) {
+		if (patch.count != 0 && (patch.count < 2 || patch[1] == 0 || !use_overlay_cache())) {
 			return false;
 		}
 		if (refs.count%2 != 0 || r->deps[lbCache_Queries].count%2 != 0) {
@@ -1509,7 +1508,7 @@ gb_internal void lb_cache_replay_debug_types(lbGenerator *gen) {
 		auto &types = fp->previous.deps[lbCache_Types];
 		if (!fp->candidate) {
 			// An overlay could restore the baseline after we have replayed the requests.
-			if (types.count != 0 && reuse_procedure_overlays()) {
+			if (types.count != 0 && build_context.overlay_mode == OverlayMode_Reuse) {
 				lb_cache_invalidate_shared(fp);
 			}
 			continue;
@@ -1619,7 +1618,7 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 }
 
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
-	if (build_uses_object_cache() && (m->overlay_source == nullptr || build_context.procedure_overlays)) {
+	if (build_uses_object_cache() && (m->overlay_source == nullptr || use_overlay_cache())) {
 		auto &refs = m->fingerprint->current.deps[lbCache_References];
 		array_add(&refs, cast(u64)owner->fingerprint->index);
 		array_add(&refs, lb_cache_hash(name));
@@ -1968,7 +1967,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 
-		if (!fp->candidate && !build_context.internal_shadow_overlays) {
+		if (!fp->candidate && build_context.overlay_mode == OverlayMode_Disabled) {
 			continue;
 		}
 
@@ -1977,7 +1976,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		if (!lb_cache_check_inputs(lookup, &inputs)) {
 			lb_cache_invalidate_shared(fp);
 		}
-		bool baseline = build_context.procedure_overlays && fp->previous.deps[lbCache_Overlay].count != 0 &&
+		bool baseline = use_overlay_cache() && fp->previous.deps[lbCache_Overlay].count != 0 &&
 		                !fp->profile->overlay.shared_changed;
 		if ((fp->candidate || baseline) && fp->previous.object != 0) {
 			thread_pool_add_task(lb_cache_check_object, lookup);
@@ -2169,7 +2168,7 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 		if (r->overlay && !fp->candidate) {
 			auto &plan = fp->profile->overlay;
 			if (plan.patch != nullptr) {
-				bool valid = lb_cache_read_calls(plan.baseline_calls, r);
+				bool valid = lb_cache_read_calls(plan.baseline.calls, r);
 				GB_ASSERT(valid); // Validated by lb_overlay_read.
 			}
 			continue;
@@ -2222,7 +2221,7 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 		if (fp->candidate && !lb_cache_queries_match(r, fp->previous)) {
 			lb_cache_invalidate(m);
 		}
-		if (build_context.internal_verify_overlays) {
+		if (build_context.overlay_mode >= OverlayMode_VerifyObjects) {
 			auto &plan = fp->profile->overlay;
 			if (plan.patch != nullptr && !lb_cache_queries_match(r, plan.patch->fingerprint->current)) {
 				plan.candidate = {};
@@ -2328,7 +2327,7 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 		return true;
 	}
 
-	if (build_context.internal_shadow_overlays) {
+	if (build_context.overlay_mode != OverlayMode_Disabled) {
 		lb_overlay_object(m, fresh);
 	}
 	if (fp->candidate) {
@@ -2397,7 +2396,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		if (fp->superseded_object != 0 && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
 			patched++;
 		}
-		if (reuse_procedure_overlays() && fp->profile->overlay.patch_path.len != 0) {
+		if (build_context.overlay_mode == OverlayMode_Reuse && fp->profile->overlay.patch_path.len != 0) {
 			overlays++;
 		}
 		counts[fp->result]++;
@@ -2424,7 +2423,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 	if (counts[lbFingerprint_Error] != 0 || counts[lbFingerprint_Missed] != 0) {
 		return false;
 	}
-	if (gen->cache != nullptr && !build_context.internal_verify_overlay_links) {
+	if (gen->cache != nullptr && build_context.overlay_mode < OverlayMode_VerifyLinks) {
 		return lb_cache_finish(gen, patched);
 	}
 	return true;

@@ -234,10 +234,10 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 		if ((s->Characteristics & IMAGE_SCN_LNK_COMDAT) == 0) {
 			// An external initializer thunk cannot be selected or checked
 			// independently. Keep this module on whole-object reuse.
-			if (build_context.procedure_overlays && sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
+			if (use_overlay_cache() && sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
 				return false;
 			}
-			if (module->link != nullptr || build_context.procedure_overlays) {
+			if (build_context.overlay_mode >= OverlayMode_VerifyLinks || build_context.overlay_mode == OverlayMode_Reuse) {
 				continue;
 			}
 		}
@@ -253,7 +253,7 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 			continue;
 		}
 		lbOverlayProcedure *p = *found;
-		if (build_context.procedure_overlays) {
+		if (use_overlay_cache()) {
 			if (p->defined || sym->Value != 0 || sym->StorageClass != IMAGE_SYM_CLASS_EXTERNAL) {
 				return false;
 			}
@@ -295,7 +295,7 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 		p->machine = h.hash;
 	}
 
-	if (build_context.procedure_overlays) {
+	if (use_overlay_cache()) {
 		for (auto const &entry : module->procedures) {
 			if (entry.value.emission != 0 && !entry.value.defined) {
 				return false;
@@ -692,7 +692,7 @@ gb_internal bool lb_overlay_collect_definitions(lbModule *m, StringMap<lbOverlay
 		if (!pair->helper) {
 			return false; // Two procedures claimed the same definition.
 		}
-		if (patch && build_context.procedure_overlays && p.previous->emission == 0) {
+		if (patch && use_overlay_cache() && p.previous->emission == 0) {
 			return false;
 		}
 		if (!patch && pair->kind.weak && p.owner == 0) {
@@ -869,11 +869,11 @@ gb_internal IMAGE_SECTION_HEADER *lb_overlay_next_writable(lbOverlayObject const
 gb_internal bool lb_overlay_can_link(lbModule *m, LLVMModuleRef reference, lbOverlayObject const &full, StringMap<lbOverlayPair> *pairs) {
 	auto &module = m->fingerprint->profile->overlay;
 
-	String baseline = module.link->baseline;
+	String baseline = module.baseline.data;
 
 	// Public verification must link the exact object that passed cache lookup.
 	// Only the separate diagnostic baseline needs its checksums refreshed here.
-	if (build_context.ODIN_DEBUG && !build_context.procedure_overlays) {
+	if (build_context.ODIN_DEBUG && build_context.overlay_mode == OverlayMode_VerifyLinks) {
 		if (!lb_can_patch_codeview() || !lb_cv_patch_object(m->info, baseline)) {
 			return false;
 		}
@@ -937,7 +937,16 @@ gb_internal bool lb_overlay_can_link(lbModule *m, LLVMModuleRef reference, lbOve
 
 // Replaying the baseline's graph must answer every question asked by
 // the replacement and preserve the effects seen by its callers.
-gb_internal bool lb_overlay_dependencies_match(lbModule *patch) {
+// The patch worker can inspect the same baseline for both exports and helpers.
+gb_internal String lb_overlay_baseline_data(lbModule *patch, String *object) {
+	if (object->len == 0) {
+		auto *fp = patch->overlay_source->fingerprint;
+		*object = lb_cache_read_object(fp->path, fp->profile->overlay.baseline.object);
+	}
+	return *object;
+}
+
+gb_internal bool lb_overlay_dependencies_match(lbModule *patch, String *object) {
 	auto *fp = patch->overlay_source->fingerprint;
 	for (auto const &entry : fp->profile->overlay.procedures) {
 		auto const &p = entry.value;
@@ -986,7 +995,7 @@ gb_internal bool lb_overlay_dependencies_match(lbModule *patch) {
 				// A global local to the original module is external to its patch.
 				if (exports.count == 0) {
 					lbOverlayObject obj = {};
-					if (!lb_overlay_open(&obj, cache_read_file(fp->path), lbOverlay_Linked, nullptr, &exports)) {
+					if (!lb_overlay_open(&obj, lb_overlay_baseline_data(patch, object), lbOverlay_Linked, nullptr, &exports)) {
 						return false;
 					}
 				}
@@ -1004,7 +1013,7 @@ gb_internal bool lb_overlay_dependencies_match(lbModule *patch) {
 
 	lbReadOnlyCalls baseline = {};
 	defer (map_destroy(&baseline.calls));
-	if (!lb_cache_read_calls(fp->previous.deps[lbCache_Calls], &baseline)) {
+	if (!lb_cache_read_calls(fp->profile->overlay.baseline.calls, &baseline)) {
 		return false;
 	}
 	return lb_cache_read_calls(deps[lbCache_Calls], &baseline, true);
@@ -1023,7 +1032,8 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 	StringMap<lbOverlayPair> definitions = {};
 	defer (string_map_destroy(&definitions));
 
-	if (build_context.procedure_overlays && (plan.blocked || !lb_overlay_dependencies_match(patch))) {
+	String object = plan.baseline.data;
+	if (use_overlay_cache() && (plan.blocked || !lb_overlay_dependencies_match(patch, &object))) {
 		return 0;
 	}
 
@@ -1054,7 +1064,7 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 	}
 	defer (LLVMDisposeMemoryBuffer(buffer));
 
-	if (build_context.procedure_overlays) {
+	if (use_overlay_cache()) {
 		lbOverlayObject obj = {};
 		if (!lb_overlay_open(&obj, lb_overlay_bytes(buffer), lbOverlay_Patch, &definitions) ||
 		    !lb_overlay_check_statics(obj, &statics)) {
@@ -1084,8 +1094,7 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 			}
 
 			if (baseline.header == nullptr) {
-				String object = cache_read_file(patch->overlay_source->fingerprint->path);
-				if (!lb_overlay_open(&baseline, object, lbOverlay_Full, &definitions)) {
+				if (!lb_overlay_open(&baseline, lb_overlay_baseline_data(patch, &object), lbOverlay_Full, &definitions)) {
 					return 0;
 				}
 				comparison = lb_overlay_comparison(baseline, obj, patch->mod, &stats, &statics);
@@ -1096,7 +1105,7 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 		}
 	}
 
-	if (!reuse_procedure_overlays()) {
+	if (build_context.overlay_mode >= OverlayMode_VerifyObjects) {
 		plan.statics = slice_make<String>(permanent_allocator(), statics.count);
 		isize i = 0;
 		for (auto const &entry : statics) {
@@ -1109,7 +1118,7 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 
 // Verification emits an independent reference. Reuse gives the ordinary
 // object the same COMDAT layout so there is just one baseline to cache.
-gb_internal bool lb_overlay_verify_module(lbModule *m) {
+gb_internal bool lb_overlay_prepare_module(lbModule *m) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	auto &module = m->fingerprint->profile->overlay;
@@ -1122,15 +1131,15 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 		return true;
 	}
 	bool partial = stats.selected != 0;
-	if (!build_context.procedure_overlays && module.link == nullptr && !partial) {
+	if (build_context.overlay_mode == OverlayMode_VerifyObjects && !partial) {
 		return true;
 	}
 
-	if (build_context.procedure_overlays) {
+	if (use_overlay_cache()) {
 		if (!lb_overlay_sections(m->mod, pairs)) {
 			return false;
 		}
-		if (reuse_procedure_overlays() || !partial) {
+		if (build_context.overlay_mode == OverlayMode_Reuse || !partial) {
 			return true;
 		}
 	}
@@ -1138,7 +1147,7 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 	LLVMModuleRef full = LLVMCloneModule(m->mod);
 	defer (LLVMDisposeModule(full));
 
-	if (!build_context.procedure_overlays && !lb_overlay_sections(full, pairs)) {
+	if (!use_overlay_cache() && !lb_overlay_sections(full, pairs)) {
 		return false;
 	}
 
@@ -1148,8 +1157,8 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 	}
 	defer (LLVMDisposeMemoryBuffer(reference));
 
-	if (module.link != nullptr) {
-		module.link->reference = copy_string(permanent_allocator(), lb_overlay_bytes(reference));
+	if (build_context.overlay_mode >= OverlayMode_VerifyLinks) {
+		module.reference = copy_string(permanent_allocator(), lb_overlay_bytes(reference));
 	}
 
 	if (!partial) {
@@ -1204,21 +1213,19 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 	}
 
 	stats.compared = stats.selected;
-	auto *link = module.link;
-	if (link != nullptr && lb_overlay_can_link(m, full, full_obj, &pairs)) {
-		link->patch = module.candidate;
-		link->symbols = slice_make<lbOverlaySymbol>(permanent_allocator(), pairs.count);
+	if (build_context.overlay_mode >= OverlayMode_VerifyLinks && lb_overlay_can_link(m, full, full_obj, &pairs)) {
+		module.symbols = slice_make<lbOverlaySymbol>(permanent_allocator(), pairs.count);
 
 		isize i = 0;
 		for (auto const &entry : pairs) {
-			link->symbols[i++] = {copy_string(permanent_allocator(), entry.key), entry.value.kind};
+			module.symbols[i++] = {copy_string(permanent_allocator(), entry.key), entry.value.kind};
 		}
 	}
 	return true;
 }
 
-gb_internal WORKER_TASK_PROC(lb_overlay_worker) {
-	if (!lb_overlay_verify_module(cast(lbModule *)data)) {
+gb_internal WORKER_TASK_PROC(lb_overlay_prepare_worker) {
+	if (!lb_overlay_prepare_module(cast(lbModule *)data)) {
 		lb_record_worker_failure();
 		return 1;
 	}
@@ -1306,19 +1313,19 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 		}
 
 		auto &module = m->fingerprint->profile->overlay;
-		auto *link = module.link;
+		String delta = module.symbols.count != 0 ? module.candidate : String{};
 
 		if (module.patch_path.len != 0) {
 			// Compare the exact delta used by the warm link with a newly
 			// lowered patch that also passed the full-module comparison.
 			String cached = cache_read_file(module.patch_path);
-			if (link->patch.len == 0 || cached != link->patch) {
+			if (delta.len == 0 || cached != delta) {
 				gb_printf_err("Cached overlay mismatch in '%.*s'\n", LIT(m->file_stem));
 				return false;
 			}
-			link->patch = cached;
+			delta = cached;
 		}
-		if (link->patch.len == 0) {
+		if (delta.len == 0) {
 			if (module.stats.selected != 0) {
 				fallback++;
 			}
@@ -1330,10 +1337,10 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 		}
 
 		debugf("Verified overlay %016llx %016llx %016llx\n", cast(unsigned long long)m->fingerprint->id,
-		       cast(unsigned long long)lb_cache_hash(link->baseline), cast(unsigned long long)lb_cache_hash(link->patch));
-		String reference = lb_overlay_write_object(m, "full", link->reference);
-		String baseline  = lb_overlay_write_object(m, "base", link->baseline);
-		String patch     = lb_overlay_write_object(m, "patch", link->patch);
+		       cast(unsigned long long)lb_cache_hash(module.baseline.data), cast(unsigned long long)lb_cache_hash(delta));
+		String reference = lb_overlay_write_object(m, "full", module.reference);
+		String baseline  = lb_overlay_write_object(m, "base", module.baseline.data);
+		String patch     = lb_overlay_write_object(m, "patch", delta);
 		if (reference.len == 0 || baseline.len == 0 || patch.len == 0) {
 			return false;
 		}
@@ -1347,7 +1354,7 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 		baseline  = remove_directory_from_path(baseline);
 		patch     = remove_directory_from_path(patch);
 
-		for (auto const &symbol : link->symbols) {
+		for (auto const &symbol : module.symbols) {
 			if (auto *first = string_map_get(&owners, symbol.name)) {
 				// Both links must still select the first weak ODR definition.
 				if (first->kind.weak && symbol.kind.weak) {
@@ -1432,25 +1439,25 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 }
 #endif
 
-gb_internal bool lb_verify_overlays(lbGenerator *gen, bool do_threading) {
+gb_internal bool lb_overlay_prepare(lbGenerator *gen, bool do_threading) {
 #if defined(GB_SYSTEM_WINDOWS)
 	for (lbModule *m : gen->active_modules) {
 		auto &module = m->fingerprint->profile->overlay;
 		if (module.blocked) {
 			continue;
 		}
-		if (!build_context.procedure_overlays) {
-			// Diagnostics keep the old baseline on hits. Only the link diagnostic needs a new one.
-			bool needs_baseline = !module.matched && module.link != nullptr;
-			bool needs_comparison = module.matched && !m->fingerprint->candidate;
-			if (!needs_baseline && !needs_comparison) {
+		if (!use_overlay_cache()) {
+			bool matched = module.baseline.object != 0;
+			bool seed = !matched && build_context.overlay_mode == OverlayMode_VerifyLinks;
+			bool compare = matched && !m->fingerprint->candidate;
+			if (!seed && !compare) {
 				continue;
 			}
 		}
 
 		if (do_threading) {
-			thread_pool_add_task(lb_overlay_worker, m);
-		} else if (!lb_overlay_verify_module(m)) {
+			thread_pool_add_task(lb_overlay_prepare_worker, m);
+		} else if (!lb_overlay_prepare_module(m)) {
 			return false;
 		}
 	}
@@ -1458,7 +1465,7 @@ gb_internal bool lb_verify_overlays(lbGenerator *gen, bool do_threading) {
 		thread_pool_wait();
 		lb_exit_if_worker_failed();
 	}
-	if (reuse_procedure_overlays()) {
+	if (build_context.overlay_mode == OverlayMode_Reuse) {
 		return true;
 	}
 
@@ -1505,13 +1512,10 @@ gb_internal void lb_overlay_object(lbModule *m, String object) {
 	auto &module = m->fingerprint->profile->overlay;
 
 	// Only the standalone link diagnostic uses a separate COMDAT baseline.
-	if (!build_context.procedure_overlays && module.link != nullptr) {
-		if (module.link->reference.len == 0) {
-			return; // No new baseline on whole-object hits or unsupported modules.
-		}
-		object = module.link->reference;
+	if (build_context.overlay_mode == OverlayMode_VerifyLinks) {
+		object = module.reference;
 	}
-	if (module.procedures.count != 0 && !lb_overlay_coff(&module, object)) {
+	if (object.len != 0 && module.procedures.count != 0 && !lb_overlay_coff(&module, object)) {
 		module.blocked = true;
 	}
 #endif
@@ -1527,33 +1531,30 @@ gb_internal bool lb_overlay_save(lbModule *m) {
 	}
 
 	auto &words = fp->current.deps[lbCache_Overlay];
-	auto *link = build_context.procedure_overlays ? nullptr : module.link;
-	u64 baseline = 0;
-	if (link != nullptr) {
-		if (module.matched && (fp->candidate || link->patch.len != 0)) {
-			auto const &old   = fp->previous.deps[lbCache_Overlay];
-			auto const &calls = module.baseline_calls;
-
-			// Share the ordinary call graph until an edit changes it.
-			// Carry at most one baseline graph even across a sequence of edits.
-			if (lb_cache_bytes(calls) == lb_cache_bytes(fp->current.deps[lbCache_Calls])) {
-				words = old;
-				words.count = module.record_words;
-			} else if (old.count > module.record_words) {
+	u64 separate_object = 0;
+	if (build_context.overlay_mode == OverlayMode_VerifyLinks) {
+		auto const &base = module.baseline;
+		if (base.object != 0 && (fp->candidate || module.symbols.count != 0)) {
+			// Share the ordinary graph again when an edit restores the original calls.
+			auto const &old = fp->previous.deps[lbCache_Overlay];
+			if (lb_cache_bytes(base.calls) == lb_cache_bytes(fp->current.deps[lbCache_Calls])) {
+				words = base.records;
+			} else if (old.count > base.records.count) {
 				words = old;
 			} else {
-				lb_cache_append(&words, old);
-				array_add(&words, cast(u64)calls.count);
-				lb_cache_append(&words, calls);
+				lb_cache_append(&words, base.records);
+				array_add(&words, cast(u64)base.calls.count);
+				lb_cache_append(&words, base.calls);
 			}
 			return true;
 		}
-		if (link->reference.len == 0) {
+		if (module.reference.len == 0) {
 			return true;
 		}
 
-		baseline = lb_cache_hash(link->reference);
-		if (baseline == 0 || !lb_cache_store(lb_cache_path(m, baseline, temporary_allocator()), link->reference)) {
+		separate_object = lb_cache_hash(module.reference);
+		String path = lb_cache_path(m, separate_object, temporary_allocator());
+		if (separate_object == 0 || !lb_cache_store(path, module.reference)) {
 			gb_printf_err("Cannot publish overlay baseline for '%.*s'\n", LIT(m->file_stem));
 			return false;
 		}
@@ -1566,7 +1567,7 @@ gb_internal bool lb_overlay_save(lbModule *m) {
 	}
 	fp_sort_hashes(ids);
 
-	array_add(&words, baseline);
+	array_add(&words, separate_object);
 	array_add(&words, module.context.hash);
 	array_add(&words, cast(u64)ids.count);
 	for (u64 id : ids) {
@@ -1659,7 +1660,8 @@ gb_internal lbOverlayProcedure *lb_overlay_root(lbOverlayModule *module, lbOverl
 	return p;
 }
 
-gb_internal void lb_overlay_plan_module(lbOverlayModule *module) {
+// Only a mix of retained and changed procedures needs a patch.
+gb_internal bool lb_overlay_plan_module(lbOverlayModule *module) {
 	for (auto &entry : module->procedures) {
 		auto &p = entry.value;
 		auto const &old = *p.previous;
@@ -1709,81 +1711,106 @@ gb_internal void lb_overlay_plan_module(lbOverlayModule *module) {
 		}
 	} while (changed);
 
+	isize keep = 0;
 	for (auto &entry : module->procedures) {
 		auto &p = entry.value;
 		if (p.owner != 0 && p.decision == lbOverlay_Keep && lb_overlay_root(module, &p)->decision != lbOverlay_Keep) {
 			p.decision = lbOverlay_Owner;
 		}
+		if (p.decision == lbOverlay_Keep) {
+			keep++;
+		}
 	}
+	return keep != 0 && keep != module->procedures.count;
 }
 
-gb_internal bool lb_overlay_read(lbModule *m) {
+gb_internal lbOverlayBaseline lb_overlay_read(lbModule *m) {
 	auto *fp = m->fingerprint;
 	auto &module = fp->profile->overlay;
 	auto const &data = fp->previous.deps[lbCache_Overlay];
 	if (data.count < 3 || fp->previous.object == 0 || module.blocked || module.shared_changed) {
-		return false;
+		return {};
 	}
 
 	u64 const *words = data.data;
 	u64 const *end = words + data.count;
-	u64 baseline = *words++;
-	u64 context  = *words++;
-	u64 count    = *words++;
-	bool separate_baseline = !build_context.procedure_overlays && module.link != nullptr;
-	if ((baseline != 0) != separate_baseline || module.context.hash != context ||
+	u64 object  = *words++;
+	u64 context = *words++;
+	u64 count   = *words++;
+	bool separate = build_context.overlay_mode == OverlayMode_VerifyLinks;
+	if ((object != 0) != separate || module.context.hash != context ||
 	    count == 0 || count != cast(u64)module.procedures.count) {
-		return false;
+		return {};
 	}
 
 	for (u64 i = 0; i < count; i++) {
 		if (end-words < LB_OVERLAY_RECORD_WORDS) {
-			return false;
+			return {};
 		}
 		auto *record = cast(lbOverlayRecord const *)words;
 		words += LB_OVERLAY_RECORD_WORDS;
 		if (record->copy_count > cast(u64)(end-words)) {
-			return false;
+			return {};
 		}
 		words += record->copy_count;
 
 		// Equal counts do not guarantee equal membership or ownership.
 		auto *p = lb_overlay_lookup(&module, record->id);
 		if (p == nullptr || p->owner != record->owner || p->previous != nullptr) {
-			return false;
+			return {};
 		}
 		p->previous = record;
 	}
 
-	module.record_words   = words-data.data;
-	module.baseline_calls = fp->previous.deps[lbCache_Calls];
-
+	lbOverlayBaseline base = {};
+	base.object  = separate ? object : fp->previous.object;
+	base.records = array_slice(data, 0, words-data.data);
+	base.calls   = fp->previous.deps[lbCache_Calls];
 	if (words != end) {
-		if (module.link == nullptr || *words != cast(u64)(end-words-1)) {
-			return false;
+		// Only a separately retained object can have a different call graph.
+		if (!separate || *words != cast(u64)(end-words-1)) {
+			return {};
 		}
-
-		module.baseline_calls = array_slice(fp->previous.deps[lbCache_Overlay], module.record_words+1, data.count);
-
-		if (!lb_cache_read_calls(module.baseline_calls)) {
-			return false;
+		base.calls = array_slice(data, base.records.count+1, data.count);
+		if (!lb_cache_read_calls(base.calls)) {
+			return {};
 		}
 	}
 
-	if (module.link != nullptr) {
-		String path = fp->path;
-		if (separate_baseline) {
-			path = lb_cache_path(m, baseline, temporary_allocator());
-		} else {
-			baseline = fp->previous.object;
+	if (build_context.overlay_mode >= OverlayMode_VerifyLinks) {
+		String path = separate ? lb_cache_path(m, base.object, temporary_allocator()) : fp->path;
+		base.data = lb_cache_read_object(path, base.object);
+		if (base.data.len == 0) {
+			return {};
 		}
-		module.link->baseline = lb_cache_read_object(path, baseline);
-		return module.link->baseline.len != 0;
 	}
-	return true;
+
+	if (!use_overlay_cache() || fp->candidate) {
+		return base;
+	}
+
+	Fingerprint key = fp->current.key;
+	fp_add(&key, fp->all_locations.hash);
+	fp_add(&key, base.object);
+	module.patch_key = key.hash;
+
+	auto const &patch = fp->previous.deps[lbCache_Patch];
+	if (patch.count == 0 || patch[0] != key.hash) {
+		return base;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	String path = lb_cache_path(m, patch[1]);
+	if (lb_cache_read_object(path, patch[1]).len != 0) {
+		module.patch_path = path;
+	} else if (build_context.overlay_mode == OverlayMode_VerifyReuse) {
+		gb_printf_err("Corrupt overlay cache entry '%.*s'\n", LIT(path));
+		fp->result = lbFingerprint_Error;
+	}
+	return base;
 }
 
-gb_internal bool lb_overlay_plan(lbGenerator *gen) {
+gb_internal bool lb_overlay_plan(lbGenerator *gen, Array<lbModule *> *patches) {
 #if defined(GB_SYSTEM_WINDOWS)
 	if (build_context.metrics.os != TargetOs_windows || build_context.metrics.arch != TargetArch_amd64) {
 		gb_printf_err("Procedure overlays require Windows amd64 COFF objects\n");
@@ -1806,69 +1833,29 @@ gb_internal bool lb_overlay_plan(lbGenerator *gen) {
 	}
 	thread_pool_wait();
 	lb_overlay_collect_nested(gen);
+
+	patches->allocator = permanent_allocator();
 	for (lbModule *m : modules) {
 		auto *fp = m->fingerprint;
 		auto &module = fp->profile->overlay;
-		if (build_context.internal_verify_overlay_links) {
-			module.link = permanent_alloc_item<lbOverlayLink>();
-		}
-		if (build_context.procedure_overlays && (gen->previous != nullptr || fp->path.len == 0)) {
+		if (use_overlay_cache() && (gen->previous != nullptr || fp->path.len == 0)) {
 			continue;
 		}
-		if (fp->candidate && (module.link == nullptr || fp->superseded_object != 0)) {
+		if (fp->candidate && (build_context.overlay_mode < OverlayMode_VerifyLinks || fp->superseded_object != 0)) {
 			continue;
 		}
-		module.matched = lb_overlay_read(m);
-		if (!module.matched || fp->candidate) {
+		module.baseline = lb_overlay_read(m);
+		if (module.baseline.object == 0 || fp->candidate) {
 			continue;
 		}
-		lb_overlay_plan_module(&module);
-		if (!build_context.procedure_overlays) {
+		bool partial = lb_overlay_plan_module(&module);
+		if (!partial || build_context.overlay_mode == OverlayMode_Shadow) {
 			continue;
 		}
-
-		Fingerprint key = fp->current.key;
-		fp_add(&key, fp->all_locations.hash);
-		fp_add(&key, fp->previous.object);
-		module.patch_key = key.hash;
-
-		auto const &patch = fp->previous.deps[lbCache_Patch];
-		if (patch.count == 0 || patch[0] != key.hash) {
+		if (build_context.optimization_level > OptimizationLevel_Minimal) {
 			continue;
 		}
-
-		TEMPORARY_ALLOCATOR_GUARD();
-		String path = lb_cache_path(m, patch[1]);
-		if (lb_cache_read_object(path, patch[1]).len != 0) {
-			module.patch_path = path;
-		} else if (module.link != nullptr) {
-			gb_printf_err("Corrupt overlay cache entry '%.*s'\n", LIT(path));
-			fp->result = lbFingerprint_Error;
-		}
-	}
-	return true;
-}
-
-gb_internal Array<lbModule *> lb_overlay_ir_modules(lbGenerator *gen) {
-	if (build_context.optimization_level > OptimizationLevel_Minimal) {
-		return {};
-	}
-
-	auto modules = array_make<lbModule *>(permanent_allocator());
-	for (lbModule *m : gen->active_modules) {
-		auto *fp = m->fingerprint;
-		auto &plan = fp->profile->overlay;
-		if (!plan.matched || fp->candidate || (reuse_procedure_overlays() && plan.patch_path.len != 0)) {
-			continue;
-		}
-
-		isize keep = 0;
-		for (auto const &entry : plan.procedures) {
-			if (entry.value.decision == lbOverlay_Keep) {
-				keep++;
-			}
-		}
-		if (keep == 0 || keep == plan.procedures.count) {
+		if (build_context.overlay_mode == OverlayMode_Reuse && module.patch_path.len != 0) {
 			continue;
 		}
 
@@ -1881,10 +1868,10 @@ gb_internal Array<lbModule *> lb_overlay_ir_modules(lbGenerator *gen) {
 		patch->file_stem      = m->file_stem;
 		patch->module_name    = m->module_name;
 		lb_init_module_fingerprint(patch, fp->index, fp->id);
-		plan.patch = patch;
-		array_add(&modules, patch);
+		module.patch = patch;
+		array_add(patches, patch);
 	}
-	return modules;
+	return true;
 }
 
 gb_internal void lb_overlay_reuse(lbGenerator *gen) {
@@ -1953,8 +1940,8 @@ gb_internal bool lb_overlay_verify(lbGenerator *gen) {
 		bodies += profile->bodies.count;
 
 		// Only count retained code after its baseline and dependencies have matched the fresh COMDAT object.
-		bool fallback = module.link != nullptr ? module.link->patch.len == 0 :
-		                build_context.internal_verify_overlays && module.candidate.len == 0;
+		bool fallback = build_context.overlay_mode >= OverlayMode_VerifyLinks ? module.symbols.count == 0 :
+		                build_context.overlay_mode == OverlayMode_VerifyObjects && module.candidate.len == 0;
 		isize previous = keep;
 		for (auto &entry : module.procedures) {
 			auto &p = entry.value;

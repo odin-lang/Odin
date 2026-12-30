@@ -3713,7 +3713,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 				return false;
 			}
 		}
-		if (reuse_procedure_overlays()) {
+		if (build_context.overlay_mode == OverlayMode_Reuse) {
 			String patch = m->fingerprint->profile->overlay.patch_path;
 			if (patch.len != 0) {
 				array_add(&gen->output_object_paths, patch);
@@ -4125,7 +4125,7 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 		isize first = profile != nullptr ? profile->rtti.count : 0;
 		u64 start = profile != nullptr ? time_stamp_time_now() : 0;
 
-		LLVMValueRef last = build_context.procedure_overlays ? LLVMGetLastGlobal(m->mod) : nullptr;
+		LLVMValueRef last = use_overlay_cache() ? LLVMGetLastGlobal(m->mod) : nullptr;
 		lbProcedure *helper = nullptr;
 		unsigned data_count = lb_no_alias_split_count(p);
 		if (data_count != 0) {
@@ -4140,7 +4140,7 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 			lbProcedureSample sample = {p, helper, time_stamp_time_now()-start, first, profile->rtti.count};
 			array_add(&profile->bodies, sample);
 			#if defined(GB_SYSTEM_WINDOWS)
-				if (build_context.procedure_overlays) {
+				if (use_overlay_cache()) {
 					lb_overlay_record_storage(m, p, last);
 				}
 			#endif
@@ -4398,12 +4398,7 @@ gb_internal void lb_run_ir_passes(lbGenerator *gen, bool do_threading) {
 }
 
 #if defined(GB_SYSTEM_WINDOWS)
-gb_internal void lb_generate_independent_overlays(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
-	auto patches = lb_overlay_ir_modules(gen);
-	if (patches.count == 0) {
-		return;
-	}
-
+gb_internal void lb_generate_independent_overlays(lbGenerator *gen, Array<lbModule *> patches, bool do_threading, String llvm_cpu, gbString llvm_features) {
 	auto active = gen->active_modules;
 	gen->active_modules = patches;
 	defer (gen->active_modules = active);
@@ -4447,7 +4442,7 @@ gb_internal void lb_generate_independent_overlays(lbGenerator *gen, bool do_thre
 }
 #endif
 
-gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+gb_internal bool lb_generate_ir(lbGenerator *gen, Array<lbModule *> patches, bool do_threading, String llvm_cpu, gbString llvm_features) {
 	lbModule *default_module = &gen->default_module;
 	CheckerInfo *info = gen->info;
 	if (!build_context.no_rtti) {
@@ -4456,14 +4451,16 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	}
 
 #if defined(GB_SYSTEM_WINDOWS)
-	if (build_context.internal_verify_overlays || build_context.procedure_overlays) {
+	if (build_context.overlay_mode > OverlayMode_Shadow) {
 		// Finish the patches before any reference module has an LLVM context.
 		TIME_SECTION("LLVM Selective Procedure Generation");
-		lb_generate_independent_overlays(gen, do_threading, llvm_cpu, llvm_features);
+		if (patches.count != 0) {
+			lb_generate_independent_overlays(gen, patches, do_threading, llvm_cpu, llvm_features);
+		}
 		if (!lb_cache_check_fingerprints(gen)) {
 			return false;
 		}
-		if (reuse_procedure_overlays()) {
+		if (build_context.overlay_mode == OverlayMode_Reuse) {
 			lb_overlay_reuse(gen);
 			if (gen->active_modules.count == 0) {
 				return true;
@@ -5048,6 +5045,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
 
+	Array<lbModule *> patches = {};
 	if (build_uses_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
@@ -5057,14 +5055,14 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 				return false;
 			}
 		}
-		if (build_context.internal_shadow_overlays) {
+		if (build_context.overlay_mode != OverlayMode_Disabled) {
 			TIME_SECTION("Plan procedure overlays");
-			if (!lb_overlay_plan(gen)) {
+			if (!lb_overlay_plan(gen, &patches)) {
 				return false;
 			}
 		}
 	}
-	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, do_threading, llvm_cpu, llvm_features)) {
+	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, patches, do_threading, llvm_cpu, llvm_features)) {
 		return false;
 	}
 	if (!lb_cache_check_fingerprints(gen)) {
@@ -5084,9 +5082,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		gb_printf_err("LLVM object generation has been ignored!\n");
 		return false;
 	}
-	if (build_context.internal_verify_overlays || build_context.procedure_overlays) {
+	if (build_context.overlay_mode > OverlayMode_Shadow) {
 		TIME_SECTION("Prepare procedure overlays");
-		if (!lb_verify_overlays(gen, do_threading)) {
+		if (!lb_overlay_prepare(gen, do_threading)) {
 			return false;
 		}
 	}
@@ -5095,8 +5093,10 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return false;
 	}
 
-	if (build_context.internal_shadow_overlays && !reuse_procedure_overlays() && !lb_overlay_verify(gen)) {
-		return false;
+	if (build_context.overlay_mode == OverlayMode_Shadow || build_context.overlay_mode >= OverlayMode_VerifyObjects) {
+		if (!lb_overlay_verify(gen)) {
+			return false;
+		}
 	}
 	if (build_context.internal_profile_procedures && gen->cache != nullptr) {
 		TIME_SECTION("Write procedure profile");
@@ -5157,7 +5157,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	array_sort(gen->foreign_libraries, foreign_library_cmp);
 
 #if defined(GB_SYSTEM_WINDOWS)
-	if (build_context.internal_verify_overlay_links) {
+	if (build_context.overlay_mode >= OverlayMode_VerifyLinks) {
 		// Verification generates every module. Publish only after both links agree.
 		return lb_overlay_link(gen) && lb_cache_finish(gen, 0);
 	}

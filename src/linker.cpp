@@ -919,7 +919,7 @@ try_cross_linking:;
 				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
 
 				// Folding identical procedures is expensive for overlays and confuses the debugger.
-				if (build_context.ODIN_DEBUG || build_context.procedure_overlays || verify_image.len != 0) {
+				if (build_context.ODIN_DEBUG || use_overlay_cache() || verify_image.len != 0) {
 					link_settings = gb_string_appendc(link_settings, " /OPT:NOICF");
 				}
 			}

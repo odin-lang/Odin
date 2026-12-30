@@ -1982,13 +1982,13 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							bad_flags |= !set_fingerprint_mode(Fingerprint_Diagnostics, value.value_string);
 							break;
 						case BuildFlag_InternalVerifyOverlayLinks:
-							build_context.internal_verify_overlay_links = true;
-							/* fallthrough */
+							build_context.overlay_mode = OverlayMode_VerifyLinks;
+							break;
 						case BuildFlag_InternalVerifyOverlays:
-							build_context.internal_verify_overlays = true;
-							/* fallthrough */
+							build_context.overlay_mode = gb_max(build_context.overlay_mode, OverlayMode_VerifyObjects);
+							break;
 						case BuildFlag_InternalShadowOverlays:
-							build_context.internal_shadow_overlays = true;
+							build_context.overlay_mode = gb_max(build_context.overlay_mode, OverlayMode_Shadow);
 							break;
 						case BuildFlag_InternalProfileProcedures:
 							build_context.internal_profile_procedures = true;

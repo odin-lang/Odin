@@ -459,6 +459,17 @@ enum FingerprintMode {
 	Fingerprint_VerifyObjects,
 };
 
+// Ordered by how far the overlay runs. The two public modes cache COMDATs.
+// Standalone diagnostics leave the ordinary object layout alone.
+enum OverlayMode : u8 {
+	OverlayMode_Disabled,
+	OverlayMode_Shadow,
+	OverlayMode_Reuse,
+	OverlayMode_VerifyObjects,
+	OverlayMode_VerifyLinks,
+	OverlayMode_VerifyReuse,
+};
+
 enum LTOKind : i32 {
 	LTO_None,
 	LTO_Thin,
@@ -642,12 +653,9 @@ struct BuildContext {
 
 	String          fingerprint_dir; // diagnostics or local object cache
 	FingerprintMode fingerprint_mode;
+	OverlayMode     overlay_mode;
 
 	bool internal_profile_procedures;
-	bool procedure_overlays;
-	bool internal_shadow_overlays;
-	bool internal_verify_overlays;
-	bool internal_verify_overlay_links;
 	bool internal_no_inline;
 	bool internal_by_reference;
 	bool internal_weak_monomorphization;
@@ -756,13 +764,13 @@ gb_internal bool validate_incremental_build_flags() {
 	                    !build_context.print_linker_flags &&
 	                    build_context.extra_linker_flags.len == 0;
 	FingerprintMode mode = build_context.fingerprint_mode;
-	if (build_context.internal_verify_overlay_links) {
+	if (build_context.overlay_mode == OverlayMode_VerifyLinks) {
 		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
 			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
 			return false;
 		}
-	} else if (build_context.internal_shadow_overlays && mode != Fingerprint_VerifyObjects) {
-		char const *flag = build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays";
+	} else if (build_context.overlay_mode != OverlayMode_Disabled && mode != Fingerprint_VerifyObjects) {
+		char const *flag = build_context.overlay_mode == OverlayMode_VerifyObjects ? "internal-verify-overlays" : "internal-shadow-overlays";
 		gb_printf_err("-%s requires -verify-incremental\n", flag);
 		return false;
 	} else if (build_context.internal_profile_procedures && !build_uses_object_cache()) {
@@ -789,7 +797,7 @@ gb_internal bool validate_incremental_build_flags() {
 // The target and final linker choice are known only after init_build_paths.
 gb_internal void configure_procedure_overlays() {
 #if defined(GB_SYSTEM_WINDOWS)
-	if (!build_uses_object_cache() || build_context.internal_shadow_overlays) {
+	if (!build_uses_object_cache() || build_context.overlay_mode != OverlayMode_Disabled) {
 		return;
 	}
 	if (build_context.metrics.os != TargetOs_windows || build_context.metrics.arch != TargetArch_amd64) {
@@ -813,21 +821,17 @@ gb_internal void configure_procedure_overlays() {
 		return;
 	}
 
-	build_context.procedure_overlays = true;
-	build_context.internal_shadow_overlays = true;
-	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects) {
-		build_context.internal_verify_overlays = true;
-		build_context.internal_verify_overlay_links = true;
-	}
+	build_context.overlay_mode = build_context.fingerprint_mode == Fingerprint_VerifyObjects
+	                           ? OverlayMode_VerifyReuse : OverlayMode_Reuse;
 #endif
 }
 
-gb_internal bool reuse_procedure_overlays() {
-	return build_context.procedure_overlays && build_context.fingerprint_mode == Fingerprint_ReuseObjects;
+gb_internal bool use_overlay_cache() {
+	return build_context.overlay_mode == OverlayMode_Reuse || build_context.overlay_mode == OverlayMode_VerifyReuse;
 }
 
 gb_internal bool collect_procedure_profiles() {
-	return build_context.internal_profile_procedures || build_context.internal_shadow_overlays;
+	return build_context.internal_profile_procedures || build_context.overlay_mode != OverlayMode_Disabled;
 }
 
 gb_internal bool IS_ODIN_DEBUG(void) {

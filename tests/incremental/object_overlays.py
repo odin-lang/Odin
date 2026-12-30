@@ -191,7 +191,7 @@ main :: proc() {
     baseline, = [p for p in original & current if p.stem.rsplit("-", 1)[0] == module]
     for a, b, patched in [(5, 2, 0), (5, 6, 4), (1, 6, 3), (1, 2, 0)]:
         check(source.replace("+ 1", f"+ {a}").replace("+ 2", f"+ {b}"), 33 + a + b,
-              patched, lowered_bodies=patched)
+              patched, lowered_bodies=patched, flag="-internal-verify-overlays")
 
     # The manifest alone cannot certify a damaged COMDAT object.
     baseline.write_bytes(b"damaged")
@@ -423,6 +423,16 @@ main :: proc() {
     for flags in DEBUG_MODES:
         cold = plan(source, *flags)
         assert set(cold.values()) == {"module"}
+        # A stronger diagnostic wins in either order, without changing the cache.
+        shadow = "-internal-shadow-overlays"
+        objects = "-internal-verify-overlays"
+        manifest = project_cache(root / "cache") / "manifest.odinc"
+        snapshot = manifest.read_bytes()
+        for modes in [(shadow,), (shadow, objects), (objects, shadow)]:
+            _, log = build(odin, root, "verify", *modes, *flags)
+            assert "Shadow overlays:" in log and ("Overlay objects:" in log) == (objects in modes), log
+            assert manifest.read_bytes() == snapshot
+
         changed = source.replace("x + 1", "x + 9")
         decisions = plan(changed, *flags, minimum_selected=4)
         assert decisions["main::leaf"] == "body"
@@ -442,7 +452,6 @@ main :: proc() {
         assert decisions["main::regular"] == "keep"
 
         # Corruption in the overlay data invalidates the entire snapshot.
-        manifest = project_cache(root / "cache") / "manifest.odinc"
         damaged = bytearray(manifest.read_bytes())
         damaged[-1] ^= 1
         manifest.write_bytes(damaged)
