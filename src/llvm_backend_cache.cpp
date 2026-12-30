@@ -2100,7 +2100,7 @@ gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
 		lb_scan_writes(p, &scan);
 
 		array_add(&calls, id);
-		array_add(&calls, scan.writes ? U64_MAX : cast(u64)scan.callees.count);
+		array_add(&calls, scan.writes ? cast(u64)U64_MAX : cast(u64)scan.callees.count);
 
 		if (!scan.writes) {
 			for (LLVMValueRef fn : scan.callees) {
