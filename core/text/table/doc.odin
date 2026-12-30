@@ -55,8 +55,9 @@ Example:
 		// NOTE: table.header() is not allowed anymore after this.
 		table.row(tbl, 123, "foo")
 
-		// Use `format()` if you need custom formatting. This will allocate into
-		// the arena specified at init.
+		// Use `format()` if you need custom formatting. This will allocate using
+		// the format allocator specified at init (defaults to context.temp_allocator).
+		// You are responsible for life time of these strings.
 		table.row(tbl,
 			table.format(tbl, "%09d", 5),
 			table.format(tbl, "%.6f", 6.28318530717958647692528676655900576))
