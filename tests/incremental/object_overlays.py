@@ -27,7 +27,8 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
     def check(text, expected, generated=0, cached=0):
         main.write_text(text)
         log = compiler_output([*args, f"-incremental:{root / 'cache'}",
-                               "-show-timings"])
+                               "-show-timings", "-show-system-calls"])
+        assert log.count("/OPT:NOICF") == 1, log
         if generated or cached:
             assert f"Overlay reuse: {generated} generated, {cached} cached, 0 fallback" in log, log
             assert re.search(r"LLVM modules: \d+ skipped, 0 generated", log), log

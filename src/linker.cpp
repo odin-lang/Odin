@@ -900,7 +900,7 @@ try_cross_linking:;
 
 			if (verify_image.len != 0) {
 				// Keep the verification image, map and implicit PDB separate from user outputs.
-				link_settings = gb_string_appendc(link_settings, " /OPT:NOICF /MAP:");
+				link_settings = gb_string_appendc(link_settings, " /MAP:");
 				link_settings = append_quoted(link_settings, verify_map);
 			} else if (build_context.build_paths[BuildPath_Symbols].name != "") {
 				String symbol_path = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Symbols]);
@@ -917,6 +917,11 @@ try_cross_linking:;
 
 				// radlink writes 0 (as '/RAD_TIME_STAMP:0'), lld-link and link.exe write a hash of the image.
 				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
+
+				// Folding identical procedures is expensive for overlays and confuses the debugger.
+				if (build_context.ODIN_DEBUG || build_context.procedure_overlays || verify_image.len != 0) {
+					link_settings = gb_string_appendc(link_settings, " /OPT:NOICF");
+				}
 			}
 
 			if (build_context.windows_sdk_root.len > 0) {
@@ -928,10 +933,6 @@ try_cross_linking:;
 				link_settings = gb_string_append_fmt(link_settings, " /DEBUG");
 				if (build_context.metrics.os == TargetOs_uefi && build_context.linker_choice == Linker_lld) {
 					link_settings = gb_string_append_fmt(link_settings, " /ignore:longsections");
-				}
-				if (build_context.build_mode != BuildMode_StaticLibrary) {
-					// NOTE(bill): `/opt:ref` would also fold identical functions, which is slow and confuses the debugger
-					link_settings = gb_string_append_fmt(link_settings, " /OPT:NOICF");
 				}
 			}
 
