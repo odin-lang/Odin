@@ -1312,6 +1312,57 @@ step :: proc(x: $T) -> T {return leaf.add(x) + 1}
         compare(odin, root, "-o:speed", generated=1)
 
 
+def check_loop_import_limits(odin, root):
+    src = root / "src"
+    main = src / "main.odin"
+    lib = src / "lib/lib.odin"
+    loop = """package main
+import "lib"
+result: int
+main :: proc() {
+    for i in 0..<10 {result += lib.step(i)}
+"""
+    call = "    result += lib.step(result)\n"
+
+    # Vary the weight without changing the signature.
+    def body(n):
+        return "package lib\nstep :: proc(x: int) -> int {\n    y := x\n" + "    y += 1\n" * n + "    return y + 1\n}\n"
+
+    small, medium, large = body(0), body(24), body(64)
+    for opt in ("-o:speed", "-o:size"):
+        # Calls after the loop count too. A rejected body can shrink into the
+        # next weight category without any changes in the calling module.
+        for calls, accepted, rejected in ((2, medium, large), (3, small, medium)):
+            main.write_text(loop + call * (calls - 1) + "}\n")
+            lib.write_text(accepted)
+            first = compare(odin, root, opt)
+            lib.write_text(rejected)
+            blocked = compare(odin, root, opt, generated=2)
+            assert blocked["main.obj"] != first["main.obj"]
+            lib.write_text(rejected.replace("y + 1", "y + 2"))
+            compare(odin, root, opt, generated=1)
+            lib.write_text(accepted)
+            assert compare(odin, root, opt, generated=2) == first
+
+        # One loop call is enough for a large body. A later forced call
+        # must still import it even when the module exceeds the limit.
+        forced = call.replace("lib.step", "#force_inline lib.step")
+        for extra in ("", call + forced):
+            main.write_text(loop + extra + "}\n")
+            lib.write_text(large)
+            first = compare(odin, root, opt)
+            lib.write_text(large.replace("y + 1", "y + 2"))
+            changed = compare(odin, root, opt, generated=2)
+            assert changed["main.obj"] != first["main.obj"]
+
+        # Passing the callee as an argument is still only one direct call.
+        main.write_text(loop.replace("lib.step(i)", "lib.step(i, rawptr(lib.step))") + "}\n")
+        lib.write_text(large.replace("x: int", "x: int, f: rawptr"))
+        compare(odin, root, opt)
+        lib.write_text(lib.read_text().replace("y + 1", "y + 2"))
+        compare(odin, root, opt, generated=2)
+
+
 def check_runtime_checks(odin, root):
     source = """package main
 import "base:runtime"
@@ -2667,6 +2718,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
         check_inlining(odin, root)
         check_forced_imports(odin, root)
         check_selective_imports(odin, root)
+        check_loop_import_limits(odin, root)
         check_runtime_checks(odin, root)
         check_literal_dependencies(odin, root)
         check_instances(odin, root)

@@ -916,7 +916,7 @@ gb_internal u64 fp_declaration(FingerprintContext *c, DeclInfo *d) {
 	i64 deps = fp_flush_set(&h, facts);
 
 	// Estimate LLVM body generation work from unique sites and dependency interfaces.
-	// Replayed checks can change the raw counts. The weights only affect partitioning.
+	// Replayed checks can change the raw counts. Partitioning and inline imports use the unique counts.
 	if (e != nullptr && e->kind == Entity_Procedure) {
 		// NOTE(bill): The coefficients were determined empirically from many large code bases
 		if (e->Procedure.generated_from_polymorphic) {

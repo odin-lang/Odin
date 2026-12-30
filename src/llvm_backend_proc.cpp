@@ -2357,10 +2357,12 @@ gb_internal bool lb_import_inline_bodies(void) {
 	       !build_context.internal_no_inline;
 }
 
+// Ordered by eligibility. A rejected import depends on this category.
 enum lbInlineImport {
 	lbInlineImport_None,
 	lbInlineImport_Forced,
-	lbInlineImport_Loop,
+	lbInlineImport_OneCall,
+	lbInlineImport_TwoCalls,
 	lbInlineImport_Helper,
 };
 
@@ -2389,7 +2391,7 @@ gb_internal lbInlineImport lb_inline_import_kind(Entity *e) {
 				return lbInlineImport_Helper;
 			}
 			if (!proc.generated_from_polymorphic && fp->procedure_weight <= 768) {
-				return lbInlineImport_Loop;
+				return fp->procedure_weight <= 320 ? lbInlineImport_TwoCalls : lbInlineImport_OneCall;
 			}
 		}
 		return lbInlineImport_Forced;
@@ -2413,6 +2415,24 @@ gb_internal bool lb_in_loop(lbProcedure *p) {
 	return false;
 }
 
+gb_internal void lb_import_body(lbProcedure *callee) {
+	lbModule *m = callee->module;
+	Entity *e = callee->entity;
+	AstProcLit *lit = &e->decl_info->proc_lit->ProcLit;
+	if (m->overlay_source == nullptr) {
+		lb_cache_input(m, e->decl_info->fingerprint->locations);
+		callee->flags |= lbProcedureFlag_Imported;
+		LLVMSetLinkage(callee->value, LLVMAvailableExternallyLinkage);
+		if (build_context.optimization_level == OptimizationLevel_Size && lit->inlining == ProcInlining_none) {
+			lb_add_attribute_to_proc(m, callee->value, "inlinehint");
+		}
+	}
+
+	callee->body = lit->body;
+	lb_set_procedure_body_attributes(callee);
+	mpsc_enqueue(&m->procedures_to_generate, callee);
+}
+
 gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining inlining) {
 	lbModule *m = p->module;
 	Entity **found = map_get(&m->procedure_values, fn);
@@ -2433,7 +2453,7 @@ gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining 
 		if ((p->flags & lbProcedureFlag_Imported) != 0) {
 			required = lbInlineImport_Helper;
 		} else if (lb_in_loop(p)) {
-			required = lbInlineImport_Loop;
+			required = lbInlineImport_OneCall;
 		} else {
 			return;
 		}
@@ -2460,18 +2480,51 @@ gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining 
 	if (callee->body != nullptr) {
 		return;
 	}
-	if (m->overlay_source == nullptr) {
-		lb_cache_input(m, e->decl_info->fingerprint->locations);
-		callee->flags |= lbProcedureFlag_Imported;
-		LLVMSetLinkage(fn, LLVMAvailableExternallyLinkage);
-		if (build_context.optimization_level == OptimizationLevel_Size && lit->inlining == ProcInlining_none) {
-			lb_add_attribute_to_proc(m, fn, "inlinehint");
+	if (required == lbInlineImport_OneCall) {
+		if ((callee->flags & lbProcedureFlag_LoopCandidate) == 0) {
+			callee->flags |= lbProcedureFlag_LoopCandidate;
+			array_add(&m->loop_imports, callee);
+		}
+		return;
+	}
+	lb_import_body(callee);
+}
+
+// A loop makes a body eligible, but LLVM can inline it at every call in the
+// module. Count direct calls before generating any of the optional bodies.
+gb_internal bool lb_exceeds_call_limit(LLVMValueRef fn, lbInlineImport kind) {
+	if (kind == lbInlineImport_Helper) {
+		return false;
+	}
+	int limit = kind == lbInlineImport_OneCall ? 1 : 2;
+	int count = 0;
+	for (LLVMUseRef use = LLVMGetFirstUse(fn); use != nullptr; use = LLVMGetNextUse(use)) {
+		LLVMValueRef user = LLVMGetUser(use);
+		// Only the last operand is the callee. The same function may also be an argument.
+		if (LLVMIsACallInst(user) && LLVMGetOperandUse(user, cast(unsigned)LLVMGetNumOperands(user) - 1) == use) {
+			count += 1;
+			if (count > limit) {
+				return true;
+			}
 		}
 	}
+	return false;
+}
 
-	callee->body = lit->body;
-	lb_set_procedure_body_attributes(callee);
-	mpsc_enqueue(&m->procedures_to_generate, callee);
+gb_internal void lb_import_loop_bodies(lbModule *m) {
+	for (lbProcedure *callee : m->loop_imports) {
+		if (callee->body != nullptr) {
+			continue; // Already imported by a forced call or as a helper
+		}
+		Entity *e = callee->entity;
+		lbInlineImport kind = lb_inline_import_kind(e);
+		if (lb_exceeds_call_limit(callee->value, kind)) {
+			lb_cache_input(m, lb_rejected_import_key(e, kind));
+			continue;
+		}
+		lb_import_body(callee);
+	}
+	array_clear(&m->loop_imports);
 }
 
 gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue return_ptr, Array<lbValue> const &processed_args, Type *abi_rt, lbAddr context_ptr, ProcInlining inlining, ProcTailing tailing) {

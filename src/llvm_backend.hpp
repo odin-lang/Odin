@@ -218,9 +218,10 @@ struct lbModule {
 
 	StringMap<lbProcedure *> gen_procs;   // key is the canonicalized name
 
-	MPSCQueue<lbProcedure *> procedures_to_generate;
-	Array<Entity *> global_procedures_to_create;
-	Array<Entity *> global_types_to_create;
+	MPSCQueue<lbProcedure *>  procedures_to_generate;
+	Array<lbProcedure *>      loop_imports;
+	Array<Entity *>           global_procedures_to_create;
+	Array<Entity *>           global_types_to_create;
 	Array<lbGlobalVariable *> global_variables;
 
 	BlockingMutex generated_procedures_mutex;
@@ -232,11 +233,11 @@ struct lbModule {
 	LLVMBuilderRef const_dummy_builder;
 
 	LLVMDIBuilderRef debug_builder;
-	LLVMMetadataRef debug_compile_unit;
+	LLVMMetadataRef  debug_compile_unit;
 
-	RecursiveMutex debug_values_mutex;
+	RecursiveMutex                  debug_values_mutex;
 	PtrMap<void *, LLVMMetadataRef> debug_values;
-	Array<lbDebugTypeFrame> debug_type_frames;
+	Array<lbDebugTypeFrame>         debug_type_frames;
 
 
 	StringMap<lbAddr> objc_classes;
@@ -419,6 +420,7 @@ enum lbProcedureFlag : u32 {
 	lbProcedureFlag_WithoutMemcpyPass = 1<<0,
 	lbProcedureFlag_DebugAllocaCopy   = 1<<1,
 	lbProcedureFlag_Imported          = 1<<2,
+	lbProcedureFlag_LoopCandidate     = 1<<3,
 };
 
 struct lbVariadicReuseSlices {

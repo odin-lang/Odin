@@ -3342,8 +3342,14 @@ gb_internal WORKER_TASK_PROC(lb_generate_queued_procedures_worker_proc) {
 	lbModule *m = cast(lbModule *)data;
 	type_observer = m->type_observer;
 	defer (type_observer = nullptr);
-	for (lbProcedure *p = nullptr; mpsc_dequeue(&m->procedures_to_generate, &p); /**/) {
-		lb_generate_procedure(m, p);
+	for (;;) {
+		for (lbProcedure *p = nullptr; mpsc_dequeue(&m->procedures_to_generate, &p); /**/) {
+			lb_generate_procedure(m, p);
+		}
+		if (m->loop_imports.count == 0) {
+			break;
+		}
+		lb_import_loop_bodies(m);
 	}
 	return 0;
 }
