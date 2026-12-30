@@ -644,7 +644,7 @@ struct BuildContext {
 	FingerprintMode fingerprint_mode;
 
 	bool internal_profile_procedures;
-	bool internal_reuse_overlays;
+	bool procedure_overlays;
 	bool internal_shadow_overlays;
 	bool internal_verify_overlays;
 	bool internal_verify_overlay_links;
@@ -756,18 +756,7 @@ gb_internal bool validate_incremental_build_flags() {
 	                    !build_context.print_linker_flags &&
 	                    build_context.extra_linker_flags.len == 0;
 	FingerprintMode mode = build_context.fingerprint_mode;
-	if (build_context.internal_reuse_overlays) {
-		if (!overlay_link ||
-		    mode != Fingerprint_ReuseObjects                             ||
-		    build_context.internal_verify_overlays                       ||
-		    build_context.optimization_level > OptimizationLevel_Minimal ||
-		    build_context.sanitizer_flags != 0                           ||
-		    build_context.keep_temp_files) {
-			gb_printf_err("-internal-reuse-overlays requires -incremental, -o:none or -o:minimal and an executable "
-			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
-			return false;
-		}
-	} else if (build_context.internal_verify_overlay_links) {
+	if (build_context.internal_verify_overlay_links) {
 		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
 			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
 			return false;
@@ -795,6 +784,46 @@ gb_internal bool validate_incremental_build_flags() {
 	}
 
 	return true;
+}
+
+// The target and final linker choice are known only after init_build_paths.
+gb_internal void configure_procedure_overlays() {
+#if defined(GB_SYSTEM_WINDOWS)
+	if (!build_uses_object_cache() || build_context.internal_shadow_overlays) {
+		return;
+	}
+	if (build_context.metrics.os != TargetOs_windows || build_context.metrics.arch != TargetArch_amd64) {
+		return;
+	}
+	if (build_context.build_mode != BuildMode_Executable || build_context.optimization_level > OptimizationLevel_Minimal) {
+		return;
+	}
+	if (build_context.print_linker_flags || build_context.extra_linker_flags.len != 0) {
+		return;
+	}
+	if (build_context.sanitizer_flags != 0 || build_context.keep_temp_files) {
+		return;
+	}
+	switch (build_context.linker_choice) {
+	case Linker_Default:
+	case Linker_radlink:
+	case Linker_lld:
+		break;
+	default:
+		return;
+	}
+
+	build_context.procedure_overlays = true;
+	build_context.internal_shadow_overlays = true;
+	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects) {
+		build_context.internal_verify_overlays = true;
+		build_context.internal_verify_overlay_links = true;
+	}
+#endif
+}
+
+gb_internal bool reuse_procedure_overlays() {
+	return build_context.procedure_overlays && build_context.fingerprint_mode == Fingerprint_ReuseObjects;
 }
 
 gb_internal bool collect_procedure_profiles() {

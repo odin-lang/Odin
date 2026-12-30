@@ -22,10 +22,12 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
     exe = root / "app.exe"
     args = [odin, "build", main, "-file", f"-out:{exe}", *flags]
 
+    verify = [*args, f"-verify-incremental:{root / 'cache'}"]
+
     def check(text, expected, generated=0, cached=0):
         main.write_text(text)
         log = compiler_output([*args, f"-incremental:{root / 'cache'}",
-                               "-internal-reuse-overlays", "-show-timings"])
+                               "-show-timings"])
         if generated or cached:
             assert f"Overlay reuse: {generated} generated, {cached} cached, 0 fallback" in log, log
             assert re.search(r"LLVM modules: \d+ skipped, 0 generated", log), log
@@ -40,6 +42,9 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
     initial = set(cache.glob("*.obj"))
     changed = source.replace("+ 1", "+ 4")
     check(changed, 39, generated=1)
+    log = compiler_output(verify)
+    assert "Overlay links: 1 modules, 0 fallback, 1 patched" in log, log
+    assert subprocess.run([exe]).returncode == 39
     check(changed, 39, cached=1)
     current = set(cache.glob("*.obj"))
     assert len(current) == len(initial) + 1
@@ -49,7 +54,10 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
 
     # Identify the delta by its contents. The baseline defines main.
     patch, = [p for p in current - initial if b"main::main" not in p.read_bytes()]
+    snapshot = (cache / "manifest.odinc").read_bytes()
     patch.write_bytes(b"damaged")
+    compiler_output(verify, expect_error="Corrupt overlay cache entry")
+    assert (cache / "manifest.odinc").read_bytes() == snapshot
     check(changed, 39, generated=1)
 
     # Exercise cumulative edits, partial reverts, a warm hit and a
@@ -76,10 +84,36 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
     check(static, 36)
     check(static.replace("n := 1", "n := 5"), 40)
 
+    # The anonymous callback in a constant record is a weak COMDAT in
+    # both objects. Editing the caller can retain either identical copy.
+    callbacks = source.replace("return x + 1", "return ops.shift(x) + 2").replace("a ::", """
+Ops :: struct {shift: proc(x: int) -> int}
+ops :: Ops {shift = proc(x: int) -> int {return x + 1}}
+a ::""")
+    check(callbacks, 38)
+    changed = callbacks.replace("ops.shift(x) + 2", "ops.shift(x) + 4")
+    check(changed, 40, generated=1)
+    log = compiler_output(verify)
+    assert "Overlay links: 1 modules" in log, log
+    check(changed, 40, cached=1)
+    check(changed.replace("return x + 1", "return x + 5"), 44)
+
     # Changing a writer's effects must invalidate any read-only answers.
     writer = source.replace("a ::", "counter: int\na ::")
     check(writer.replace("return x + 1", "counter = x; return counter + 1"), 36)
     check(writer.replace("return x + 1", "return x + 7"), 42)
+
+    # A different procedure in this module is an external declaration in
+    # the selective patch. Its interface and concrete layouts must survive reuse.
+    local = source.replace("a ::", "extra :: #force_no_inline proc() -> int {return 1}\na ::")
+    local = local.replace("x + 1", "x + extra()")
+    check(local, 36)
+    edit = local.replace("x + extra()", "x + extra() + 2")
+    check(edit, 38, generated=1)
+    log = compiler_output(verify)
+    assert "Overlay links: 1 modules" in log, log
+    check(edit, 38, cached=1)
+    check(edit.replace("return 1", "return 4"), 41, generated=1)
 
 
 def check_overlay_links(odin, root, flags):

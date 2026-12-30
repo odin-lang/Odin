@@ -284,7 +284,7 @@ def check_overlay(odin, flags, root):
     patch = {user: files[user].replace("return kept()",
         "h := (^mid.Holder)(p); return int(uintptr(intrinsics.ptr_offset(h.p, 1)) - uintptr(h.p)) + kept()")}
 
-    flags = ("-o:none", "-internal-reuse-overlays", *(f for f in flags if f == "-debug"))
+    flags = ("-o:none", *(f for f in flags if f == "-debug"))
     with tempfile.TemporaryDirectory() as tmp:
         for edit, expected in [(files, 100), (patch, 116), (grow, 140)]:
             write(Path(tmp), edit)

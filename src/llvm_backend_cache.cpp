@@ -64,7 +64,7 @@ gb_global lbCacheHeader const lb_manifest_header = {
 	LB_CACHE_DEP(Linkage)          /* Incoming symbol references                            */ \
 	LB_CACHE_DEP(Locations)        /* Procedures that emitted runtime locations             */ \
 	LB_CACHE_DEP(Overlay)          /* Baseline object, module context and procedure records */ \
-	LB_CACHE_DEP(Patch)            /* Edit key and object hash relative to the baseline     */ \
+	LB_CACHE_DEP(Patch)            /* Edit key, object hash and patch-specific inputs       */ \
 	LB_CACHE_DEP(ObjC)             /* Class, selector and ivar requests                     */ \
 	LB_CACHE_DEP(GlibcDefinitions) /* Indices of glibc names defined after optimization     */
 
@@ -278,6 +278,7 @@ struct lbOverlayModule {
 	lbOverlayLink *                 link;
 	lbOverlayStats                  stats;
 	Fingerprint                     context;
+	Slice<Entity *>                 declarations; // Populated before lookup, expanded only for active modules
 	PtrMap<u64, lbOverlayProcedure> procedures; // Stable procedure id -> declaration and observations
 	bool                            blocked;        // Current declarations or object cannot form a baseline
 	bool                            shared_changed; // Previous shared inputs no longer match
@@ -622,16 +623,13 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 					// Compact the worker's scratch list as we consume it.
 					entities[procedure_count++] = e;
 				}
-				if (m->fingerprint->profile != nullptr && procedure) {
-					String symbol = lb_get_entity_name(m, e);
-					lb_profile_record(m, e->decl_info, symbol);
-					if (overlay != nullptr && fp->procedure != nullptr) {
-						Fingerprint signature = {fp->procedure->interface_hash};
-						fp_add(&signature, fp->procedure->abi);
-						fp_add(&signature, symbol);
-						fp_add(&signature, source);
-						array_add(&shared, signature.hash);
-					}
+
+				if (overlay == nullptr && m->fingerprint->profile != nullptr && procedure) {
+					lb_profile_record(m, e->decl_info, lb_get_entity_name(m, e));
+				}
+
+				if (build_context.ODIN_DEBUG && overlay != nullptr && procedure) {
+					entities[procedure_count++] = e;
 				}
 			}
 
@@ -661,8 +659,13 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 
 		if (overlay != nullptr) {
 			fp_add_sorted_hashes(&overlay->context, shared);
+			if (procedure_count != 0) {
+				overlay->declarations = slice_clone_from_array(permanent_allocator(), array_slice(entities, 0, procedure_count));
+			}
 		}
-		lb_fp_procedure_locations(m->fingerprint, array_slice(entities, 0, procedure_count));
+		if (!build_context.ODIN_DEBUG) {
+			lb_fp_procedure_locations(m->fingerprint, array_slice(entities, 0, procedure_count));
+		}
 		fp_unique_hashes(m->fingerprint->current.deps[lbCache_Checksums]);
 		fp_add_sorted_hashes(h, facts);
 		if (globals.count != 0) {
@@ -1083,10 +1086,8 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 		fp_add(&h, gen->info->uses_objc.load(std::memory_order_relaxed));
 	}
 	fp_add(&h, build_context.minimum_glibc_version);
-	fp_add(&h, build_context.internal_reuse_overlays);
-	if (build_context.internal_reuse_overlays || build_context.internal_verify_overlay_links) {
-		fp_add(&h, str_lit("packed-rdata"));
-	}
+	fp_add(&h, build_context.procedure_overlays);
+	fp_add(&h, build_context.internal_verify_overlay_links && !build_context.procedure_overlays);
 	unsigned major, minor, patch;
 	LLVMGetVersion(&major, &minor, &patch);
 	fp_add(&h, major);
@@ -1176,7 +1177,13 @@ gb_internal bool lb_cache_write(lbGenerator *gen) {
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		lbCacheRecord *r = &fp->current;
-		if (!m->cached) {
+		if (!m->cached && build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0) {
+			// Verification emitted a temporary full object. Preserve the verified pair.
+			*r = fp->previous;
+			if (fp->patched_object != 0) {
+				r->object = fp->patched_object;
+			}
+		} else if (!m->cached) {
 			if (build_context.internal_shadow_overlays) {
 				if (!lb_overlay_save(m)) {
 					return false;
@@ -1299,7 +1306,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 
 		auto &refs = r->deps[lbCache_References];
 		auto const &patch = r->deps[lbCache_Patch];
-		if (patch.count != 0 && (patch.count != 2 || patch[1] == 0 || !build_context.internal_reuse_overlays)) {
+		if (patch.count != 0 && (patch.count < 2 || patch[1] == 0 || !build_context.procedure_overlays)) {
 			return false;
 		}
 		if (refs.count%2 != 0 || r->deps[lbCache_Queries].count%2 != 0) {
@@ -1379,8 +1386,8 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 	return true;
 }
 
-// Verification stores a separate COMDAT baseline. Reuse gives the
-// ordinary object that layout and stores only the current delta beside it.
+// Public builds keep a delta alongside the module. Only the standalone
+// link diagnostic needs an additional COMDAT baseline.
 gb_internal u64 lb_cache_extra_object(lbCacheRecord const &record) {
 	auto const &patch = record.deps[lbCache_Patch];
 	if (patch.count != 0) {
@@ -1483,7 +1490,7 @@ gb_internal void lb_cache_replay_debug_types(lbGenerator *gen) {
 		auto &types = fp->previous.deps[lbCache_Types];
 		if (!fp->candidate) {
 			// An overlay could restore the baseline after we have replayed the requests.
-			if (types.count != 0 && build_context.internal_reuse_overlays) {
+			if (types.count != 0 && reuse_procedure_overlays()) {
 				lb_cache_invalidate_shared(fp);
 			}
 			continue;
@@ -1593,7 +1600,7 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 }
 
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
-	if (build_uses_object_cache() && (m->overlay_source == nullptr || build_context.internal_reuse_overlays)) {
+	if (build_uses_object_cache() && (m->overlay_source == nullptr || build_context.procedure_overlays)) {
 		auto &refs = m->fingerprint->current.deps[lbCache_References];
 		array_add(&refs, cast(u64)owner->fingerprint->index);
 		array_add(&refs, lb_cache_hash(name));
@@ -1884,6 +1891,15 @@ gb_internal bool lb_cache_check_inputs(lbCacheLookup *lookup, PtrMap<u64, bool> 
 		}
 	}
 
+	// The patch can observe layouts and interfaces absent from the full
+	// module. Recheck them even when the edit key itself is unchanged.
+	auto const &patch = record.deps[lbCache_Patch];
+	for (isize i = 2; i < patch.count; i++) {
+		if (map_get(inputs, patch[i]) == nullptr) {
+			return false;
+		}
+	}
+
 	lookup->changes.allocator = temporary_allocator();
 	for (u64 &key : record.deps[lbCache_Checksums]) {
 		if (map_get(inputs, key) != nullptr) {
@@ -1954,7 +1970,7 @@ gb_internal void lb_cache_plan(lbGenerator *gen) {
 		if (!lb_cache_check_inputs(lookup, &inputs)) {
 			lb_cache_invalidate_shared(fp);
 		}
-		bool baseline = build_context.internal_reuse_overlays && fp->previous.deps[lbCache_Overlay].count != 0 &&
+		bool baseline = build_context.procedure_overlays && fp->previous.deps[lbCache_Overlay].count != 0 &&
 		                !fp->profile->overlay.shared_changed;
 		if ((fp->candidate || baseline) && fp->previous.object != 0) {
 			thread_pool_add_task(lb_cache_check_object, lookup);
@@ -2353,8 +2369,11 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 		return true;
 	}
 
-	String path = lb_cache_path(m, fp->current.object);
 	fp->result = lbFingerprint_Generated;
+	if (build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0) {
+		return true; // The full comparison object is temporary.
+	}
+	String path = lb_cache_path(m, fp->current.object);
 	if (!lb_cache_store(path, fresh)) {
 		gb_printf_err("Cannot write object cache entry '%.*s'\n", LIT(path));
 		fp->result = lbFingerprint_Error;
@@ -2406,7 +2425,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		if (fp->patched_object != 0 && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
 			patched++;
 		}
-		if (build_context.internal_reuse_overlays && fp->profile->overlay.patch_path.len != 0) {
+		if (reuse_procedure_overlays() && fp->profile->overlay.patch_path.len != 0) {
 			overlays++;
 		}
 		counts[fp->result]++;

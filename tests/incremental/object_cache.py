@@ -245,7 +245,7 @@ def check_manifest_layout(snapshot):
             if name in ("References", "Queries"):
                 assert length % 2 == 0
             if name == "Patch":
-                assert length in (0, 2)
+                assert length == 0 or length >= 2
             pos += 1 + length
     assert pos == len(words)
 

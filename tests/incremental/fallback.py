@@ -57,6 +57,10 @@ struct FingerprintSource {""")
         type_observe(t_invalid);
     }
 """)
+    # Force an intact patch from a different edit to be treated as a hit.
+    key = "patch[0] != key.hash"
+    replace("llvm_backend_overlay.cpp", key, f'({key} && !fp_fault("stale-patch"))')
+
     # Change the writer before checksumming, so the normal reader must validate
     # the table itself and map every module's lists by name.
     replace("llvm_backend_cache.cpp", "for (String name : lb_cache_dependency_names) {", """
@@ -134,7 +138,7 @@ def check(odin, root, overlays, debug):
     def build(directory, fault=""):
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             out = Path(tmp) / "app.exe" if overlays else Path(tmp)
-            mode = "-internal-reuse-overlays" if overlays else "-build-mode:obj"
+            mode = "-o:none" if overlays else "-build-mode:obj"
             args = [odin, "build", main, "-file", mode, f"-out:{out}", "-show-debug-messages",
                     f"-incremental:{directory}", *flags]
             p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
@@ -170,8 +174,12 @@ def check(odin, root, overlays, debug):
     snapshot = manifest.read_bytes()
     if overlays:
         # Verification cannot fall back to an unchecked link.
-        args = [odin, "build", main, "-file", f"-out:{root / 'verify.exe'}",
-                f"-verify-incremental:{cache}", "-internal-verify-overlay-links", *flags]
+        args = [odin, "build", main, "-file", "-o:none", f"-out:{root / 'app.exe'}",
+                f"-verify-incremental:{cache}", *flags]
+        p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT="stale-patch"),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert p.returncode != 0 and "Cached overlay mismatch" in p.stdout, p.stdout
+        assert manifest.read_bytes() == snapshot
         for fault in ("file", "lookup"):
             p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

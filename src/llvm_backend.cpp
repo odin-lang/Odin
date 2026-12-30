@@ -3720,7 +3720,7 @@ gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) 
 				return false;
 			}
 		}
-		if (build_context.internal_reuse_overlays) {
+		if (reuse_procedure_overlays()) {
 			String patch = m->fingerprint->profile->overlay.patch_path;
 			if (patch.len != 0) {
 				array_add(&gen->output_object_paths, patch);
@@ -4126,10 +4126,13 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 				lb_cache_input(m, fp->locations);
 			}
 		}
+
 		lbProcedureProfile *profile = collect_procedure_profiles() ? m->fingerprint->profile : nullptr;
+
 		isize first = profile != nullptr ? profile->rtti.count : 0;
 		u64 start = profile != nullptr ? time_stamp_time_now() : 0;
-		LLVMValueRef last = build_context.internal_reuse_overlays ? LLVMGetLastGlobal(m->mod) : nullptr;
+
+		LLVMValueRef last = build_context.procedure_overlays ? LLVMGetLastGlobal(m->mod) : nullptr;
 		lbProcedure *helper = nullptr;
 		unsigned data_count = lb_no_alias_split_count(p);
 		if (data_count != 0) {
@@ -4139,14 +4142,15 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 			lb_build_stmt(p, p->body);
 			lb_end_procedure_body(p);
 		}
+
 		if (profile != nullptr) {
 			lbProcedureSample sample = {p, helper, time_stamp_time_now()-start, first, profile->rtti.count};
 			array_add(&profile->bodies, sample);
-#if defined(GB_SYSTEM_WINDOWS)
-			if (build_context.internal_reuse_overlays) {
-				lb_overlay_record_storage(m, p, last);
-			}
-#endif
+			#if defined(GB_SYSTEM_WINDOWS)
+				if (build_context.procedure_overlays) {
+					lb_overlay_record_storage(m, p, last);
+				}
+			#endif
 		}
 		p->is_done.store(true, std::memory_order_relaxed);
 		m->curr_procedure = nullptr;
@@ -4459,14 +4463,14 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 	}
 
 #if defined(GB_SYSTEM_WINDOWS)
-	if (build_context.internal_verify_overlays || build_context.internal_reuse_overlays) {
+	if (build_context.internal_verify_overlays || build_context.procedure_overlays) {
 		// Finish the patches before any reference module has an LLVM context.
 		TIME_SECTION("LLVM Selective Procedure Generation");
 		lb_generate_independent_overlays(gen, do_threading, llvm_cpu, llvm_features);
 		if (!lb_cache_check_fingerprints(gen)) {
 			return false;
 		}
-		if (build_context.internal_reuse_overlays) {
+		if (reuse_procedure_overlays()) {
 			lb_overlay_reuse(gen);
 			if (gen->active_modules.count == 0) {
 				return true;
@@ -5087,7 +5091,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		gb_printf_err("LLVM object generation has been ignored!\n");
 		return false;
 	}
-	if (build_context.internal_verify_overlays || build_context.internal_reuse_overlays) {
+	if (build_context.internal_verify_overlays || build_context.procedure_overlays) {
 		TIME_SECTION("Prepare procedure overlays");
 		if (!lb_verify_overlays(gen, do_threading)) {
 			return false;
@@ -5098,7 +5102,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return false;
 	}
 
-	if (build_context.internal_shadow_overlays && !build_context.internal_reuse_overlays && !lb_overlay_verify(gen)) {
+	if (build_context.internal_shadow_overlays && !reuse_procedure_overlays() && !lb_overlay_verify(gen)) {
 		return false;
 	}
 	if (build_context.internal_profile_procedures && gen->cache != nullptr) {

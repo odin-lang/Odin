@@ -588,7 +588,6 @@ enum BuildFlagKind {
 	BuildFlag_InternalVerifyFingerprints,
 	BuildFlag_InternalProfileProcedures,
 	BuildFlag_InternalShadowOverlays,
-	BuildFlag_InternalReuseOverlays,
 	BuildFlag_InternalVerifyOverlays,
 	BuildFlag_InternalVerifyOverlayLinks,
 	BuildFlag_InternalNoInline,
@@ -821,7 +820,6 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalModulePerFile,   str_lit("internal-module-per-file"),  BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
-	add_flag(&build_flags, BuildFlag_InternalReuseOverlays,     str_lit("internal-reuse-overlays"),      BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlays,     str_lit("internal-verify-overlays"),     BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
@@ -1982,10 +1980,6 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							break;
 						case BuildFlag_InternalVerifyFingerprints:
 							bad_flags |= !set_fingerprint_mode(Fingerprint_Diagnostics, value.value_string);
-							break;
-						case BuildFlag_InternalReuseOverlays:
-							build_context.internal_reuse_overlays = true;
-							build_context.internal_shadow_overlays = true;
 							break;
 						case BuildFlag_InternalVerifyOverlayLinks:
 							build_context.internal_verify_overlay_links = true;
@@ -3435,7 +3429,7 @@ gb_internal int print_show_help(String const arg0, String command, String option
 	}
 
 	if (run_or_build && print_flag("-verify-incremental")) {
-		print_usage_line(2, "Rebuilds all objects and compares each cache hit byte for byte with the fresh object.");
+		print_usage_line(2, "Rebuilds all objects and checks cached objects and procedure overlays against the fresh build.");
 		print_usage_line(2, "Fails the build on a mismatch. Use this flag in place of -incremental.");
 		print_usage_line(2, "Use -verify-incremental:<directory> to verify a custom cache.");
 	}
@@ -4825,6 +4819,8 @@ int main(int arg_count, char const **arg_ptr) {
 	if (!init_build_paths(init_filename)) {
 		return 1;
 	}
+
+	configure_procedure_overlays();
 
 	String default_march = get_default_microarchitecture();
 	if (print_microarch_list) {
