@@ -10,6 +10,11 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+
+from object_build import build, check_retry, check_reuse, compare, project_cache
+from object_cache import check_manifest_layout
+from object_platforms import OBJC_COUNTER
 
 
 def instrument(src):
@@ -195,9 +200,6 @@ def check(odin, root, overlays, debug):
 
 
 def check_invalidations(odin, tmp):
-    from objects import build, check_retry, compare
-    from unittest.mock import patch
-
     for fault in ("linkage", "calls", "load", "views", "types", "glibc"):
         root = tmp / fault
         src = root / "src"
@@ -227,9 +229,6 @@ main :: proc() {data = #load("payload.bin"); result = lib.read()}
 
 
 def check_dependency_table(odin, root):
-    from objects import build, check_manifest_layout, check_reuse, compare, project_cache
-    from unittest.mock import patch
-
     src = root / "src"
     (src / "lib").mkdir(parents=True)
     lib = src / "lib/lib.odin"
@@ -259,9 +258,6 @@ def check_dependency_table(odin, root):
 
 
 def check_objc_misses(odin, root):
-    from objects import build, check_retry, project_cache
-    from unittest.mock import patch
-
     src = root / "src"
     (src / "lib").mkdir(parents=True)
     (src / "main.odin").write_text('package main\nimport "lib"\nmain :: proc() {lib.use()}\n')
@@ -304,9 +300,6 @@ def check_objc_misses(odin, root):
 
 
 def check_objc_retry(odin, root):
-    from objects import OBJC_COUNTER, build, check_retry
-    from unittest.mock import patch
-
     src = root / "src"
     src.mkdir()
     (src / "main.odin").write_text("package main\n" + OBJC_COUNTER + "main :: proc() {}\n")
