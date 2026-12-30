@@ -2350,13 +2350,21 @@ gb_internal LLVMValueRef lb_join_vector(lbProcedure *p, LLVMValueRef value, LLVM
 	return pieces[0];
 }
 
-gb_internal bool lb_import_forced_inline_bodies(void) {
+gb_internal bool lb_import_inline_bodies(void) {
 	return build_context.optimization_level >= OptimizationLevel_Size &&
-	       build_context.fingerprint_mode != Fingerprint_Disabled &&
-	       build_context.lto_kind == LTO_None && !build_context.internal_no_inline;
+	       build_context.fingerprint_mode   != Fingerprint_Disabled   &&
+	       build_context.lto_kind           == LTO_None               &&
+	       !build_context.internal_no_inline;
 }
 
-gb_internal bool lb_inline_body_key(Entity *e, u64 *key) {
+enum lbInlineImport {
+	lbInlineImport_None,
+	lbInlineImport_Forced,
+	lbInlineImport_Loop,
+	lbInlineImport_Helper,
+};
+
+gb_internal lbInlineImport lb_inline_import_kind(Entity *e) {
 	DeclFingerprint *fp = e->decl_info->fingerprint;
 	u64 const excluded = EntityFlag_CustomLinkage_Internal |
 	                     EntityFlag_CustomLinkage_Strong   |
@@ -2376,17 +2384,37 @@ gb_internal bool lb_inline_body_key(Entity *e, u64 *key) {
 	    !proc.is_memcpy_like                                                                   &&
 	    proc.optimization_mode != ProcedureOptimizationMode_None                               &&
 	    proc.link_section.len == 0) {
-		*key = fp->locations;
-		return true;
+		if ((e->flags & EntityFlag_Cold) == 0) {
+			if (fp->procedure_weight <= 128) {
+				return lbInlineImport_Helper;
+			}
+			if (!proc.generated_from_polymorphic && fp->procedure_weight <= 768) {
+				return lbInlineImport_Loop;
+			}
+		}
+		return lbInlineImport_Forced;
 	}
+	return lbInlineImport_None;
+}
 
-	Fingerprint rejected = {e->interface_fingerprint.load(std::memory_order_relaxed)};
-	fp_add(&rejected, str_lit("no import"));
-	*key = rejected.hash;
+gb_internal u64 lb_rejected_import_key(Entity *e, lbInlineImport kind) {
+	Fingerprint h = {e->interface_fingerprint.load(std::memory_order_relaxed)};
+	fp_add(&h, str_lit("no import"));
+	fp_add(&h, kind);
+	return h.hash;
+}
+
+gb_internal bool lb_in_loop(lbProcedure *p) {
+	for (lbTargetList *t = p->target_list; t != nullptr; t = t->prev) {
+		if (t->continue_ != nullptr) {
+			return true;
+		}
+	}
 	return false;
 }
 
-gb_internal void lb_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inlining) {
+gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining inlining) {
+	lbModule *m = p->module;
 	Entity **found = map_get(&m->procedure_values, fn);
 	if (found == nullptr) {
 		return;
@@ -2397,8 +2425,18 @@ gb_internal void lb_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inl
 		return;
 	}
 	AstProcLit *lit = &e->decl_info->proc_lit->ProcLit;
+	lbInlineImport required = lbInlineImport_Forced;
 	if (inlining != ProcInlining_inline && lit->inlining != ProcInlining_inline) {
-		return;
+		if (m->overlay_source != nullptr) {
+			return;
+		}
+		if ((p->flags & lbProcedureFlag_Imported) != 0) {
+			required = lbInlineImport_Helper;
+		} else if (lb_in_loop(p)) {
+			required = lbInlineImport_Loop;
+		} else {
+			return;
+		}
 	}
 
 	lbModule *owner = lb_module_of_entity(m->gen, e);
@@ -2406,23 +2444,29 @@ gb_internal void lb_inline_callee(lbModule *m, LLVMValueRef fn, ProcInlining inl
 		return;
 	}
 
+	if (m->overlay_source == nullptr) {
+		if (inlining == ProcInlining_no_inline || lit->inlining == ProcInlining_no_inline) {
+			return;
+		}
+		// Record rejections even if another call already imported the body.
+		lbInlineImport kind = lb_inline_import_kind(e);
+		if (kind < required) {
+			lb_cache_input(m, lb_rejected_import_key(e, kind));
+			return;
+		}
+	}
+
 	auto *callee = string_map_must_get(&m->procedures, lb_get_entity_name(owner, e));
 	if (callee->body != nullptr) {
 		return;
 	}
-
 	if (m->overlay_source == nullptr) {
-		if (inlining == ProcInlining_no_inline || callee->inlining == ProcInlining_no_inline) {
-			return;
-		}
-		u64 key = 0;
-		bool allowed = lb_inline_body_key(e, &key);
-		lb_cache_input(m, key);
-		if (!allowed) {
-			return;
-		}
+		lb_cache_input(m, e->decl_info->fingerprint->locations);
 		callee->flags |= lbProcedureFlag_Imported;
 		LLVMSetLinkage(fn, LLVMAvailableExternallyLinkage);
+		if (build_context.optimization_level == OptimizationLevel_Size && lit->inlining == ProcInlining_none) {
+			lb_add_attribute_to_proc(m, fn, "inlinehint");
+		}
 	}
 
 	callee->body = lit->body;
@@ -2523,8 +2567,8 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 			}
 		}
 
-		if (p->module->overlay_source != nullptr || lb_import_forced_inline_bodies()) {
-			lb_inline_callee(p->module, fn, inlining);
+		if (p->module->overlay_source != nullptr || lb_import_inline_bodies()) {
+			lb_inline_callee(p, fn, inlining);
 		}
 		LLVMValueRef ret = LLVMBuildCall2(p->builder, fnp, fn, args, arg_count, "");
 

@@ -1743,10 +1743,14 @@ gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *i
 	for (Entity *e : info->entities) {
 		if ((e->kind == Entity_Procedure || e->kind == Entity_Variable) && e->min_dep_count.load(std::memory_order_relaxed) != 0) {
 			map_set(inputs, fp_interface(&c, e), true);
-			if (lb_import_forced_inline_bodies() && e->kind == Entity_Procedure && e->decl_info != nullptr) {
-				u64 key = 0;
-				lb_inline_body_key(e, &key);
-				map_set(inputs, key, true);
+			if (lb_import_inline_bodies() && e->kind == Entity_Procedure && e->decl_info != nullptr) {
+				lbInlineImport kind = lb_inline_import_kind(e);
+				if (kind != lbInlineImport_None) {
+					map_set(inputs, e->decl_info->fingerprint->locations, true);
+				}
+				if (kind != lbInlineImport_Helper) {
+					map_set(inputs, lb_rejected_import_key(e, kind), true);
+				}
 			}
 			continue;
 		}

@@ -1247,6 +1247,71 @@ other :: proc(x: int) -> int {return x + 4}
     assert first["main.obj"] != changed["main.obj"]
 
 
+def check_selective_imports(odin, root):
+    src = root / "src"
+    leaf = src / "leaf/leaf.odin"
+    lib = src / "lib/lib.odin"
+    main = src / "main.odin"
+    source = """package main
+import "lib"
+result: int
+main :: proc() {
+    for i in 0..<10 {
+        switch i {
+        case 3: result += lib.step(i)
+        case:   result += int(lib.step(i32(i)))
+        }
+    }
+}
+"""
+    main.write_text(source)
+    step = """package lib
+import "../leaf"
+step :: proc(x: $T) -> T {return leaf.add(x) + 1}
+"""
+    add = "package leaf\nadd :: proc(x: $T) -> T {return x + 2}\n"
+    for flags in (("-o:speed",), ("-o:size", "-debug")):
+        lib.write_text(step)
+        leaf.write_text(add)
+        first = compare(odin, root, *flags)
+        compare(odin, root, *flags, generated=0)
+        leaf.write_text(add.replace("+ 2", "+ 3"))
+        changed = compare(odin, root, *flags)
+        assert changed["main.obj"] != first["main.obj"]
+        leaf.write_text(add)
+        assert compare(odin, root, *flags) == first
+
+        # The signature stays fixed when a body crosses the import limit.
+        large = step.replace("return leaf.add(x)", "y := x; " + "y += 1; " * 64 + "return leaf.add(y)")
+        lib.write_text(large)
+        rejected = compare(odin, root, *flags)
+        assert rejected["main.obj"] != first["main.obj"]
+        lib.write_text(large.replace("+ 1}", "+ 2}"))
+        compare(odin, root, *flags, generated=1)
+        lib.write_text(step)
+        assert compare(odin, root, *flags) == first
+
+    # Ordinary loop calls can import larger bodies than specializations.
+    ordinary = step.replace("x: $T) -> T", "x: int) -> int")
+    caller = source.replace("int(lib.step(i32(i)))", "lib.step(i)")
+    main.write_text(caller)
+    lib.write_text(ordinary)
+    first = compare(odin, root, "-o:speed")
+    lib.write_text(ordinary.replace("+ 1", "+ 2"))
+    changed = compare(odin, root, "-o:speed", generated=2)
+    assert changed["main.obj"] != first["main.obj"]
+
+    for declaration, call in (("step :: #force_no_inline proc", "lib.step("),
+                              ("@(cold)\nstep :: proc", "lib.step("),
+                              ("step :: proc", "#force_no_inline lib.step(")):
+        main.write_text(caller.replace("lib.step(", call))
+        text = ordinary.replace("step :: proc", declaration)
+        lib.write_text(text)
+        compare(odin, root, "-o:speed")
+        lib.write_text(text.replace("+ 1", "+ 2"))
+        compare(odin, root, "-o:speed", generated=1)
+
+
 def check_runtime_checks(odin, root):
     source = """package main
 import "base:runtime"
@@ -2601,6 +2666,7 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
 
         check_inlining(odin, root)
         check_forced_imports(odin, root)
+        check_selective_imports(odin, root)
         check_runtime_checks(odin, root)
         check_literal_dependencies(odin, root)
         check_instances(odin, root)
