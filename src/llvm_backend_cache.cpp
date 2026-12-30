@@ -1365,8 +1365,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		}
 
 		if (m == nullptr) {
-			// Removed modules no longer have a file stem in this build.
-			gen->cache->sweep = true;
+			gen->removed_modules = true;
 			lb_cache_append(&gen->removed_debug_types, r->deps[lbCache_Types]);
 			lb_cache_append(&gen->removed_objc_requests, objc);
 			removed_views |= views.count != 0;
@@ -1456,6 +1455,8 @@ gb_internal bool lb_cache_cleanup(lbGenerator *gen) {
 }
 
 gb_internal bool lb_cache_finish(lbGenerator *gen, isize patched) {
+	// Removed modules no longer have a file stem in this build.
+	gen->cache->sweep |= gen->removed_modules;
 	if (gen->active_modules.count != 0 || patched != 0 || gen->cache->patches_changed || gen->cache->sweep) {
 		if (!lb_cache_write(gen)) {
 			return false;

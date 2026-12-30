@@ -154,6 +154,29 @@ add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
     edit(odin, root, lib, lib.read_text().replace("+ n", "- n"), "-debug", generated=1)
 
 
+def check_sanitizer_attributes(odin, sanitizer):
+    with temporary_root() as root:
+        main, lib = source_files(root)
+        lib.parent.mkdir(parents=True)
+        main.write_text(lib_caller("result = lib.read_int(&x)", "x: int = 43\nresult: int"))
+        flags = [f"-sanitize:{sanitizer}"]
+        if sanitizer != "address":
+            flags.append("-target:linux_amd64")
+        attr = f"@(no_sanitize_{sanitizer})"
+        # Keep the procedure at the same position when toggling the attribute.
+        blank = "//" + "-" * (len(attr) - 2)
+        for param, result in (("int", "int"), ("$T", "T")):
+            source = f"""package lib
+{attr}
+read_int :: #force_no_inline proc(p: ^{param}) -> {result} {{return p^}}
+"""
+            for debug in DEBUG_MODES:
+                original = edit(odin, root, lib, source, *flags, *debug)
+                enabled = edit(odin, root, lib, source.replace(attr, blank), *flags, *debug)
+                assert enabled["lib.obj"] != original["lib.obj"], (sanitizer, param, debug)
+                assert edit(odin, root, lib, source, *flags, *debug) == original
+
+
 def check_partition_boundaries(odin, root):
     main, lib = source_files(root)
     lib.write_text("""package lib
@@ -222,6 +245,44 @@ main :: proc() {
     main.write_text('package main\nvalue: []byte\nmain :: proc() {value = #load("payload.bin")}\n')
     data.write_bytes(payload[:-1])
     assert not any("$load$" in key for key in compare(odin, root)), "small load should be inline"
+
+
+def check_removed_consumers(odin):
+    # Removing an import can leave every surviving declaration unchanged.
+    for debug in DEBUG_MODES:
+        for load in (False, True):
+            with temporary_root() as root:
+                main, lib = source_files(root)
+                lib.parent.mkdir(parents=True)
+                main.write_text(lib_result("lib.read()"))
+                if load:
+                    (lib.parent / "payload.bin").write_bytes(b"a" * (1 << 20))
+                    data = 'Data :: #load("payload.bin", string)'
+                    value = "len(Data)"
+                    body = "s := lib.Data\nreturn int(s[lib.read()-1])"
+                else:
+                    data = "@(export)\nstate: int = 17"
+                    value = "state"
+                    body = "return lib.state"
+                lib.write_text(f'package lib\n{data}\nread :: proc "contextless" () -> int {{return {value}}}\n')
+                imports = main.parent / "imports.odin"
+                for name in ("first", "second"):
+                    user = main.parent / name / "user.odin"
+                    user.parent.mkdir()
+                    user.write_text(f'package {name}\nimport "../lib"\n@(export)\npeek_{name} :: proc "c" () -> int {{\n{body}\n}}\n')
+
+                one = 'package main\n@(require) import "first"\n'
+                edit(odin, root, imports, one + '@(require) import "second"\n', *debug)
+                before = edit(odin, root, imports, one, *debug, generated=0)
+                imports.write_text("package main\n")
+                # Verification can repair the cache. Capture both warm outputs first.
+                after, _ = build(odin, root, "cache", *debug)
+                assert compare(odin, root, *debug, generated=0) == after
+                if load:
+                    assert any("$load$" in name for name in before)
+                    assert not any("$load$" in name for name in after)
+                else:
+                    assert before["lib.obj"] != after["lib.obj"]
 
 
 def check_link(odin, root):
@@ -342,6 +403,8 @@ def main(odin):
         inlining.check_literal_dependencies(odin, root)
 
         check_instances(odin, root)
+        for sanitizer in ("address", "thread", "memory"):
+            check_sanitizer_attributes(odin, sanitizer)
         check_partition_boundaries(odin, root)
         symbols.check_lexical_scopes(odin, root)
         symbols.check_local_symbols(odin, root)
@@ -358,6 +421,7 @@ def main(odin):
 
         cache.check_manifest(odin, root)
         check_loads(odin, root)
+        check_removed_consumers(odin)
         check_link(odin, root)
         check_volatile(odin, root)
 

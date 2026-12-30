@@ -297,6 +297,7 @@ struct lbGenerator : LinkerData {
 	struct lbProjectCache *            cache;
 	Array<u64>                         removed_debug_types;
 	Array<u64>                         removed_objc_requests;
+	bool                               removed_modules;
 	bool                               retry;
 	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
 	lbModule                           default_module;

@@ -4446,6 +4446,14 @@ gb_internal void lb_generate_independent_overlays(lbGenerator *gen, Array<lbModu
 }
 #endif
 
+gb_internal bool lb_finish_shared_modules(lbGenerator *gen) {
+	lb_define_loads(gen);
+	if (build_uses_object_cache()) {
+		lb_cache_check_shared(gen);
+	}
+	return !gen->retry;
+}
+
 gb_internal bool lb_generate_ir(lbGenerator *gen, Array<lbModule *> patches, bool do_threading, String llvm_cpu, gbString llvm_features) {
 	lbModule *default_module = &gen->default_module;
 	CheckerInfo *info = gen->info;
@@ -4925,14 +4933,8 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, Array<lbModule *> patches, boo
 		}
 	}
 
-	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-		lb_define_loads(gen);
-		if (build_uses_object_cache()) {
-			lb_cache_check_shared(gen);
-			if (gen->retry) {
-				return false;
-			}
-		}
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_finish_shared_modules(gen)) {
+		return false;
 	}
 
 	if (do_threading) {
@@ -5053,12 +5055,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (build_uses_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
-		// Removing the last user can change startup even if no surviving module needs IR.
-		if (gen->active_modules.count == 0 && gen->removed_objc_requests.count != 0) {
-			if (!lb_cache_objc_startup(gen) || gen->retry) {
-				return false;
-			}
-		}
 		if (build_context.overlay_mode != OverlayMode_Disabled) {
 			TIME_SECTION("Plan procedure overlays");
 			if (!lb_overlay_plan(gen, &patches)) {
@@ -5068,6 +5064,16 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, patches, do_threading, llvm_cpu, llvm_features)) {
 		return false;
+	}
+	// Removing the last consumer can change shared outputs even when every
+	// surviving module was restored from the cache or an overlay.
+	if (gen->removed_modules && gen->active_modules.count == 0) {
+		if (gen->removed_objc_requests.count != 0 && !lb_cache_objc_startup(gen)) {
+			return false;
+		}
+		if (!lb_finish_shared_modules(gen)) {
+			return false;
+		}
 	}
 	if (!lb_cache_check_fingerprints(gen)) {
 		return false;

@@ -596,6 +596,12 @@ gb_internal u64 fp_interface(FingerprintContext *c, Entity *e) {
 		fp_add(&h, p.link_section);
 		fp_add(&h, p.fast_math_flags);
 		fp_add(&h, p.optimization_mode);
+		if (build_context.sanitizer_flags != 0) {
+			// A specialization inherits these attributes from outside its source range.
+			fp_add(&h, p.no_sanitize_address);
+			fp_add(&h, p.no_sanitize_memory);
+			fp_add(&h, p.no_sanitize_thread);
+		}
 		fp_add(&h, p.deferred_procedure.kind);
 		fp_name(&h, p.deferred_procedure.entity);
 		if (build_context.ODIN_DEBUG && entity_has_deferred_procedure(e)) {
