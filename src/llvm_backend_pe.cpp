@@ -234,10 +234,10 @@ gb_internal bool lb_pe_read_map(lbPEImage *image, String map) {
 }
 
 struct lbPEObject {
-	lbOverlayObject obj;
-	lbPEImage *     image;
-	Slice<u32>      rvas;    // COFF section index -> start in this image
-	Array<isize>    pending;
+	lbCOFFObject obj;
+	lbPEImage *  image;
+	Slice<u32>   rvas;    // COFF section index -> start in this image
+	Array<isize> pending;
 };
 
 // The first reference locates the section. All subsequent references, including
@@ -283,7 +283,7 @@ gb_internal bool lb_pe_relocation(lbPEObject *input, IMAGE_SYMBOL *symbol, u16 t
 		return false;
 	}
 
-	String name = lb_overlay_symbol(symbol, input->obj.strings);
+	String name = lb_coff_symbol(symbol, input->obj.strings);
 	auto *dest = string_map_get(&image->publics, name);
 	if (dest == nullptr) {
 		return false;
@@ -303,7 +303,7 @@ gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
 	auto &obj = input->obj;
 	auto *image = input->image;
 	auto *section = obj.sections+index;
-	if (!lb_overlay_section_valid(obj, section)) {
+	if (!lb_coff_section_valid(obj, section)) {
 		return false;
 	}
 
@@ -343,32 +343,25 @@ gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
 	auto *raw    = obj.data.text + section->PointerToRawData;
 	isize offset = 0;
 	for (auto const &rel : lb_coff_relocations(obj, section)) {
-		isize pos   = rel.VirtualAddress;
-		isize width = rel.Type == IMAGE_REL_AMD64_ADDR64 ? 8 : 4;
-		if (pos < offset || pos+width > size) {
+		isize pos = rel.VirtualAddress;
+		lbCOFFFixup fixup = {};
+		if (pos < offset || !lb_coff_fixup(obj, section, rel, &fixup)) {
 			return false;
 		}
 		if (gb_memcompare(raw+offset, data.text+offset, pos-offset) != 0) {
 			return false;
 		}
 
-		auto *symbol = lb_overlay_target(obj, rel.SymbolTableIndex);
-		if (symbol == nullptr) {
-			return false;
-		}
-
-		u64 addend = 0;
 		u64 linked = 0;
-		gb_memcopy(&addend, raw+pos, width);
-		gb_memcopy(&linked, data.text+pos, width);
+		gb_memcopy(&linked, data.text+pos, fixup.width);
 
 		u32 site = rva+rel.VirtualAddress;
-		if (!lb_pe_relocation(input, symbol, rel.Type, site, linked-addend)) {
-			String name = lb_overlay_symbol(symbol, obj.strings);
+		if (!lb_pe_relocation(input, fixup.symbol, rel.Type, site, linked-fixup.addend)) {
+			String name = lb_coff_symbol(fixup.symbol, obj.strings);
 			gb_printf_err("Linked relocation mismatch at RVA %08x (type %u, '%.*s')\n", site, rel.Type, LIT(name));
 			return false;
 		}
-		offset = pos+width;
+		offset = pos+fixup.width;
 	}
 
 	image->relocations += section->NumberOfRelocations;
@@ -419,56 +412,43 @@ gb_internal String lb_pe_unwind_info(lbPEImage *image, u32 rva) {
 	return make_string(info.text, size);
 }
 
-struct lbPELocation {
-	isize section;
-	u32   offset;
-};
-
-gb_internal bool lb_pe_pdata_location(lbOverlayObject const &obj, IMAGE_SECTION_HEADER *pdata, isize index, lbPELocation *loc) {
-	auto const &rel = lb_coff_relocations(obj, pdata)[index];
-	if (rel.Type != IMAGE_REL_AMD64_ADDR32NB || rel.VirtualAddress != index*gb_size_of(u32)) {
-		return false;
-	}
-
-	auto *symbol = lb_overlay_target(obj, rel.SymbolTableIndex);
-	if (symbol == nullptr || symbol->SectionNumber <= 0) {
-		return false;
-	}
-
-	u32 addend;
-	gb_memcopy(&addend, obj.data.text + pdata->PointerToRawData + rel.VirtualAddress, gb_size_of(addend));
-	if (symbol->Value > U32_MAX-addend) {
-		return false;
-	}
-
-	loc->section = symbol->SectionNumber-1;
-	loc->offset  = symbol->Value+addend;
-	return true;
-}
-
 gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pdata) {
 	auto &obj = input->obj;
 	auto *image = input->image;
-	if (!lb_overlay_section_valid(obj, pdata)) {
+	if (!lb_coff_section_valid(obj, pdata)) {
 		return false;
 	}
 
 	// LLVM emits one image-relative fixup for each field of RUNTIME_FUNCTION.
-	if (pdata->SizeOfRawData % gb_size_of(lbPEUnwind) != 0) {
-		return false;
-	}
-	if (pdata->NumberOfRelocations*gb_size_of(u32) != pdata->SizeOfRawData) {
+	auto relocs = lb_coff_relocations(obj, pdata);
+	if (relocs.count % 3 != 0 || relocs.count*gb_size_of(u32) != pdata->SizeOfRawData) {
 		return false;
 	}
 
-	for (isize i = 0; i < pdata->NumberOfRelocations; i += 3) {
-		lbPELocation begin, end, xdata;
-		if (!lb_pe_pdata_location(obj, pdata, i+0, &begin) ||
-		    !lb_pe_pdata_location(obj, pdata, i+1, &end) ||
-		    !lb_pe_pdata_location(obj, pdata, i+2, &xdata)) {
-			return false;
+	for (isize i = 0; i < relocs.count; i += 3) {
+		struct {
+			isize section;
+			u32   offset;
+		} fields[3];
+		for (isize j = 0; j < 3; j++) {
+			auto &rel = relocs[i+j];
+			if (rel.Type != IMAGE_REL_AMD64_ADDR32NB || rel.VirtualAddress != (i+j)*gb_size_of(u32)) {
+				return false;
+			}
+			lbCOFFFixup fixup = {};
+			if (!lb_coff_fixup(obj, pdata, rel, &fixup)) {
+				return false;
+			}
+			u64 offset = fixup.symbol->Value + fixup.addend;
+			if (fixup.symbol->SectionNumber <= 0 || offset > U32_MAX) {
+				return false;
+			}
+			fields[j] = {fixup.symbol->SectionNumber-1, cast(u32)offset};
 		}
 
+		auto const &begin = fields[0];
+		auto const &end   = fields[1];
+		auto const &xdata = fields[2];
 		u32 rva = input->rvas[begin.section];
 		if (rva == 0) {
 			continue; // Discarded COMDAT
@@ -490,7 +470,7 @@ gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pda
 			return false;
 		}
 		auto *section = obj.sections+xdata.section;
-		if (!lb_overlay_section_valid(obj, section) || section->NumberOfRelocations != 0) {
+		if (!lb_coff_section_valid(obj, section) || section->NumberOfRelocations != 0) {
 			return false;
 		}
 		String info = lb_pe_unwind_info(image, entry.UnwindData);
@@ -513,7 +493,7 @@ gb_internal bool lb_pe_verify_object(lbPEImage *image, String path) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	lbPEObject input = {};
 	auto &obj = input.obj;
-	if (!lb_overlay_open(&obj, cache_read_file(path), lbOverlay_Linked)) {
+	if (!lb_coff_open(&obj, cache_read_file(path))) {
 		return false;
 	}
 
@@ -526,13 +506,15 @@ gb_internal bool lb_pe_verify_object(lbPEImage *image, String path) {
 	auto *locals = string_map_get(&image->locals, file);
 
 	for (isize i = 0; i < obj.header->NumberOfSymbols; /**/) {
-		auto *sym = obj.symbols+i;
-		i += 1+sym->NumberOfAuxSymbols;
+		auto *sym = lb_coff_next_symbol(&obj, &i);
+		if (sym == nullptr) {
+			return false;
+		}
 		if (sym->SectionNumber <= 0 || sym->NumberOfAuxSymbols != 0) {
 			continue;
 		}
 
-		String name = lb_overlay_symbol(sym, obj.strings);
+		String name = lb_coff_symbol(sym, obj.strings);
 		u32 rva = 0;
 		if (sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
 			auto *addr = string_map_get(&image->publics, name);

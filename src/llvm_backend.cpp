@@ -30,6 +30,10 @@
 #include "llvm_backend_stmt.cpp"
 #include "llvm_backend_proc.cpp"
 #include "llvm_backend_asm.cpp"
+#if defined(GB_SYSTEM_WINDOWS)
+#include "llvm_backend_coff.cpp"
+#include "llvm_backend_pe.cpp"
+#endif
 #include "llvm_backend_cache.cpp"
 #include "llvm_backend_profile.cpp"
 #include "llvm_backend_overlay.cpp"

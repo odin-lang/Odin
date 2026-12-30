@@ -1,34 +1,3 @@
-#if defined(GB_SYSTEM_WINDOWS)
-gb_internal String lb_coff_string(String table, u32 offset) {
-	if (offset >= table.len) {
-		return {};
-	}
-	auto *name = table.text+offset;
-	auto *end = cast(u8 *)gb_memchr(name, 0, table.len-offset);
-	return end != nullptr ? make_string(name, end-name) : String{};
-}
-
-gb_internal IMAGE_FILE_HEADER *lb_coff_header(String object) {
-	if (object.len < IMAGE_SIZEOF_FILE_HEADER) {
-		return nullptr;
-	}
-	auto *header = cast(IMAGE_FILE_HEADER *)object.text;
-	if (header->Machine != IMAGE_FILE_MACHINE_AMD64 || header->SizeOfOptionalHeader != 0) {
-		return nullptr;
-	}
-	isize start = IMAGE_SIZEOF_FILE_HEADER + header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
-	isize table = header->PointerToSymbolTable;
-	if (table < start || table > object.len) {
-		return nullptr;
-	}
-	if (header->NumberOfSymbols > (object.len-table)/IMAGE_SIZEOF_SYMBOL) {
-		return nullptr;
-	}
-
-	return header;
-}
-#endif
-
 #if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
 
 gb_internal bool lb_can_patch_codeview() {
@@ -163,41 +132,34 @@ gb_internal bool lb_cv_patch_section(CheckerInfo *info, String data, IMAGE_AUX_S
 
 // Mutate only the worker's scratch copy. Discard it if any input cannot be accounted for.
 gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbChecksumChange> *changes = nullptr) {
-	auto *header = lb_coff_header(object);
-	if (header == nullptr) {
+	lbCOFFObject obj = {};
+	if (!lb_coff_open(&obj, object, false)) {
 		return false;
 	}
-	isize start = IMAGE_SIZEOF_FILE_HEADER + header->NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER;
-	isize table = header->PointerToSymbolTable;
-	auto *sections = cast(IMAGE_SECTION_HEADER *)(header+1);
-	auto *symbols  = cast(IMAGE_SYMBOL *)(object.text+table);
 
 	bool has_checksums = false;
-	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
-		IMAGE_SYMBOL *sym = symbols+i;
-		i += 1+sym->NumberOfAuxSymbols;
-		if (i > header->NumberOfSymbols) {
+	for (isize i = 0; i < obj.header->NumberOfSymbols; /**/) {
+		auto *sym = lb_coff_next_symbol(&obj, &i);
+		if (sym == nullptr) {
 			return false;
 		}
-
 		if (sym->StorageClass != IMAGE_SYM_CLASS_STATIC || gb_memcompare(sym->N.ShortName, ".debug$S", 8) != 0) {
 			continue;
 		}
 
-		if (sym->NumberOfAuxSymbols != 1 || sym->SectionNumber <= 0 || sym->SectionNumber > header->NumberOfSections) {
+		if (sym->NumberOfAuxSymbols != 1 || sym->SectionNumber <= 0) {
 			return false;
 		}
 
-		IMAGE_SECTION_HEADER *section = sections+sym->SectionNumber-1;
-		isize pos = section->PointerToRawData;
-		if (gb_memcompare(section->Name, ".debug$S", 8) != 0) {
+		auto *section = &obj.sections[sym->SectionNumber-1];
+		if (gb_memcompare(section->Name, ".debug$S", 8) != 0 || section->SizeOfRawData == 0) {
 			return false;
 		}
-		if (pos < start || pos > table || section->SizeOfRawData > table-pos) {
+		if (!lb_coff_range_valid(obj, section->PointerToRawData, section->SizeOfRawData)) {
 			return false;
 		}
 
-		String data = substring(object, pos, pos+section->SizeOfRawData);
+		String data = make_string(object.text+section->PointerToRawData, section->SizeOfRawData);
 		auto *aux = cast(IMAGE_AUX_SYMBOL *)(sym+1);
 		if (!lb_cv_patch_section(info, data, aux, changes, &has_checksums)) {
 			return false;
