@@ -9,6 +9,7 @@ import "core:crypto/ecdh"
 import "core:crypto/ecdsa"
 import "core:crypto/ed25519"
 import "core:crypto/hash"
+import "core:crypto/mldsa"
 import "core:crypto/mlkem"
 import "core:crypto/rsa"
 import "core:crypto/x509"
@@ -434,7 +435,7 @@ _client_handshake :: proc(
 			return Protocol_Error.Decode_Error
 		}
 		hash_algo := signature_scheme_hash(sig_algo)
-		if sig_algo == nil || (hash_algo == .Invalid && sig_algo != .Ed25519) {
+		if sig_algo == nil || (hash_algo == .Invalid && !signature_scheme_unhashed(sig_algo)) {
 			buffer_send_alert(&record_buf, socket, .Decrypt_Error)
 			return Protocol_Error.Decrypt_Error
 		}
@@ -489,6 +490,21 @@ _client_handshake :: proc(
 				break
 			}
 			sig_ok = ed25519.verify(&cert_pk, sig_msg[:], sig)
+		case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+			cert_pk: mldsa.Public_Key
+			params: mldsa.Parameters
+			#partial switch pk_type {
+			case .MLDSA_44:
+				params = .ML_DSA_44
+			case .MLDSA_65:
+				params = .ML_DSA_65
+			case .MLDSA_87:
+				params = .ML_DSA_87
+			}
+			if !mldsa.public_key_set_bytes(&cert_pk, params, leaf_cert.mldsa_public) {
+				break
+			}
+			sig_ok = mldsa.verify(&cert_pk, nil, sig_msg[:], sig)
 		case:
 		}
 		if !sig_ok {
