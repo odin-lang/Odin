@@ -1097,7 +1097,7 @@ struct lbOverlayOwner {
 	lbOverlaySymbolKind kind;
 };
 
-gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, lbPEImage *pe) {
+gb_internal bool lb_overlay_check_link(lbGenerator *gen, Array<String> objects, String stem, lbPEImage *pe) {
 	String image = build_temp_file(concatenate_strings(temporary_allocator(), stem, str_lit(".exe")));
 	String map   = build_temp_file(concatenate_strings(temporary_allocator(), stem, str_lit(".map")));
 
@@ -1106,7 +1106,10 @@ gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, lbPEImag
 		build_temp_file(concatenate_strings(temporary_allocator(), stem, ext));
 	}
 
-	if (linker_stage(inputs, image, map) != 0) {
+	LinkerData inputs = {};
+	inputs.foreign_libraries   = gen->foreign_libraries;
+	inputs.output_object_paths = objects;
+	if (linker_stage(&inputs, image, map) != 0) {
 		return false;
 	}
 
@@ -1119,7 +1122,7 @@ gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, lbPEImag
 		return false;
 	}
 
-	for (String path : inputs->output_object_paths) {
+	for (String path : inputs.output_object_paths) {
 		if (!lb_pe_verify_object(pe, path)) {
 			gb_printf_err("Cannot verify '%.*s' in '%.*s'\n", LIT(path), LIT(image));
 			return false;
@@ -1130,33 +1133,29 @@ gb_internal bool lb_overlay_check_link(LinkerData *inputs, String stem, lbPEImag
 	return true;
 }
 
-gb_internal String lb_overlay_write_object(lbModule *m, char const *kind, String data) {
+gb_internal String lb_overlay_add_object(Array<String> *objects, u64 id, char const *kind, String data) {
 	char name[64];
-	gb_snprintf(name, gb_size_of(name), "odin-%s-%016llx.obj", kind, cast(unsigned long long)m->fingerprint->id);
+	gb_snprintf(name, gb_size_of(name), "odin-%s-%016llx.obj", kind, cast(unsigned long long)id);
 
 	String path = build_temp_file(make_string_c(name));
 	if (!file_write_parts(cast(char const *)path.text, &data, 1)) {
 		gb_printf_err("Cannot write overlay input '%.*s'\n", LIT(path));
 		return {};
 	}
-	return path;
+	array_add(objects, path);
+	return remove_directory_from_path(path);
 }
 
 gb_internal bool lb_overlay_link(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	LinkerData full = {}, overlay = {};
-	full.foreign_libraries    = gen->foreign_libraries;
-	overlay.foreign_libraries = gen->foreign_libraries;
-	full.output_object_paths.allocator    = temporary_allocator();
-	overlay.output_object_paths.allocator = temporary_allocator();
+	auto full    = array_make<String>(temporary_allocator(), 0, gen->all_modules.count);
+	auto overlay = array_make<String>(temporary_allocator(), 0, 2*gen->all_modules.count);
 
 	StringMap<lbOverlayOwner> owners = {};
-	string_map_init(&owners);
-	defer (string_map_destroy(&owners));
-
 	StringSet unchanged = {};
 	string_set_init(&unchanged, gen->all_modules.count);
+	defer (string_map_destroy(&owners));
 	defer (string_set_destroy(&unchanged));
 
 	isize modules  = 0;
@@ -1168,58 +1167,46 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 
 		auto &module = m->fingerprint->profile->overlay;
 		String delta = module.symbols.count != 0 ? module.candidate : String{};
-
 		if (module.patch_path.len != 0) {
-			// Compare the exact delta used by the warm link with a newly
-			// lowered patch that also passed the full-module comparison.
-			String cached = cache_read_file(module.patch_path);
-			if (delta.len == 0 || cached != delta) {
+			// The cached patch must match the freshly verified object byte for byte.
+			TEMPORARY_ALLOCATOR_GUARD();
+			if (delta.len == 0 || cache_read_file(module.patch_path) != delta) {
 				gb_printf_err("Cached overlay mismatch in '%.*s'\n", LIT(m->file_stem));
 				return false;
 			}
-			delta = cached;
 		}
 		if (delta.len == 0) {
-			if (module.stats.selected != 0) {
-				fallback++;
-			}
-
+			fallback += (module.stats.selected != 0);
 			string_set_add(&unchanged, remove_directory_from_path(m->object_path));
-			array_add(&full.output_object_paths, m->object_path);
-			array_add(&overlay.output_object_paths, m->object_path);
+			array_add(&full, m->object_path);
+			array_add(&overlay, m->object_path);
 			continue;
 		}
 
-		debugf("Verified overlay %016llx %016llx %016llx\n", cast(unsigned long long)m->fingerprint->id,
+		u64 id = m->fingerprint->id;
+		debugf("Verified overlay %016llx %016llx %016llx\n", cast(unsigned long long)id,
 		       cast(unsigned long long)lb_cache_hash(module.baseline.data), cast(unsigned long long)lb_cache_hash(delta));
-		String reference = lb_overlay_write_object(m, "full", module.reference);
-		String baseline  = lb_overlay_write_object(m, "base", module.baseline.data);
-		String patch     = lb_overlay_write_object(m, "patch", delta);
-		if (reference.len == 0 || baseline.len == 0 || patch.len == 0) {
+
+		// The patch must win over the baseline's duplicate COMDATs.
+		String reference = lb_overlay_add_object(&full, id, "full", module.reference);
+		String patch     = lb_overlay_add_object(&overlay, id, "patch", delta);
+		String baseline  = lb_overlay_add_object(&overlay, id, "base", module.baseline.data);
+		if (reference.len == 0 || patch.len == 0 || baseline.len == 0) {
 			return false;
 		}
-
-		array_add(&full.output_object_paths, reference);
-		array_add(&overlay.output_object_paths, patch);
-		array_add(&overlay.output_object_paths, baseline);
 		modules++;
 
-		reference = remove_directory_from_path(reference);
-		baseline  = remove_directory_from_path(baseline);
-		patch     = remove_directory_from_path(patch);
-
+		// Only weak definitions may repeat. The first one wins in link order.
 		for (auto const &symbol : module.symbols) {
-			if (auto *first = string_map_get(&owners, symbol.name)) {
-				// Both links must still select the first weak ODR definition.
-				if (first->kind.weak && symbol.kind.weak) {
-					continue;
-				}
+			auto key = string_hash_string(symbol.name);
+			auto *first = string_map_get(&owners, key);
+			if (first == nullptr) {
+				String expected = symbol.kind.retained ? baseline : patch;
+				string_map_set(&owners, key, lbOverlayOwner{reference, expected, symbol.kind});
+			} else if (!first->kind.weak || !symbol.kind.weak) {
 				gb_printf_err("Ambiguous overlay symbol '%.*s'\n", LIT(symbol.name));
 				return false;
 			}
-
-			String expected = symbol.kind.retained ? baseline : patch;
-			string_map_set(&owners, symbol.name, lbOverlayOwner{reference, expected, symbol.kind});
 		}
 	}
 
@@ -1227,20 +1214,19 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 	isize replaced  = 0;
 	isize coalesced = 0;
 	if (modules != 0) {
-		lbPEImage reference = {};
-		lbPEImage patched   = {};
+		lbPEImage reference = {}, patched = {};
 		defer (lb_pe_destroy(&reference));
 		defer (lb_pe_destroy(&patched));
 
-		if (!lb_overlay_check_link(&full, str_lit("reference"), &reference) ||
-		    !lb_overlay_check_link(&overlay, str_lit("overlay"), &patched)) {
+		if (!lb_overlay_check_link(gen, full, str_lit("reference"), &reference) ||
+		    !lb_overlay_check_link(gen, overlay, str_lit("overlay"), &patched)) {
 			return false;
 		}
 
 		for (auto const &entry : owners) {
 			String name = entry.key;
-			auto *before = string_map_get(&reference.publics, name);
-			auto *after  = string_map_get(&patched.publics, name);
+			auto *before = string_map_get(&reference.publics, entry.hash, name);
+			auto *after  = string_map_get(&patched.publics, entry.hash, name);
 			if (before == nullptr && after == nullptr) {
 				continue;
 			}
@@ -1253,12 +1239,12 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 			// Both links may select the same unchanged weak ODR definition.
 			auto const &owner = entry.value;
 			bool shared = owner.kind.weak && string_set_exists(&unchanged, before->file);
-			String expected = shared ? before->file : owner.expected;
 			if (!shared && before->file != owner.reference) {
 				gb_printf_err("Reference link mismatch for '%.*s': expected '%.*s', found '%.*s'\n",
 				              LIT(name), LIT(owner.reference), LIT(before->file));
 				return false;
 			}
+			String expected = shared ? before->file : owner.expected;
 			if (after->file != expected) {
 				gb_printf_err("Overlay link mismatch for '%.*s': expected '%.*s', found '%.*s'\n",
 				              LIT(name), LIT(expected), LIT(after->file));
@@ -1272,9 +1258,7 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 				gb_printf_err("Overlay unwind mismatch for '%.*s'\n", LIT(name));
 				return false;
 			}
-			if (!owner.kind.retained) {
-				replaced++;
-			}
+			replaced += !owner.kind.retained;
 		}
 
 		if (live == coalesced) {
