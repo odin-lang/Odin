@@ -13,13 +13,23 @@ DEBUG_MODES = ((), ("-debug",))
 
 
 @contextmanager
-def temporary_root():
-    with tempfile.TemporaryDirectory() as directory:
+def temporary_root(parent=None):
+    with tempfile.TemporaryDirectory(dir=parent) as directory:
         yield Path(directory)
 
 
 def source_files(root):
     return root / "src/main.odin", root / "src/lib/lib.odin"
+
+
+def lib_caller(body, declarations=""):
+    """Keep line breaks in the body for tests that move source locations."""
+    decls = declarations + "\n" if declarations else ""
+    return f'package main\nimport "lib"\n{decls}main :: proc() {{{body}}}\n'
+
+
+def lib_result(expr, name="result"):
+    return lib_caller(f"{name} = {expr}", f"{name}: int")
 
 
 def compiler_output(args, *, expect_error=None, **options):
@@ -33,7 +43,7 @@ def compiler_output(args, *, expect_error=None, **options):
 
 def build(odin, root, mode, *flags, corrupt=False, argv0=None, cache=None):
     cache = cache or root / "cache"
-    with tempfile.TemporaryDirectory(dir=root) as out:
+    with temporary_root(root) as out:
         flag = {
             "full": "-use-separate-modules",
             "diagnostic": f"-internal-verify-fingerprints:{out}/verify",
@@ -46,10 +56,10 @@ def build(odin, root, mode, *flags, corrupt=False, argv0=None, cache=None):
         options = [*flags, flag] if mode == "cache" else [flag, *flags]
         args = [argv0 or odin, "build", root / "src", "-build-mode:obj", f"-out:{out}", *options]
         log = compiler_output(args, executable=odin, expect_error="Corrupt object cache entry" if corrupt else None)
-        objects = {f.name: f.read_bytes() for f in Path(out).glob("*.obj")}
+        objects = {f.name: f.read_bytes() for f in out.glob("*.obj")}
         assert objects, log
         if "-keep-temp-files" in flags:
-            assert len(list(Path(out).glob("*.ll"))) == len(objects), "expected IR for every object"
+            assert len(list(out.glob("*.ll"))) == len(objects), "expected IR for every object"
         return objects, log
 
 

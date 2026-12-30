@@ -7,7 +7,8 @@ import subprocess
 import sys
 
 from object_build import (
-    build, check_reuse, compare, compiler_output, edit, project_cache, read_procedure_profile,
+    build, check_reuse, compare, compiler_output, edit, lib_result, project_cache,
+    read_procedure_profile,
 )
 
 
@@ -271,11 +272,7 @@ read :: proc() -> int {
 }
 """)
     main = src / "main.odin"
-    source = """package main
-import "lib"
-result: int
-main :: proc() {result = lib.read()}
-"""
+    source = lib_result("lib.read()")
     extended = source.replace('import "lib"', 'import "lib"\nimport "alpha"')
     extended = extended.replace("lib.read()", "lib.read() + alpha.value()")
 

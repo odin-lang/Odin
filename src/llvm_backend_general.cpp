@@ -233,13 +233,6 @@ struct lbInstanceSize {
 	i64     size;
 };
 
-gb_internal i64 lb_estimate_code_size(Entity *e, Ast *code) {
-	if (e->kind == Entity_Procedure && build_context.fingerprint_mode != Fingerprint_Disabled) {
-		return gb_max(e->decl_info->fingerprint->procedure_weight, 1);
-	}
-	return gb_max(cast(i64)(ast_end_token(code).pos.offset - ast_token(code).pos.offset), 1);
-}
-
 gb_internal i64 lb_estimate_module_share(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes, Array<lbInstanceSize> *instances) {
 	i64 total = 0;
 	for (Entity *e : info->entities) {
@@ -264,7 +257,14 @@ gb_internal i64 lb_estimate_module_share(CheckerInfo *info, PtrMap<AstFile *, i6
 			continue;
 		}
 
-		i64 size = lb_estimate_code_size(e, code);
+		i64 size;
+		if (e->kind == Entity_Procedure && build_context.fingerprint_mode != Fingerprint_Disabled) {
+			size = cast(i64)d->fingerprint->procedure_weight;
+		} else {
+			size = ast_end_token(code).pos.offset - ast_token(code).pos.offset;
+		}
+		size = gb_max(size, 1);
+
 		if (!LLVM_WEAK_MONOMORPHIZATION && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
 			array_add(instances, lbInstanceSize{e, size});
 		}
@@ -749,6 +749,12 @@ gb_internal void lb_make_global_private_const(LLVMValueRef global_data) {
 }
 gb_internal void lb_make_global_private_const(lbAddr const &addr) {
 	lb_make_global_private_const(addr.addr.value);
+}
+
+gb_internal String lb_value_name(LLVMValueRef value) {
+	size_t len = 0;
+	char const *text = LLVMGetValueName2(value, &len);
+	return make_string(cast(u8 const *)text, cast(isize)len);
 }
 
 gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index) {
@@ -1287,34 +1293,40 @@ gb_internal lbValue lb_build_addr_ptr(lbProcedure *p, Ast *expr) {
 	return lb_addr_get_ptr(p, addr);
 }
 
-gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenPos pos) {
-	lb_fp_runtime_location(p, pos);
-	String file = get_file_path_string(pos.file_id);
-	i32 line    = pos.line;
-	i32 col     = pos.column;
+struct lbSourceLocation {
+	String file;
+	i32    line;
+	i32    column;
+	String procedure;
+};
 
+gb_internal lbSourceLocation lb_source_location(TokenPos pos, String procedure = {}) {
+	String file = get_file_path_string(pos.file_id);
 	switch (build_context.source_code_location_info) {
 	case SourceCodeLocationInfo_Normal:
 		file = path_prefix_map_apply(file);
 		break;
 	case SourceCodeLocationInfo_Obfuscated:
 		file = obfuscate_string(file, "F");
-		line = obfuscate_i32(line);
-		col  = obfuscate_i32(col);
+		procedure = obfuscate_string(procedure, "P");
+		pos.line = obfuscate_i32(pos.line);
+		pos.column = obfuscate_i32(pos.column);
 		break;
 	case SourceCodeLocationInfo_Filename:
 		file = last_path_element(file);
 		break;
 	case SourceCodeLocationInfo_None:
-		file = str_lit("");
-		line = 0;
-		col  = 0;
-		break;
+		return {str_lit(""), 0, 0, str_lit("")};
 	}
+	return {file, pos.line, pos.column, procedure};
+}
 
-	arr[0] = lb_find_or_add_entity_string(p->module, file, false);
-	arr[1] = lb_const_int(p->module, t_i32, line);
-	arr[2] = lb_const_int(p->module, t_i32, col);
+gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenPos pos) {
+	lb_fp_runtime_location(p, pos);
+	auto loc = lb_source_location(pos);
+	arr[0] = lb_find_or_add_entity_string(p->module, loc.file, false);
+	arr[1] = lb_const_int(p->module, t_i32, loc.line);
+	arr[2] = lb_const_int(p->module, t_i32, loc.column);
 }
 
 gb_internal bool lb_bounds_check_disabled(lbProcedure *p) {
@@ -4563,9 +4575,7 @@ gb_internal void lb_set_anonymous_proc_linkage(lbModule *m, lbProcedure *p) {
 		// Mach-O has no COMDATs, but merges weak definitions itself
 		// COFF needs the COMDAT named after its symbol, which can be decorated (e.g. `stdcall`)
 		TEMPORARY_ALLOCATOR_GUARD();
-		size_t      name_len  = 0;
-		char const *name_text = LLVMGetValueName2(p->value, &name_len);
-		String      name      = make_string(cast(u8 const *)name_text, name_len);
+		String name = lb_value_name(p->value);
 		LLVMSetComdat(p->value, LLVMGetOrInsertComdat(m->mod, alloc_cstring(temporary_allocator(), name)));
 	}
 }

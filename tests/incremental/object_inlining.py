@@ -5,16 +5,12 @@ import os
 import subprocess
 from pathlib import Path
 
-from object_build import build, compare, edit, source_files
+from object_build import build, compare, edit, lib_caller, lib_result, source_files
 
 
 def check_inlining(odin, root):
     main, lib = source_files(root)
-    main.write_text("""package main
-import "lib"
-result: int
-main :: proc() {result = lib.local(2) + lib.add(1)}
-""")
+    main.write_text(lib_result("lib.local(2) + lib.add(1)"))
     for param in ("int", "$T"):
         # Keep all token positions from 'proc' onwards fixed. The local call
         # exercises inlining. The external call inherits the same directive.
@@ -29,11 +25,7 @@ local :: proc(v: int) -> int {{return add(v)}}
 def check_forced_imports(odin, root):
     main, lib = source_files(root)
     leaf = root / "src/leaf/leaf.odin"
-    main.write_text("""package main
-import "lib"
-result: int
-main :: proc() {result = lib.inc(41)}
-""")
+    main.write_text(lib_result("lib.inc(41)"))
     lib.write_text("""package lib
 import "../leaf"
 inc :: #force_inline proc(x: $T) -> T {return #force_inline leaf.add(x)}
@@ -77,18 +69,14 @@ other :: proc(x: int) -> int {return x + 4}
 def check_selective_imports(odin, root):
     main, lib = source_files(root)
     leaf = root / "src/leaf/leaf.odin"
-    source = """package main
-import "lib"
-result: int
-main :: proc() {
+    source = lib_caller("""
     for i in 0..<10 {
         switch i {
         case 3: result += lib.step(i)
         case:   result += int(lib.step(i32(i)))
         }
     }
-}
-"""
+""", "result: int")
     main.write_text(source)
     step = """package lib
 import "../leaf"

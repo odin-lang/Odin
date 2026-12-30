@@ -8,11 +8,13 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from object_build import build, check_retry, check_reuse, compare, project_cache
+from object_build import (
+    DEBUG_MODES, build, changed_objects, check_retry, check_reuse, compare, lib_caller,
+    lib_result, project_cache, temporary_root,
+)
 from object_cache import check_manifest_layout
 from object_platforms import OBJC_COUNTER
 
@@ -136,8 +138,8 @@ def check(odin, root, overlays, debug):
     flags = ["-debug"] if debug else []
 
     def build(directory, fault=""):
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            out = Path(tmp) / "app.exe" if overlays else Path(tmp)
+        with temporary_root(root) as tmp:
+            out = tmp / "app.exe" if overlays else tmp
             mode = "-o:none" if overlays else "-build-mode:obj"
             args = [odin, "build", main, "-file", mode, f"-out:{out}", "-show-debug-messages",
                     f"-incremental:{directory}", *flags]
@@ -176,14 +178,13 @@ def check(odin, root, overlays, debug):
         # Verification cannot fall back to an unchecked link.
         args = [odin, "build", main, "-file", "-o:none", f"-out:{root / 'app.exe'}",
                 f"-verify-incremental:{cache}", *flags]
-        p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT="stale-patch"),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        assert p.returncode != 0 and "Cached overlay mismatch" in p.stdout, p.stdout
-        assert manifest.read_bytes() == snapshot
-        for fault in ("file", "lookup"):
+        for fault in ("stale-patch", "file", "lookup"):
             p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            assert p.returncode == 1 and "Cannot verify fingerprints:" in p.stdout, p.stdout
+            if fault == "stale-patch":
+                assert p.returncode != 0 and "Cached overlay mismatch" in p.stdout, p.stdout
+            else:
+                assert p.returncode == 1 and "Cannot verify fingerprints:" in p.stdout, p.stdout
             assert manifest.read_bytes() == snapshot
 
     # A second retry request must fail without publishing a new snapshot.
@@ -241,7 +242,7 @@ def check_dependency_table(odin, root):
     (src / "lib").mkdir(parents=True)
     lib = src / "lib/lib.odin"
     lib.write_text("package lib\nstep :: #force_inline proc(x: int) -> int {return x + 1}\n")
-    (src / "main.odin").write_text('package main\nimport "lib"\ntotal: int\nmain :: proc() {total = lib.step(42)}\n')
+    (src / "main.odin").write_text(lib_result("lib.step(42)", "total"))
     flags = ("-o:speed", "-debug")
     full, _ = build(odin, root, "diagnostic", *flags)
     for fault in ("unknown", "duplicate", "empty", "length", "missing", "extra", "reverse"):
@@ -268,7 +269,7 @@ def check_dependency_table(odin, root):
 def check_objc_misses(odin, root):
     src = root / "src"
     (src / "lib").mkdir(parents=True)
-    (src / "main.odin").write_text('package main\nimport "lib"\nmain :: proc() {lib.use()}\n')
+    (src / "main.odin").write_text(lib_caller("lib.use()"))
     lib = src / "lib/lib.odin"
     source = 'package lib\nimport "base:intrinsics"\nuse :: proc() {_ = intrinsics.objc_find_selector("alpha")}\n'
     lib.write_text(source)
@@ -312,7 +313,7 @@ def check_objc_retry(odin, root):
     src.mkdir()
     (src / "main.odin").write_text("package main\n" + OBJC_COUNTER + "main :: proc() {}\n")
     for arch in ("amd64", "arm64"):
-        for debug in [(), ("-debug",)]:
+        for debug in DEBUG_MODES:
             flags = [f"-target:darwin_{arch}", *debug]
             full, _ = build(odin, root, "diagnostic", "-thread-count:1", *flags)
             assert b"objc_method::Counter::-read" in full["builtin.obj"]
@@ -320,33 +321,28 @@ def check_objc_retry(odin, root):
                 retry, log = build(odin, root, "cache", "-thread-count:8", *flags)
             assert "Retrying Objective-C startup" in log, log
             check_retry(log, len(full))
-            assert retry == full, [k for k in retry.keys() | full.keys() if retry.get(k) != full.get(k)]
+            assert retry == full, changed_objects(retry, full)
             print("Passed Objective-C retry", flags)
 
 
 def run(odin):
     os.environ.update(ODIN_ROOT=str(Path.cwd()), PATH=str(Path.cwd()) + os.pathsep + os.environ["PATH"])
-    with tempfile.TemporaryDirectory() as tmp:
-        check_invalidations(odin, Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        check_dependency_table(odin, Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        check_objc_retry(odin, Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        check_objc_misses(odin, Path(tmp))
+    for check_case in (check_invalidations, check_dependency_table, check_objc_retry, check_objc_misses):
+        with temporary_root() as tmp:
+            check_case(odin, tmp)
     for overlays in (False, True):
         for debug in (False, True):
-            with tempfile.TemporaryDirectory() as tmp:
-                check(odin, Path(tmp), overlays, debug)
+            with temporary_root() as tmp:
+                check(odin, tmp, overlays, debug)
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "src"
+    with temporary_root() as tmp:
+        src = tmp / "src"
         shutil.copytree("src", src)
         instrument(src)
         subprocess.run(["cl", "/nologo", "/Isrc", "/TP", "/utf-8", "/O2", "/MT", "/DNDEBUG",
                         '/DODIN_VERSION_RAW="fallback-test"', "src/main.cpp", "src/libtommath.cpp",
                         "/link", "kernel32.lib", "Synchronization.lib", Path.cwd() / "bin/llvm/windows/LLVM-C.lib",
                         "/OUT:odin.exe"], cwd=tmp, check=True)
-        run(Path(tmp) / "odin.exe")
+        run(tmp / "odin.exe")

@@ -9,13 +9,8 @@ gb_internal String lb_overlay_symbol(IMAGE_SYMBOL const *sym, String strings) {
 		}
 		return make_string(sym->N.ShortName, len);
 	}
-	isize offset = sym->N.Name.Long;
-	if (offset < 4 || offset >= strings.len) {
-		return {};
-	}
-	u8 *name = strings.text+offset;
-	auto *end = cast(u8 *)gb_memchr(name, 0, strings.len-offset);
-	return end != nullptr ? make_string(name, end-name) : String{};
+	u32 offset = sym->N.Name.Long;
+	return offset >= 4 ? lb_coff_string(strings, offset) : String{};
 }
 
 gb_internal GB_COMPARE_PROC(lb_overlay_symbol_cmp) {
@@ -77,6 +72,12 @@ gb_internal bool lb_overlay_section_valid(lbOverlayObject const &obj, IMAGE_SECT
 	       cast(isize)s->PointerToRelocations + s->NumberOfRelocations*gb_size_of(IMAGE_RELOCATION) <= table;
 }
 
+// Call only after validating the section's file ranges.
+gb_internal Slice<IMAGE_RELOCATION> lb_coff_relocations(lbOverlayObject const &obj, IMAGE_SECTION_HEADER const *section) {
+	auto *data = obj.data.text+section->PointerToRelocations;
+	return {cast(IMAGE_RELOCATION *)data, section->NumberOfRelocations};
+}
+
 gb_internal IMAGE_SECTION_HEADER *lb_overlay_section(lbOverlayObject const &obj, IMAGE_SYMBOL const *symbol) {
 	if (symbol->SectionNumber <= 0) {
 		return nullptr;
@@ -105,7 +106,8 @@ gb_internal bool lb_overlay_shared_symbol(lbOverlayObject const &obj, IMAGE_SYMB
 	return (obj.sections[sym->SectionNumber-1].Characteristics & IMAGE_SCN_LNK_COMDAT) == 0;
 }
 
-gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInput input = lbOverlay_Observe, StringMap<lbOverlayPair> *pairs = nullptr) {
+gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInput input = lbOverlay_Observe,
+                                 StringMap<lbOverlayPair> *pairs = nullptr, PtrMap<u64, bool> *exports = nullptr) {
 	auto *header = lb_coff_header(data);
 	if (header == nullptr) {
 		return false;
@@ -137,6 +139,9 @@ gb_internal bool lb_overlay_open(lbOverlayObject *obj, String data, lbOverlayInp
 		}
 
 		if (input == lbOverlay_Linked) {
+			if (exports != nullptr && lb_overlay_shared_symbol(*obj, sym)) {
+				map_set(exports, lb_cache_hash(lb_overlay_symbol(sym, obj->strings)), true);
+			}
 			continue;
 		}
 		if (sym->SectionNumber <= 0 || !ISFCN(sym->Type)) {
@@ -265,8 +270,8 @@ gb_internal bool lb_overlay_coff(lbOverlayModule *module, String object) {
 		Fingerprint h = {};
 		fp_add(&h, sym->StorageClass);
 		fp_bytes(&h, object.text+s->PointerToRawData+begin, end-begin);
-		auto *relocs = cast(IMAGE_RELOCATION *)(object.text+s->PointerToRelocations);
-		for (; r < s->NumberOfRelocations && relocs[r].VirtualAddress < end; r++) {
+		auto relocs = lb_coff_relocations(obj, s);
+		for (; r < relocs.count && relocs[r].VirtualAddress < end; r++) {
 			IMAGE_RELOCATION const &rel = relocs[r];
 			if (rel.VirtualAddress < begin) {
 				continue;
@@ -484,9 +489,7 @@ gb_internal bool lb_overlay_dependency(lbOverlayComparison *c, IMAGE_SYMBOL *u, 
 // Return exactly the relocations contained in the range. A fixup crossing
 // either boundary, or a non-contiguous run, cannot be compared independently.
 gb_internal bool lb_overlay_relocations(lbOverlayObject const &obj, IMAGE_SECTION_HEADER *section, isize begin, isize size, Slice<IMAGE_RELOCATION> *out) {
-	auto *relocs = cast(IMAGE_RELOCATION *)(obj.data.text+section->PointerToRelocations);
-	for (isize i = 0; i < section->NumberOfRelocations; i++) {
-		auto &r = relocs[i];
+	for (auto &r : lb_coff_relocations(obj, section)) {
 		if (r.Type < IMAGE_REL_AMD64_ADDR64 || r.Type > IMAGE_REL_AMD64_SECREL) {
 			return false;
 		}
@@ -545,21 +548,10 @@ gb_internal bool lb_overlay_verify_pending(lbOverlayComparison *c) {
 }
 
 gb_internal bool lb_overlay_same_section(lbOverlayComparison *c, IMAGE_SECTION_HEADER *left, IMAGE_SECTION_HEADER *right) {
+	if (left == nullptr || right == nullptr) {
+		return false;
+	}
 	return lb_overlay_enqueue_section(c, left, right, false) && lb_overlay_verify_pending(c);
-}
-
-gb_internal bool lb_overlay_matches(lbOverlayComparison *c, lbOverlayPair const &pair) {
-	if (pair.full == nullptr) {
-		return false;
-	}
-	if (pair.kind.retained) {
-		return pair.patch == nullptr;
-	}
-	if (pair.patch == nullptr || !lb_overlay_same_section(c, pair.full, pair.patch)) {
-		return false;
-	}
-	c->stats->compared++;
-	return true;
 }
 
 gb_internal String lb_overlay_bytes(LLVMMemoryBufferRef buffer) {
@@ -590,46 +582,6 @@ gb_internal bool lb_overlay_has_custom_section(LLVMValueRef fn) {
 	return section != nullptr && section[0] != 0;
 }
 
-gb_internal isize lb_overlay_select(lbModule *m, StringMap<lbOverlayPair> *pairs) {
-	isize selected = 0;
-	for (auto const &entry : m->fingerprint->profile->overlay.procedures) {
-		auto const &p = entry.value;
-		if (p.emission == 0) {
-			if (p.decision == lbOverlay_Keep) {
-				return -1;
-			}
-			continue;
-		}
-
-		// Keep the map keys null-terminated for LLVM lookups in both clones.
-		String name = copy_string(temporary_allocator(), p.symbol);
-		LLVMValueRef fn = LLVMGetNamedFunction(m->mod, cast(char const *)name.text);
-		if (fn == nullptr || LLVMIsDeclaration(fn) || lb_overlay_has_custom_section(fn)) {
-			return -1;
-		}
-
-		LLVMLinkage linkage = LLVMGetLinkage(fn);
-		bool weak = p.owner != 0 && linkage == LLVMWeakODRLinkage && LLVMGetComdat(fn) != nullptr;
-		if (!weak && (linkage != LLVMExternalLinkage || LLVMGetComdat(fn) != nullptr)) {
-			return -1;
-		}
-
-		lbOverlayPair pair = {};
-		pair.kind = {p.decision == lbOverlay_Keep, weak};
-		if (!pair.kind.retained) {
-			selected++;
-		}
-		string_map_set(pairs, name, pair);
-	}
-	return selected;
-}
-
-gb_internal String lb_overlay_value_name(LLVMValueRef value) {
-	size_t len = 0;
-	char const *text = LLVMGetValueName2(value, &len);
-	return make_string(cast(u8 const *)text, cast(isize)len);
-}
-
 gb_internal bool lb_overlay_initializer_inputs(Fingerprint *h, LLVMValueRef value, PtrSet<LLVMValueRef> *visited) {
 	if (LLVMIsAGlobalVariable(value) != nullptr) {
 		if (ptr_set_exists(visited, value)) {
@@ -640,7 +592,7 @@ gb_internal bool lb_overlay_initializer_inputs(Fingerprint *h, LLVMValueRef valu
 		if (init == nullptr || LLVMIsThreadLocal(value) || lb_overlay_has_custom_section(value)) {
 			return false;
 		}
-		fp_add(h, lb_overlay_value_name(value));
+		fp_add(h, lb_value_name(value));
 		fp_add(h, LLVMGetLinkage(value));
 		fp_add(h, LLVMGetAlignment(value));
 		fp_add(h, LLVMIsGlobalConstant(value));
@@ -667,7 +619,9 @@ gb_internal bool lb_overlay_initializer_inputs(Fingerprint *h, LLVMValueRef valu
 
 // Only the baseline supplies shared data. Compare the storage introduced by
 // each body, including removals and the contents of referenced constants.
-gb_internal u64 lb_overlay_storage(lbModule *m, LLVMValueRef last) {
+gb_internal void lb_overlay_record_storage(lbModule *m, lbProcedure *p, LLVMValueRef last) {
+	auto *owner = m->overlay_source != nullptr ? m->overlay_source : m;
+	auto &plan = owner->fingerprint->profile->overlay;
 	Fingerprint h = {};
 	PtrSet<LLVMValueRef> visited = {};
 	defer (ptr_set_destroy(&visited));
@@ -681,39 +635,30 @@ gb_internal u64 lb_overlay_storage(lbModule *m, LLVMValueRef last) {
 			continue;
 		}
 		if (!lb_overlay_initializer_inputs(&h, g, &visited)) {
-			return U64_MAX;
+			h.hash = U64_MAX;
+			break;
 		}
 		fp_add(&h, LLVMABISizeOfType(LLVMGetModuleDataLayout(m->mod), LLVMGlobalGetValueType(g)));
 	}
-	return h.hash;
-}
-
-gb_internal void lb_overlay_record_storage(lbModule *m, lbProcedure *p, LLVMValueRef last) {
-	auto *owner = m->overlay_source != nullptr ? m->overlay_source : m;
-	auto &plan = owner->fingerprint->profile->overlay;
-	u64 storage = lb_overlay_storage(m, last);
 	if (auto *record = lb_overlay_lookup(&plan, lb_procedure_id(m, p->entity, p->name))) {
-		record->storage = storage;
-	} else if (storage != 0) {
+		record->storage = h.hash;
+	} else if (h.hash != 0) {
 		plan.blocked = true;
 	}
 }
 
-// An unplanned helper absent from the patch must match the baseline
-// recursively before the verification link can retain it.
+// Start with the external definitions LLVM actually produced. Anything not
+// claimed by a procedure is a helper and must be checked against the baseline.
 gb_internal bool lb_overlay_collect_definitions(lbModule *m, StringMap<lbOverlayPair> *pairs) {
+	bool patch = m->overlay_source != nullptr;
+	auto &plan = (patch ? m->overlay_source : m)->fingerprint->profile->overlay;
+	string_map_init(pairs, plan.procedures.count);
 	for (LLVMValueRef fn = LLVMGetFirstFunction(m->mod); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
 		LLVMLinkage linkage = LLVMGetLinkage(fn);
 		bool weak = linkage == LLVMWeakODRLinkage && LLVMGetComdat(fn) != nullptr;
 		if (LLVMIsDeclaration(fn) || (linkage != LLVMExternalLinkage && !weak)) {
 			continue;
 		}
-
-		String name = lb_overlay_value_name(fn);
-		if (string_map_get(pairs, name) != nullptr) {
-			continue;
-		}
-
 		if ((!weak && LLVMGetComdat(fn) != nullptr) || lb_overlay_has_custom_section(fn)) {
 			return false;
 		}
@@ -721,7 +666,47 @@ gb_internal bool lb_overlay_collect_definitions(lbModule *m, StringMap<lbOverlay
 		lbOverlayPair pair = {};
 		pair.kind.weak = weak;
 		pair.helper = true;
-		string_map_set(pairs, copy_string(temporary_allocator(), name), pair);
+		string_map_set(pairs, copy_string(temporary_allocator(), lb_value_name(fn)), pair);
+	}
+
+	isize retained = 0;
+	isize selected = 0;
+	for (auto const &entry : plan.procedures) {
+		auto const &p = entry.value;
+		bool keep = p.decision == lbOverlay_Keep;
+		if (!patch && p.emission == 0) {
+			if (keep) {
+				return false;
+			}
+			continue;
+		}
+
+		auto *pair = string_map_get(pairs, p.symbol);
+		if (pair == nullptr) {
+			// A patch may omit a retained body or one absent from the baseline.
+			if (!patch || (!keep && p.previous->emission != 0)) {
+				return false;
+			}
+			continue;
+		}
+		if (!pair->helper) {
+			return false; // Two procedures claimed the same definition.
+		}
+		if (patch && build_context.procedure_overlays && p.previous->emission == 0) {
+			return false;
+		}
+		if (!patch && pair->kind.weak && p.owner == 0) {
+			return false;
+		}
+		pair->helper = false;
+		pair->kind.retained = keep;
+		retained += keep;
+		selected += !keep;
+	}
+
+	// Helpers are selected provisionally until the patch object is available.
+	if (!patch && retained != 0 && selected != 0) {
+		plan.stats.selected = pairs->count - retained;
 	}
 	return true;
 }
@@ -770,9 +755,7 @@ gb_internal bool lb_overlay_check_statics(lbOverlayObject const &obj, StringMap<
 		}
 
 		auto *data = obj.data.text+s->PointerToRawData;
-		auto *relocs = cast(IMAGE_RELOCATION *)(obj.data.text+s->PointerToRelocations);
-		for (isize j = 0; j < s->NumberOfRelocations; j++) {
-			auto &r = relocs[j];
+		for (auto const &r : lb_coff_relocations(obj, s)) {
 			if (r.Type != IMAGE_REL_AMD64_SECREL) {
 				continue;
 			}
@@ -808,49 +791,68 @@ gb_internal bool lb_overlay_check_statics(lbOverlayObject const &obj, StringMap<
 	return found == statics->count;
 }
 
-gb_internal bool lb_overlay_prepare(LLVMModuleRef overlay, LLVMTargetMachineRef target, StringMap<lbOverlayPair> const &pairs, StringMap<IMAGE_SYMBOL *> *statics) {
+gb_internal bool lb_overlay_sections(LLVMModuleRef mod, StringMap<lbOverlayPair> const &pairs, StringMap<IMAGE_SYMBOL *> *statics = nullptr) {
 	PtrSet<LLVMMetadataRef> scopes = {};
 	defer (ptr_set_destroy(&scopes));
 
+	u32 index = 0;
+	for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
+		if (LLVMGetLinkage(fn) == LLVMInternalLinkage && LLVMGetComdat(fn) == nullptr && !lb_overlay_has_custom_section(fn)) {
+			char section[32];
+			gb_snprintf(section, gb_size_of(section), ".text$odin%08x", index++);
+			LLVMSetSection(fn, section);
+		}
+	}
+
 	for (auto const &entry : pairs) {
-		LLVMValueRef fn = LLVMGetNamedFunction(overlay, cast(char const *)entry.key.text);
-		if (entry.value.kind.retained) {
-			if (fn != nullptr && !LLVMIsDeclaration(fn)) {
-				lb_overlay_declare(fn);
-			}
-		} else if (fn == nullptr || LLVMIsDeclaration(fn)) {
-			gb_printf_err("Missing overlay definition '%.*s'\n", LIT(entry.key));
+		char const *name = cast(char const *)entry.key.text;
+		LLVMValueRef fn = LLVMGetNamedFunction(mod, name);
+		if (fn == nullptr || LLVMIsDeclaration(fn)) {
 			return false;
-		} else if (build_context.ODIN_DEBUG) {
+		}
+		if (statics != nullptr && entry.value.kind.retained) {
+			lb_overlay_declare(fn);
+			continue;
+		}
+		LLVMSetComdat(fn, LLVMGetOrInsertComdat(mod, name));
+		if (statics != nullptr && build_context.ODIN_DEBUG) {
 			if (LLVMMetadataRef scope = LLVMGetSubprogram(fn)) {
 				ptr_set_add(&scopes, scope);
 			}
 		}
 	}
 
-	// The baseline owns all other shared storage.
-	for (LLVMValueRef g = LLVMGetFirstGlobal(overlay); g != nullptr; g = LLVMGetNextGlobal(g)) {
+	for (LLVMValueRef g = LLVMGetFirstGlobal(mod); g != nullptr; g = LLVMGetNextGlobal(g)) {
+		// A patched procedure must use the baseline's writable UTF-16 buffer.
 		LLVMLinkage linkage = LLVMGetLinkage(g);
-		if (LLVMIsDeclaration(g) || (linkage != LLVMExternalLinkage && linkage != LLVMWeakAnyLinkage)) {
+		if (linkage == LLVMInternalLinkage && string_starts_with(lb_value_name(g), str_lit("csbw$"))) {
+			linkage = LLVMExternalLinkage;
+			LLVMSetLinkage(g, linkage);
+		} else if (linkage == LLVMPrivateLinkage) {
+			LLVMSetLinkage(g, LLVMInternalLinkage);
+			continue;
+		} else if (linkage != LLVMInternalLinkage && LLVMIsGlobalConstant(g) && !LLVMIsDeclaration(g) &&
+		           !LLVMIsThreadLocal(g) && LLVMGetComdat(g) == nullptr && !lb_overlay_has_custom_section(g)) {
+			// The baseline supplies shared constants. Verify them together, independently
+			// of the private constants omitted or replaced by the patch.
+			LLVMSetSection(g, ".rdata$shared");
+		}
+
+		// The baseline owns all shared storage except the local static debug records.
+		if (statics == nullptr || LLVMIsDeclaration(g)) {
+			continue;
+		}
+		if (linkage != LLVMExternalLinkage && linkage != LLVMWeakAnyLinkage) {
 			continue;
 		}
 		if (scopes.count != 0 && linkage == LLVMWeakAnyLinkage && lb_overlay_debug_static(g, &scopes)) {
-			String name = copy_string(temporary_allocator(), lb_overlay_value_name(g));
+			String name = copy_string(temporary_allocator(), lb_value_name(g));
 			string_map_set(statics, name, cast(IMAGE_SYMBOL *)nullptr);
 			continue;
 		}
 		lb_overlay_declare(g);
 	}
 
-	auto options = LLVMCreatePassBuilderOptions();
-	defer (LLVMDisposePassBuilderOptions(options));
-	LLVMErrorRef error = LLVMRunPasses(overlay, "elim-avail-extern,globaldce", target, options);
-	if (error != nullptr) {
-		char *message = LLVMGetErrorMessage(error);
-		gb_printf_err("Cannot prepare overlay: %s\n", message);
-		LLVMDisposeErrorMessage(message);
-		return false;
-	}
 	return true;
 }
 
@@ -933,100 +935,6 @@ gb_internal bool lb_overlay_can_link(lbModule *m, LLVMModuleRef reference, lbOve
 	return true;
 }
 
-gb_internal void lb_overlay_sections(LLVMModuleRef mod, StringMap<lbOverlayPair> const &pairs) {
-	for (LLVMValueRef g = LLVMGetFirstGlobal(mod); g != nullptr; g = LLVMGetNextGlobal(g)) {
-		// A patched procedure must use the baseline's writable UTF-16 buffer.
-		LLVMLinkage linkage = LLVMGetLinkage(g);
-		if (linkage == LLVMInternalLinkage && string_starts_with(lb_overlay_value_name(g), str_lit("csbw$"))) {
-			LLVMSetLinkage(g, LLVMExternalLinkage);
-		} else if (linkage == LLVMPrivateLinkage) {
-			LLVMSetLinkage(g, LLVMInternalLinkage);
-		} else if (linkage != LLVMInternalLinkage && LLVMIsGlobalConstant(g) && !LLVMIsDeclaration(g) &&
-		           !LLVMIsThreadLocal(g) && LLVMGetComdat(g) == nullptr && !lb_overlay_has_custom_section(g)) {
-			// The baseline supplies shared constants. Verify them together, independently
-			// of the private constants omitted or replaced by the patch.
-			LLVMSetSection(g, ".rdata$shared");
-		}
-	}
-
-	u32 index = 0;
-	for (LLVMValueRef fn = LLVMGetFirstFunction(mod); fn != nullptr; fn = LLVMGetNextFunction(fn)) {
-		if (LLVMGetLinkage(fn) == LLVMInternalLinkage && LLVMGetComdat(fn) == nullptr && !lb_overlay_has_custom_section(fn)) {
-			char section[32];
-			gb_snprintf(section, gb_size_of(section), ".text$odin%08x", index++);
-			LLVMSetSection(fn, section);
-		}
-	}
-
-	for (auto const &entry : pairs) {
-		char const *name = cast(char const *)entry.key.text;
-		LLVMValueRef fn = LLVMGetNamedFunction(mod, name);
-		if (fn != nullptr && !LLVMIsDeclaration(fn)) {
-			LLVMSetComdat(fn, LLVMGetOrInsertComdat(mod, name));
-		}
-	}
-}
-
-// A global local to the original module is external to its patch.
-gb_internal bool lb_overlay_exports(String path, PtrMap<u64, bool> *exports) {
-	lbOverlayObject obj = {};
-	if (!lb_overlay_open(&obj, cache_read_file(path), lbOverlay_Linked)) {
-		return false;
-	}
-	for (isize j = 0; j < obj.header->NumberOfSymbols; /**/) {
-		auto *sym = obj.symbols+j;
-		if (lb_overlay_shared_symbol(obj, sym)) {
-			map_set(exports, lb_cache_hash(lb_overlay_symbol(sym, obj.strings)), true);
-		}
-		j += 1+sym->NumberOfAuxSymbols;
-	}
-	return true;
-}
-
-gb_internal bool lb_overlay_inputs_match(lbModuleFingerprint *fp, lbCacheRecord const &patch) {
-	PtrMap<u64, bool> exports = {};
-	defer (map_destroy(&exports));
-
-	lbCacheDependency const kinds[] = {
-		lbCache_Checksums, lbCache_Types, lbCache_Loads,
-		lbCache_References, lbCache_Queries,
-	};
-
-	for (lbCacheDependency kind : kinds) {
-		auto const &old = fp->previous.deps[kind];
-		auto const &now = patch.deps[kind];
-		if (now.count == 0) {
-			continue;
-		}
-
-		// References and queries must match as pairs, never as two independent words.
-		isize width = kind == lbCache_References || kind == lbCache_Queries ? 2 : 1;
-		isize size = width * gb_size_of(u64);
-		StringSet known = {};
-		string_set_init(&known, old.count/width+1);
-		defer (string_set_destroy(&known));
-		for (isize i = 0; i < old.count; i += width) {
-			string_set_add(&known, make_string(cast(u8 *)(&old[i]), size));
-		}
-		for (isize i = 0; i < now.count; i += width) {
-			if (kind == lbCache_References && now[i] == cast(u64)fp->index) {
-				if (exports.count == 0 && !lb_overlay_exports(fp->path, &exports)) {
-					return false;
-				}
-				if (map_get(&exports, now[i+1]) == nullptr) {
-					return false;
-				}
-				continue;
-			}
-
-			if (!string_set_exists(&known, make_string(cast(u8 *)(&now[i]), size))) {
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
 // Replaying the baseline's graph must answer every question asked by
 // the replacement and preserve the effects seen by its callers.
 gb_internal bool lb_overlay_dependencies_match(lbModule *patch) {
@@ -1044,31 +952,62 @@ gb_internal bool lb_overlay_dependencies_match(lbModule *patch) {
 		}
 	}
 
-	auto const &old = fp->previous.deps;
-	auto const &now = patch->fingerprint->current.deps;
-	if (now[lbCache_Views].count != 0 || old[lbCache_Views].count != 0 ||
-	    !lb_overlay_inputs_match(fp, patch->fingerprint->current)) {
+	auto &deps = patch->fingerprint->current.deps;
+	if (deps[lbCache_Views].count != 0 || fp->previous.deps[lbCache_Views].count != 0) {
 		return false;
 	}
 
-	lbReadOnlyCalls before = {}, after = {};
-	defer (map_destroy(&before.calls));
-	defer (map_destroy(&after.calls));
-	lb_cache_add_calls(&before, old[lbCache_Calls]);
-	lb_cache_add_calls(&after, now[lbCache_Calls]);
-	for (auto const &entry : after.calls) {
-		auto *a = lb_cache_find_call(&before, entry.key);
-		auto const &b = entry.value;
-		if (a == nullptr || a->writes != b.writes || a->count != b.count) {
-			return false;
+	PtrMap<u64, bool> exports = {};
+	defer (map_destroy(&exports));
+
+	lbCacheDependency const kinds[] = {
+		lbCache_Checksums, lbCache_Types, lbCache_Loads,
+		lbCache_References, lbCache_Queries,
+	};
+
+	for (lbCacheDependency kind : kinds) {
+		auto const &old = fp->previous.deps[kind];
+		auto const &now = deps[kind];
+		if (now.count == 0) {
+			continue;
 		}
-		for (isize i = 0; i < b.count; i++) {
-			if (a->callees[i] != b.callees[i]) {
+
+		// References and queries must match as pairs, never as two independent words.
+		isize width = kind == lbCache_References || kind == lbCache_Queries ? 2 : 1;
+		isize size = width * gb_size_of(u64);
+		StringSet known = {};
+		string_set_init(&known, old.count/width+1);
+		defer (string_set_destroy(&known));
+		for (isize i = 0; i < old.count; i += width) {
+			string_set_add(&known, make_string(cast(u8 *)(&old[i]), size));
+		}
+		for (isize i = 0; i < now.count; i += width) {
+			if (kind == lbCache_References && now[i] == cast(u64)fp->index) {
+				// A global local to the original module is external to its patch.
+				if (exports.count == 0) {
+					lbOverlayObject obj = {};
+					if (!lb_overlay_open(&obj, cache_read_file(fp->path), lbOverlay_Linked, nullptr, &exports)) {
+						return false;
+					}
+				}
+				if (map_get(&exports, now[i+1]) == nullptr) {
+					return false;
+				}
+				continue;
+			}
+
+			if (!string_set_exists(&known, make_string(cast(u8 *)(&now[i]), size))) {
 				return false;
 			}
 		}
 	}
-	return true;
+
+	lbReadOnlyCalls baseline = {};
+	defer (map_destroy(&baseline.calls));
+	if (!lb_cache_read_calls(fp->previous.deps[lbCache_Calls], &baseline)) {
+		return false;
+	}
+	return lb_cache_read_calls(deps[lbCache_Calls], &baseline, true);
 }
 
 // Decide what to emit using only the patch's definitions and the semantic
@@ -1082,7 +1021,6 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 	u64 start = time_stamp_time_now();
 
 	StringMap<lbOverlayPair> definitions = {};
-	string_map_init(&definitions, plan.procedures.count);
 	defer (string_map_destroy(&definitions));
 
 	if (build_context.procedure_overlays && (plan.blocked || !lb_overlay_dependencies_match(patch))) {
@@ -1093,24 +1031,18 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 		return 0;
 	}
 
-	for (auto const &entry : plan.procedures) {
-		auto const &p = entry.value;
-		auto *pair = string_map_get(&definitions, p.symbol);
-		if (pair != nullptr) {
-			if (build_context.procedure_overlays && p.previous->emission == 0) {
-				return 0;
-			}
-			pair->helper = false;
-			pair->kind.retained = p.decision == lbOverlay_Keep;
-		} else if (p.decision != lbOverlay_Keep && p.previous->emission != 0) {
-			return 0;
-		}
-	}
-
 	StringMap<IMAGE_SYMBOL *> statics = {};
 	defer (string_map_destroy(&statics));
-	lb_overlay_sections(patch->mod, definitions);
-	if (!lb_overlay_prepare(patch->mod, patch->target_machine, definitions, &statics)) {
+	if (!lb_overlay_sections(patch->mod, definitions, &statics)) {
+		return 0;
+	}
+	auto options = LLVMCreatePassBuilderOptions();
+	defer (LLVMDisposePassBuilderOptions(options));
+	LLVMErrorRef error = LLVMRunPasses(patch->mod, "elim-avail-extern,globaldce", patch->target_machine, options);
+	if (error != nullptr) {
+		char *message = LLVMGetErrorMessage(error);
+		gb_printf_err("Cannot prepare overlay: %s\n", message);
+		LLVMDisposeErrorMessage(message);
 		lb_record_worker_failure();
 		return 1;
 	}
@@ -1137,23 +1069,29 @@ gb_internal WORKER_TASK_PROC(lb_overlay_emit_patch) {
 		lbOverlayComparison comparison = {};
 		for (auto const &entry : definitions) {
 			auto const &pair = entry.value;
-			if (pair.helper && pair.kind.weak && pair.patch != nullptr) {
-				if (baseline.header == nullptr) {
-					String object = cache_read_file(patch->overlay_source->fingerprint->path);
-					if (!lb_overlay_open(&baseline, object, lbOverlay_Full, &definitions)) {
-						return 0;
-					}
-					comparison = lb_overlay_comparison(baseline, obj, patch->mod, &stats, &statics);
+			if (!pair.helper) {
+				bool emitted = pair.patch != nullptr;
+				if (emitted == pair.kind.retained) {
+					return 0;
 				}
+				continue;
+			}
+			if (pair.patch == nullptr) {
+				continue;
+			}
+			if (!pair.kind.weak) {
+				return 0;
+			}
 
-				if (pair.full == nullptr || !lb_overlay_same_section(&comparison, pair.full, pair.patch)) {
+			if (baseline.header == nullptr) {
+				String object = cache_read_file(patch->overlay_source->fingerprint->path);
+				if (!lb_overlay_open(&baseline, object, lbOverlay_Full, &definitions)) {
 					return 0;
 				}
-			} else {
-				bool expected = !pair.helper && !pair.kind.retained;
-				if (expected != (pair.patch != nullptr)) {
-					return 0;
-				}
+				comparison = lb_overlay_comparison(baseline, obj, patch->mod, &stats, &statics);
+			}
+			if (!lb_overlay_same_section(&comparison, pair.full, pair.patch)) {
+				return 0;
 			}
 		}
 	}
@@ -1178,27 +1116,20 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 	auto &stats = module.stats;
 
 	StringMap<lbOverlayPair> pairs = {};
-	string_map_init(&pairs, module.procedures.count);
 	defer (string_map_destroy(&pairs));
-
-	isize selected = lb_overlay_select(m, &pairs);
-	if (selected < 0) {
-		module.blocked = true;
-		return true;
-	}
-	isize retained = pairs.count - selected;
-	bool partial = selected != 0 && retained != 0;
-	if (!build_context.procedure_overlays && module.link == nullptr && !partial) {
-		return true;
-	}
-
 	if (!lb_overlay_collect_definitions(m, &pairs) || pairs.count < 2) {
 		module.blocked = true;
 		return true;
 	}
+	bool partial = stats.selected != 0;
+	if (!build_context.procedure_overlays && module.link == nullptr && !partial) {
+		return true;
+	}
 
 	if (build_context.procedure_overlays) {
-		lb_overlay_sections(m->mod, pairs);
+		if (!lb_overlay_sections(m->mod, pairs)) {
+			return false;
+		}
 		if (reuse_procedure_overlays() || !partial) {
 			return true;
 		}
@@ -1207,8 +1138,8 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 	LLVMModuleRef full = LLVMCloneModule(m->mod);
 	defer (LLVMDisposeModule(full));
 
-	if (!build_context.procedure_overlays) {
-		lb_overlay_sections(full, pairs);
+	if (!build_context.procedure_overlays && !lb_overlay_sections(full, pairs)) {
+		return false;
 	}
 
 	LLVMMemoryBufferRef reference = lb_overlay_emit(full, m->target_machine, &stats.full_ticks);
@@ -1223,12 +1154,6 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 
 	if (!partial) {
 		return true;
-	}
-
-	for (auto const &entry : pairs) {
-		if (!entry.value.kind.retained) {
-			stats.selected++;
-		}
 	}
 
 	if (module.candidate.len == 0 || module.patch->exact_location_names != m->exact_location_names) {
@@ -1259,17 +1184,26 @@ gb_internal bool lb_overlay_verify_module(lbModule *m) {
 
 	auto comparison = lb_overlay_comparison(full_obj, patch_obj, full, &stats, &statics);
 	for (auto &entry : pairs) {
-		if (entry.value.helper && entry.value.patch == nullptr) {
+		auto &pair = entry.value;
+		if (pair.helper && pair.patch == nullptr) {
 			// The baseline must supply and recursively verify this helper.
-			entry.value.kind.retained = true;
+			pair.kind.retained = true;
 			stats.selected--;
 		}
-		if (!lb_overlay_matches(&comparison, entry.value)) {
+
+		bool matches;
+		if (pair.kind.retained) {
+			matches = pair.full != nullptr && pair.patch == nullptr;
+		} else {
+			matches = lb_overlay_same_section(&comparison, pair.full, pair.patch);
+		}
+		if (!matches) {
 			gb_printf_err("Overlay object mismatch in '%.*s' (%.*s)\n", LIT(entry.key), LIT(m->file_stem));
 			return false;
 		}
 	}
 
+	stats.compared = stats.selected;
 	auto *link = module.link;
 	if (link != nullptr && lb_overlay_can_link(m, full, full_obj, &pairs)) {
 		link->patch = module.candidate;
@@ -1478,7 +1412,6 @@ gb_internal bool lb_overlay_link(lbGenerator *gen) {
 				coalesced++;
 				continue;
 			}
-
 			if (!lb_pe_same_unwind(&reference, before, &patched, after)) {
 				gb_printf_err("Overlay unwind mismatch for '%.*s'\n", LIT(name));
 				return false;
@@ -1503,12 +1436,16 @@ gb_internal bool lb_verify_overlays(lbGenerator *gen, bool do_threading) {
 #if defined(GB_SYSTEM_WINDOWS)
 	for (lbModule *m : gen->active_modules) {
 		auto &module = m->fingerprint->profile->overlay;
-		if (module.blocked || (!build_context.procedure_overlays && !module.matched && module.link == nullptr)) {
+		if (module.blocked) {
 			continue;
 		}
-
-		if (!build_context.procedure_overlays && module.matched && m->fingerprint->candidate) {
-			continue; // Carry the immutable baseline across whole-object hits.
+		if (!build_context.procedure_overlays) {
+			// Diagnostics keep the old baseline on hits. Only the link diagnostic needs a new one.
+			bool needs_baseline = !module.matched && module.link != nullptr;
+			bool needs_comparison = module.matched && !m->fingerprint->candidate;
+			if (!needs_baseline && !needs_comparison) {
+				continue;
+			}
 		}
 
 		if (do_threading) {
@@ -1605,11 +1542,9 @@ gb_internal bool lb_overlay_save(lbModule *m) {
 			} else if (old.count > module.record_words) {
 				words = old;
 			} else {
-				array_add_elems(&words, old.data, old.count);
+				lb_cache_append(&words, old);
 				array_add(&words, cast(u64)calls.count);
-				if (calls.count != 0) {
-					array_add_elems(&words, calls.data, calls.count);
-				}
+				lb_cache_append(&words, calls);
 			}
 			return true;
 		}
@@ -1643,38 +1578,6 @@ gb_internal bool lb_overlay_save(lbModule *m) {
 		}
 	}
 	return true;
-}
-
-gb_internal lbOverlayDecision lb_overlay_decide(lbOverlayProcedure const &p) {
-	auto const &old = *p.previous;
-	if (old.body != p.body) {
-		return lbOverlay_Body;
-	}
-	if (old.locations != 0 && old.locations != p.locations) {
-		return lbOverlay_Position;
-	}
-	if (old.emission == 0 || old.machine == 0 || old.machine == U64_MAX) {
-		return lbOverlay_Layout;
-	}
-	return lbOverlay_Keep;
-}
-
-// A local procedure passed as a polymorphic constant can have its own
-// module. Stop at the first independently emitted concrete declaration.
-// Default arguments may be emitted in callers, so leave them as helpers.
-gb_internal Entity *lb_overlay_owner(DeclInfo *decl) {
-	while (decl->proc->enclosing_signature == nullptr) {
-		decl = enclosing_proc_decl(decl);
-		if (decl == nullptr) {
-			break;
-		}
-
-		Entity *e = decl->entity.load();
-		if (e != nullptr && fp_is_live_declaration(e)) {
-			return e;
-		}
-	}
-	return nullptr;
 }
 
 gb_internal WORKER_TASK_PROC(lb_overlay_declarations) {
@@ -1718,7 +1621,22 @@ gb_internal void lb_overlay_collect_nested(lbGenerator *gen) {
 			continue;
 		}
 
-		Entity *owner = lb_overlay_owner(d);
+		// A local procedure passed as a polymorphic constant can have its own
+		// module. Stop at the first independently emitted concrete declaration.
+		// Default arguments may be emitted in callers, so leave them as helpers.
+		Entity *owner = nullptr;
+		DeclInfo *parent = d;
+		while (parent->proc->enclosing_signature == nullptr) {
+			parent = enclosing_proc_decl(parent);
+			if (parent == nullptr) {
+				break;
+			}
+			Entity *candidate = parent->entity.load();
+			if (candidate != nullptr && fp_is_live_declaration(candidate)) {
+				owner = candidate;
+				break;
+			}
+		}
 		if (owner == nullptr) {
 			continue;
 		}
@@ -1743,17 +1661,28 @@ gb_internal lbOverlayProcedure *lb_overlay_root(lbOverlayModule *module, lbOverl
 
 gb_internal void lb_overlay_plan_module(lbOverlayModule *module) {
 	for (auto &entry : module->procedures) {
-		entry.value.decision = lb_overlay_decide(entry.value);
+		auto &p = entry.value;
+		auto const &old = *p.previous;
+		if (old.body != p.body) {
+			p.decision = lbOverlay_Body;
+		} else if (old.locations != 0 && old.locations != p.locations) {
+			p.decision = lbOverlay_Position;
+		} else if (old.emission == 0 || old.machine == 0 || old.machine == U64_MAX) {
+			p.decision = lbOverlay_Layout;
+		} else {
+			p.decision = lbOverlay_Keep;
+		}
 	}
 
 	// Invalidate a group if any member changed or lacks a usable baseline.
 	for (auto &entry : module->procedures) {
 		auto &p = entry.value;
-		if (p.owner != 0 && p.decision != lbOverlay_Keep) {
-			auto *root = lb_overlay_root(module, &p);
-			if (root->decision == lbOverlay_Keep) {
-				root->decision = lbOverlay_Owner;
-			}
+		if (p.owner == 0 || p.decision == lbOverlay_Keep) {
+			continue;
+		}
+		auto *root = lb_overlay_root(module, &p);
+		if (root->decision == lbOverlay_Keep) {
+			root->decision = lbOverlay_Owner;
 		}
 	}
 
@@ -1836,47 +1765,22 @@ gb_internal bool lb_overlay_read(lbModule *m) {
 
 		module.baseline_calls = array_slice(fp->previous.deps[lbCache_Overlay], module.record_words+1, data.count);
 
-		if (!lb_cache_valid_calls(module.baseline_calls)) {
+		if (!lb_cache_read_calls(module.baseline_calls)) {
 			return false;
 		}
 	}
 
 	if (module.link != nullptr) {
-		if (build_context.procedure_overlays) {
-			baseline = fp->patched_object != 0 ? fp->patched_object : fp->previous.object;
+		String path = fp->path;
+		if (separate_baseline) {
+			path = lb_cache_path(m, baseline, temporary_allocator());
+		} else {
+			baseline = fp->previous.object;
 		}
-		String object = cache_read_file(lb_cache_path(m, baseline, temporary_allocator()));
-		if (object.len == 0 || lb_cache_hash(object) != baseline) {
-			return false;
-		}
-		module.link->baseline = object;
+		module.link->baseline = lb_cache_read_object(path, baseline);
+		return module.link->baseline.len != 0;
 	}
 	return true;
-}
-
-gb_internal void lb_overlay_find_patch(lbModule *m) {
-	auto *fp = m->fingerprint;
-	auto &module = fp->profile->overlay;
-	Fingerprint key = fp->current.key;
-	fp_add(&key, fp->all_locations.hash);
-	fp_add(&key, fp->patched_object != 0 ? fp->patched_object : fp->previous.object);
-	module.patch_key = key.hash;
-
-	auto const &patch = fp->previous.deps[lbCache_Patch];
-	if (patch.count == 0 || patch[0] != key.hash) {
-		return;
-	}
-
-	TEMPORARY_ALLOCATOR_GUARD();
-
-	String path = lb_cache_path(m, patch[1]);
-	String data = cache_read_file(path);
-	if (data.len != 0 && lb_cache_hash(data) == patch[1]) {
-		module.patch_path = path;
-	} else if (module.link != nullptr) {
-		gb_printf_err("Corrupt overlay cache entry '%.*s'\n", LIT(path));
-		fp->result = lbFingerprint_Error;
-	}
 }
 
 gb_internal bool lb_overlay_plan(lbGenerator *gen) {
@@ -1911,15 +1815,35 @@ gb_internal bool lb_overlay_plan(lbGenerator *gen) {
 		if (build_context.procedure_overlays && (gen->previous != nullptr || fp->path.len == 0)) {
 			continue;
 		}
-		if (fp->candidate && (module.link == nullptr || fp->patched_object != 0)) {
+		if (fp->candidate && (module.link == nullptr || fp->superseded_object != 0)) {
 			continue;
 		}
 		module.matched = lb_overlay_read(m);
-		if (module.matched && !fp->candidate) {
-			lb_overlay_plan_module(&module);
-			if (build_context.procedure_overlays) {
-				lb_overlay_find_patch(m);
-			}
+		if (!module.matched || fp->candidate) {
+			continue;
+		}
+		lb_overlay_plan_module(&module);
+		if (!build_context.procedure_overlays) {
+			continue;
+		}
+
+		Fingerprint key = fp->current.key;
+		fp_add(&key, fp->all_locations.hash);
+		fp_add(&key, fp->previous.object);
+		module.patch_key = key.hash;
+
+		auto const &patch = fp->previous.deps[lbCache_Patch];
+		if (patch.count == 0 || patch[0] != key.hash) {
+			continue;
+		}
+
+		TEMPORARY_ALLOCATOR_GUARD();
+		String path = lb_cache_path(m, patch[1]);
+		if (lb_cache_read_object(path, patch[1]).len != 0) {
+			module.patch_path = path;
+		} else if (module.link != nullptr) {
+			gb_printf_err("Corrupt overlay cache entry '%.*s'\n", LIT(path));
+			fp->result = lbFingerprint_Error;
 		}
 	}
 	return true;
@@ -2002,9 +1926,7 @@ gb_internal void lb_overlay_reuse(lbGenerator *gen) {
 			patch = array_make<u64>(permanent_allocator(), 0, inputs.count+2);
 			array_add(&patch, plan.patch_key);
 			array_add(&patch, hash);
-			if (inputs.count != 0) {
-				array_add_elems(&patch, inputs.data, inputs.count);
-			}
+			lb_cache_append(&patch, inputs);
 		}
 	}
 	gen->active_modules.count = active;

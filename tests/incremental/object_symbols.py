@@ -5,8 +5,8 @@ import subprocess
 import sys
 
 from object_build import (
-    DEBUG_MODES, build, changed_objects, check_reuse, compiler_output,
-    edit, source_files, temporary_root, verified_profile,
+    DEBUG_MODES, build, changed_objects, check_reuse, compiler_output, edit, lib_result,
+    source_files, temporary_root, verified_profile,
 )
 
 
@@ -84,11 +84,7 @@ main :: proc() {total = left() + int(#location(left).line)}
 
 def check_runtime_locations(odin, root):
     main, lib = source_files(root)
-    main.write_text("""package main
-import "lib"
-total: int
-main :: proc() {total = lib.test(int(4)) + lib.test(i32(7))}
-""")
+    main.write_text(lib_result("lib.test(int(4)) + lib.test(i32(7))", "total"))
 
     def profile(text, flags):
         lib.write_text(text)
@@ -135,11 +131,7 @@ test :: proc(x: $T) -> int {
 
     # Reusing a module must preserve its dependencies for the next edit.
     # Move only the pure procedure first, then the location-consuming one.
-    main.write_text("""package main
-import "lib"
-total: int
-main :: proc() {total = lib.line() + lib.pure()}
-""")
+    main.write_text(lib_result("lib.line() + lib.pure()", "total"))
     text = """package lib
 line :: proc() -> int {return int(#location().column)}
 pure :: proc() -> int {return 42}
@@ -160,11 +152,7 @@ pure :: proc() -> int {return 42}
 
 def check_default_arguments(odin, root):
     main, lib = source_files(root)
-    main.write_text("""package main
-import "lib"
-total: int
-main :: proc() {total = lib.pick(i32(4), 5) + lib.pick(i64(6), 7)}
-""")
+    main.write_text(lib_result("lib.pick(i32(4), 5) + lib.pick(i64(6), 7)", "total"))
     source = """package lib
 pick :: proc(x: $T, y: int, flag := true, n: T = 2, p: ^int = nil,
              a := [2][2]int{{3, 4}, {5, 6}}, loc := #caller_location,

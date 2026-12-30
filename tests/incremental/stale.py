@@ -10,17 +10,15 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+from object_build import compiler_output, temporary_root
 
 
 def build(odin, root, flags, env):
     exe = root / ("program.exe" if os.name == "nt" else "program")
     args = [odin, "build", root / "src", f"-out:{exe}", "-show-timings", f"-incremental:{root}/cache", *flags]
-    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
-    if p.returncode:
-        raise AssertionError(p.stdout)
-    return exe, p.stdout
+    return exe, compiler_output(args, env=env)
 
 
 def run(odin, root, flags, env):
@@ -38,8 +36,7 @@ def write(root, files):
 
 
 def check_edit(odin, flags, files, edited, before, after, root=None):
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
+    with temporary_root() as tmp:
         env = None
         if root is not None:
             # The edit is inside base:runtime, which needs a copy of its own.
@@ -285,10 +282,10 @@ def check_overlay(odin, flags, root):
         "h := (^mid.Holder)(p); return int(uintptr(intrinsics.ptr_offset(h.p, 1)) - uintptr(h.p)) + kept()")}
 
     flags = ("-o:none", *(f for f in flags if f == "-debug"))
-    with tempfile.TemporaryDirectory() as tmp:
+    with temporary_root() as tmp:
         for edit, expected in [(files, 100), (patch, 116), (grow, 140)]:
-            write(Path(tmp), edit)
-            printed, reuse = run(odin, Path(tmp), flags, None)
+            write(tmp, edit)
+            printed, reuse = run(odin, tmp, flags, None)
             if printed != str(expected):
                 raise AssertionError(f"stale: printed {printed}, expected {expected} ({reuse})")
     return reuse
@@ -298,8 +295,7 @@ def check_compiler_identity(odin, flags, root):
     """A rebuilt compiler can emit different code without a new version, commit or path."""
     if sys.platform == "darwin":
         return "skipped: an edited executable needs a new signature"
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
+    with temporary_root() as tmp:
         compiler = tmp / odin.name
         shutil.copy2(odin, compiler)
         env = dict(os.environ, ODIN_ROOT=str(root), PATH=str(odin.parent) + os.pathsep + os.environ["PATH"])

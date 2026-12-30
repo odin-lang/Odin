@@ -2477,9 +2477,8 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 			gbString name = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(name));
 			if (e->Variable.is_foreign || e->Variable.is_export || (e->flags & EntityFlag_CustomLinkName)) {
-				size_t link_name_len = 0;
-				char const *link_name = LLVMGetValueName2(g.value, &link_name_len);
-				name = gb_string_append_length(name, link_name, link_name_len);
+				String link_name = lb_value_name(g.value);
+				name = gb_string_append_length(name, link_name.text, link_name.len);
 			} else {
 				if (e->file != nullptr) {
 					name = lb_debug_append_name_prefix(name, e->file, e);
@@ -3550,12 +3549,6 @@ gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
 gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 	u32 floor = build_context.minimum_glibc_version;
 
-	auto value_name = [](LLVMValueRef v) -> String {
-		size_t len = 0;
-		char const *text = LLVMGetValueName2(v, &len);
-		return make_string(cast(u8 const *)text, cast(isize)len);
-	};
-
 	// The glibc names the program defines itself, or binds to another library
 	StringSet not_glibc = {};
 	string_set_init(&not_glibc, 64);
@@ -3572,7 +3565,7 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 
 		auto exclude = [&](LLVMValueRef v) {
-			String name = value_name(v);
+			String name = lb_value_name(v);
 			auto versions = glibc_symbol_versions(name);
 			if (versions.count != 0) {
 				string_set_add(&not_glibc, name);
@@ -3643,12 +3636,12 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 		for (LLVMValueRef v = LLVMGetFirstFunction(m->mod); v != nullptr; v = LLVMGetNextFunction(v)) {
 			if (LLVMIsDeclaration(v) && LLVMGetIntrinsicID(v) == 0) {
-				pin(value_name(v));
+				pin(lb_value_name(v));
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobal(m->mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
 			if (LLVMIsDeclaration(v)) {
-				pin(value_name(v));
+				pin(lb_value_name(v));
 			}
 		}
 		for (char const *name : glibc_libcalls) {

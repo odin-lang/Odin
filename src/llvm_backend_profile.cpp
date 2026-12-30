@@ -73,10 +73,7 @@ gb_internal void lb_profile_operand(lbModule *m, LLVMValueRef v, lbProfileEdges 
 		return;
 	}
 
-	size_t len = 0;
-	char const *text = LLVMGetValueName2(v, &len);
-
-	String name = make_string(cast(u8 const *)text, cast(isize)len);
+	String name = lb_value_name(v);
 
 	auto linkage = LLVMGetLinkage(v);
 	Fingerprint h = {};

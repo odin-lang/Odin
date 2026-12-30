@@ -1,4 +1,13 @@
 #if defined(GB_SYSTEM_WINDOWS)
+gb_internal String lb_coff_string(String table, u32 offset) {
+	if (offset >= table.len) {
+		return {};
+	}
+	auto *name = table.text+offset;
+	auto *end = cast(u8 *)gb_memchr(name, 0, table.len-offset);
+	return end != nullptr ? make_string(name, end-name) : String{};
+}
+
 gb_internal IMAGE_FILE_HEADER *lb_coff_header(String object) {
 	if (object.len < IMAGE_SIZEOF_FILE_HEADER) {
 		return nullptr;
@@ -44,16 +53,10 @@ gb_internal u32 lb_cv_u32(u8 const *p) {
 }
 
 gb_internal AstFile *lb_cv_source_file(CheckerInfo *info, String strings, u32 offset) {
-	if (offset >= strings.len) {
+	String path = lb_coff_string(strings, offset);
+	if (path.len == 0) {
 		return nullptr;
 	}
-	u8 *name = strings.text+offset;
-	u8 const *end = cast(u8 const *)gb_memchr(name, 0, strings.len-offset);
-	if (end == nullptr || end == name) {
-		return nullptr;
-	}
-
-	String path = make_string(name, end-name);
 	if (AstFile **file = string_map_get(&info->files, path)) {
 		return *file;
 	}
@@ -78,59 +81,7 @@ struct lbCodeViewMD5 {
 	u8 padding[2];
 };
 
-struct lbCodeViewPatch {
-	CheckerInfo *            info;
-	Array<lbChecksumChange> *changes; // nullptr for an overlay with no manifest to update
-	bool                     has_checksums;
-};
-
-gb_internal bool lb_cv_record_change(Array<lbChecksumChange> &changes, String path, String old, String now) {
-	u64 key = lb_fp_debug_source(path, old);
-	for (lbChecksumChange &change : changes) {
-		if (*change.manifest_key == key) {
-			change.replacement = lb_fp_debug_source(path, now);
-			return true;
-		}
-	}
-	return false;
-}
-
-gb_internal bool lb_cv_patch_checksums(lbCodeViewPatch *patch, String strings, String records, bool *changed) {
-	if (records.len%gb_size_of(lbCodeViewMD5) != 0) {
-		return false;
-	}
-
-	for (isize i = 0; i < records.len; i += gb_size_of(lbCodeViewMD5)) {
-		auto *record = cast(lbCodeViewMD5 *)(records.text+i);
-		if (record->kind != 1 || record->size != gb_size_of(record->digest)) {
-			return false;
-		}
-		AstFile *file = lb_cv_source_file(patch->info, strings, lb_cv_u32(record->name_offset));
-		if (file == nullptr) {
-			return false;
-		}
-
-		u8 hex[32];
-		lb_debug_checksum_hex(hex, record->digest);
-		String old = make_string(hex, 32);
-		String now = lb_debug_file_checksum(file);
-		if (old == now) {
-			continue;
-		}
-
-		if (patch->changes != nullptr && !lb_cv_record_change(*patch->changes, file->fullpath, old, now)) {
-			return false;
-		}
-
-		for (isize j = 0; j < record->size; j++) {
-			record->digest[j] = cast(u8)((gb_hex_digit_to_int(now[2*j]) << 4) | gb_hex_digit_to_int(now[2*j+1]));
-		}
-		*changed = true;
-	}
-	return true;
-}
-
-gb_internal bool lb_cv_patch_section(lbCodeViewPatch *patch, String data, IMAGE_AUX_SYMBOL *aux) {
+gb_internal bool lb_cv_patch_section(CheckerInfo *info, String data, IMAGE_AUX_SYMBOL *aux, Array<lbChecksumChange> *changes, bool *has_checksums) {
 	if (data.len < 4 || lb_cv_u32(data.text) != 4) { // CV_SIGNATURE_C13
 		return false;
 	}
@@ -161,11 +112,47 @@ gb_internal bool lb_cv_patch_section(lbCodeViewPatch *patch, String data, IMAGE_
 		pos += cast(isize)padded_size;
 	}
 
-	patch->has_checksums |= checksums.len != 0;
-
+	*has_checksums |= checksums.len != 0;
 	bool changed = false;
-	if (!lb_cv_patch_checksums(patch, strings, checksums, &changed)) {
+	if (checksums.len%gb_size_of(lbCodeViewMD5) != 0) {
 		return false;
+	}
+
+	for (isize i = 0; i < checksums.len; i += gb_size_of(lbCodeViewMD5)) {
+		auto *record = cast(lbCodeViewMD5 *)(checksums.text+i);
+		if (record->kind != 1 || record->size != gb_size_of(record->digest)) {
+			return false;
+		}
+		AstFile *file = lb_cv_source_file(info, strings, lb_cv_u32(record->name_offset));
+		if (file == nullptr) {
+			return false;
+		}
+
+		u8 hex[32];
+		lb_debug_checksum_hex(hex, record->digest);
+		String old = make_string(hex, 32);
+		String now = lb_debug_file_checksum(file);
+		if (old == now) {
+			continue;
+		}
+
+		if (changes != nullptr) {
+			u64 key = lb_fp_debug_source(file->fullpath, old);
+			auto list = changes->data;
+			isize j = 0;
+			while (j < changes->count && *list[j].manifest_key != key) {
+				j++;
+			}
+			if (j == changes->count) {
+				return false;
+			}
+			list[j].replacement = lb_fp_debug_source(file->fullpath, now);
+		}
+
+		for (isize j = 0; j < record->size; j++) {
+			record->digest[j] = cast(u8)((gb_hex_digit_to_int(now[2*j]) << 4) | gb_hex_digit_to_int(now[2*j+1]));
+		}
+		changed = true;
 	}
 
 	if (changed) {
@@ -185,7 +172,7 @@ gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbCh
 	auto *sections = cast(IMAGE_SECTION_HEADER *)(header+1);
 	auto *symbols  = cast(IMAGE_SYMBOL *)(object.text+table);
 
-	lbCodeViewPatch patch = {info, changes};
+	bool has_checksums = false;
 	for (isize i = 0; i < header->NumberOfSymbols; /**/) {
 		IMAGE_SYMBOL *sym = symbols+i;
 		i += 1+sym->NumberOfAuxSymbols;
@@ -212,7 +199,7 @@ gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbCh
 
 		String data = substring(object, pos, pos+section->SizeOfRawData);
 		auto *aux = cast(IMAGE_AUX_SYMBOL *)(sym+1);
-		if (!lb_cv_patch_section(&patch, data, aux)) {
+		if (!lb_cv_patch_section(info, data, aux, changes, &has_checksums)) {
 			return false;
 		}
 	}
@@ -225,7 +212,7 @@ gb_internal bool lb_cv_patch_object(CheckerInfo *info, String object, Array<lbCh
 			}
 		}
 	}
-	return patch.has_checksums;
+	return has_checksums;
 }
 
 #else

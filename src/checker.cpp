@@ -1009,38 +1009,28 @@ gb_internal void add_type_info_dependency(CheckerInfo *info, DeclInfo *d, Type *
 	rw_mutex_unlock(&d->type_info_deps_mutex);
 }
 
+template <typename T>
+gb_internal void poly_dep_add_unique(Array<T *> *deps, T *item) {
+	for (T *dep : *deps) {
+		if (dep == item) {
+			return;
+		}
+	}
+	array_add(deps, item);
+}
+
 gb_internal void poly_dep_capture_entity(CheckerContext *c, Entity *e) {
 	for (PolyProcDepCapture *cap = c->poly_dep_capture; cap != nullptr; cap = cap->parent) {
-		if (cap->decl != c->decl || cap->unreplayable) {
-			continue;
-		}
-		bool found = false;
-		for (Entity *dep : cap->deps) {
-			if (dep == e) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			array_add(&cap->deps, e);
+		if (cap->decl == c->decl && !cap->unreplayable) {
+			poly_dep_add_unique(&cap->deps, e);
 		}
 	}
 }
 
 gb_internal void poly_dep_capture_type_info(CheckerContext *c, Type *t) {
 	for (PolyProcDepCapture *cap = c->poly_dep_capture; cap != nullptr; cap = cap->parent) {
-		if (cap->decl != c->decl || cap->unreplayable) {
-			continue;
-		}
-		bool found = false;
-		for (Type *dep : cap->type_info_deps) {
-			if (dep == t) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			array_add(&cap->type_info_deps, t);
+		if (cap->decl == c->decl && !cap->unreplayable) {
+			poly_dep_add_unique(&cap->type_info_deps, t);
 		}
 	}
 }

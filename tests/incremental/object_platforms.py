@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from object_build import (
     DEBUG_MODES, build, changed_objects, check_retry, check_reuse, compare, compare_builds, edit,
-    project_cache, temporary_root,
+    lib_caller, project_cache, temporary_root,
 )
 
 
@@ -85,7 +85,7 @@ def check_darwin(odin):
                 flags = [f"-target:darwin_{arch}", *debug]
                 lib = root / "src/lib/value.odin"
                 lib.parent.mkdir(parents=True)
-                (root / "src/main.odin").write_text('package main\nimport "lib"\nmain :: proc() {_ = lib.value()}\n')
+                (root / "src/main.odin").write_text(lib_caller("_ = lib.value()"))
                 header = 'package lib\nimport "base:intrinsics"\n'
                 value = "value :: proc() -> i32 {return 2}\n"
 

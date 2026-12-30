@@ -374,20 +374,6 @@ gb_internal lbValue lb_expr_untyped_const_to_typed(lbModule *m, Ast *expr, Type 
 }
 
 
-gb_internal void lb_location_name(char (&name)[40], String file, i32 line, i32 column, String procedure) {
-	SipHashContext sip = {};
-	sip_hash128_init(&sip);
-	u64 lengths[] = {cast(u64)file.len, cast(u64)procedure.len};
-	sip_hash_update(&sip, lengths, gb_size_of(lengths));
-	sip_hash_update(&sip, file.text, file.len);
-	sip_hash_update(&sip, &line, gb_size_of(line));
-	sip_hash_update(&sip, &column, gb_size_of(column));
-	sip_hash_update(&sip, procedure.text, procedure.len);
-	u64 hash[2];
-	sip_hash128_fini(&sip, hash);
-	gb_snprintf(name, gb_size_of(name), "scl$%016llx%016llx", cast(unsigned long long)hash[0], cast(unsigned long long)hash[1]);
-}
-
 gb_internal char const *lb_exact_location_name(lbModule *m, LLVMValueRef loc) {
 	auto indices = lb_get_struct_remapping(m, t_source_code_location);
 	String file = lb_get_const_string(m, {llvm_const_extract_value(m, loc, indices[0]), t_string});
@@ -416,10 +402,11 @@ gb_internal void lb_use_exact_location_names(lbModule *m) {
 	// subset of procedures in an overlay determines which name survives.
 	m->exact_location_names = true;
 	for (LLVMValueRef g = LLVMGetFirstGlobal(m->mod); g != nullptr; g = LLVMGetNextGlobal(g)) {
-		size_t len = 0;
-		char const *name = LLVMGetValueName2(g, &len);
-		if (len != 36 || gb_memcompare(name, "scl$", 4) != 0 ||
-		    LLVMGetLinkage(g) != LLVMPrivateLinkage || !LLVMIsGlobalConstant(g) ||
+		String name = lb_value_name(g);
+		if (name.len != 36 || !string_starts_with(name, str_lit("scl$"))) {
+			continue;
+		}
+		if (LLVMGetLinkage(g) != LLVMPrivateLinkage || !LLVMIsGlobalConstant(g) ||
 		    LLVMGlobalGetValueType(g) != lb_type(m, t_source_code_location)) {
 			continue;
 		}
@@ -429,54 +416,39 @@ gb_internal void lb_use_exact_location_names(lbModule *m) {
 	}
 }
 
-gb_internal lbValue lb_const_source_code_location_as_global_ptr(lbModule *m, String const &procedure_, TokenPos const &pos) {
+gb_internal lbValue lb_const_source_code_location_as_global_ptr(lbModule *m, String const &procedure, TokenPos const &pos) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
-	String file = get_file_path_string(pos.file_id);
-	String procedure = procedure_;
-
-	i32 line   = pos.line;
-	i32 column = pos.column;
-
-	switch (build_context.source_code_location_info) {
-	case SourceCodeLocationInfo_Normal:
-		file = path_prefix_map_apply(file);
-		break;
-	case SourceCodeLocationInfo_Obfuscated:
-		file = obfuscate_string(file, "F");
-		procedure = obfuscate_string(procedure, "P");
-
-		line = obfuscate_i32(line);
-		column  = obfuscate_i32(column);
-		break;
-	case SourceCodeLocationInfo_Filename:
-		file = last_path_element(file);
-		break;
-	case SourceCodeLocationInfo_None:
-		file = str_lit("");
-		procedure = str_lit("");
-
-		line = 0;
-		column = 0;
-		break;
-	}
-
-	LLVMValueRef fields[4] = {};
-	fields[0]/*file*/      = lb_find_or_add_entity_string(m, file, false).value;
-	fields[1]/*line*/      = lb_const_int(m, t_i32, line).value;
-	fields[2]/*column*/    = lb_const_int(m, t_i32, column).value;
-	fields[3]/*procedure*/ = lb_find_or_add_entity_string(m, procedure, false).value;
-
+	auto site = lb_source_location(pos, procedure);
+	LLVMValueRef fields[] = {
+		lb_find_or_add_entity_string(m, site.file, false).value,
+		lb_const_int(m, t_i32, site.line).value,
+		lb_const_int(m, t_i32, site.column).value,
+		lb_find_or_add_entity_string(m, site.procedure, false).value,
+	};
 	LLVMValueRef loc = llvm_const_named_struct(m, t_source_code_location, fields, gb_count_of(fields));
 
 	char short_name[40];
 	char const *name = short_name;
 	LLVMValueRef global = nullptr;
 	if (!m->exact_location_names) {
-		lb_location_name(short_name, file, line, column, procedure);
+		SipHashContext sip = {};
+		sip_hash128_init(&sip);
+		u64 lengths[] = {cast(u64)site.file.len, cast(u64)site.procedure.len};
+		sip_hash_update(&sip, lengths, gb_size_of(lengths));
+		sip_hash_update(&sip, site.file.text, site.file.len);
+		sip_hash_update(&sip, &site.line, gb_size_of(site.line));
+		sip_hash_update(&sip, &site.column, gb_size_of(site.column));
+		sip_hash_update(&sip, site.procedure.text, site.procedure.len);
+		u64 hash[2];
+		sip_hash128_fini(&sip, hash);
+		gb_snprintf(short_name, gb_size_of(short_name), "scl$%016llx%016llx", cast(unsigned long long)hash[0], cast(unsigned long long)hash[1]);
 		global = LLVMGetNamedGlobal(m->mod, name);
-		if (global != nullptr && (LLVMGetLinkage(global) != LLVMPrivateLinkage || !LLVMIsGlobalConstant(global) || LLVMGetInitializer(global) != loc)) {
-			lb_use_exact_location_names(m);
+		if (global != nullptr) {
+			bool same = LLVMGetLinkage(global) == LLVMPrivateLinkage && LLVMIsGlobalConstant(global);
+			if (!same || LLVMGetInitializer(global) != loc) {
+				lb_use_exact_location_names(m);
+			}
 		}
 	}
 	if (m->exact_location_names) {

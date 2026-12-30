@@ -1102,9 +1102,7 @@ gb_internal String lb_called_function_name(LLVMValueRef call) {
 		return {};
 	}
 
-	size_t len = 0;
-	char const *name = LLVMGetValueName2(callee, &len);
-	return make_string(cast(u8 const *)name, cast(isize)len);
+	return lb_value_name(callee);
 }
 
 gb_internal bool lb_is_memory_intrinsic_call(LLVMValueRef call) {
@@ -1393,9 +1391,7 @@ gb_internal lbProcedure *lb_find_definition(lbGenerator *gen, LLVMValueRef fn) {
 		return nullptr;
 	}
 
-	size_t len = 0;
-	char const *cname = LLVMGetValueName2(fn, &len);
-	String name = make_string(cast(u8 const *)cname, cast(isize)len);
+	String name = lb_value_name(fn);
 	u32    hash = string_hash(name);
 
 	lbProcedure *def = nullptr;
@@ -1433,20 +1429,14 @@ gb_internal lbProcedure *lb_definition_of(lbReadOnlyCalls *r, LLVMValueRef fn) {
 
 gb_internal bool lb_cache_query(lbReadOnlyCalls *r, LLVMValueRef fn);
 
-gb_internal bool lb_is_read_only_from_ir(lbReadOnlyCalls *r, LLVMValueRef fn) {
-	lbProcedure *def = lb_definition_of(r, fn);
-	if (def == nullptr) {
-		return false;
-	}
-	lbWriteScan **scan = map_get(&r->scans, def->value);
-	return scan != nullptr && !(*scan)->writes;
-}
-
 gb_internal bool lb_is_read_only(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	if (r->overlay || build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
 		return lb_cache_query(r, fn);
 	}
-	bool answer = lb_is_read_only_from_ir(r, fn);
+
+	lbProcedure *def = lb_definition_of(r, fn);
+	lbWriteScan **scan = def != nullptr ? map_get(&r->scans, def->value) : nullptr;
+	bool answer = scan != nullptr && !(*scan)->writes;
 	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects && lb_cache_query(r, fn) != answer) {
 		gb_printf_err("Read-only call mismatch in '%.*s'\n", LIT(r->caller->file_stem));
 		r->gen->retry = true;
@@ -2406,15 +2396,6 @@ gb_internal u64 lb_rejected_import_key(Entity *e, lbInlineImport kind) {
 	return h.hash;
 }
 
-gb_internal bool lb_in_loop(lbProcedure *p) {
-	for (lbTargetList *t = p->target_list; t != nullptr; t = t->prev) {
-		if (t->continue_ != nullptr) {
-			return true;
-		}
-	}
-	return false;
-}
-
 gb_internal void lb_import_body(lbProcedure *callee) {
 	lbModule *m = callee->module;
 	Entity *e = callee->entity;
@@ -2452,10 +2433,15 @@ gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining 
 		}
 		if ((p->flags & lbProcedureFlag_Imported) != 0) {
 			required = lbInlineImport_Helper;
-		} else if (lb_in_loop(p)) {
-			required = lbInlineImport_OneCall;
 		} else {
-			return;
+			lbTargetList *t = p->target_list;
+			while (t != nullptr && t->continue_ == nullptr) {
+				t = t->prev;
+			}
+			if (t == nullptr) {
+				return;
+			}
+			required = lbInlineImport_OneCall;
 		}
 	}
 
@@ -2492,25 +2478,6 @@ gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining 
 
 // A loop makes a body eligible, but LLVM can inline it at every call in the
 // module. Count direct calls before generating any of the optional bodies.
-gb_internal bool lb_exceeds_call_limit(LLVMValueRef fn, lbInlineImport kind) {
-	if (kind == lbInlineImport_Helper) {
-		return false;
-	}
-	int limit = kind == lbInlineImport_OneCall ? 1 : 2;
-	int count = 0;
-	for (LLVMUseRef use = LLVMGetFirstUse(fn); use != nullptr; use = LLVMGetNextUse(use)) {
-		LLVMValueRef user = LLVMGetUser(use);
-		// Only the last operand is the callee. The same function may also be an argument.
-		if (LLVMIsACallInst(user) && LLVMGetOperandUse(user, cast(unsigned)LLVMGetNumOperands(user) - 1) == use) {
-			count += 1;
-			if (count > limit) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
 gb_internal void lb_import_loop_bodies(lbModule *m) {
 	for (lbProcedure *callee : m->loop_imports) {
 		if (callee->body != nullptr) {
@@ -2518,9 +2485,20 @@ gb_internal void lb_import_loop_bodies(lbModule *m) {
 		}
 		Entity *e = callee->entity;
 		lbInlineImport kind = lb_inline_import_kind(e);
-		if (lb_exceeds_call_limit(callee->value, kind)) {
-			lb_cache_input(m, lb_rejected_import_key(e, kind));
-			continue;
+		if (kind != lbInlineImport_Helper) {
+			int limit = kind == lbInlineImport_OneCall ? 1 : 2;
+			int calls = 0;
+			for (LLVMUseRef use = LLVMGetFirstUse(callee->value); use != nullptr && calls <= limit; use = LLVMGetNextUse(use)) {
+				// Only count the callee operand. The function can also be an argument.
+				LLVMValueRef user = LLVMGetUser(use);
+				if (LLVMIsACallInst(user) && LLVMGetOperandUse(user, cast(unsigned)LLVMGetNumOperands(user)-1) == use) {
+					calls++;
+				}
+			}
+			if (calls > limit) {
+				lb_cache_input(m, lb_rejected_import_key(e, kind));
+				continue;
+			}
 		}
 		lb_import_body(callee);
 	}

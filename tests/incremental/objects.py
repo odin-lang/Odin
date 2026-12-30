@@ -11,8 +11,8 @@ import object_overlays as overlays
 import object_platforms as platforms
 import object_symbols as symbols
 from object_build import (
-    DEBUG_MODES, build, cached_main_object, changed_objects, compare, compiler_output,
-    edit, project_cache, source_files, temporary_root,
+    DEBUG_MODES, build, cached_main_object, changed_objects, compare, compiler_output, edit,
+    lib_caller, lib_result, project_cache, source_files, temporary_root,
 )
 
 
@@ -20,13 +20,9 @@ def check_basic_edits(odin, root):
     main, lib = source_files(root)
     lib.parent.mkdir(parents=True)
     lib.write_text("package lib\nanswer :: proc(v: int = 1) -> int {return v + 2}\n")
-    main.write_text("""package main
-import "lib"
-result: int
-main :: proc() {
+    main.write_text(lib_caller("""
 	result = lib.answer()
-}
-""")
+""", "result: int"))
     cache.check_project_caches(odin, root)
     cache.check_project_caches(odin, root, root / "explicit")
     cache.check_run(odin, root)
@@ -138,8 +134,7 @@ Box :: struct($T: typeid) {v: T}
 add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
 """)
     call = 'lib.add(lib.Box(i32){1}, 2)'
-    source = 'package main\nimport "lib"\nresult: int\nmain :: proc() {result = %s}\n'
-    first = edit(odin, root, main, source % call)
+    first = edit(odin, root, main, lib_result(call))
 
     # Padding a specialization must not move unrelated procedures between objects.
     original = lib.read_text()
@@ -148,17 +143,13 @@ add :: #force_no_inline proc(b: Box($T), $n: int) -> int {return int(b.v) + n}
     assert padded == first, "a comment changed the specialization partition"
     edit(odin, root, lib, original, generated=1)
 
-    edit(odin, root, main, source % (call + " + 1"), generated=1)
-    added = edit(odin, root, main, source % (call + " + lib.add(lib.Box(i64){3}, 4)"))
+    edit(odin, root, main, lib_result(call + " + 1"), generated=1)
+    added = edit(odin, root, main, lib_result(call + " + lib.add(lib.Box(i64){3}, 4)"))
     assert changed_objects(added, first) - {"main.obj"}, "missing specialization"
-    assert edit(odin, root, main, source % call) == first, "stale specialization after removing its last caller"
+    assert edit(odin, root, main, lib_result(call)) == first, "stale specialization after removing its last caller"
 
     # CodeView only needs a forward declaration of Box in the caller.
-    main.write_text("""package main
-import "lib"
-item: lib.Box(i32)
-main :: proc() {item.v = i32(lib.add(item, 2))}
-""")
+    main.write_text(lib_caller("item.v = i32(lib.add(item, 2))", "item: lib.Box(i32)"))
     compare(odin, root, "-debug")
     edit(odin, root, lib, lib.read_text().replace("+ n", "- n"), "-debug", generated=1)
 
@@ -246,13 +237,9 @@ initial :: proc "contextless" () -> int {return 41}
 state := initial() + seed.n - 1
 read :: proc "contextless" ($T: typeid) -> T {return T(state)}
 """)
-    main.write_text("""package main
-import "lib"
-result := lib.read(int) + 1
-main :: proc() {
+    main.write_text(lib_caller("""
     assert(result == 42)
-}
-""")
+""", "result := lib.read(int) + 1"))
 
     def link(mode="incremental"):
         args = [odin, "build", main.parent, f"-out:{exe}", "-show-timings", f"-{mode}:{link_cache}"]
@@ -384,12 +371,10 @@ def main(odin):
         symbols.check_literal_names(odin)
 
     if sys.platform == "win32":
-        for flags in DEBUG_MODES:
-            with temporary_root() as root:
-                overlays.check_overlay_reuse(odin, root, flags)
-        for flags in DEBUG_MODES:
-            with temporary_root() as root:
-                overlays.check_overlay_links(odin, root, flags)
+        for check in (overlays.check_overlay_reuse, overlays.check_overlay_links):
+            for flags in DEBUG_MODES:
+                with temporary_root() as root:
+                    check(odin, root, flags)
 
 
 if __name__ == "__main__":

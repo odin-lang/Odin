@@ -649,6 +649,7 @@ gb_internal lbContextData *lb_push_context_onto_stack_from_implicit_parameter(lb
 
 gb_internal lbAddr lb_add_global_generated_from_procedure(lbProcedure *p, Type *type, lbValue value={});
 gb_internal lbAddr lb_add_global_generated_with_name(lbModule *m, Type *type, lbValue value, String name, Entity **entity_=nullptr);
+gb_internal String   lb_value_name(LLVMValueRef value);
 gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index);
 gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, char const *name, LLVMValueRef value, unsigned alignment);
 gb_internal lbAddr lb_add_local(lbProcedure *p, Type *type, Entity *e=nullptr, bool zero_init=true, bool force_no_init=false);

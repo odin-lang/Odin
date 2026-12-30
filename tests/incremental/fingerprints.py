@@ -1,29 +1,24 @@
 """Run from the repository root with python tests/incremental/fingerprints.py <odin>."""
 
-import subprocess
 import sys
-import tempfile
-from pathlib import Path
+
+from object_build import compiler_output, lib_caller, temporary_root
 
 
 def build(odin, root, *flags, expect_miss=False):
     args = [odin, "build", root, "-build-mode:obj", f"-out:{root}/objects",
             f"-internal-verify-fingerprints:{root}/verify", *flags]
-    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if expect_miss:
-        if p.returncode == 0 or "1 missed" not in p.stdout:
-            raise AssertionError(p.stdout)
-    elif p.returncode or "0 missed" not in p.stdout:
-        raise AssertionError(p.stdout)
-    return p.stdout
+    log = compiler_output(args, expect_error="1 missed" if expect_miss else None)
+    if not expect_miss:
+        assert "0 missed" in log, log
+    return log
 
 
 def check_edit(odin, library, expr, before, after, result="int", body_only=False):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+    with temporary_root() as root:
         (root / "lib").mkdir()
         (root / "objects").mkdir()
-        main = f'package main\nimport "lib"\nresult: {result}\nmain :: proc() {{\n\tresult = {expr}\n}}\n'
+        main = lib_caller(f"\n\tresult = {expr}\n", f"result: {result}")
         (root / "main.odin").write_text(main)
         src = root / "lib" / "lib.odin"
         src.write_text("package lib\n" + library + "\n")
@@ -33,14 +28,12 @@ def check_edit(odin, library, expr, before, after, result="int", body_only=False
         original = caller.read_bytes()
         if body_only:
             repeat = build(odin, root, "-thread-count:8", "-internal-shuffle-global-entities:1879")
-            if "0 changed, 0 new, 0 unnecessary" not in repeat:
-                raise AssertionError(repeat)
+            assert "0 changed, 0 new, 0 unnecessary" in repeat, repeat
 
         src.write_text("package lib\n" + library.replace(before, after) + "\n")
         msg = build(odin, root, "-thread-count:4")
         if body_only:
-            if "1 changed, 0 new, 0 unnecessary" not in msg or caller.read_bytes() != original:
-                raise AssertionError(msg)
+            assert "1 changed, 0 new, 0 unnecessary" in msg and caller.read_bytes() == original, msg
             # Simulate an undetected change and check both sides survive the failure.
             broken = original[:-1] + bytes([original[-1] ^ 1])
             caller.write_bytes(broken)
@@ -48,16 +41,14 @@ def check_edit(odin, library, expr, before, after, result="int", body_only=False
             if caller.read_bytes() != broken or (verify / "fp-main.actual.obj").read_bytes() != original:
                 raise AssertionError("lost the baseline or the fresh object")
             for suffix in ("ll", "tsv"):
-                if not (verify / f"fp-main.actual.{suffix}").stat().st_size:
-                    raise AssertionError("missing diagnostic output")
+                assert (verify / f"fp-main.actual.{suffix}").stat().st_size, "missing diagnostic output"
         elif caller.read_bytes() == original:
             raise AssertionError(f"{expr} did not exercise a caller change\n{msg}")
         print(expr, msg.strip())
 
 
 def check_debug_inputs(odin):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+    with temporary_root() as root:
         (root / "objects").mkdir()
         for pkg in ("clock", "stable"):
             (root / pkg).mkdir()
@@ -96,8 +87,7 @@ main :: proc() {
         first = snapshot()
         second = snapshot()
         changed = {k for k in first if first[k] != second[k]}
-        if changed != {"fp-builtin", "fp-clock", "fp-main"}:
-            raise AssertionError(changed)
+        assert changed == {"fp-builtin", "fp-clock", "fp-main"}, changed
 
         main.write_text(main.read_text().replace("clock.Next +", "clock.Next -"))
         third = snapshot()
@@ -106,8 +96,7 @@ main :: proc() {
 
 
 def check_defines(odin):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+    with temporary_root() as root:
         (root / "objects").mkdir()
         (root / "lib").mkdir()
         (root / "lib" / "lib.odin").write_text("""package lib
@@ -120,13 +109,9 @@ answer :: proc() -> int {
     return Twice
 }
 """)
-        (root / "main.odin").write_text("""package main
-import "lib"
-result: int
-main :: proc() {
+        (root / "main.odin").write_text(lib_caller("""
     result = lib.answer() + lib.Twice
-}
-""")
+""", "result: int"))
         build(odin, root)
         for flags, count in [
             (["-define:SIZE=1"], 0),
@@ -136,8 +121,7 @@ main :: proc() {
             ([], 2),
         ]:
             msg = build(odin, root, *flags)
-            if f"verified, {count} changed, 0 new, 0 unnecessary" not in msg:
-                raise AssertionError(msg)
+            assert f"verified, {count} changed, 0 new, 0 unnecessary" in msg, msg
 
         (root / "main.odin").write_text("""package main
 when #config(ALT, false) {
@@ -151,8 +135,7 @@ main :: proc() {result = answer()}
         build(odin, root)
         for flags in (["-define:ALT=true"], []):
             msg = build(odin, root, *flags)
-            if "verified, 1 changed, 0 new, 0 unnecessary" not in msg:
-                raise AssertionError(msg)
+            assert "verified, 1 changed, 0 new, 0 unnecessary" in msg, msg
 
 
 def main(odin):

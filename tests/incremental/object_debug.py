@@ -2,7 +2,10 @@
 
 import hashlib
 
-from object_build import build, cached_main_object, check_reuse, compare, edit, project_cache, source_files
+from object_build import (
+    build, cached_main_object, check_reuse, compare, edit, lib_caller, lib_result, project_cache,
+    source_files,
+)
 
 
 def check_codeview_checksums(odin, root):
@@ -57,10 +60,7 @@ def check_source_locations(odin, root):
     other = lib.with_name("other.odin")
 
     # A public declaration's line can be observable in another module without -debug.
-    main.write_text("""package main
-import "lib"
-main :: proc() {assert(#location(lib.work).line > 0)}
-""")
+    main.write_text(lib_caller("assert(#location(lib.work).line > 0)"))
     lib.write_text("package lib\nwork :: proc() {}\n")
     build(odin, root, "cache")
     edit(odin, root, lib, "package lib\n\nwork :: proc() {}\n")
@@ -75,7 +75,7 @@ main :: proc() {{assert(len(show({arg}proc() {{}})) > 0)}}
         build(odin, root, "cache")
         edit(odin, root, main, "/*shift*/" + source)
 
-    main.write_text('package main\nimport "lib"\nmain :: proc() {lib.work()}\n')
+    main.write_text(lib_caller("lib.work()"))
     source = """package lib
 finish :: proc() {}
 @(deferred_none=finish)
@@ -86,7 +86,7 @@ work :: proc() {}
     edit(odin, root, lib, source.replace("work ::", "\nwork ::"), "-debug")
 
     # Keep both files present while the shared definition changes line, then file.
-    main.write_text('package main\nimport "lib"\nmain :: proc() {x: lib.Item; assert(x.value == 0)}\n')
+    main.write_text(lib_caller("x: lib.Item; assert(x.value == 0)"))
     record = "Item :: struct {value: int}\n"
     other.write_text("package lib\n")
     lib.write_text("package lib\n" + record)
@@ -98,14 +98,11 @@ work :: proc() {}
     other.unlink()
 
     # A generated type belongs to its generic's source, even when instantiated elsewhere.
-    main.write_text("""package main
-import "lib"
-main :: proc() {
+    main.write_text(lib_caller("""
     a: lib.Box(int)
     b: lib.Box(f32)
     assert(a.value == 0 && b.value == 0)
-}
-""")
+"""))
     source = "package lib\nBox :: struct($T: typeid) {value: T}\n"
     lib.write_text(source)
     build(odin, root, "cache", "-debug")
@@ -113,7 +110,7 @@ main :: proc() {
     compare(odin, root, "-debug", generated=0)
 
     # Move only the identifier of a polymorphic procedure, then an enclosing literal.
-    main.write_text('package main\nimport "lib"\nmain :: proc() {lib.work(1)}\n')
+    main.write_text(lib_caller("lib.work(1)"))
     source = """package lib
 
 work ::
@@ -143,11 +140,7 @@ value :: proc(x: $T) -> T {
 }
 """
     lib.write_text(source)
-    main.write_text("""package main
-import "lib"
-result: int
-main :: proc() {result = lib.value(1) + int(lib.value(i32(2)))}
-""")
+    main.write_text(lib_result("lib.value(1) + int(lib.value(i32(2)))"))
     compare(odin, root, "-debug")
     # Moving the block preserves both local type identities but changes the file checksum.
     source = source.replace("-> T {", "-> T  {")
@@ -161,15 +154,11 @@ main :: proc() {result = lib.value(1) + int(lib.value(i32(2)))}
     lib.write_text("""package lib
 read :: #force_no_inline proc(a: []$T) -> int {return int(a[0].v)}
 """)
-    source = """package main
-import "lib"
-result: int
-main :: proc() {
+    source = lib_caller("""
     Local :: struct {v: i32}
     xs := []Local{{1}}
     result = lib.read(xs)
-}
-"""
+""", "result: int")
     for text, generated in [
         (source, None),
         (source.replace("{{1}}", "{{2}}"), 1),
@@ -185,14 +174,10 @@ read :: proc(x: int) -> int {
     return x + len(a)
 }
 """)
-    main.write_text("""package main
-import "lib"
-result: int
-main :: proc() {
+    main.write_text(lib_caller("""
     a: [][7]i16
     result = lib.read(len(a))
-}
-""")
+""", "result: int"))
     compare(odin, root, "-debug")
     main.write_text(main.read_text().replace("    a: [][7]i16\n", "").replace("len(a)", "1"))
     shared = compare(odin, root, "-debug", generated=1)
@@ -210,14 +195,10 @@ def check_debug_type_replay(odin, root):
     node = "Node :: struct {next: ^Node, value: int}\n"
     lib.write_text(header + node)
     other.write_text(header)
-    (root / "src/main.odin").write_text("""package main
-import "lib"
-result: int
-main :: proc() {
+    (root / "src/main.odin").write_text(lib_caller("""
     p: ^lib.Node
     if p != nil {result = p.value}
-}
-""")
+""", "result: int"))
     original = compare(odin, root, "-debug")
     parts = [k for k in original if "$debug_types$" in k]
     assert parts

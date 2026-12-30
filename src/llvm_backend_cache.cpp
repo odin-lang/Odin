@@ -312,7 +312,7 @@ struct lbModuleFingerprint {
 	lbCacheRecord                      previous;
 	lbCacheRecord                      current;
 	isize                              index;
-	u64                                patched_object;
+	u64                                superseded_object; // Original hash before updating CodeView checksums, for cleanup
 	bool                               candidate;
 	String                             path;
 	PtrMap<LLVMValueRef, Fingerprint>  read_only_decisions;
@@ -332,31 +332,6 @@ struct lbCacheLookup {
 
 #include "llvm_backend_codeview.cpp"
 
-gb_internal u64 lb_fp_settings(lbGenerator *gen, Fingerprint settings) {
-	fp_add(&settings, build_context.metrics.target_triplet);
-	fp_add(&settings, build_context.optimization_level);
-	fp_add(&settings, build_context.ODIN_DEBUG);
-	fp_add(&settings, build_context.build_mode);
-	fp_add(&settings, LLVM_VERSION_MAJOR);
-
-	// #config sites and constant interfaces already fingerprint their resolved values.
-	// Only unowned uses have to invalidate every module.
-	auto config = array_make<u64>(temporary_allocator());
-	FOR_PTR_SET(name, gen->info->global_config_deps) {
-		Fingerprint entry = {};
-		fp_add(&entry, make_string_c(name));
-		fp_add(&entry, *map_get(&build_context.defined_values, name));
-		array_add(&config, entry.hash);
-	}
-	fp_flush_set(&settings, config);
-
-	if (glibc_version_is_given()) {
-		auto bindings = gen->glibc_other_bindings;
-		fp_bytes(&settings, bindings.data, bindings.count * gb_size_of(u64));
-	}
-	return settings.hash;
-}
-
 gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result) {
 	if (build_context.fingerprint_mode != Fingerprint_Diagnostics && !collect_procedure_profiles()) {
 		return;
@@ -366,11 +341,9 @@ gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbRead
 	auto &decisions = m->fingerprint->read_only_decisions;
 	Fingerprint *h = map_get(&decisions, fn);
 	if (h == nullptr) {
-		size_t len = 0;
-		char const *name = LLVMGetValueName2(fn, &len);
 		map_set(&decisions, fn, Fingerprint{});
 		h = map_get(&decisions, fn);
-		fp_bytes(h, name, len);
+		fp_add(h, lb_value_name(fn));
 	}
 
 	fp_add(h, kind);
@@ -414,27 +387,6 @@ gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index) {
 
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner) {
 	array_add(&m->fingerprint->current.deps[lbCache_Loads], cast(u64)owner->fingerprint->index);
-}
-
-gb_internal void lb_fp_procedure_locations(lbModuleFingerprint *fp, Array<Entity *> procedures) {
-	if (procedures.count == 0) {
-		return;
-	}
-
-	array_sort(procedures, llvm_global_entity_cmp);
-
-	auto &keys = fp->location_keys;
-	keys = array_make<u64>(permanent_allocator(), 0, procedures.count+1);
-
-	for (Entity *e : procedures) {
-		DeclFingerprint *decl = e->decl_info->fingerprint;
-		fp_add(&fp->current.key, decl->hash);
-		fp_add(&fp->all_locations, decl->locations);
-		array_add(&keys, decl->locations);
-	}
-
-	array_add(&keys, fp->all_locations.hash);
-	fp_sort_hashes(keys);
 }
 
 gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos) {
@@ -657,14 +609,26 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			}
 		}
 
+		auto procedures = array_slice(entities, 0, procedure_count);
 		if (overlay != nullptr) {
 			fp_add_sorted_hashes(&overlay->context, shared);
 			if (procedure_count != 0) {
-				overlay->declarations = slice_clone_from_array(permanent_allocator(), array_slice(entities, 0, procedure_count));
+				overlay->declarations = slice_clone_from_array(permanent_allocator(), procedures);
 			}
 		}
-		if (!build_context.ODIN_DEBUG) {
-			lb_fp_procedure_locations(m->fingerprint, array_slice(entities, 0, procedure_count));
+		if (!build_context.ODIN_DEBUG && procedure_count != 0) {
+			auto *fp = m->fingerprint;
+			auto &keys = fp->location_keys;
+			keys = array_make<u64>(permanent_allocator(), 0, procedure_count+1);
+			array_sort(procedures, llvm_global_entity_cmp);
+			for (Entity *e : procedures) {
+				auto *decl = e->decl_info->fingerprint;
+				fp_add(h, decl->hash);
+				fp_add(&fp->all_locations, decl->locations);
+				array_add(&keys, decl->locations);
+			}
+			array_add(&keys, fp->all_locations.hash);
+			fp_sort_hashes(keys);
 		}
 		fp_unique_hashes(m->fingerprint->current.deps[lbCache_Checksums]);
 		fp_add_sorted_hashes(h, facts);
@@ -682,21 +646,6 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 		}
 	}
 	return 0;
-}
-
-gb_internal u64 lb_cache_module_id(lbModule *m) {
-	Fingerprint h = {};
-	fp_add(&h, m->file_stem);
-	if (m->pkg != nullptr) {
-		fp_add(&h, m->pkg->fullpath);
-	}
-	if (m->file != nullptr) {
-		fp_add(&h, m->file->fullpath);
-	}
-	if (m->load_file != nullptr) {
-		fp_add(&h, m->load_file->path);
-	}
-	return h.hash;
 }
 
 gb_internal bool lb_ensure_cache_directory(String dir) {
@@ -728,7 +677,7 @@ gb_internal void lb_init_module_fingerprint(lbModule *m, isize index, u64 id) {
 
 gb_internal void lb_fp_objc_startup(CheckerInfo *info, Fingerprint *h);
 
-gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_fingerprint) {
+gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint settings) {
 	if (build_context.fingerprint_mode == Fingerprint_Diagnostics && !lb_ensure_cache_directory(build_context.fingerprint_dir)) {
 		return false;
 	}
@@ -739,29 +688,58 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 	work.modules  = gen->all_modules;
 	work.entities = temporary_slice_make<Array<Entity *>>(work.modules.count);
 
+	fp_add(&settings, build_context.metrics.target_triplet);
+	fp_add(&settings, build_context.optimization_level);
+	fp_add(&settings, build_context.ODIN_DEBUG);
+	fp_add(&settings, build_context.build_mode);
+	fp_add(&settings, LLVM_VERSION_MAJOR);
+
+	// #config sites and constant interfaces already fingerprint their resolved values.
+	// Only unowned uses have to invalidate every module.
+	auto config = array_make<u64>(temporary_allocator());
+	FOR_PTR_SET(name, gen->info->global_config_deps) {
+		Fingerprint entry = {};
+		fp_add(&entry, make_string_c(name));
+		fp_add(&entry, *map_get(&build_context.defined_values, name));
+		array_add(&config, entry.hash);
+	}
+	fp_flush_set(&settings, config);
+
+	if (glibc_version_is_given()) {
+		auto bindings = gen->glibc_other_bindings;
+		fp_bytes(&settings, bindings.data, bindings.count * gb_size_of(u64));
+	}
+
 	auto &modules = work.modules;
-	u64 config = lb_fp_settings(gen, args_fingerprint);
 	for_array(i, modules) {
 		lbModule *m = modules[i];
 		work.entities[i].allocator = temporary_allocator();
-		lb_init_module_fingerprint(m, i, lb_cache_module_id(m));
-		if (build_context.internal_profile_procedures) {
-			m->fingerprint->profile->records = gb_string_make(heap_allocator(), "");
-		}
-
-		Fingerprint *h = &m->fingerprint->current.key;
-		fp_add(h, config);
-		fp_add(h, m->file_stem);
+		// The manifest id stays fixed across configuration and declaration edits.
+		Fingerprint id = {};
+		Fingerprint key = {};
+		fp_add(&key, settings.hash);
+		fp_add(&id, m->file_stem);
+		fp_add(&key, m->file_stem);
 		if (m->pkg != nullptr) {
-			fp_add(h, m->pkg->fullpath);
+			fp_add(&id, m->pkg->fullpath);
+			fp_add(&key, m->pkg->fullpath);
 			DeclInfo *d = m->pkg->decl_info;
 			if (d != nullptr && d->fingerprint != nullptr) {
-				fp_add(h, d->fingerprint->hash);
-				fp_add(h, d->fingerprint->locations);
+				fp_add(&key, d->fingerprint->hash);
+				fp_add(&key, d->fingerprint->locations);
 			}
 		}
 		if (m->file != nullptr) {
-			fp_add(h, m->file->fullpath);
+			fp_add(&id, m->file->fullpath);
+			fp_add(&key, m->file->fullpath);
+		}
+		if (m->load_file != nullptr) {
+			fp_add(&id, m->load_file->path);
+		}
+		lb_init_module_fingerprint(m, i, id.hash);
+		m->fingerprint->current.key = key;
+		if (build_context.internal_profile_procedures) {
+			m->fingerprint->profile->records = gb_string_make(heap_allocator(), "");
 		}
 	}
 
@@ -1008,7 +986,19 @@ struct lbProjectCache {
 	bool   sweep;    // Recover objects no longer accounted for by the previous manifest
 };
 
-gb_internal String lb_cache_project_directory(Checker *checker, String root) {
+gb_internal u64 lb_cache_hash(String data) {
+	Fingerprint h = {};
+	fp_add(&h, data);
+	return h.hash;
+}
+
+gb_internal bool lb_cache_open(lbProjectCache *cache, Checker *checker) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	String root = build_context.fingerprint_dir;
+	if (root.len == 0) {
+		root = cache_base_directory();
+	}
+
 	// Flags which affect code generation replace this project's snapshot.
 	// Keep independent targets, commands and output kinds side by side.
 	String input = checker->parser->init_fullpath;
@@ -1023,17 +1013,7 @@ gb_internal String lb_cache_project_directory(Checker *checker, String root) {
 	String name = path_last_element_spelled(input);
 	gbString path = gb_string_make(permanent_allocator(), "");
 	path = gb_string_append_fmt(path, "%.*s/%.*s-%016llx", LIT(root), LIT(name), cast(unsigned long long)id.hash);
-	return make_string_c(path);
-}
-
-gb_internal bool lb_cache_open(lbProjectCache *cache, Checker *checker) {
-	TEMPORARY_ALLOCATOR_GUARD();
-	String root = build_context.fingerprint_dir;
-	if (root.len == 0) {
-		root = cache_base_directory();
-	}
-
-	cache->dir = lb_cache_project_directory(checker, root);
+	cache->dir = make_string_c(path);
 	if (!lb_ensure_cache_directory(root) || !lb_ensure_cache_directory(cache->dir)) {
 		return false;
 	}
@@ -1042,9 +1022,7 @@ gb_internal bool lb_cache_open(lbProjectCache *cache, Checker *checker) {
 		gb_printf_err("Cannot read the compiler to identify its cached objects\n");
 		return false;
 	}
-	Fingerprint h = {};
-	fp_add(&h, compiler);
-	cache->compiler = h.hash;
+	cache->compiler = lb_cache_hash(compiler);
 
 	cache->manifest = concatenate_strings(permanent_allocator(), cache->dir, str_lit("/manifest.odinc"));
 	String lock = concatenate_strings(temporary_allocator(), cache->dir, str_lit("/cache.lock"));
@@ -1073,10 +1051,12 @@ gb_internal String lb_cache_path(lbModule *m, u64 hash, gbAllocator a = permanen
 	return make_string_c(path);
 }
 
-gb_internal u64 lb_cache_hash(String data) {
-	Fingerprint h = {};
-	fp_add(&h, data);
-	return h.hash;
+gb_internal String lb_cache_read_object(String path, u64 expected) {
+	String data = cache_read_file(path);
+	if (data.len == 0 || lb_cache_hash(data) != expected) {
+		return {};
+	}
+	return data;
 }
 
 gb_internal u64 lb_cache_config(lbGenerator *gen) {
@@ -1100,8 +1080,18 @@ gb_internal u64 lb_cache_config(lbGenerator *gen) {
 	return h.hash;
 }
 
-gb_internal String lb_cache_bytes(Array<u64> const &words) {
+gb_internal String lb_cache_bytes(Slice<u64> words) {
 	return make_string(cast(u8 *)words.data, words.count * gb_size_of(u64));
+}
+
+gb_internal String lb_cache_bytes(Array<u64> const &words) {
+	return lb_cache_bytes(slice_from_array(words));
+}
+
+gb_internal void lb_cache_append(Array<u64> *dst, Array<u64> const &words) {
+	if (words.count != 0) {
+		array_add_elems(dst, words.data, words.count);
+	}
 }
 
 gb_internal void lb_cache_invalidate_shared(lbModuleFingerprint *fp) {
@@ -1116,35 +1106,79 @@ struct lbCacheOwner {
 	bool      same_globals;
 };
 
-gb_internal bool lb_cache_valid_calls(Array<u64> const &calls) {
+struct lbCachedCall {
+	Slice<u64>            callees; // Borrowed from the validated call list
+	Array<lbCachedCall *> callers;
+	bool                  reached;
+	bool                  writes;
+};
+
+// A direct write replaces the callee count with U64_MAX. With no graph,
+// validate only. Patches must match the graph built from the baseline.
+gb_internal bool lb_cache_read_calls(Array<u64> const &calls, lbReadOnlyCalls *graph = nullptr, bool compare = false) {
 	for (isize i = 0; i < calls.count; /**/) {
 		if (calls.count-i < 2) {
 			return false;
 		}
-		u64 callees = calls[i+1];
-		i += 2;
-		if (callees != U64_MAX) {
-			if (callees > cast(u64)(calls.count-i)) {
+		u64 id = calls[i++];
+		u64 count = calls[i++];
+		if (id == 0) {
+			return false;
+		}
+		lbCachedCall node = {};
+		node.writes = count == U64_MAX;
+		if (!node.writes) {
+			if (count > cast(u64)(calls.count-i)) {
 				return false;
 			}
-			i += cast(isize)callees;
+			node.callees = {calls.data+i, cast(isize)count};
+			i += node.callees.count;
+		}
+		if (graph == nullptr) {
+			continue;
+		}
+		if (compare) {
+			auto *old = map_get(&graph->calls, id);
+			if (old == nullptr || old->writes != node.writes) {
+				return false;
+			}
+			if (lb_cache_bytes(old->callees) != lb_cache_bytes(node.callees)) {
+				return false;
+			}
+		} else {
+			node.callers.allocator = temporary_allocator();
+			map_set(&graph->calls, id, node);
 		}
 	}
 	return true;
 }
 
+gb_internal bool lb_cache_read_bytes(Array<u64> const &words, isize *index, String *data) {
+	if (*index >= words.count) {
+		return false;
+	}
+	u64 len = words[(*index)++];
+	if (len > cast(u64)(words.count - *index)*gb_size_of(u64)) {
+		return false;
+	}
+	*data = make_string(cast(u8 *)(words.data + *index), cast(isize)len);
+	*index += (data->len+7)/8;
+	return true;
+}
+
 gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requests = nullptr, lbModule *replay = nullptr) {
 	for (isize i = 0; i < words.count; /**/) {
-		if (words.count-i < 2 || words[i] == lbObjCRequest_Invalid || words[i] >= lbObjCRequest_COUNT) {
+		isize start = i;
+		u64 kind_word = words[i++];
+		if (kind_word == lbObjCRequest_Invalid || kind_word >= lbObjCRequest_COUNT) {
 			return false;
 		}
-		u64 len = words[i+1];
-		if (len > cast(u64)(words.count-i-2)*8) {
+		String name = {};
+		if (!lb_cache_read_bytes(words, &i, &name)) {
 			return false;
 		}
 		if (replay != nullptr) {
-			auto kind = cast(lbObjCRequestKind)words[i];
-			String name = make_string(cast(u8 *)(words.data+i+2), cast(isize)len);
+			auto kind = cast(lbObjCRequestKind)kind_word;
 			Type *impl = nullptr;
 			if (kind != lbObjCRequest_Selector) {
 				if (Type **found = string_map_get(&replay->info->objc_class_by_name, name)) {
@@ -1157,11 +1191,14 @@ gb_internal bool lb_cache_objc_requests(Array<u64> const &words, StringSet *requ
 			lb_enqueue_objc_global(replay, kind, name, impl);
 		}
 		if (requests != nullptr) {
-			string_set_add(requests, make_string(cast(u8 *)(words.data+i), 2*gb_size_of(u64)+cast(isize)len));
+			string_set_add(requests, make_string(cast(u8 *)(words.data+start), 2*gb_size_of(u64)+name.len));
 		}
-		i += 2 + (cast(isize)len+7)/8;
 	}
 	return true;
+}
+
+gb_internal bool lb_cache_has_patch(lbModuleFingerprint const *fp) {
+	return build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0;
 }
 
 gb_internal bool lb_cache_write(lbGenerator *gen) {
@@ -1177,18 +1214,15 @@ gb_internal bool lb_cache_write(lbGenerator *gen) {
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		lbCacheRecord *r = &fp->current;
-		if (!m->cached && build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0) {
+		if (!m->cached && lb_cache_has_patch(fp)) {
 			// Verification emitted a temporary full object. Preserve the verified pair.
 			*r = fp->previous;
-			if (fp->patched_object != 0) {
-				r->object = fp->patched_object;
-			}
 		} else if (!m->cached) {
 			if (build_context.internal_shadow_overlays) {
 				if (!lb_overlay_save(m)) {
 					return false;
 				}
-			} else if (fp->result == lbFingerprint_Verified && r->object == fp->previous.object) {
+			} else if (fp->result == lbFingerprint_Verified && fp->superseded_object == 0) {
 				// Ordinary verification leaves an unchanged baseline intact.
 				r->deps[lbCache_Overlay] = fp->previous.deps[lbCache_Overlay];
 			}
@@ -1203,9 +1237,7 @@ gb_internal bool lb_cache_write(lbGenerator *gen) {
 		array_add(&words, r->object);
 		for (auto &list : r->deps) {
 			array_add(&words, cast(u64)list.count);
-			if (list.count != 0) {
-				array_add_elems(&words, list.data, list.count);
-			}
+			lb_cache_append(&words, list);
 		}
 	}
 	String data = lb_cache_bytes(words);
@@ -1314,17 +1346,16 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		}
 
 		auto &objc = r->deps[lbCache_ObjC];
-		if (!lb_cache_valid_calls(r->deps[lbCache_Calls]) || !lb_cache_objc_requests(objc)) {
+		if (!lb_cache_read_calls(r->deps[lbCache_Calls]) || !lb_cache_objc_requests(objc)) {
 			return false;
 		}
 
 		auto &views = r->deps[lbCache_Views];
 		for (isize i = 0; i < views.count; /**/) {
-			u64 len = views[i++];
-			if (len > cast(u64)(views.count-i)*8) {
+			String view = {};
+			if (!lb_cache_read_bytes(views, &i, &view)) {
 				return false;
 			}
-			i += (cast(isize)len+7)/8;
 		}
 
 		for (u64 index : r->deps[lbCache_GlibcDefinitions]) {
@@ -1337,14 +1368,9 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 		if (m == nullptr) {
 			// Removed modules no longer have a file stem in this build.
 			gen->cache->sweep = true;
-			auto &types = r->deps[lbCache_Types];
-			if (types.count != 0) {
-				array_add_elems(&gen->removed_debug_types, types.data, types.count);
-			}
-			if (objc.count != 0) {
-				array_add_elems(&gen->removed_objc_requests, objc.data, objc.count);
-			}
-			removed_views |= r->deps[lbCache_Views].count != 0;
+			lb_cache_append(&gen->removed_debug_types, r->deps[lbCache_Types]);
+			lb_cache_append(&gen->removed_objc_requests, objc);
+			removed_views |= views.count != 0;
 			continue;
 		}
 
@@ -1380,10 +1406,7 @@ gb_internal bool lb_cache_read(lbGenerator *gen) {
 	if (removed_views) {
 		gen->default_module.fingerprint->candidate = false;
 	}
-	if (words != end) {
-		return false;
-	}
-	return true;
+	return words == end;
 }
 
 // Public builds keep a delta alongside the module. Only the standalone
@@ -1397,36 +1420,32 @@ gb_internal u64 lb_cache_extra_object(lbCacheRecord const &record) {
 	return overlay.count != 0 ? overlay[0] : 0;
 }
 
-gb_internal bool lb_cache_sweep(lbGenerator *gen) {
+gb_internal bool lb_cache_cleanup(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
-	StringSet live = {};
-	string_set_init(&live, gen->all_modules.count);
-	defer (string_set_destroy(&live));
-	for (lbModule *m : gen->all_modules) {
-		auto const &record = m->fingerprint->current;
-		u64 objects[] = {record.object, lb_cache_extra_object(record)};
-		for (u64 object : objects) {
-			if (object != 0) {
-				string_set_add(&live, remove_directory_from_path(lb_cache_path(m, object, temporary_allocator())));
+	if (gen->cache->sweep) {
+		StringSet live = {};
+		string_set_init(&live, gen->all_modules.count);
+		defer (string_set_destroy(&live));
+		for (lbModule *m : gen->all_modules) {
+			auto const &record = m->fingerprint->current;
+			u64 objects[] = {record.object, lb_cache_extra_object(record)};
+			for (u64 object : objects) {
+				if (object != 0) {
+					String path = lb_cache_path(m, object, temporary_allocator());
+					string_set_add(&live, remove_directory_from_path(path));
+				}
 			}
 		}
+
+		return cache_remove_objects(gen->cache->dir, &live);
 	}
 
-	return cache_remove_objects(gen->cache->dir, &live);
-}
-
-gb_internal bool lb_cache_cleanup(lbGenerator *gen) {
-	if (gen->cache->sweep) {
-		return lb_cache_sweep(gen);
-	}
-
-	TEMPORARY_ALLOCATOR_GUARD();
 	bool ok = true;
 	for (lbModule *m : gen->all_modules) {
 		lbModuleFingerprint *fp = m->fingerprint;
 		// Regeneration can supersede a patch as well as the original object.
 		u64 extra = lb_cache_extra_object(fp->current);
-		u64 objects[] = {fp->previous.object, fp->patched_object, lb_cache_extra_object(fp->previous)};
+		u64 objects[] = {fp->previous.object, fp->superseded_object, lb_cache_extra_object(fp->previous)};
 		for (u64 object : objects) {
 			if (object != 0 && object != fp->current.object && object != extra) {
 				String path = lb_cache_path(m, object, temporary_allocator());
@@ -1760,53 +1779,46 @@ gb_internal bool lb_cache_store(String path, String object) {
 	return file_write_atomic(path, &object, 1) || cache_read_file(path) == object;
 }
 
-gb_internal bool lb_cache_patch_object(lbCacheLookup *lookup, String object) {
-	lbModule *m = lookup->module;
-	if (!lb_cv_patch_object(m->info, object, &lookup->changes)) {
-		return false;
-	}
-
-	lbModuleFingerprint *fp = m->fingerprint;
-	u64 hash = lb_cache_hash(object);
-	if (hash == 0 || hash == fp->previous.object) {
-		return false;
-	}
-
-	// Publish the immutable object before changing any keys in the in-memory manifest.
-	String path = lb_cache_path(m, hash);
-	if (!lb_cache_store(path, object)) {
-		return false;
-	}
-	for (lbChecksumChange const &change : lookup->changes) {
-		*change.manifest_key = change.replacement;
-	}
-	fp_sort_hashes(fp->previous.deps[lbCache_Checksums]);
-	fp->patched_object = hash;
-	fp->path = path;
-	return true;
-}
-
 gb_internal WORKER_TASK_PROC(lb_cache_check_object) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	auto *lookup = cast(lbCacheLookup *)data;
 	lbModule *m = lookup->module;
-	lbModuleFingerprint *fp = m->fingerprint;
-	String path = lb_cache_path(m, fp->previous.object);
-	String object = cache_read_file(path);
-	if (object.len == 0 || lb_cache_hash(object) != fp->previous.object) {
+	auto *fp = m->fingerprint;
+	auto &record = fp->previous;
+	String path = lb_cache_path(m, record.object);
+	String object = lb_cache_read_object(path, record.object);
+	if (object.len == 0) {
 		fp->candidate = false;
 		if (build_context.fingerprint_mode == Fingerprint_VerifyObjects) {
 			gb_printf_err("Corrupt object cache entry '%.*s'\n", LIT(path));
 			fp->result = lbFingerprint_Error;
 		}
-	} else if (lookup->changes.count != 0) {
-		// Refreshing baseline checksums cannot turn a body edit into a whole-object hit.
-		if (!lb_cache_patch_object(lookup, object)) {
-			fp->candidate = false;
-		}
-	} else {
-		fp->path = path;
+		return 0;
 	}
+
+	if (lookup->changes.count != 0) {
+		if (!lb_cv_patch_object(m->info, object, &lookup->changes)) {
+			fp->candidate = false;
+			return 0;
+		}
+
+		// Publish the immutable object before updating the baseline and its checksums.
+		u64 hash = lb_cache_hash(object);
+		path = lb_cache_path(m, hash);
+		if (hash == 0 || hash == record.object || !lb_cache_store(path, object)) {
+			fp->candidate = false;
+			return 0;
+		}
+		for (auto const &change : lookup->changes) {
+			*change.manifest_key = change.replacement;
+		}
+		fp_sort_hashes(record.deps[lbCache_Checksums]);
+		fp->superseded_object = record.object;
+		record.object = hash;
+	}
+
+	// An overlay may use this baseline even when the whole module missed.
+	fp->path = path;
 	return 0;
 }
 
@@ -1885,18 +1897,15 @@ gb_internal void lb_cache_collect_inputs(CheckerInfo *info, PtrMap<u64, bool> *i
 // A changed input requires LLVM. Only file checksums can be repaired.
 gb_internal bool lb_cache_check_inputs(lbCacheLookup *lookup, PtrMap<u64, bool> *inputs) {
 	lbCacheRecord &record = lookup->module->fingerprint->previous;
-	for (u64 key : record.deps[lbCache_Inputs]) {
-		if (map_get(inputs, key) == nullptr) {
-			return false;
-		}
-	}
-
-	// The patch can observe layouts and interfaces absent from the full
-	// module. Recheck them even when the edit key itself is unchanged.
-	auto const &patch = record.deps[lbCache_Patch];
-	for (isize i = 2; i < patch.count; i++) {
-		if (map_get(inputs, patch[i]) == nullptr) {
-			return false;
+	// A patch may observe extra interfaces and layouts. Its first two words
+	// are the patch key and object hash, followed by ordinary input keys.
+	lbCacheDependency const input_kinds[] = {lbCache_Inputs, lbCache_Patch};
+	for (lbCacheDependency kind : input_kinds) {
+		auto const &keys = record.deps[kind];
+		for (isize i = kind == lbCache_Patch ? 2 : 0; i < keys.count; i++) {
+			if (map_get(inputs, keys[i]) == nullptr) {
+				return false;
+			}
 		}
 	}
 
@@ -1918,18 +1927,16 @@ gb_internal void lb_cache_restore(lbModule *m) {
 	auto *fp = m->fingerprint;
 	m->cached = true;
 	fp->current = fp->previous;
-	if (fp->patched_object != 0) {
-		fp->current.object = fp->patched_object;
-	}
 	m->object_path = fp->path;
 	if (m->object_path.len != 0) {
 		fp->result = lbFingerprint_Reused;
 	}
 	auto &views = fp->current.deps[lbCache_Views];
 	for (isize i = 0; i < views.count; /**/) {
-		isize len = cast(isize)views[i++];
-		mpsc_enqueue(&gen->raddebug_generated_views, make_string(cast(u8 *)(views.data+i), len));
-		i += (len+7)/8;
+		String view = {};
+		bool valid = lb_cache_read_bytes(views, &i, &view);
+		GB_ASSERT(valid); // Validated before accepting the hit.
+		mpsc_enqueue(&gen->raddebug_generated_views, view);
 	}
 }
 
@@ -2044,9 +2051,7 @@ gb_internal u64 lb_cache_call_id(lbModule *m, LLVMValueRef fn) {
 		return 0;
 	}
 
-	size_t len = 0;
-	char const *name = LLVMGetValueName2(fn, &len);
-	String symbol = make_string(cast(u8 const *)name, cast(isize)len);
+	String symbol = lb_value_name(fn);
 
 	lbProcedure **found = string_map_get(&m->procedures, symbol);
 	if (found == nullptr || *found == nullptr) {
@@ -2114,14 +2119,6 @@ gb_internal WORKER_TASK_PROC(lb_cache_scan_calls) {
 	return 0;
 }
 
-struct lbCachedCall {
-	u64                   *callees;
-	isize                  count;
-	Array<lbCachedCall *>  callers;
-	bool                   reached;
-	bool                   writes;
-};
-
 gb_internal lbCachedCall *lb_cache_find_call(lbReadOnlyCalls *r, u64 id) {
 	// Zero represents an unknown callee and is not a valid map key.
 	return id != 0 ? map_get(&r->calls, id) : nullptr;
@@ -2151,20 +2148,10 @@ gb_internal bool lb_cache_queries_match(lbReadOnlyCalls *r, lbCacheRecord const 
 	return true;
 }
 
-gb_internal void lb_cache_add_calls(lbReadOnlyCalls *r, Array<u64> const &calls) {
-	for (isize i = 0; i < calls.count; /**/) {
-		u64 id = calls[i++];
-		u64 count = calls[i++];
-		lbCachedCall node = {};
-		node.writes = count == U64_MAX;
-		node.callers.allocator = temporary_allocator();
-		if (!node.writes) {
-			node.callees = calls.data+i;
-			node.count = cast(isize)count;
-			i += node.count;
-		}
-		map_set(&r->calls, id, node);
-	}
+gb_internal void lb_cache_add_call_graph(lbReadOnlyCalls *r, Array<u64> *work, lbCacheRecord const &record) {
+	bool valid = lb_cache_read_calls(record.deps[lbCache_Calls], r);
+	GB_ASSERT(valid); // Already validated on load or freshly emitted by lb_cache_scan_calls.
+	lb_cache_append(work, record.deps[lbCache_Roots]);
 }
 
 gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
@@ -2182,28 +2169,18 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 		if (r->overlay && !fp->candidate) {
 			auto &plan = fp->profile->overlay;
 			if (plan.patch != nullptr) {
-				lb_cache_add_calls(r, plan.baseline_calls);
+				bool valid = lb_cache_read_calls(plan.baseline_calls, r);
+				GB_ASSERT(valid); // Validated by lb_overlay_read.
 			}
 			continue;
 		}
 
-		auto const &record = r->overlay ? fp->previous : fp->current;
-		lb_cache_add_calls(r, record.deps[lbCache_Calls]);
-
-		auto const &roots = record.deps[lbCache_Roots];
-		if (roots.count != 0) {
-			array_add_elems(&work, roots.data, roots.count);
-		}
+		lb_cache_add_call_graph(r, &work, r->overlay ? fp->previous : fp->current);
 	}
 	if (r->overlay) {
 		// Replace changed nodes before computing the transitive answers.
 		for (lbModule *patch : gen->active_modules) {
-			auto const &deps = patch->fingerprint->current.deps;
-			lb_cache_add_calls(r, deps[lbCache_Calls]);
-			auto const &roots = deps[lbCache_Roots];
-			if (roots.count != 0) {
-				array_add_elems(&work, roots.data, roots.count);
-			}
+			lb_cache_add_call_graph(r, &work, patch->fingerprint->current);
 		}
 	}
 
@@ -2214,8 +2191,7 @@ gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r) {
 			continue;
 		}
 		node->reached = true;
-		for (isize i = 0; i < node->count; i++) {
-			u64 id = node->callees[i];
+		for (u64 id : node->callees) {
 			lbCachedCall *callee = lb_cache_find_call(r, id);
 			if (callee == nullptr) {
 				node->writes = true;
@@ -2264,12 +2240,8 @@ gb_internal bool lb_cache_union_changed(lbGenerator *gen, lbCacheDependency kind
 	for (lbModule *m : gen->all_modules) {
 		auto &old = m->fingerprint->previous.deps[kind];
 		auto &now = m->fingerprint->current.deps[kind];
-		if (old.count != 0) {
-			array_add_elems(&before, old.data, old.count);
-		}
-		if (now.count != 0) {
-			array_add_elems(&after, now.data, now.count);
-		}
+		lb_cache_append(&before, old);
+		lb_cache_append(&after, now);
 	}
 
 	fp_unique_hashes(before);
@@ -2370,7 +2342,7 @@ gb_internal bool lb_emit_cached_object(lbModule *m) {
 	}
 
 	fp->result = lbFingerprint_Generated;
-	if (build_context.procedure_overlays && fp->profile->overlay.patch_path.len != 0) {
+	if (lb_cache_has_patch(fp)) {
 		return true; // The full comparison object is temporary.
 	}
 	String path = lb_cache_path(m, fp->current.object);
@@ -2422,7 +2394,7 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 			gb_printf_err("Cached object became empty in '%.*s'\n", LIT(m->file_stem));
 			fp->result = lbFingerprint_Missed;
 		}
-		if (fp->patched_object != 0 && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
+		if (fp->superseded_object != 0 && (fp->result == lbFingerprint_Reused || fp->result == lbFingerprint_Verified)) {
 			patched++;
 		}
 		if (reuse_procedure_overlays() && fp->profile->overlay.patch_path.len != 0) {

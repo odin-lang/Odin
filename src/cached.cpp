@@ -52,22 +52,29 @@ gb_internal bool cache_remove_empty_directory(String path) {
 #endif
 }
 
-gb_internal bool cache_file_starts_with(String path, String prefix) {
-	if (cache_path_kind(path) != CachePath_File) {
-		return false;
+gb_internal String cache_read_file(String path, isize prefix_size = 0) {
+	gbFile f = {};
+	if (gb_file_open(&f, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
+		return {};
 	}
-	gbFile file = {};
-	if (gb_file_open(&file, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
-		return false;
-	}
-	defer (gb_file_close(&file));
+	defer (gb_file_close(&f));
 
-	u8 *data = temporary_alloc_array<u8>(prefix.len);
-	isize n = 0;
-	if (!gb_file_read_at_check(&file, data, prefix.len, 0, &n)) {
-		return false;
+	i64 size = prefix_size != 0 ? prefix_size : gb_file_size(&f);
+	if (size <= 0 || size > I32_MAX) {
+		return {};
 	}
-	return make_string(data, n) == prefix;
+
+	u8   *data = temporary_alloc_array<u8>(cast(isize)size);
+	isize n    = 0;
+	if (!gb_file_read_at_check(&f, data, cast(isize)size, 0, &n) || n != size) {
+		return {};
+	}
+
+	return make_string(data, n);
+}
+
+gb_internal bool cache_file_starts_with(String path, String prefix) {
+	return cache_path_kind(path) == CachePath_File && cache_read_file(path, prefix.len) == prefix;
 }
 
 enum {CACHE_HASH_LENGTH = 16};
@@ -176,10 +183,7 @@ gb_internal CacheClearResult cache_clear_legacy_project(String dir) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	String outputs = concatenate_strings(temporary_allocator(), dir, str_lit("/outputs.manifest"));
 	String args    = concatenate_strings(temporary_allocator(), dir, str_lit("/args.manifest"));
-	if (cache_path_kind(args) != CachePath_File) {
-		return CacheClear_Skipped;
-	}
-	if (!cache_file_starts_with(outputs, str_lit("6 output\n"))) {
+	if (cache_path_kind(args) != CachePath_File || !cache_file_starts_with(outputs, str_lit("6 output\n"))) {
 		return CacheClear_Skipped;
 	}
 
@@ -300,27 +304,6 @@ gb_internal bool check_if_exists_directory_otherwise_create(String const &str) {
 	}
 	return false;
 #endif
-}
-
-gb_internal String cache_read_file(String path) {
-	gbFile f = {};
-	if (gb_file_open(&f, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
-		return {};
-	}
-	defer (gb_file_close(&f));
-
-	i64 size = gb_file_size(&f);
-	if (size <= 0 || size > I32_MAX) {
-		return {};
-	}
-
-	u8   *data = temporary_alloc_array<u8>(cast(isize)size);
-	isize n    = 0;
-	if (!gb_file_read_at_check(&f, data, cast(isize)size, 0, &n) || n != size) {
-		return {};
-	}
-
-	return make_string(data, n);
 }
 
 gb_internal bool cache_write_file(String path, void const *data, isize size) {
