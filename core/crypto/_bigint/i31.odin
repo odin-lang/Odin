@@ -252,7 +252,7 @@ i31_decode :: proc "contextless" (x: []u32, src: []byte) {
 		x[v] = acc
 		v += 1
 	}
-	x[0] = i31_bit_length(x[1:])
+	x[0] = i31_bit_length(x[1:v])
 }
 
 // Decode an integer from its big-endian unsigned representation.
@@ -365,7 +365,7 @@ i31_mkrand :: proc(x: []u32, esize: u32) {
 	for u in 1..<_len {
 		x[u] &= I31_MASK
 	}
-	m := _len & 31
+	m := esize & 31
 	if m == 0 {
 		x[_len] &= I31_MASK
 	} else {
@@ -619,7 +619,7 @@ i31_muladd_small :: proc "contextless" (x: []u32, z: u32, m: []u32) {
 i31_encode :: proc "contextless" (dst: []byte, x: []u32) {
 	xlen := uint(x[0] + 31) >> 5
 	if xlen == 0 {
-		intrinsics.mem_zero(raw_data(dst[:]), len(dst) * size_of(u32))
+		intrinsics.mem_zero(raw_data(dst), len(dst))
 		return
 	}
 	_len := uint(len(dst))

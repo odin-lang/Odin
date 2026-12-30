@@ -308,3 +308,68 @@ internal_div_rem_u32 :: proc(t: ^testing.T) {
 		testing.expect_value(t, rem, v.rem)
 	}
 }
+
+@(test)
+i31_mkrand_mask :: proc(t: ^testing.T) {
+	// esize = 1057 (1024-bit prime): esize & 31 == 1 => top limb x[34] <= 1.
+	{
+		esize :: u32(1057)
+		x: [40]u32
+		x[0] = esize
+		for _ in 0..<64 {
+			_bigint.i31_mkrand(x[:], esize)
+			testing.expect(t, x[34] <= 1)
+		}
+	}
+
+	// esize = 1052 (1020-bit prime): esize & 31 == 28 => top limb x[33] has 28 random bits.
+	{
+		esize :: u32(1052)
+		x: [40]u32
+		x[0] = esize
+		or_acc: u32
+		for _ in 0..<64 {
+			_bigint.i31_mkrand(x[:], esize)
+			testing.expect(t, x[33] <= 0x0fff_ffff)
+			or_acc |= x[33]
+		}
+		testing.expect(t, (or_acc & 0x0fff_fff0) != 0)
+	}
+}
+
+@(test)
+i31_encode_zero :: proc(t: ^testing.T) {
+	Guard :: struct {
+		dst:    [8]byte,
+		canary: [24]byte,
+	}
+	g: Guard
+	for &b in g.dst {
+		b = 0xAA
+	}
+	for &b in g.canary {
+		b = 0xCC
+	}
+
+	zero: [4]u32
+	_bigint.i31_encode(g.dst[:], zero[:])
+
+	for b in g.dst {
+		testing.expect_value(t, b, byte(0))
+	}
+	for b in g.canary {
+		testing.expect_value(t, b, byte(0xCC))
+	}
+}
+
+@(test)
+i31_decode_dirty_tail :: proc(t: ^testing.T) {
+	buf: [16]u32
+	for &w in buf {
+		w = _bigint.I31_MASK
+	}
+
+	_bigint.i31_decode(buf[:], []byte{0x02})
+	testing.expect_value(t, buf[0], u32(2))
+	testing.expect_value(t, buf[1], u32(2))
+}
