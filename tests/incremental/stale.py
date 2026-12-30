@@ -219,7 +219,29 @@ main :: proc() {
 }
 """ % "\n\t\t".join(f"typeid_of(^[{i}]int)," for i in range(1000, 2700))
 
+STARTUP = """package main
+import "base:runtime"
+n: int
+@(init)
+mark :: proc "contextless" () {n = 42}
+main :: proc() {runtime.print_int(n)}
+"""
+
+FIELD_FLAGS = """package main
+import "base:runtime"
+Base :: struct {x: int}
+Thing :: struct {using b: Base}
+main :: proc() {
+	named := type_info_of(Thing).variant.(^runtime.Type_Info_Named)
+	record := named.base.variant.(^runtime.Type_Info_Struct)
+	runtime.print_int(int(transmute(u8)record.field_flags[0]))
+}
+"""
+
 OTHERS = {
+    "init changed to fini": ({"src/main.odin": STARTUP}, {"src/main.odin": STARTUP.replace("@(init)", "@(fini)")}, 42, 0),
+    "RTTI subtype flag on a using field": ({"src/main.odin": FIELD_FLAGS},
+                                           {"src/main.odin": FIELD_FLAGS.replace("using b", "using #subtype b")}, 1, 3),
     "cross-module RTTI reference": ({"src/main.odin": RTTI}, {"src/main.odin": RTTI.replace("[4018]", "[4019]")}, 0, 0),
     "feature flag of a file": tags("#+feature integer-division-by-zero:zero", (":zero", ":self"),
         '@(optimization_mode="none")\ndiv :: proc "contextless" (a, b: int) -> int {return a / b}',

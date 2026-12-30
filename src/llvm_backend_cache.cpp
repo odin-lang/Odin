@@ -829,16 +829,17 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 		lb_fp_objc_startup(info, startup);
 	}
 	fp_name(startup, info->entry_point);
-	for (Entity *e : info->init_procedures) {
-		fp_name(startup, e);
-	}
 
-	for (Entity *e : info->fini_procedures) {
-		fp_name(startup, e);
-	}
-
-	for (Entity *e : info->testing_procedures) {
-		fp_name(startup, e);
+	Array<Entity *> const lists[] = {
+		info->init_procedures,
+		info->fini_procedures,
+		info->testing_procedures
+	};
+	for (auto const &list : lists) {
+		fp_add(startup, list.count);
+		for (Entity *e : list) {
+			fp_name(startup, e);
+		}
 	}
 
 	// Include slot order, including holes.
@@ -854,6 +855,14 @@ gb_internal bool lb_fingerprint_modules(lbGenerator *gen, Fingerprint args_finge
 			fp_add(part, i);
 			fp_add(part, tt.hash);
 			fp_add(part, fp_layout(tt.type));
+
+			// NOTE(bill): The canonical type treats 'using' as a `#subtype`.
+			// RTTI records both flags separately.
+			if (tt.type->kind == Type_Struct) {
+				for (Entity *field : tt.type->Struct.fields) {
+					fp_add(part, lb_type_info_field_flags(field));
+				}
+			}
 
 			if (tt.type->kind == Type_Named && build_context.source_code_location_info != SourceCodeLocationInfo_None) {
 				Entity *e = tt.type->Named.type_name;
