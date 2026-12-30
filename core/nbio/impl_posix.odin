@@ -530,7 +530,7 @@ _open_sync :: proc(l: ^Event_Loop, path: string, dir: Handle, mode: File_Flags, 
 
 	handle = posix.openat(dir, cpath, sys_flags, transmute(posix.mode_t)posix._mode_t(transmute(u32)perm))
 	if handle < 0 {
-		err = FS_Error(posix.errno())
+		err = _fs_error(posix.errno())
 	}
 
 	return
@@ -869,7 +869,7 @@ close_exec :: proc(op: ^Operation) {
 	}
 
 	if posix.close(fd) != .OK {
-		op.close.err = FS_Error(posix.errno())
+		op.close.err = _fs_error(posix.errno())
 	}
 }
 
@@ -1032,7 +1032,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 				if op.sendfile.progress_updates {
 					stat: posix.stat_t
 					if posix.fstat(op.sendfile.file, &stat) != .OK {
-						op.sendfile.err = FS_Error(posix.errno())
+						op.sendfile.err = _fs_error(posix.errno())
 						return .Done
 					}
 					op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
@@ -1090,7 +1090,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 		if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 			stat: posix.stat_t
 			if posix.fstat(op.sendfile.file, &stat) != .OK {
-				op.sendfile.err = FS_Error(posix.errno())
+				op.sendfile.err = _fs_error(posix.errno())
 				return .Done
 			}
 			op.sendfile.nbytes = int(stat.st_size - posix.off_t(op.sendfile.offset))
@@ -1103,7 +1103,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> (result: Op_Re
 		if op.sendfile._impl.mapping == nil {
 			addr := posix.mmap(nil, uint(op.sendfile.nbytes), {.READ}, {}, op.sendfile.file, posix.off_t(op.sendfile.offset))
 			if addr == posix.MAP_FAILED {
-				op.sendfile.err = FS_Error(posix.errno())
+				op.sendfile.err = _fs_error(posix.errno())
 				return .Done
 			}
 			op.sendfile._impl.mapping = ([^]byte)(addr)[:op.sendfile.nbytes]
@@ -1176,7 +1176,7 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 			return .Pending
 		}
 
-		op.read.err = FS_Error(errno)
+		op.read.err = _fs_error(errno)
 		return .Done
 	} else if res == 0 {
 		if op.read.read == 0 {
@@ -1227,7 +1227,7 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 			return .Pending
 		}
 
-		op.write.err = FS_Error(errno)
+		op.write.err = _fs_error(errno)
 		return .Done
 	}
 
@@ -1268,7 +1268,7 @@ stat_exec :: proc(op: ^Operation) {
 
 	stat: posix.stat_t
 	if posix.fstat(op.stat.handle, &stat) != .OK {
-		op.stat.err = FS_Error(posix.errno())
+		op.stat.err = _fs_error(posix.errno())
 		return
 	}
 

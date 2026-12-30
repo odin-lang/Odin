@@ -163,10 +163,26 @@ read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
 			}, all = true)
 		}, all = true)
 
-		// Open errors: Not_Found and Exists.
+		// Open errors: Not_Found (direct and nested missing parent), Not_A_Directory, and Exists.
 		not_found_ok := false
 		nbio.open_poly2("definitely_does_not_exist_nbio_test_12345", t, &not_found_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
 			ev(t, op.open.err, nbio.FS_Error.Not_Found)
+			ok^ = true
+		})
+
+		nested_not_found_ok := false
+		nbio.open_poly2("definitely_does_not_exist_nbio_dir_12345/missing.txt", t, &nested_not_found_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			ev(t, op.open.err, nbio.FS_Error.Not_Found)
+			ok^ = true
+		})
+
+		not_dir_ok := false
+		nbio.open_poly2(FILENAME + "/child", t, &not_dir_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			when ODIN_OS == .Windows {
+				e(t, op.open.err == .Not_Found || op.open.err == .Not_A_Directory)
+			} else {
+				ev(t, op.open.err, nbio.FS_Error.Not_A_Directory)
+			}
 			ok^ = true
 		})
 
@@ -175,6 +191,43 @@ read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
 			ev(t, op.open.err, nbio.FS_Error.Exists)
 			ok^ = true
 		}, mode = {.Write, .Create, .Excl})
+
+		// Opening "." opens the current directory on all platforms.
+		dot_dir_ok := false
+		nbio.open_poly2(".", t, &dot_dir_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+			ev(t, op.open.err, nil)
+			if op.open.err != nil { return }
+			nbio.stat_poly2(op.open.handle, t, ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+				ev(t, op.stat.err, nil)
+				ev(t, op.stat.type, nbio.File_Type.Directory)
+				ok^ = true
+				nbio.close(op.stat.handle)
+			})
+		})
+
+		// Permission_Denied (POSIX EACCES normalization; skipped if running as root).
+		perm_ok := true
+		when ODIN_OS != .Windows {
+			NO_PERM_FILE :: "test_nbio_no_perm"
+			if np_f, np_err := os.create(NO_PERM_FILE); np_err == nil {
+				os.close(np_f)
+				if os.chmod(NO_PERM_FILE, {}) == nil {
+					if f, oerr := os.open(NO_PERM_FILE); oerr == .Permission_Denied {
+						perm_ok = false
+						nbio.open_poly2(NO_PERM_FILE, t, &perm_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
+							ev(t, op.open.err, nbio.FS_Error.Permission_Denied)
+							ok^ = true
+						})
+					} else if oerr == nil {
+						os.close(f)
+					}
+				}
+			}
+			defer {
+				_ = os.chmod(NO_PERM_FILE, {.Read_User, .Write_User})
+				_ = os.remove(NO_PERM_FILE)
+			}
+		}
 
 		// Stat invalid handle -> error.
 		stat_err_ok := false
@@ -185,7 +238,11 @@ read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
 
 		ev(t, nbio.run(), nil)
 		e(t, not_found_ok)
+		e(t, nested_not_found_ok)
+		e(t, not_dir_ok)
 		e(t, exists_ok)
+		e(t, dot_dir_ok)
+		e(t, perm_ok)
 		e(t, stat_err_ok)
 	}
 }

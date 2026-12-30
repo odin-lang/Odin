@@ -556,7 +556,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 			nil,
 		))
 		if dir == INVALID_HANDLE {
-			err = FS_Error(win.GetLastError())
+			err = _fs_error(win.System_Error(win.GetLastError()))
 			return
 		}
 	}
@@ -567,13 +567,21 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 
 	path, was_alloc := _normalize_path(name, l.allocator)
 	defer if was_alloc { delete(path, l.allocator) }
-
-	wpath := win.utf8_to_utf16(path, l.allocator)
-	defer delete(wpath, l.allocator)
-
-	if path == "" || wpath == nil {
+	if path == "" {
 		return INVALID_HANDLE, .Allocation_Failed
 	}
+
+	wpath: []u16
+	empty_w: u16
+	wpath_ptr: [^]u16 = &empty_w
+	if path != "." && path != `.\` {
+		wpath = win.utf8_to_utf16(path, l.allocator)
+		if wpath == nil {
+			return INVALID_HANDLE, .Allocation_Failed
+		}
+		wpath_ptr = raw_data(wpath)
+	}
+	defer delete(wpath, l.allocator)
 
 	path_len := len(wpath) * 2
 	if path_len > int(max(u16)) {
@@ -629,7 +637,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 					ObjectName = &{
 						Length        = u16(path_len),
 						MaximumLength = u16(path_len),
-						Buffer        = raw_data(wpath),
+						Buffer        = wpath_ptr,
 					},
 				},
 				&io_status,
@@ -652,7 +660,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 				assert(association_err == nil)
 				return
 			case:
-				err = FS_Error(syserr)
+				err = _fs_error(syserr)
 				return
 			}
 		}
@@ -669,7 +677,7 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 			ObjectName = &{
 				Length        = u16(path_len),
 				MaximumLength = u16(path_len),
-				Buffer        = raw_data(wpath),
+				Buffer        = wpath_ptr,
 			},
 		},
 		&io_status,
@@ -689,11 +697,8 @@ _open_sync :: proc(l: ^Event_Loop, name: string, dir: Handle, mode: File_Flags, 
 		// This shouldn't fail, we just created this file, with correct flags.
 		assert(association_err == nil)
 		return
-	case .ALREADY_EXISTS:
-		err = .Exists
-		return
 	case:
-		err = FS_Error(syserr)
+		err = _fs_error(syserr)
 		return
 	}
 
@@ -1012,7 +1017,7 @@ close_exec :: proc(op: ^Operation) {
 	switch h in op.close.subject {
 	case Handle:
 		if !win.CloseHandle(win.HANDLE(h)) {
-			op.close.err = FS_Error(win.GetLastError())
+			op.close.err = _fs_error(win.System_Error(win.GetLastError()))
 		}
 	case TCP_Socket:
 		if win.closesocket(win.SOCKET(h)) != win.NO_ERROR {
@@ -1234,7 +1239,7 @@ read_exec :: proc(op: ^Operation) -> Op_Result {
 				timers_add(op.l, op, op.read.expires)
 				return .Pending
 			}
-			op.read.err = FS_Error(err)
+			op.read.err = _fs_error(win.System_Error(err))
 		} else {
 			// The read completed synchronously with a failure status. `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`
 			// only suppresses the completion packet on success, so one is still queued for
@@ -1272,7 +1277,7 @@ read_callback :: proc(op: ^Operation) -> Op_Result {
 			return .Done
 		}
 	case:
-		op.read.err = FS_Error(err)
+		op.read.err = _fs_error(err)
 		return .Done
 	}
 
@@ -1318,7 +1323,7 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 				timers_add(op.l, op, op.write.expires)
 				return .Pending
 			}
-			op.write.err = FS_Error(err)
+			op.write.err = _fs_error(win.System_Error(err))
 		} else {
 			return .Pending
 		}
@@ -1347,7 +1352,7 @@ write_callback :: proc(op: ^Operation) -> Op_Result {
 		}
 		fallthrough
 	case:
-		op.write.err = FS_Error(err)
+		op.write.err = _fs_error(err)
 		return .Done
 	}
 
@@ -1788,7 +1793,7 @@ timeout_exec :: proc(op: ^Operation) -> Op_Result {
 stat :: proc(handle: Handle) -> (type: File_Type, size: i64, last_modified: time.Time, err: FS_Error) {
 	info: win.FILE_STANDARD_INFO
 	if !win.GetFileInformationByHandleEx(win.HANDLE(handle), .FileStandardInfo, &info, size_of(info)) {
-		err = FS_Error(win.GetLastError())
+		err = _fs_error(win.System_Error(win.GetLastError()))
 		return
 	}
 
