@@ -634,17 +634,22 @@ enum BuildFlagParamKind {
 	BuildFlagParam_COUNT,
 };
 
+enum BuildFlagOptions : u32 {
+	BuildFlag_AllowMultiple = 1u<<0,
+	BuildFlag_NoFingerprint = 1u<<1, // Include new flags in the object key by default.
+};
+
 struct BuildFlag {
 	BuildFlagKind      kind;
 	String             name;
 	BuildFlagParamKind param_kind;
 	u64                command_support;
-	bool               allow_multiple;
+	u32                options; // BuildFlagOptions
 };
 
 
-gb_internal void add_flag(Array<BuildFlag> *build_flags, BuildFlagKind kind, String name, BuildFlagParamKind param_kind, u64 command_support, bool allow_multiple=false) {
-	BuildFlag flag = {kind, name, param_kind, command_support, allow_multiple};
+gb_internal void add_flag(Array<BuildFlag> *build_flags, BuildFlagKind kind, String name, BuildFlagParamKind param_kind, u64 command_support, u32 options=0) {
+	BuildFlag flag = {kind, name, param_kind, command_support, options};
 	array_add(build_flags, flag);
 }
 
@@ -662,81 +667,40 @@ gb_internal void did_you_mean_flag(String flag) {
 	gb_printf_err("Unknown flag: '%.*s'\n", LIT(flag));
 }
 
-// Include new flags in the object key by default.
-gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
-	switch (kind) {
-	// Resolved defines and output names are tracked separately.
-	case BuildFlag_Define:
-	case BuildFlag_OutFile:
-
-	// Scheduling and cache controls
-	case BuildFlag_ThreadCount:
-	case BuildFlag_NoThreadedChecker:
-	case BuildFlag_KeepTempFiles:
-	case BuildFlag_InternalShuffleGlobalEntities:
-	case BuildFlag_InternalVerifyFingerprints:
-	case BuildFlag_Incremental:
-	case BuildFlag_VerifyIncremental:
-
-	// Timings and reports
-	case BuildFlag_InternalProfileProcedures:
-	case BuildFlag_InternalShadowOverlays:
-	case BuildFlag_InternalReuseOverlays:
-	case BuildFlag_InternalVerifyOverlays:
-	case BuildFlag_InternalVerifyOverlayLinks:
-	case BuildFlag_ShowTimings:
-	case BuildFlag_ShowMoreTimings:
-	case BuildFlag_ExportTimings:
-	case BuildFlag_ExportTimingsFile:
-	case BuildFlag_ShowDebugMessages:
-	case BuildFlag_ShowSystemCalls:
-	case BuildFlag_ShowImportGraph:
-	case BuildFlag_ShowDefineables:
-	case BuildFlag_ExportDefineables:
-	case BuildFlag_ExportLinkedLibraries:
-	case BuildFlag_ExportDependencies:
-	case BuildFlag_ExportDependenciesFile:
-
-	// Diagnostics. Keep -error-pos-style because programs can read ODIN_ERROR_POS_STYLE.
-	case BuildFlag_TerseErrors:
-	case BuildFlag_VerboseErrors:
-	case BuildFlag_JsonErrors:
-	case BuildFlag_MaxErrorCount:
-	case BuildFlag_DidYouMeanLimit:
-	case BuildFlag_IgnoreWarnings:
-	case BuildFlag_WarningsAsErrors:
-
-	// Linker inputs and output
-	case BuildFlag_ExtraLinkerFlags:
-	case BuildFlag_PrintLinkerFlags:
-	case BuildFlag_WindowsPdbName:
-	case BuildFlag_ResourceFile:
-		return false;
+gb_internal void report_unsupported_build_flag(BuildFlag const &flag) {
+	gb_printf_err("Unknown flag for 'odin %.*s': '%.*s'\n", LIT(build_context.command), LIT(flag.name));
+	gb_printf_err("'%.*s' is supported with the following commands:\n\t", LIT(flag.name));
+	char const *separator = "";
+	for (isize i = 0; i < gb_count_of(odin_command_strings); i++) {
+		if ((flag.command_support & (1ull<<i)) != 0) {
+			gb_printf_err("%s%s", separator, odin_command_strings[i]);
+			separator = ", ";
+		}
 	}
-	return true;
+	gb_printf_err("\n");
 }
 
 gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerprint) {
 	auto build_flags = array_make<BuildFlag>(heap_allocator(), 0, BuildFlag_COUNT);
 	add_flag(&build_flags, BuildFlag_Help,                    str_lit("help"),                      BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_SingleFile,              str_lit("file"),                      BuildFlagParam_None,    Command__does_build | Command__does_check);
-	add_flag(&build_flags, BuildFlag_OutFile,                 str_lit("out"),                       BuildFlagParam_String,  Command__does_build | Command_test | Command_doc | Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_OutFile,                 str_lit("out"),                       BuildFlagParam_String,  Command__does_build | Command_test | Command_doc | Command_bundle_android, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_OptimizationMode,        str_lit("o"),                         BuildFlagParam_String,  Command__does_build);
-	add_flag(&build_flags, BuildFlag_ShowTimings,             str_lit("show-timings"),              BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ShowMoreTimings,         str_lit("show-more-timings"),         BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ShowImportGraph,         str_lit("show-import-graph"),         BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ExportTimings,           str_lit("export-timings"),            BuildFlagParam_String,  Command__does_check);
-	add_flag(&build_flags, BuildFlag_ExportTimingsFile,       str_lit("export-timings-file"),       BuildFlagParam_String,  Command__does_check);
-	add_flag(&build_flags, BuildFlag_ExportDependencies,      str_lit("export-dependencies"),       BuildFlagParam_String,  Command__does_build);
-	add_flag(&build_flags, BuildFlag_ExportDependenciesFile,  str_lit("export-dependencies-file"),  BuildFlagParam_String,  Command__does_build);
+	add_flag(&build_flags, BuildFlag_ShowTimings,             str_lit("show-timings"),              BuildFlagParam_None,    Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ShowMoreTimings,         str_lit("show-more-timings"),         BuildFlagParam_None,    Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ShowImportGraph,         str_lit("show-import-graph"),         BuildFlagParam_None,    Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ExportTimings,           str_lit("export-timings"),            BuildFlagParam_String,  Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ExportTimingsFile,       str_lit("export-timings-file"),       BuildFlagParam_String,  Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ExportDependencies,      str_lit("export-dependencies"),       BuildFlagParam_String,  Command__does_build, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ExportDependenciesFile,  str_lit("export-dependencies-file"),  BuildFlagParam_String,  Command__does_build, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_ShowUnused,              str_lit("show-unused"),               BuildFlagParam_None,    Command_check);
 	add_flag(&build_flags, BuildFlag_ShowUnusedWithLocation,  str_lit("show-unused-with-location"), BuildFlagParam_None,    Command_check);
-	add_flag(&build_flags, BuildFlag_ShowSystemCalls,         str_lit("show-system-calls"),         BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_ThreadCount,             str_lit("thread-count"),              BuildFlagParam_Integer, Command_all);
-	add_flag(&build_flags, BuildFlag_KeepTempFiles,           str_lit("keep-temp-files"),           BuildFlagParam_None,    Command__does_build | Command_strip_semicolon);
-	add_flag(&build_flags, BuildFlag_Collection,              str_lit("collection"),                BuildFlagParam_String,  Command__does_check);
-	add_flag(&build_flags, BuildFlag_SandboxRoot,             str_lit("sandbox-root"),              BuildFlagParam_String,  Command__does_check, true);
-	add_flag(&build_flags, BuildFlag_Define,                  str_lit("define"),                    BuildFlagParam_String,  Command__does_check, true);
+	add_flag(&build_flags, BuildFlag_ShowSystemCalls,         str_lit("show-system-calls"),         BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ThreadCount,             str_lit("thread-count"),              BuildFlagParam_Integer, Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_KeepTempFiles,           str_lit("keep-temp-files"),           BuildFlagParam_None,    Command__does_build | Command_strip_semicolon, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_Collection,              str_lit("collection"),                BuildFlagParam_String,  Command__does_check, BuildFlag_AllowMultiple);
+	add_flag(&build_flags, BuildFlag_SandboxRoot,             str_lit("sandbox-root"),              BuildFlagParam_String,  Command__does_check, BuildFlag_AllowMultiple);
+	add_flag(&build_flags, BuildFlag_Define,                  str_lit("define"),                    BuildFlagParam_String,  Command__does_check, BuildFlag_AllowMultiple | BuildFlag_NoFingerprint); // Resolved values are tracked separately.
 	add_flag(&build_flags, BuildFlag_BuildMode,               str_lit("build-mode"),                BuildFlagParam_String,  Command__does_build); // Commands_build is not used to allow for a better error message
 	add_flag(&build_flags, BuildFlag_KeepExecutable,          str_lit("keep-executable"),           BuildFlagParam_None,    Command__does_build | Command_test);
 	add_flag(&build_flags, BuildFlag_Target,                  str_lit("target"),                    BuildFlagParam_String,  Command__does_check);
@@ -757,21 +721,21 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_NoEscapeAnalysis,        str_lit("no-escape-analysis"),        BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoAtomicAnalysis,        str_lit("no-atomic-analysis"),        BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_Linker,                  str_lit("linker"),                    BuildFlagParam_String,  Command__does_build);
-	add_flag(&build_flags, BuildFlag_Incremental,             str_lit("incremental"),               BuildFlagParam_OptionalString, Command__does_build);
-	add_flag(&build_flags, BuildFlag_VerifyIncremental,       str_lit("verify-incremental"),        BuildFlagParam_OptionalString, Command__does_build);
+	add_flag(&build_flags, BuildFlag_Incremental,             str_lit("incremental"),               BuildFlagParam_OptionalString, Command__does_build, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_VerifyIncremental,       str_lit("verify-incremental"),        BuildFlagParam_OptionalString, Command__does_build, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_UseSeparateModules,      str_lit("use-separate-modules"),      BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_UseSingleModule,         str_lit("use-single-module"),         BuildFlagParam_None,    Command__does_build);
-	add_flag(&build_flags, BuildFlag_NoThreadedChecker,       str_lit("no-threaded-checker"),       BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ShowDebugMessages,       str_lit("show-debug-messages"),       BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_DidYouMeanLimit,         str_lit("did-you-mean-limit"),        BuildFlagParam_Integer, Command__does_check);
+	add_flag(&build_flags, BuildFlag_NoThreadedChecker,       str_lit("no-threaded-checker"),       BuildFlagParam_None,    Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ShowDebugMessages,       str_lit("show-debug-messages"),       BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_DidYouMeanLimit,         str_lit("did-you-mean-limit"),        BuildFlagParam_Integer, Command__does_check, BuildFlag_NoFingerprint);
 
-	add_flag(&build_flags, BuildFlag_ShowDefineables,         str_lit("show-defineables"),          BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ExportDefineables,       str_lit("export-defineables"),        BuildFlagParam_String,  Command__does_check);
+	add_flag(&build_flags, BuildFlag_ShowDefineables,         str_lit("show-defineables"),          BuildFlagParam_None,    Command__does_check, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ExportDefineables,       str_lit("export-defineables"),        BuildFlagParam_String,  Command__does_check, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_Overlay,                 str_lit("overlay"),                   BuildFlagParam_String,  Command__does_check);
 	add_flag(&build_flags, BuildFlag_Workspace,               str_lit("workspace"),                 BuildFlagParam_None,    Command_check);
 	add_flag(&build_flags, BuildFlag_ExportSemantics,         str_lit("export-semantics"),          BuildFlagParam_String,  Command_check);
 	add_flag(&build_flags, BuildFlag_ExportSemanticsFile,     str_lit("export-semantics-file"),     BuildFlagParam_String,  Command_check);
-	add_flag(&build_flags, BuildFlag_ExportSemanticsFor,      str_lit("export-semantics-for"),      BuildFlagParam_String,  Command_check, true);
+	add_flag(&build_flags, BuildFlag_ExportSemanticsFor,      str_lit("export-semantics-for"),      BuildFlagParam_String,  Command_check, BuildFlag_AllowMultiple);
 	add_flag(&build_flags, BuildFlag_IgnoreUnusedDefineables, str_lit("ignore-unused-defineables"), BuildFlagParam_None,    Command__does_check);
 
 	add_flag(&build_flags, BuildFlag_Vet,                     str_lit("vet"),                       BuildFlagParam_None,    Command__does_check);
@@ -792,9 +756,9 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_VetAtomicAccess,         str_lit("vet-atomic-access"),         BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_VetPackages,             str_lit("vet-packages"),              BuildFlagParam_String,  Command__does_check);
 
-	add_flag(&build_flags, BuildFlag_CustomAttribute,         str_lit("custom-attribute"),          BuildFlagParam_String,  Command__does_check, true);
+	add_flag(&build_flags, BuildFlag_CustomAttribute,         str_lit("custom-attribute"),          BuildFlagParam_String,  Command__does_check, BuildFlag_AllowMultiple);
 	add_flag(&build_flags, BuildFlag_IgnoreUnknownAttributes, str_lit("ignore-unknown-attributes"), BuildFlagParam_None,    Command__does_check);
-	add_flag(&build_flags, BuildFlag_ExtraLinkerFlags,        str_lit("extra-linker-flags"),        BuildFlagParam_String,  Command__does_build);
+	add_flag(&build_flags, BuildFlag_ExtraLinkerFlags,        str_lit("extra-linker-flags"),        BuildFlagParam_String,  Command__does_build, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_ExtraAssemblerFlags,     str_lit("extra-assembler-flags"),     BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_Microarch,               str_lit("microarch"),                 BuildFlagParam_String,  Command__does_build);
 	add_flag(&build_flags, BuildFlag_TargetFeatures,          str_lit("target-features"),           BuildFlagParam_String,  Command__does_build);
@@ -822,25 +786,25 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 
 	add_flag(&build_flags, BuildFlag_ObfuscateSourceCodeLocations, str_lit("obfuscate-source-code-locations"), BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_SourceCodeLocations, 		str_lit("source-code-locations"), 		BuildFlagParam_String,  Command__does_build);
-	add_flag(&build_flags, BuildFlag_PathPrefixMap,           str_lit("path-prefix-map"),           BuildFlagParam_String,  Command__does_check, true);
+	add_flag(&build_flags, BuildFlag_PathPrefixMap,           str_lit("path-prefix-map"),           BuildFlagParam_String,  Command__does_check, BuildFlag_AllowMultiple);
 
 	add_flag(&build_flags, BuildFlag_Short,                   str_lit("short"),                     BuildFlagParam_None,    Command_doc);
 	add_flag(&build_flags, BuildFlag_InSourceOrder,           str_lit("in-source-order"),           BuildFlagParam_None,    Command_doc);
 	add_flag(&build_flags, BuildFlag_AllPackages,             str_lit("all-packages"),              BuildFlagParam_None,    Command_doc | Command_test | Command_build);
 	add_flag(&build_flags, BuildFlag_DocFormat,               str_lit("doc-format"),                BuildFlagParam_None,    Command_doc);
 
-	add_flag(&build_flags, BuildFlag_IgnoreWarnings,          str_lit("ignore-warnings"),           BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_WarningsAsErrors,        str_lit("warnings-as-errors"),        BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_TerseErrors,             str_lit("terse-errors"),              BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_VerboseErrors,           str_lit("verbose-errors"),            BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_JsonErrors,              str_lit("json-errors"),               BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_ErrorPosStyle,           str_lit("error-pos-style"),           BuildFlagParam_String,  Command_all);
-	add_flag(&build_flags, BuildFlag_MaxErrorCount,           str_lit("max-error-count"),           BuildFlagParam_Integer, Command_all);
+	add_flag(&build_flags, BuildFlag_IgnoreWarnings,          str_lit("ignore-warnings"),           BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_WarningsAsErrors,        str_lit("warnings-as-errors"),        BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_TerseErrors,             str_lit("terse-errors"),              BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_VerboseErrors,           str_lit("verbose-errors"),            BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_JsonErrors,              str_lit("json-errors"),               BuildFlagParam_None,    Command_all, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_ErrorPosStyle,           str_lit("error-pos-style"),           BuildFlagParam_String,  Command_all); // Programs can read ODIN_ERROR_POS_STYLE.
+	add_flag(&build_flags, BuildFlag_MaxErrorCount,           str_lit("max-error-count"),           BuildFlagParam_Integer, Command_all, BuildFlag_NoFingerprint);
 
 	add_flag(&build_flags, BuildFlag_MinLinkLibs,             str_lit("min-link-libs"),             BuildFlagParam_None,    Command__does_build);
-	add_flag(&build_flags, BuildFlag_ExportLinkedLibraries,   str_lit("export-linked-libs-file"),   BuildFlagParam_String,  Command__does_check);
+	add_flag(&build_flags, BuildFlag_ExportLinkedLibraries,   str_lit("export-linked-libs-file"),   BuildFlagParam_String,  Command__does_check, BuildFlag_NoFingerprint);
 
-	add_flag(&build_flags, BuildFlag_PrintLinkerFlags,        str_lit("print-linker-flags"),        BuildFlagParam_None,    Command_build);
+	add_flag(&build_flags, BuildFlag_PrintLinkerFlags,        str_lit("print-linker-flags"),        BuildFlagParam_None,    Command_build, BuildFlag_NoFingerprint);
 
 	add_flag(&build_flags, BuildFlag_IntegerDivisionByZero,   str_lit("integer-division-by-zero"),  BuildFlagParam_String, Command__does_check);
 
@@ -855,12 +819,12 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalIgnoreLLVMBuild, str_lit("internal-ignore-llvm-build"),BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalIgnorePanic,     str_lit("internal-ignore-panic"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalModulePerFile,   str_lit("internal-module-per-file"),  BuildFlagParam_None,    Command_all);
-	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalReuseOverlays,     str_lit("internal-reuse-overlays"),      BuildFlagParam_None,           Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalVerifyOverlays,     str_lit("internal-verify-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test);
+	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_InternalReuseOverlays,     str_lit("internal-reuse-overlays"),      BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_InternalVerifyOverlays,     str_lit("internal-verify-overlays"),     BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_InternalShadowOverlays,     str_lit("internal-shadow-overlays"),     BuildFlagParam_None,           Command_build | Command_test, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalNoInline,        str_lit("internal-no-inline"),        BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalByReference,     str_lit("internal-by-reference"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalWeakMonomorphization, str_lit("internal-weak-monomorphization"), BuildFlagParam_None, Command_all);
@@ -868,19 +832,19 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalLLVMNoSROA,      str_lit("internal-llvm-no-sroa"), BuildFlagParam_None, Command_all);
 	add_flag(&build_flags, BuildFlag_InternalEnableRVO,       str_lit("internal-enable-rvo"), BuildFlagParam_None, Command_all);
 	add_flag(&build_flags, BuildFlag_InternalGlobalEntityGraph, str_lit("internal-global-entity-graph"), BuildFlagParam_None, Command__does_check);
-	add_flag(&build_flags, BuildFlag_InternalShuffleGlobalEntities, str_lit("internal-shuffle-global-entities"), BuildFlagParam_Integer, Command__does_check);
+	add_flag(&build_flags, BuildFlag_InternalShuffleGlobalEntities, str_lit("internal-shuffle-global-entities"), BuildFlagParam_Integer, Command__does_check, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_InternalCheckGlobalEdges, str_lit("internal-check-global-edges"), BuildFlagParam_None, Command__does_check);
 
 
-	add_flag(&build_flags, BuildFlag_Sanitize,                str_lit("sanitize"),                  BuildFlagParam_String,  Command__does_build, true);
+	add_flag(&build_flags, BuildFlag_Sanitize,                str_lit("sanitize"),                  BuildFlagParam_String,  Command__does_build, BuildFlag_AllowMultiple);
 	add_flag(&build_flags, BuildFlag_LTO,                     str_lit("lto"),                       BuildFlagParam_String,  Command__does_build);
 
 
 #if defined(GB_SYSTEM_WINDOWS)
 	add_flag(&build_flags, BuildFlag_IgnoreVsSearch,          str_lit("ignore-vs-search"),          BuildFlagParam_None,    Command__does_build);
 #endif
-	add_flag(&build_flags, BuildFlag_ResourceFile,            str_lit("resource"),                  BuildFlagParam_String,  Command__does_build);
-	add_flag(&build_flags, BuildFlag_WindowsPdbName,          str_lit("pdb-name"),                  BuildFlagParam_String,  Command__does_build);
+	add_flag(&build_flags, BuildFlag_ResourceFile,            str_lit("resource"),                  BuildFlagParam_String,  Command__does_build, BuildFlag_NoFingerprint);
+	add_flag(&build_flags, BuildFlag_WindowsPdbName,          str_lit("pdb-name"),                  BuildFlagParam_String,  Command__does_build, BuildFlag_NoFingerprint);
 	add_flag(&build_flags, BuildFlag_Subsystem,               str_lit("subsystem"),                 BuildFlagParam_String,  Command__does_build);
 
 	add_flag(&build_flags, BuildFlag_AndroidKeystore,         str_lit("android-keystore"),          BuildFlagParam_String,  Command_bundle_android);
@@ -928,16 +892,13 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		String param = {};
 		if (end < flag.len-1) param = substring(flag, 2+end, flag.len);
 
-		bool is_supported = true;
 		bool found = false;
-
-		BuildFlag found_bf = {};
 		for (BuildFlag const &bf : build_flags) {
 			if (bf.name == name) {
 				found = true;
-				found_bf = bf;
 				if ((bf.command_support & build_context.command_kind) == 0) {
-					is_supported = false;
+					report_unsupported_build_flag(bf);
+					bad_flags = true;
 					break;
 				}
 
@@ -1322,9 +1283,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							}
 
 							add_library_collection(name, path_trim_trailing_separators(fullpath));
-
-							// NOTE(bill): Allow for multiple library collections
-							continue;
+							break;
 						}
 						case BuildFlag_SandboxRoot: {
 							GB_ASSERT(value.kind == ExactValue_String);
@@ -1346,7 +1305,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							if (is_dir) {
 								array_add(&build_context.sandbox_roots, path_spelled(a, path));
 							}
-							continue;
+							break;
 						}
 						case BuildFlag_Define: {
 							GB_ASSERT(value.kind == ExactValue_String);
@@ -2015,25 +1974,14 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.module_per_file = true;
 							build_context.use_separate_modules = true;
 							break;
-						case BuildFlag_InternalVerifyFingerprints:
 						case BuildFlag_Incremental:
+							bad_flags |= !set_fingerprint_mode(Fingerprint_ReuseObjects, value.value_string);
+							break;
 						case BuildFlag_VerifyIncremental:
-							if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-								gb_printf_err("Choose only one of -incremental, -verify-incremental or fingerprint diagnostics\n");
-								bad_flags = true;
-								break;
-							}
-
-							if (bf.kind == BuildFlag_Incremental) {
-								build_context.fingerprint_mode = Fingerprint_ReuseObjects;
-							} else if (bf.kind == BuildFlag_VerifyIncremental) {
-								build_context.fingerprint_mode = Fingerprint_VerifyObjects;
-							} else {
-								build_context.fingerprint_mode = Fingerprint_Diagnostics;
-							}
-
-							build_context.fingerprint_dir      = value.value_string;
-							build_context.use_separate_modules = true;
+							bad_flags |= !set_fingerprint_mode(Fingerprint_VerifyObjects, value.value_string);
+							break;
+						case BuildFlag_InternalVerifyFingerprints:
+							bad_flags |= !set_fingerprint_mode(Fingerprint_Diagnostics, value.value_string);
 							break;
 						case BuildFlag_InternalReuseOverlays:
 							build_context.internal_reuse_overlays = true;
@@ -2257,34 +2205,19 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 						}
 					}
 
-					if (!bf.allow_multiple) {
+					if ((bf.options & BuildFlag_AllowMultiple) == 0) {
 						set_flags[bf.kind] = ok;
 					}
+				}
+				if ((bf.options & BuildFlag_NoFingerprint) == 0) {
+					fp_add(args_fingerprint, args[i]);
 				}
 				break;
 			}
 		}
-		if (found && !is_supported) {
-			gb_printf_err("Unknown flag for 'odin %.*s': '%.*s'\n", LIT(build_context.command), LIT(name));
-			gb_printf_err("'%.*s' is supported with the following commands:\n", LIT(name));
-			gb_printf_err("\t");
-			i32 count = 0;
-			for (u64 i = 0; i < 64; i++) {
-				if (found_bf.command_support & (1ull<<i)) {
-					if (count > 0) {
-						gb_printf_err(", ");
-					}
-					gb_printf_err("%s", odin_command_strings[i]);
-					count += 1;
-				}
-			}
-			gb_printf_err("\n");
-			bad_flags = true;
-		} else if (!found) {
+		if (!found) {
 			did_you_mean_flag(name);
 			bad_flags = true;
-		} else if (build_flag_in_fingerprint(found_bf.kind)) {
-			fp_add(args_fingerprint, args[i]);
 		}
 	}
 
@@ -2331,44 +2264,8 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		bad_flags = true;
 	}
 
-	bool overlay_link = build_context.build_mode == BuildMode_Executable &&
-	                    !build_context.print_linker_flags &&
-	                    build_context.extra_linker_flags.len == 0;
-	FingerprintMode mode = build_context.fingerprint_mode;
-	if (build_context.internal_reuse_overlays) {
-		if (!overlay_link ||
-		    mode != Fingerprint_ReuseObjects ||
-		    build_context.internal_verify_overlays ||
-		    build_context.optimization_level > OptimizationLevel_Minimal ||
-		    build_context.sanitizer_flags != 0 ||
-		    build_context.keep_temp_files) {
-			gb_printf_err("-internal-reuse-overlays requires -incremental, -o:none or -o:minimal and an executable "
-			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
-			bad_flags = true;
-		}
-	} else if (build_context.internal_verify_overlay_links) {
-		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
-			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
-			bad_flags = true;
-		}
-	} else if (build_context.internal_shadow_overlays && mode != Fingerprint_VerifyObjects) {
-		char const *flag = build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays";
-		gb_printf_err("-%s requires -verify-incremental\n", flag);
+	if (!validate_incremental_build_flags()) {
 		bad_flags = true;
-	} else if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
-		gb_printf_err("-internal-profile-procedures requires -incremental or -verify-incremental\n");
-		bad_flags = true;
-	}
-
-	if (mode != Fingerprint_Disabled) {
-		if (build_context.use_single_module ||
-		    build_context.ignore_llvm_build ||
-		    build_context.lto_kind != LTO_None ||
-		    build_context.build_mode == BuildMode_LLVM_IR ||
-		    build_context.build_mode == BuildMode_Assembly) {
-			gb_printf_err("Incremental compilation and fingerprint verification require separate native objects without LTO\n");
-			bad_flags = true;
-		}
 	}
 
 	if (build_context.did_you_mean_limit == 0) build_context.did_you_mean_limit = DEFAULT_DID_YOU_MEAN_LIMIT;
@@ -2900,6 +2797,15 @@ gb_internal void show_timings(Checker *c, Timings *t) {
 			gb_printf_err("us/bytes     - %.3f\n", 1.0e6*total_time/cast(f64)total_file_size);
 			gb_printf_err("\n");
 		}
+	}
+}
+
+gb_internal void show_build_reports(Checker *checker) {
+	if (build_context.show_timings) {
+		show_timings(checker, &global_timings);
+	}
+	if (build_context.show_import_graph) {
+		show_import_graph(checker);
 	}
 }
 
@@ -4715,16 +4621,7 @@ int main(int arg_count, char const **arg_ptr) {
 		gb_printf("%.*s", LIT(odin_root_dir()));
 		return 0;
 	} else if (command == "clear-cache") {
-		// setup_args drops empty arguments. An empty path must not clear the default cache.
-		bool has_path = args.count == 3;
-		if (args.count != arg_count ||
-		    args.count > 3 ||
-		    (has_path && args[2][0] == '-')) {
-			gb_printf_err("Usage: odin clear-cache [directory]\n");
-			return 1;
-		}
-		String path = has_path ? args[2] : str_lit(".odin-cache");
-		return try_clear_cache(path) ? 0 : 1;
+		return try_clear_cache(args, arg_count) ? 0 : 1;
 	} else {
 		String argv1 = {};
 		if (args.count > 1) {
@@ -4887,10 +4784,6 @@ int main(int arg_count, char const **arg_ptr) {
 	}
 
 	init_build_context(selected_target_metrics ? selected_target_metrics->metrics : nullptr, selected_subtarget);
-	if (build_context.fingerprint_mode != Fingerprint_Disabled && !build_context.use_separate_modules) {
-		gb_printf_err("Fingerprinting and object caching require a target that supports separate modules\n");
-		return 1;
-	}
 	// if (build_context.word_size == 4 && build_context.metrics.os != TargetOs_js) {
 	// 	print_usage_line(0, "%.*s 32-bit is not yet supported for this platform", LIT(args[0]));
 	// 	return 1;
@@ -5037,9 +4930,9 @@ int main(int arg_count, char const **arg_ptr) {
 			// If the negative exists, override the existing value with the current one.
 			String neg_feature_str = clone_string(temporary_allocator(), feature_str);
 			switch (*neg_feature_str.text) {
-				case '+': *neg_feature_str.text = '-'; break;
-				case '-': *neg_feature_str.text = '+'; break;
-				default: GB_ASSERT(false); break;
+			case '+': *neg_feature_str.text = '-'; break;
+			case '-': *neg_feature_str.text = '+'; break;
+			default: GB_ASSERT(false); break;
 			}
 
 			string_set_remove(&build_context.target_features_set, neg_feature_str);
@@ -5165,12 +5058,7 @@ int main(int arg_count, char const **arg_ptr) {
 		}
 		generate_documentation(checker);
 
-		if (build_context.show_timings) {
-			show_timings(checker, &global_timings);
-		}
-		if (build_context.show_import_graph) {
-			show_import_graph(checker);
-		}
+		show_build_reports(checker);
 		return 0;
 	}
 
@@ -5179,12 +5067,7 @@ int main(int arg_count, char const **arg_ptr) {
 			print_show_unused(checker);
 		}
 
-		if (build_context.show_timings) {
-			show_timings(checker, &global_timings);
-		}
-		if (build_context.show_import_graph) {
-			show_import_graph(checker);
-		}
+		show_build_reports(checker);
 
 		if (global_error_collector.count != 0) {
 			return 1;
@@ -5194,83 +5077,24 @@ int main(int arg_count, char const **arg_ptr) {
 	}
 
 	{
-		lbGenerator *gen = permanent_alloc_item<lbGenerator>();
-		if (!lb_init_generator(gen, checker)) {
+		lbBuild build = {};
+		defer (lb_build_close(&build));
+		if (!lb_build(&build, checker, args_fingerprint)) {
 			return 1;
 		}
 
-		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-			MAIN_TIME_SECTION("Fingerprint modules");
-			if (!lb_fingerprint_modules(gen, args_fingerprint)) {
-				return 1;
-			}
-		}
-
-		// NOTE(bill): The linker reads cache hits directly.
-		// Hold the lock across retries and until the linker has finished consuming this snapshot.
-		lbProjectCache cache = {};
-		bool use_cache = lb_using_object_cache() && !fp_incomplete.load();
-		if (use_cache) {
-			if (!lb_cache_open(&cache, checker)) {
-				return 1;
-			}
-			gen->cache = &cache;
-		}
-		defer (if (use_cache) {
-			gb_file_close(&cache.lock);
-		});
-
-		gbString label_code_gen = gb_string_make(heap_allocator(), "LLVM API Code Gen");
-		if (gen->all_modules.count > 1) {
-			label_code_gen = gb_string_append_fmt(label_code_gen, " ( %4td modules )", gen->all_modules.count);
-		}
-		MAIN_TIME_SECTION_WITH_LEN(label_code_gen, gb_string_length(label_code_gen));
-		bool generated = lb_generate_code(gen);
-		while (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
-			// Retry once for changed consumers.
-			// Either attempt may discover a reason to regenerate the whole program.
-			if (gen->cache == nullptr || (gen->previous != nullptr && !cache.rebuild && !fp_incomplete.load())) {
-				return 1;
-			}
-			for (Entity *e : gen->info->entities) {
-				e->code_gen_module = nullptr;
-			}
-			lbGenerator *previous = gen;
-			gen = permanent_alloc_item<lbGenerator>();
-			gen->previous = previous;
-			gen->cache = previous->cache;
-			if (!lb_init_generator(gen, checker) || !lb_fingerprint_modules(gen, args_fingerprint)) {
-				return 1;
-			}
-			generated = lb_generate_code(gen);
-		}
-		if (generated) {
-			switch (build_context.build_mode) {
-			case BuildMode_Executable:
-			case BuildMode_StaticLibrary:
-			case BuildMode_DynamicLibrary:
-				i32 result = linker_stage(gen);
-				if (result) {
-					if (build_context.show_timings) {
-						show_timings(checker, &global_timings);
-					}
-					if (build_context.show_import_graph) {
-						show_import_graph(checker);
-					}
-
-					if (build_context.export_dependencies_format != DependenciesExportUnspecified) {
-						export_dependencies(checker);
-					}
-					return result;
-				} else {
-					if (build_context.export_linked_libs_path != "") {
-						export_linked_libraries(gen);
-					}
+		if (build.linker_data != nullptr) {
+			i32 result = linker_stage(build.linker_data);
+			if (result != 0) {
+				show_build_reports(checker);
+				if (build_context.export_dependencies_format != DependenciesExportUnspecified) {
+					export_dependencies(checker);
 				}
-				break;
+				return result;
 			}
-		} else if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-			return 1;
+			if (build_context.export_linked_libs_path.len != 0) {
+				export_linked_libraries(build.linker_data);
+			}
 		}
 	}
 
@@ -5286,12 +5110,7 @@ int main(int arg_count, char const **arg_ptr) {
 		export_dependencies(checker);
 	}
 
-	if (build_context.show_timings) {
-		show_timings(checker, &global_timings);
-	}
-	if (build_context.show_import_graph) {
-		show_import_graph(checker);
-	}
+	show_build_reports(checker);
 
 	if (run_output && build_context.build_mode == BuildMode_Executable) {
 		String exe_name = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Output]);

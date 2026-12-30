@@ -224,7 +224,16 @@ gb_internal CacheClearResult cache_clear_project(String dir) {
 	return file_close_and_remove_locked(&file, lock) ? CacheClear_Cleared : CacheClear_Failed;
 }
 
-gb_internal bool try_clear_cache(String path) {
+gb_internal bool try_clear_cache(Array<String> const &args, int arg_count) {
+	bool has_path = args.count == 3;
+	if (args.count != arg_count ||
+	    args.count > 3 ||
+	    (has_path && args[2][0] == '-')) {
+		gb_printf_err("Usage: odin clear-cache [directory]\n");
+		return false;
+	}
+	String path = has_path ? args[2] : str_lit(".odin-cache");
+
 	TEMPORARY_ALLOCATOR_GUARD();
 	String root = path_spelled(temporary_allocator(), path);
 	if (root.len == 0 || path_is_root(root)) {

@@ -573,7 +573,7 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 
 	// Only the object cache changes the partition. The debug constant and
 	// the code that embeds its value can be emitted in a single small object.
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		for (auto const &entry : builtin_pkg->scope->elements) {
 			Entity *e = entry.value;
 			if (e != nullptr && is_volatile_constant(e) && (e->flags & EntityFlag_Used) != 0) {

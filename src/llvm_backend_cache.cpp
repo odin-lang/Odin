@@ -393,7 +393,7 @@ gb_internal void lb_cache_input(lbModule *m, u64 key, bool checksum) {
 // Lowering calls runtime procedures which nothing in the module names.
 gb_internal void lb_cache_entity_input(lbModule *m, Entity *e) {
 	// The backend makes the RTTI table itself. Each index into it is an input instead.
-	if (lb_using_object_cache() && e != lb_global_type_info_data_entity) {
+	if (build_uses_object_cache() && e != lb_global_type_info_data_entity) {
 		lb_cache_input(m, e->interface_fingerprint.load(std::memory_order_relaxed));
 	}
 }
@@ -406,7 +406,7 @@ gb_internal u64 lb_rtti_key(u64 id, isize index) {
 }
 
 gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index) {
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		lb_cache_input(m, lb_rtti_key(id, index));
 	}
 }
@@ -577,7 +577,7 @@ gb_internal WORKER_TASK_PROC(lb_fp_modules_worker) {
 			AstFile *file = lb_debug_compile_unit_file(m);
 			if (file != nullptr) {
 				fp_add(h, file->fullpath);
-				if (!lb_using_object_cache() || build_context.metrics.os != TargetOs_windows) {
+				if (!build_uses_object_cache() || build_context.metrics.os != TargetOs_windows) {
 					fp_add(h, lb_fp_checksum(file));
 				}
 			}
@@ -711,7 +711,7 @@ gb_internal void lb_init_module_fingerprint(lbModule *m, isize index, u64 id) {
 	}
 	m->fingerprint->index = index;
 	m->fingerprint->id = id;
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		m->type_observer = permanent_alloc_item<TypeObserver>();
 		m->type_observer->layouts = &m->fingerprint->current.deps[lbCache_Inputs];
 	}
@@ -988,19 +988,14 @@ gb_internal bool lb_emit_diagnostic_object(lbModule *m) {
 	return true;
 }
 
-// A snapshot describes one complete build. Objects are immutable and may be
-// shared between snapshots. Publish the manifest last, after all workers finish.
-gb_internal bool lb_using_object_cache(void) {
-	return build_context.fingerprint_mode == Fingerprint_ReuseObjects ||
-	       build_context.fingerprint_mode == Fingerprint_VerifyObjects;
-}
-
 gb_internal bool lb_show_object_cache_stats(void) {
 	return build_context.fingerprint_mode == Fingerprint_VerifyObjects ||
 	       (build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
 	        (build_context.show_timings || build_context.show_debug_messages));
 }
 
+// A snapshot describes one complete build. Objects are immutable and may be
+// shared between snapshots. Publish the manifest last, after all workers finish.
 struct lbProjectCache {
 	String dir;
 	String manifest;
@@ -1469,7 +1464,7 @@ gb_internal u64 lb_cache_debug_type_key(String name, Type *type) {
 }
 
 gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type) {
-	if (lb_using_object_cache() && !m->is_debug_types_module) {
+	if (build_uses_object_cache() && !m->is_debug_types_module) {
 		array_add(&m->fingerprint->current.deps[lbCache_Types], lb_cache_debug_type_key(name, type));
 	}
 }
@@ -1600,7 +1595,7 @@ gb_internal bool lb_cache_has_reference(Array<u64> const &names, String name) {
 }
 
 gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name) {
-	if (lb_using_object_cache() && (m->overlay_source == nullptr || build_context.internal_reuse_overlays)) {
+	if (build_uses_object_cache() && (m->overlay_source == nullptr || build_context.internal_reuse_overlays)) {
 		auto &refs = m->fingerprint->current.deps[lbCache_References];
 		array_add(&refs, cast(u64)owner->fingerprint->index);
 		array_add(&refs, lb_cache_hash(name));
@@ -1752,7 +1747,7 @@ gb_internal bool lb_cache_objc_startup(lbGenerator *gen) {
 }
 
 gb_internal void lb_cache_view(lbModule *m, String view) {
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		lb_cache_append_bytes(&m->fingerprint->current.deps[lbCache_Views], view);
 	}
 }

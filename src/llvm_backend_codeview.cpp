@@ -23,7 +23,7 @@ gb_internal IMAGE_FILE_HEADER *lb_coff_header(String object) {
 #if defined(GB_SYSTEM_WINDOWS) && LLVM_VERSION_MAJOR >= 22
 
 gb_internal bool lb_can_patch_codeview() {
-	return build_context.ODIN_DEBUG && lb_using_object_cache() &&
+	return build_context.ODIN_DEBUG && build_uses_object_cache() &&
 	       build_context.metrics.os == TargetOs_windows && build_context.metrics.arch == TargetArch_amd64 &&
 	       build_context.path_prefix_maps.count == 0;
 }

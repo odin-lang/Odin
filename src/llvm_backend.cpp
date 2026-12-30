@@ -4121,7 +4121,7 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 		m->curr_procedure = p;
 		// Each copy of a $ argument's body depends on its resolved bindings
 		// and source positions, even in a different specialization's module.
-		if (lb_using_object_cache() && p->entity != nullptr && p->entity->Procedure.is_anonymous) {
+		if (build_uses_object_cache() && p->entity != nullptr && p->entity->Procedure.is_anonymous) {
 			DeclFingerprint *fp = p->entity->decl_info->fingerprint;
 			if (fp != nullptr && (fp->flags & DeclFingerprint_ConstantProcLiteral) != 0) {
 				lb_cache_input(m, fp->locations);
@@ -4931,7 +4931,7 @@ gb_internal bool lb_generate_ir(lbGenerator *gen, bool do_threading, String llvm
 
 	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
 		lb_define_loads(gen);
-		if (lb_using_object_cache()) {
+		if (build_uses_object_cache()) {
 			lb_cache_check_shared(gen);
 			if (gen->retry) {
 				return false;
@@ -5053,7 +5053,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
 
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		TIME_SECTION("Object Cache Lookup");
 		lb_cache_plan(gen);
 		// Removing the last user can change startup even if no surviving module needs IR.
@@ -5169,5 +5169,109 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		return lb_overlay_link(gen) && lb_cache_finish(gen, 0);
 	}
 #endif
+	return true;
+}
+
+struct lbBuild {
+	lbProjectCache *cache;
+	LinkerData *    linker_data;
+};
+
+gb_internal void lb_build_close(lbBuild *build) {
+	// The linker reads cached objects directly. A fallback can clear gen->cache,
+	// so the build owns the lock until the linker has finished.
+	if (build->cache != nullptr) {
+		gb_file_close(&build->cache->lock);
+	}
+}
+
+gb_internal lbGenerator *lb_prepare_generator(Checker *checker, Fingerprint args_fingerprint, lbGenerator *previous = nullptr) {
+	lbGenerator *gen = permanent_alloc_item<lbGenerator>();
+	if (previous != nullptr) {
+		gen->previous = previous;
+		gen->cache    = previous->cache;
+		for (Entity *e : previous->info->entities) {
+			e->code_gen_module = nullptr;
+		}
+	}
+
+	if (!lb_init_generator(gen, checker)) {
+		return nullptr;
+	}
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		if (previous == nullptr) {
+			MAIN_TIME_SECTION("Fingerprint modules");
+		}
+		if (!lb_fingerprint_modules(gen, args_fingerprint)) {
+			return nullptr;
+		}
+	}
+	return gen;
+}
+
+gb_internal bool lb_build(lbBuild *build, Checker *checker, Fingerprint args_fingerprint) {
+	lbGenerator *gen = lb_prepare_generator(checker, args_fingerprint);
+	if (gen == nullptr) {
+		return false;
+	}
+
+	if (build_uses_object_cache() && !fp_incomplete.load()) {
+		auto *cache = permanent_alloc_item<lbProjectCache>();
+		if (!lb_cache_open(cache, checker)) {
+			return false;
+		}
+		build->cache = cache;
+		gen->cache   = cache;
+	}
+
+	gbString label = gb_string_make(permanent_allocator(), "LLVM API Code Gen");
+	if (gen->all_modules.count > 1) {
+		label = gb_string_append_fmt(label, " ( %4td modules )", gen->all_modules.count);
+	}
+	MAIN_TIME_SECTION_WITH_LEN(label, gb_string_length(label));
+
+	// Each retry must discard more of the previous snapshot.
+	enum BuildPass {
+		BuildPass_Initial,
+		BuildPass_ChangedConsumers,
+		BuildPass_RebuildCache,
+		BuildPass_Uncached,
+	};
+	BuildPass pass = BuildPass_Initial;
+	bool generated = lb_generate_code(gen);
+	while (gen->retry && build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+		if (gen->cache == nullptr) {
+			return false;
+		}
+
+		BuildPass next = BuildPass_ChangedConsumers;
+		if (fp_incomplete.load()) {
+			next = BuildPass_Uncached;
+		} else if (gen->cache->rebuild) {
+			next = BuildPass_RebuildCache;
+		}
+		if (next <= pass) {
+			return false;
+		}
+		pass = next;
+
+		gen = lb_prepare_generator(checker, args_fingerprint, gen);
+		if (gen == nullptr) {
+			return false;
+		}
+		generated = lb_generate_code(gen);
+	}
+
+	// A normal build can intentionally stop before emitting objects.
+	if (!generated) {
+		return build_context.fingerprint_mode == Fingerprint_Disabled;
+	}
+	switch (build_context.build_mode) {
+	case BuildMode_Executable:
+	case BuildMode_StaticLibrary:
+	case BuildMode_DynamicLibrary:
+		build->linker_data = gen;
+		break;
+	}
 	return true;
 }

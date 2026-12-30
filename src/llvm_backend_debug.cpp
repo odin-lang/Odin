@@ -90,12 +90,15 @@ gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool s
 	if (f == nullptr || m->debug_builder == nullptr) {
 		return nullptr;
 	}
+
 	MUTEX_GUARD(&m->debug_values_mutex);
 	// CodeView only emits checksums for files in the line table. Cache scopes
 	// separately so a later line reference still records the checksum.
-	scope_only = scope_only && lb_using_object_cache() && build_context.metrics.os == TargetOs_windows;
+	scope_only = scope_only && build_uses_object_cache() && build_context.metrics.os == TargetOs_windows;
+
 	void *key = scope_only ? cast(void *)&f->fullpath : f;
 	LLVMMetadataRef res = lb_get_llvm_metadata(m, key);
+
 	if (res == nullptr) {
 		String path = path_prefix_map_apply(f->fullpath);
 		String checksum = {};
@@ -987,7 +990,7 @@ gb_internal u64 lb_debug_typeid_key(CheckerInfo *info) {
 // Meaning that a debugger shows which type a `typeid` is.
 gb_internal LLVMMetadataRef lb_debug_typeid_enum(lbModule *m) {
 	// The enum also changes when a type is added, so individual slot dependencies are insufficient.
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		lb_cache_input(m, lb_debug_typeid_key(m->info));
 	}
 
@@ -1428,7 +1431,7 @@ gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Entity *e) {
 		}
 		if (scope->flags & ScopeFlag_File) {
 			// CodeView records the local definition here, but the source checksum belongs to the module with the line table.
-			bool local = lb_using_object_cache() && build_context.metrics.os == TargetOs_windows &&
+			bool local = build_uses_object_cache() && build_context.metrics.os == TargetOs_windows &&
 			             e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr;
 			if (LLVMMetadataRef file = lb_get_file_metadata(m, scope->file, local)) {
 				return file;
@@ -1613,7 +1616,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 			Entity *e = type->Named.type_name;
 
 			// NOTE(bill): CodeView stores definition locations even in type-only objects with no checksums
-			if (lb_using_object_cache() && build_context.metrics.os == TargetOs_windows && e->file != nullptr &&
+			if (build_uses_object_cache() && build_context.metrics.os == TargetOs_windows && e->file != nullptr &&
 			    (is_record || e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr)) {
 				lb_cache_input(m, lb_debug_type_key(e));
 			}

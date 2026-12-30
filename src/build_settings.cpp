@@ -734,6 +734,69 @@ struct BuildContext {
 
 gb_global BuildContext build_context = {0};
 
+gb_internal bool build_uses_object_cache(void) {
+	return build_context.fingerprint_mode == Fingerprint_ReuseObjects ||
+	       build_context.fingerprint_mode == Fingerprint_VerifyObjects;
+}
+
+gb_internal bool set_fingerprint_mode(FingerprintMode mode, String dir) {
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		gb_printf_err("Choose only one of -incremental, -verify-incremental or fingerprint diagnostics\n");
+		return false;
+	}
+
+	build_context.fingerprint_mode     = mode;
+	build_context.fingerprint_dir      = dir;
+	build_context.use_separate_modules = true;
+	return true;
+}
+
+gb_internal bool validate_incremental_build_flags() {
+	bool overlay_link = build_context.build_mode == BuildMode_Executable &&
+	                    !build_context.print_linker_flags &&
+	                    build_context.extra_linker_flags.len == 0;
+	FingerprintMode mode = build_context.fingerprint_mode;
+	if (build_context.internal_reuse_overlays) {
+		if (!overlay_link ||
+		    mode != Fingerprint_ReuseObjects                             ||
+		    build_context.internal_verify_overlays                       ||
+		    build_context.optimization_level > OptimizationLevel_Minimal ||
+		    build_context.sanitizer_flags != 0                           ||
+		    build_context.keep_temp_files) {
+			gb_printf_err("-internal-reuse-overlays requires -incremental, -o:none or -o:minimal and an executable "
+			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
+			return false;
+		}
+	} else if (build_context.internal_verify_overlay_links) {
+		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
+			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
+			return false;
+		}
+	} else if (build_context.internal_shadow_overlays && mode != Fingerprint_VerifyObjects) {
+		char const *flag = build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays";
+		gb_printf_err("-%s requires -verify-incremental\n", flag);
+		return false;
+	} else if (build_context.internal_profile_procedures && !build_uses_object_cache()) {
+		gb_printf_err("-internal-profile-procedures requires -incremental or -verify-incremental\n");
+		return false;
+	}
+
+	if (mode == Fingerprint_Disabled) {
+		return true;
+	}
+
+	if (build_context.use_single_module               ||
+	    build_context.ignore_llvm_build               ||
+	    build_context.lto_kind != LTO_None            ||
+	    build_context.build_mode == BuildMode_LLVM_IR ||
+	    build_context.build_mode == BuildMode_Assembly) {
+		gb_printf_err("Incremental compilation and fingerprint verification require separate native objects without LTO\n");
+		return false;
+	}
+
+	return true;
+}
+
 gb_internal bool collect_procedure_profiles() {
 	return build_context.internal_profile_procedures || build_context.internal_shadow_overlays;
 }
@@ -2209,6 +2272,11 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 		if (bc->lto_kind == LTO_Thin_Files) {
 			bc->module_per_file = true;
 		}
+	}
+
+	if (bc->fingerprint_mode != Fingerprint_Disabled && !bc->use_separate_modules) {
+		gb_printf_err("Fingerprinting and object caching require a target that supports separate modules\n");
+		gb_exit(1);
 	}
 
 	bc->ODIN_VALGRIND_SUPPORT = false;

@@ -114,7 +114,13 @@ def check_flags(odin, root, original):
             raise AssertionError(("flag changed object bytes", args))
 
     # Keep the compiler invocation and flags that can affect generated code.
-    for argv0, args in [("other-odin", ()), (None, ("-error-pos-style:unix",)), (None, ("-no-bounds-check",))]:
+    for argv0, args in [
+        ("other-odin", ()),
+        (None, ("-error-pos-style:unix",)),
+        (None, ("-no-bounds-check",)),
+        (None, (f"-collection:one={root}", f"-collection:two={root}/src")),
+        (None, (f"-sandbox-root:{root}/src", f"-sandbox-root:{root}/out")),
+    ]:
         cached, log = build(odin, root, "cache", *args, argv0=argv0)
         full, _ = build(odin, root, "diagnostic", *args, argv0=argv0)
         if "Object cache: 0 reused," not in log or cached != full:

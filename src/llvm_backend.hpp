@@ -750,7 +750,6 @@ gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block
 gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValueRef *values, isize value_count_);
 gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
-gb_internal bool lb_using_object_cache(void);
 gb_internal void lb_cache_entity_input(lbModule *m, Entity *e);
 gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index);
 gb_internal void lb_fp_load(lbModule *m, lbModule *owner);

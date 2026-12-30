@@ -1680,7 +1680,7 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
 	defer (map_destroy(&r.calls));
-	if (lb_using_object_cache()) {
+	if (build_uses_object_cache()) {
 		lb_cache_analyze_calls(&r);
 		if (build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
 			lb_apply_read_only_calls(gen, r);
