@@ -2917,19 +2917,12 @@ gb_internal bool lb_emit_to_file(lbModule *m) {
 		if (!ok) {
 			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(m->object_path));
 		}
+	} else if (m->gen->cache != nullptr) {
+		ok = lb_emit_cached_object(m);
+	} else if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+		ok = lb_emit_diagnostic_object(m);
 	} else {
-		switch (build_context.fingerprint_mode) {
-		case Fingerprint_Disabled:
-			ok = lb_emit_llvm_file(m);
-			break;
-		case Fingerprint_Diagnostics:
-			ok = lb_emit_diagnostic_object(m);
-			break;
-		case Fingerprint_ReuseObjects:
-		case Fingerprint_VerifyObjects:
-			ok = m->gen->cache != nullptr ? lb_emit_cached_object(m) : lb_emit_llvm_file(m);
-			break;
-		}
+		ok = lb_emit_llvm_file(m);
 	}
 
 	if (ok) {

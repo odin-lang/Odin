@@ -430,7 +430,7 @@ gb_internal void usage(String argv0, String argv1 = {}) {
 	print_usage_line(1, "                  One must contain the program's entry point, all must be in the same package.");
 	print_usage_line(1, "run               Same as 'build', but also then runs the newly compiled executable.");
 	print_usage_line(1, "bundle            Bundles a directory in a specific layout for that platform.");
-	print_usage_line(1, "clear-cache       Removes the default incremental compilation cache.");
+	print_usage_line(1, "clear-cache       Clears an incremental compilation cache.");
 	print_usage_line(1, "check             Parses and type checks a directory of .odin files.");
 	print_usage_line(1, "strip-semicolon   Parses, type checks, and removes unneeded semicolons from the entire program.");
 	print_usage_line(1, "test              Builds and runs procedures with the attribute @(test) in the initial package.");
@@ -2331,27 +2331,36 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		bad_flags = true;
 	}
 
-	bool overlay_link = build_context.build_mode == BuildMode_Executable && !build_context.print_linker_flags &&
+	bool overlay_link = build_context.build_mode == BuildMode_Executable &&
+	                    !build_context.print_linker_flags &&
 	                    build_context.extra_linker_flags.len == 0;
+	FingerprintMode mode = build_context.fingerprint_mode;
 	if (build_context.internal_reuse_overlays) {
-		if (!overlay_link || build_context.fingerprint_mode != Fingerprint_ReuseObjects || build_context.internal_verify_overlays ||
-		    build_context.optimization_level > OptimizationLevel_Minimal || build_context.sanitizer_flags != 0 || build_context.keep_temp_files) {
+		if (!overlay_link ||
+		    mode != Fingerprint_ReuseObjects ||
+		    build_context.internal_verify_overlays ||
+		    build_context.optimization_level > OptimizationLevel_Minimal ||
+		    build_context.sanitizer_flags != 0 ||
+		    build_context.keep_temp_files) {
 			gb_printf_err("-internal-reuse-overlays requires -incremental, -o:none or -o:minimal and an executable "
 			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
 			bad_flags = true;
 		}
-	} else if (build_context.internal_verify_overlay_links && (!overlay_link || build_context.fingerprint_mode != Fingerprint_VerifyObjects)) {
-		gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
-		bad_flags = true;
-	} else if (build_context.internal_shadow_overlays && build_context.fingerprint_mode != Fingerprint_VerifyObjects) {
-		gb_printf_err("-%s requires -verify-incremental\n", build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays");
+	} else if (build_context.internal_verify_overlay_links) {
+		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
+			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
+			bad_flags = true;
+		}
+	} else if (build_context.internal_shadow_overlays && mode != Fingerprint_VerifyObjects) {
+		char const *flag = build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays";
+		gb_printf_err("-%s requires -verify-incremental\n", flag);
 		bad_flags = true;
 	} else if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
 		gb_printf_err("-internal-profile-procedures requires -incremental or -verify-incremental\n");
 		bad_flags = true;
 	}
 
-	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+	if (mode != Fingerprint_Disabled) {
 		if (build_context.use_single_module ||
 		    build_context.ignore_llvm_build ||
 		    build_context.lto_kind != LTO_None ||
@@ -3209,9 +3218,10 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		print_usage_line(1, "report  Prints information useful to reporting a bug.");
 	} else if (command == "clear-cache") {
 		print_usage_header_once();
-		print_usage_line(1, "clear-cache   Removes .odin-cache from the current directory.");
-		print_usage_line(2, "Use -out:<path> to select the same output directory as the build.");
-		print_usage_line(2, "This clears all projects in that cache and leaves the build outputs intact.");
+		print_usage_line(1, "clear-cache [directory]   Clears all projects in an incremental compilation cache.");
+		print_usage_line(2, "Defaults to .odin-cache in the current directory.");
+		print_usage_line(2, "For -incremental:<directory>, pass that directory directly.");
+		print_usage_line(2, "Build outputs and unrelated files are left intact.");
 	} else if (command == "root") {
 		print_usage_header_once();
 		print_usage_line(1, "root    Prints the root path where Odin looks for the builtin collections.");
@@ -3515,7 +3525,7 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		print_usage_line(2, "The default cache is .odin-cache in the output directory.");
 		print_usage_line(2, "Use -incremental:<directory> to choose a different cache directory.");
 		print_usage_line(2, "Requires separate modules and native object files without LTO.");
-		print_usage_line(2, "Use -show-timings to see cache statistics or 'odin clear-cache' to clear the default cache.");
+		print_usage_line(2, "Use -show-timings to see cache statistics or 'odin clear-cache [directory]' to clear the cache.");
 	}
 
 	if (run_or_build && print_flag("-verify-incremental")) {
@@ -4705,7 +4715,16 @@ int main(int arg_count, char const **arg_ptr) {
 		gb_printf("%.*s", LIT(odin_root_dir()));
 		return 0;
 	} else if (command == "clear-cache") {
-		return try_clear_cache(args) ? 0 : 1;
+		// setup_args drops empty arguments. An empty path must not clear the default cache.
+		bool has_path = args.count == 3;
+		if (args.count != arg_count ||
+		    args.count > 3 ||
+		    (has_path && args[2][0] == '-')) {
+			gb_printf_err("Usage: odin clear-cache [directory]\n");
+			return 1;
+		}
+		String path = has_path ? args[2] : str_lit(".odin-cache");
+		return try_clear_cache(path) ? 0 : 1;
 	} else {
 		String argv1 = {};
 		if (args.count > 1) {

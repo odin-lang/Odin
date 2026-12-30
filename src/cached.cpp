@@ -4,132 +4,278 @@ gb_internal GB_COMPARE_PROC(string_cmp) {
 	return string_compare(x, y);
 }
 
-gb_internal bool recursively_delete_directory(String const &path) {
-	gbAllocator ha = heap_allocator();
+enum CachePathKind {
+	CachePath_Invalid,
+	CachePath_Missing,
+	CachePath_File,
+	CachePath_Directory,
+};
+
+// A cache root can be a shared directory. Never descend into links or junctions.
+gb_internal CachePathKind cache_path_kind(String path) {
+	TEMPORARY_ALLOCATOR_GUARD();
 #if defined(GB_SYSTEM_WINDOWS)
-	String pattern = concatenate_strings(ha, path, str_lit("\\*"));
-	String16 wpattern = string_to_win32_path(ha, pattern);
-	gb_free(ha, pattern.text);
-
-	WIN32_FIND_DATAW data = {};
-	HANDLE hfind = FindFirstFileW(cast(wchar_t *)wpattern.text, &data);
-	gb_free(ha, wpattern.text);
-	if (hfind == INVALID_HANDLE_VALUE) {
-		return false;
-	}
-
-	bool ok = true;
-	do {
-		String name = string16_to_string(ha, make_string16_c(cast(u16 *)data.cFileName));
-		if (name != "." && name != "..") {
-			String child = concatenate3_strings(ha, path, str_lit("\\"), name);
-			String16 wchild = string_to_win32_path(ha, child);
-			wchar_t *wc = cast(wchar_t *)wchild.text;
-			DWORD attributes = data.dwFileAttributes;
-			if ((attributes & FILE_ATTRIBUTE_DIRECTORY) && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-				ok = recursively_delete_directory(child);
-			} else if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-				ok = RemoveDirectoryW(wc) != 0;
-			} else {
-				if (attributes & FILE_ATTRIBUTE_READONLY) {
-					SetFileAttributesW(wc, attributes & ~FILE_ATTRIBUTE_READONLY);
-				}
-				ok = DeleteFileW(wc) != 0;
-			}
-			gb_free(ha, wchild.text);
-			gb_free(ha, child.text);
+	String16 name = string_to_win32_path(temporary_allocator(), path);
+	DWORD attrs = GetFileAttributesW(cast(wchar_t *)name.text);
+	if (attrs == INVALID_FILE_ATTRIBUTES) {
+		DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+			return CachePath_Missing;
 		}
-		gb_free(ha, name.text);
-	} while (ok && FindNextFileW(hfind, &data));
-	if (ok && GetLastError() != ERROR_NO_MORE_FILES) {
-		ok = false;
+		return CachePath_Invalid;
 	}
-	FindClose(hfind);
-	if (!ok) {
-		return false;
+	if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+		return CachePath_Invalid;
 	}
-
-	String16 wpath = string_to_win32_path(ha, path);
-	bool removed = RemoveDirectoryW(cast(wchar_t *)wpath.text) != 0;
-	gb_free(ha, wpath.text);
-	return removed;
+	return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? CachePath_Directory : CachePath_File;
 #else
-	char *cpath = alloc_cstring(ha, path);
-	DIR *dir = opendir(cpath);
-	if (dir == nullptr) {
-		gb_free(ha, cpath);
-		return false;
+	struct stat s = {};
+	if (lstat(alloc_cstring(temporary_allocator(), path), &s) != 0) {
+		return errno == ENOENT ? CachePath_Missing : CachePath_Invalid;
 	}
-
-	bool ok = true;
-	while (ok) {
-		struct dirent *entry = readdir(dir);
-		if (entry == nullptr) {
-			break;
-		}
-		String name = make_string_c(entry->d_name);
-		if (name == "." || name == "..") {
-			continue;
-		}
-		String child = concatenate3_strings(ha, path, str_lit("/"), name);
-		struct stat s;
-		if (lstat(cast(char const *)child.text, &s) != 0) {
-			ok = false;
-		} else if (S_ISDIR(s.st_mode)) {
-			ok = recursively_delete_directory(child);
-		} else {
-			ok = unlink(cast(char const *)child.text) == 0;
-		}
-		gb_free(ha, child.text);
+	if (S_ISDIR(s.st_mode)) {
+		return CachePath_Directory;
 	}
-	closedir(dir);
-
-	if (ok) {
-		ok = rmdir(cpath) == 0;
-	}
-	gb_free(ha, cpath);
-	return ok;
+	return S_ISREG(s.st_mode) ? CachePath_File : CachePath_Invalid;
 #endif
 }
 
-gb_internal bool try_clear_cache(Array<String> const &args) {
-	String dir = str_lit(".");
-	for (isize i = 2; i < args.count; i++) {
-		String arg = args[i];
-		String out = {};
-		if (string_starts_with(arg, str_lit("-out:")) || string_starts_with(arg, str_lit("-out="))) {
-			out = substring(arg, 5, arg.len);
-		} else if (string_starts_with(arg, str_lit("--out:")) || string_starts_with(arg, str_lit("--out="))) {
-			out = substring(arg, 6, arg.len);
-		} else {
-			gb_printf_err("Unknown argument for clear-cache: %.*s\n", LIT(arg));
-			return false;
-		}
-		String spelled = path_spelled(permanent_allocator(), out);
-		if (spelled.len == 0) {
-			gb_printf_err("Invalid -out path %.*s\n", LIT(out));
-			return false;
-		}
+gb_internal bool cache_remove_empty_directory(String path) {
+#if defined(GB_SYSTEM_WINDOWS)
+	String16 name = string_to_win32_path(temporary_allocator(), path);
+	return RemoveDirectoryW(cast(wchar_t *)name.text) != 0 || GetLastError() == ERROR_DIR_NOT_EMPTY;
+#else
+	if (rmdir(alloc_cstring(temporary_allocator(), path)) == 0) {
+		return true;
+	}
+	return errno == ENOTEMPTY || errno == EEXIST;
+#endif
+}
 
-		if (path_is_directory(spelled)) {
-			dir = spelled;
+gb_internal bool cache_file_starts_with(String path, String prefix) {
+	if (cache_path_kind(path) != CachePath_File) {
+		return false;
+	}
+	gbFile file = {};
+	if (gb_file_open(&file, alloc_cstring(temporary_allocator(), path)) != gbFileError_None) {
+		return false;
+	}
+	defer (gb_file_close(&file));
+
+	u8 *data = temporary_alloc_array<u8>(prefix.len);
+	isize n = 0;
+	if (!gb_file_read_at_check(&file, data, prefix.len, 0, &n)) {
+		return false;
+	}
+	return make_string(data, n) == prefix;
+}
+
+enum {CACHE_HASH_LENGTH = 16};
+
+// Legacy projects used a bare hash. New projects and objects end in -<hash>.
+gb_internal bool cache_has_hash(String name) {
+	isize start = name.len - CACHE_HASH_LENGTH;
+	if (start < 0) {
+		return false;
+	}
+	if (start > 0 && name[start-1] != '-') {
+		return false;
+	}
+	for (isize i = start; i < name.len; i++) {
+		if (!gb_char_is_hex_digit(name[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+gb_internal bool cache_owned_file(String name) {
+	if (string_ends_with(name, str_lit(".tmp"))) {
+		// file_write_atomic appends .<pid>.<thread>.tmp
+		name.len -= 4;
+		for (int i = 0; i < 2; i++) {
+			isize end = name.len;
+			while (name.len > 0 && gb_char_is_digit(name[name.len-1])) {
+				name.len--;
+			}
+			if (name.len == end || !string_ends_with(name, '.')) {
+				return false;
+			}
+			name.len--;
+		}
+		if (name == "manifest.odinc" ||
+		    name == "procedures.tsv") {
+			return true;
+		}
+	}
+
+	if (!string_starts_with(name, str_lit("object-"))) {
+		return false;
+	}
+	String ext = path_extension(name);
+	if (ext != ".obj" && ext != ".o") {
+		return false;
+	}
+	name.len -= ext.len;
+	return cache_has_hash(name);
+}
+
+gb_internal void cache_free_directory(Array<FileInfo> *files) {
+	for (FileInfo const &file : *files) {
+		gb_free(heap_allocator(), file.name.text);
+		gb_free(heap_allocator(), file.fullpath.text);
+	}
+	array_free(files);
+}
+
+gb_internal bool cache_remove_file(String path) {
+	if (cache_path_kind(path) != CachePath_File) {
+		return true;
+	}
+	return gb_file_remove(cast(char const *)path.text) != 0;
+}
+
+// A build keeps its live objects and profile. clear-cache removes both.
+gb_internal bool cache_remove_objects(String dir, StringSet *live) {
+	Array<FileInfo> files = {};
+	defer (cache_free_directory(&files));
+	if (read_directory(dir, &files) != ReadDirectory_None) {
+		return false;
+	}
+
+	bool ok = true;
+	for (FileInfo const &file : files) {
+		if (file.is_dir) {
 			continue;
 		}
 
-		isize slash = spelled.len;
-		while (slash > 0 && spelled[slash-1] != '/') {
-			slash--;
+		if (live != nullptr && string_set_exists(live, file.name)) {
+			continue;
 		}
-		dir = substring(spelled, 0, gb_max(slash-1, 0));
-		if (dir.len == 0 || (dir.len == 2 && dir[1] == ':')) {
-			dir = substring(spelled, 0, slash);
+
+		if (file.name == "procedures.tsv") {
+			if (live != nullptr || !cache_file_starts_with(file.fullpath, str_lit("ticks\t"))) {
+				continue;
+			}
+		} else if (!cache_owned_file(file.name)) {
+			continue;
+		}
+
+		ok &= cache_remove_file(file.fullpath);
+	}
+	return ok;
+}
+
+enum CacheClearResult {
+	CacheClear_Skipped,
+	CacheClear_Cleared,
+	CacheClear_Failed,
+};
+
+gb_internal CacheClearResult cache_clear_legacy_project(String dir) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	String outputs = concatenate_strings(temporary_allocator(), dir, str_lit("/outputs.manifest"));
+	String args    = concatenate_strings(temporary_allocator(), dir, str_lit("/args.manifest"));
+	if (cache_path_kind(args) != CachePath_File) {
+		return CacheClear_Skipped;
+	}
+	if (!cache_file_starts_with(outputs, str_lit("6 output\n"))) {
+		return CacheClear_Skipped;
+	}
+
+	// Whole-build caches used a fixed set of output names.
+	String names[] = {
+		str_lit("/output"), str_lit("/symbols"), str_lit("/import_lib"),
+		str_lit("/files.manifest"), str_lit("/env.manifest"),
+		str_lit("/args.manifest"), str_lit("/outputs.manifest"),
+	};
+	for (String name : names) {
+		String path = concatenate_strings(temporary_allocator(), dir, name);
+		if (!cache_remove_file(path)) {
+			return CacheClear_Failed;
 		}
 	}
-	String cache_dir = concatenate_strings(permanent_allocator(), dir, str_lit("/.odin-cache"));
-	if (!path_is_directory(cache_dir)) {
+	return CacheClear_Cleared;
+}
+
+gb_internal CacheClearResult cache_clear_project(String dir) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	String manifest = concatenate_strings(temporary_allocator(), dir, str_lit("/manifest.odinc"));
+	String lock     = concatenate_strings(temporary_allocator(), dir, str_lit("/cache.lock"));
+	if (cache_path_kind(lock) != CachePath_File || cache_path_kind(manifest) != CachePath_File) {
+		return CacheClear_Skipped;
+	}
+
+	gbFile file = {};
+	if (!file_open_locked(&file, lock, false)) {
+		return CacheClear_Failed;
+	}
+	if (gb_file_size(&file) != 1 || !cache_file_starts_with(manifest, str_lit("ODNC"))) {
+		gb_file_close(&file);
+		return CacheClear_Skipped;
+	}
+
+	// Keep the manifest until the objects are gone so a failed clear can be retried.
+	if (!cache_remove_objects(dir, nullptr) ||
+	    !gb_file_remove(cast(char const *)manifest.text)) {
+		gb_file_close(&file);
+		return CacheClear_Failed;
+	}
+	return file_close_and_remove_locked(&file, lock) ? CacheClear_Cleared : CacheClear_Failed;
+}
+
+gb_internal bool try_clear_cache(String path) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	String root = path_spelled(temporary_allocator(), path);
+	if (root.len == 0 || path_is_root(root)) {
+		gb_printf_err("Invalid cache directory '%.*s'\n", LIT(path));
+		return false;
+	}
+
+	CachePathKind kind = cache_path_kind(root);
+	if (kind == CachePath_Missing) {
 		return true;
 	}
-	return recursively_delete_directory(cache_dir);
+
+	Array<FileInfo> projects = {};
+	defer (cache_free_directory(&projects));
+	ReadDirectoryError err = ReadDirectory_NotDir;
+	if (kind == CachePath_Directory) {
+		err = read_directory(root, &projects);
+	}
+	if (err == ReadDirectory_Empty) {
+		return true;
+	}
+	if (err != ReadDirectory_None) {
+		gb_printf_err("Cannot read cache directory '%.*s'\n", LIT(root));
+		return false;
+	}
+
+	bool cleared = false;
+	for (FileInfo const &project : projects) {
+		if (!project.is_dir || !cache_has_hash(project.name)) {
+			continue;
+		}
+		if (cache_path_kind(project.fullpath) != CachePath_Directory) {
+			continue;
+		}
+
+		bool legacy = project.name.len == CACHE_HASH_LENGTH;
+		CacheClearResult result = legacy ? cache_clear_legacy_project(project.fullpath) : cache_clear_project(project.fullpath);
+		if (result == CacheClear_Skipped) {
+			continue;
+		}
+		if (result == CacheClear_Failed || !cache_remove_empty_directory(project.fullpath)) {
+			gb_printf_err("Cannot clear cache project '%.*s'\n", LIT(project.fullpath));
+			return false;
+		}
+		cleared = true;
+	}
+	if (cleared && !cache_remove_empty_directory(root)) {
+		gb_printf_err("Cannot remove cache directory '%.*s'\n", LIT(root));
+		return false;
+	}
+	return true;
 }
 
 gb_internal bool check_if_exists_directory_otherwise_create(String const &str) {

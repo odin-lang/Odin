@@ -1396,17 +1396,6 @@ gb_internal u64 lb_cache_extra_object(lbCacheRecord const &record) {
 	return overlay.count != 0 ? overlay[0] : 0;
 }
 
-gb_internal bool lb_cache_owned_file(String name) {
-	if (string_starts_with(name, str_lit("object-"))) {
-		return string_ends_with(name, str_lit(".obj")) ||
-		       string_ends_with(name, str_lit(".o")) ||
-		       string_ends_with(name, str_lit(".tmp"));
-	}
-	return string_ends_with(name, str_lit(".tmp")) &&
-	       (string_starts_with(name, str_lit("manifest.odinc.")) ||
-	        string_starts_with(name, str_lit("procedures.tsv.")));
-}
-
 gb_internal bool lb_cache_sweep(lbGenerator *gen) {
 	TEMPORARY_ALLOCATOR_GUARD();
 	StringSet live = {};
@@ -1422,20 +1411,7 @@ gb_internal bool lb_cache_sweep(lbGenerator *gen) {
 		}
 	}
 
-	Array<FileInfo> files = {};
-	defer (array_free(&files));
-	if (read_directory(gen->cache->dir, &files) != ReadDirectory_None) {
-		return false;
-	}
-	bool ok = true;
-	for (FileInfo const &file : files) {
-		if (!file.is_dir && lb_cache_owned_file(file.name) && !string_set_exists(&live, file.name)) {
-			ok &= gb_file_remove(cast(char const *)file.fullpath.text) != 0;
-		}
-		gb_free(heap_allocator(), file.name.text);
-		gb_free(heap_allocator(), file.fullpath.text);
-	}
-	return ok;
+	return cache_remove_objects(gen->cache->dir, &live);
 }
 
 gb_internal bool lb_cache_cleanup(lbGenerator *gen) {

@@ -958,12 +958,13 @@ gb_internal bool file_write_parts(char const *path, String const *parts, isize c
 	return true;
 }
 
-gb_internal bool file_open_locked(gbFile *file, String path) {
+gb_internal bool file_open_locked(gbFile *file, String path, bool create = true) {
 	TEMPORARY_ALLOCATOR_GUARD();
 #if defined(GB_SYSTEM_WINDOWS)
 	String16 name = string_to_win32_path(temporary_allocator(), path);
 	HANDLE handle = CreateFileW(cast(wchar_t *)name.text, GENERIC_READ|GENERIC_WRITE,
-	                            FILE_SHARE_READ|FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	                            FILE_SHARE_READ|FILE_SHARE_WRITE, nullptr, create ? OPEN_ALWAYS : OPEN_EXISTING,
+	                            FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (handle == INVALID_HANDLE_VALUE) {
 		return false;
 	}
@@ -976,12 +977,13 @@ gb_internal bool file_open_locked(gbFile *file, String path) {
 
 	file->fd.p = handle;
 #else
-	int fd = open(alloc_cstring(temporary_allocator(), path), O_RDWR|O_CREAT|O_CLOEXEC, 0600);
+	int fd = open(alloc_cstring(temporary_allocator(), path), O_RDWR|O_CLOEXEC|(create ? O_CREAT : O_NOFOLLOW), 0600);
 	if (fd < 0) {
 		return false;
 	}
+
 	struct flock lock = {};
-	lock.l_type = F_WRLCK;
+	lock.l_type   = F_WRLCK;
 	lock.l_whence = SEEK_SET;
 	while (fcntl(fd, F_SETLKW, &lock) == -1) {
 		if (errno != EINTR) {
@@ -989,10 +991,26 @@ gb_internal bool file_open_locked(gbFile *file, String path) {
 			return false;
 		}
 	}
+
+	struct stat s = {};
+	if (fstat(fd, &s) != 0 || s.st_nlink == 0) {
+		close(fd);
+		return false;
+	}
 	file->fd.i = fd;
 #endif
 	file->ops = gbDefaultFileOperations;
 	return true;
+}
+
+gb_internal bool file_close_and_remove_locked(gbFile *file, String path) {
+#if defined(GB_SYSTEM_WINDOWS)
+	// Open handles prevent deletion.
+	gb_file_close(file);
+#else
+	defer (gb_file_close(file));
+#endif
+	return gb_file_remove(alloc_cstring(temporary_allocator(), path)) != 0;
 }
 
 // Write beside the destination so a single rename publishes all parts together.

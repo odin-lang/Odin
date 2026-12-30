@@ -217,7 +217,11 @@ def check_reset(odin, root):
     obj = out / "main.obj"
     base = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}"]
     cached = [*base, "-incremental", "-show-timings"]
-    subprocess.run(cached, check=True)
+
+    def build_cached():
+        return subprocess.check_output(cached, stderr=subprocess.STDOUT, text=True)
+
+    build_cached()
     subprocess.run([*base, "-verify-incremental"], check=True)
     project_cache(cache)
     assert not (cache / "projects").exists()
@@ -227,13 +231,66 @@ def check_reset(odin, root):
     legacy = cache / "0123456789abcdef"
     legacy.mkdir()
     (legacy / "output").write_bytes(b"old output")
-    for target in (out, obj):
-        subprocess.run([odin, "clear-cache", f"-out:{target}"], check=True)
-        assert not cache.exists() and obj.read_bytes() == original
+    (legacy / "outputs.manifest").write_bytes(b"6 output\n")
+    (legacy / "args.manifest").write_bytes(b"args")
 
-        cold = subprocess.check_output(cached, stderr=subprocess.STDOUT, text=True)
+    def clear(*args, success=True):
+        p = subprocess.run([odin, "clear-cache", *args], cwd=out, capture_output=True, text=True)
+        assert (p.returncode == 0) == success, (args, p.stdout, p.stderr)
+
+    for path in ("", f"-out:{obj}", f"--out={out}", obj):
+        clear(path, success=False)
+    clear(cache, out, success=False)
+    clear(out)
+    assert obj.read_bytes() == original
+    check_reuse(build_cached())
+
+    for args in [(), (cache,)]:
+        clear(*args)
+        clear(*args)
+        assert not cache.exists()
+        assert obj.read_bytes() == original
+
+        cold = build_cached()
         assert "Object cache: 0 reused," in cold, cold
-        check_reuse(subprocess.check_output(cached, stderr=subprocess.STDOUT, text=True))
+        check_reuse(build_cached())
+
+    # A custom cache may share its directory with other projects and ordinary files.
+    custom = out / "shared cache"
+    subprocess.run([*base, f"-incremental:{custom}"], check=True)
+    project = project_cache(custom)
+    for name in (
+        "object-stale-0123456789abcdef.o",
+        "object-app-0123456789abcdef.obj.12.34.tmp",
+        "manifest.odinc.12.34.tmp",
+    ):
+        (project / name).write_bytes(b"temp")
+    generated = list(project.iterdir())
+
+    other = custom / "other-0123456789abcdef"
+    keep = [
+        custom / "source.odin",
+        custom / "object-abc-0123456789abcdef.obj",
+        custom / "0123456789abcdef" / "output",
+        other / "cache.lock",
+        other / "manifest.odinc",
+        other / "object-app-0123456789abcdef.o",
+        project / "object-user.obj",
+        project / "manifest.odinc.keep.tmp",
+        project / "notes" / "data",
+        project / "procedures.tsv",
+    ]
+    for file in keep:
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"x")
+
+    clear(custom.name)
+    for file in keep:
+        assert file.read_bytes() == b"x", file
+    for file in generated:
+        assert not file.exists(), file
+    assert obj.read_bytes() == original
+    check_reuse(build_cached())
 
 
 def check_loads(odin, root):

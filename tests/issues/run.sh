@@ -1339,11 +1339,15 @@ if command -v timeout > /dev/null; then
 	[[ $WALK_STATUS -ne 124 ]]
 fi
 echo keep > walk_outside/keep.txt
-ln -s ../../walk_outside walk_cache/.odin-cache/outside
-echo gone > walk_cache/.odin-cache/gone.txt
+printf '0' > walk_outside/cache.lock
+printf 'ODNC' > walk_outside/manifest.odinc
+CACHE_LINK=walk_cache/.odin-cache/outside-0123456789abcdef
+ln -s ../../walk_outside "$CACHE_LINK"
+echo keep > walk_cache/.odin-cache/keep.txt
 (cd walk_cache && "$ODIN_FULL" clear-cache)
-[[ ! -e walk_cache/.odin-cache ]]
-[[ -f walk_outside/keep.txt ]]
+[[ -f walk_cache/.odin-cache/keep.txt && -L "$CACHE_LINK" ]]
+if "$ODIN_FULL" clear-cache "$CACHE_LINK"; then exit 1; fi
+[[ -f walk_outside/keep.txt && -f walk_outside/manifest.odinc ]]
 
 ROOT_OUT="$($ODIN root)"
 ODIN_ROOT="$ROOT_OUT" $ODIN check ../test_paths_debug $COMMON_CHECK
@@ -1371,8 +1375,10 @@ $ODIN build cache_test/src -verify-incremental -out:cache_test/app
 CACHE_OUT=$($ODIN run -incremental:cache_test/custom -out:cache_test/run cache_test/src -- arg)
 [[ "$CACHE_OUT" == "changed" ]]
 $ODIN test ../test_issue_split_globals -incremental:cache_test/custom -out:cache_test/test
-"$ODIN_FULL" clear-cache -out:cache_test/x
+"$ODIN_FULL" clear-cache cache_test/.odin-cache
 [[ ! -e cache_test/.odin-cache && -d cache_test/custom ]]
+"$ODIN_FULL" clear-cache cache_test/custom
+[[ ! -e cache_test/custom && -f cache_test/app ]]
 
 PREFIX_DIR="$(cd ../test_paths_prefix_map && pwd -P)"
 $ODIN build ../test_paths_prefix_map $COMMON -debug "-path-prefix-map:..=wrong" "-path-prefix-map:$ROOT_OUT=root" "-path-prefix-map:../test_paths_prefix_map=src" -out:prefix_map
