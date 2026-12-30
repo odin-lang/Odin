@@ -41,8 +41,7 @@ Ephemeral_Keys :: struct {
 	secp256r1_priv: ecdh.Private_Key,
 	secp384r1_priv: ecdh.Private_Key,
 
-	pqt_x25519mlkem768_decaps: mlkem.Decapsulation_Key,
-	pqt_x25519_priv:           ecdh.Private_Key,
+	mlkem768_decaps: mlkem.Decapsulation_Key,
 }
 
 @(require_results)
@@ -70,11 +69,10 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 			}
 			did_generate = true
 		case .X25519:
-			if ecdh.curve(&keys.x25519_priv) != .Invalid {
-				return false
-			}
-			if !ecdh.private_key_generate(&keys.x25519_priv, .X25519) {
-				return false
+			if ecdh.curve(&keys.x25519_priv) == .Invalid {
+				if !ecdh.private_key_generate(&keys.x25519_priv, .X25519) {
+					return false
+				}
 			}
 			did_generate = true
 		case .X448:
@@ -86,13 +84,12 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 			}
 			did_generate = true
 		case .X25519MLKEM768:
-			if ecdh.curve(&keys.pqt_x25519_priv) != .Invalid {
-				return false
+			if ecdh.curve(&keys.x25519_priv) == .Invalid {
+				if !ecdh.private_key_generate(&keys.x25519_priv, .X25519) {
+					return false
+				}
 			}
-			if !ecdh.private_key_generate(&keys.pqt_x25519_priv, .X25519) {
-				return false
-			}
-			if !mlkem.decapsulation_key_generate(&keys.pqt_x25519mlkem768_decaps, .ML_KEM_768) {
+			if !mlkem.decapsulation_key_generate(&keys.mlkem768_decaps, .ML_KEM_768) {
 				return false
 			}
 			did_generate = true
@@ -171,11 +168,11 @@ update_handshake_keys_ephemeral :: proc(
 		shared_secret = shared_secret_buf[:]
 
 		kem_secret := shared_secret[:mlkem.SHARED_SECRET_SIZE]
-		mlkem.decaps(&private_keys.pqt_x25519mlkem768_decaps, public_key_bytes[:kem_sz], kem_secret) or_return
+		mlkem.decaps(&private_keys.mlkem768_decaps, public_key_bytes[:kem_sz], kem_secret) or_return
 
 		ecdh_secret := shared_secret[mlkem.SHARED_SECRET_SIZE:]
 		ecdh.public_key_set_bytes(&public_key, .X25519, public_key_bytes[kem_sz:]) or_return
-		ecdh.ecdh(&private_keys.pqt_x25519_priv, &public_key, ecdh_secret) or_return
+		ecdh.ecdh(&private_keys.x25519_priv, &public_key, ecdh_secret) or_return
 	case .X25519:
 		ecdh.public_key_set_bytes(&public_key, .X25519, public_key_bytes) or_return
 		shared_secret = shared_secret_buf[:ecdh.SHARED_SECRET_SIZES[.X25519]]

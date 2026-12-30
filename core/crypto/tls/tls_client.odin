@@ -723,8 +723,8 @@ do_client_hello :: proc(
 			#partial switch group {
 			case .X25519MLKEM768:
 				buffer_write_u16(buf, u16(Named_Group.X25519MLKEM768)) or_return
-				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.pqt_x25519mlkem768_decaps, scratch[:1184])
-				ecdh.private_key_public_bytes(&ephemeral_keys.pqt_x25519_priv, scratch[1184:])
+				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem768_decaps, scratch[:1184])
+				ecdh.private_key_public_bytes(&ephemeral_keys.x25519_priv, scratch[1184:])
 				buffer_write_opaque_bytes(buf, scratch[:], 2) or_return
 			case .X25519:
 				buffer_write_u16(buf, u16(Named_Group.X25519)) or_return
