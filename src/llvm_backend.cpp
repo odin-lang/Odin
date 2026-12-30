@@ -5084,7 +5084,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		gen->retry = true;
 		return false;
 	}
-	if (lb_using_object_cache()) {
+	if (lb_show_object_cache_stats()) {
 		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->active_modules.count, cast(isize)gen->active_modules.count);
 	}
 	if (build_context.build_mode == BuildMode_LLVM_IR) {

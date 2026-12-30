@@ -995,6 +995,12 @@ gb_internal bool lb_using_object_cache(void) {
 	       build_context.fingerprint_mode == Fingerprint_VerifyObjects;
 }
 
+gb_internal bool lb_show_object_cache_stats(void) {
+	return build_context.fingerprint_mode == Fingerprint_VerifyObjects ||
+	       (build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
+	        (build_context.show_timings || build_context.show_debug_messages));
+}
+
 struct lbProjectCache {
 	String dir;
 	String manifest;
@@ -2433,15 +2439,15 @@ gb_internal bool lb_report_fingerprints(lbGenerator *gen) {
 		}
 	}
 
-	if (patched != 0) {
-		gb_printf_err("CodeView checksums: %td patched\n", patched);
-	}
-	if (build_context.fingerprint_mode != Fingerprint_Diagnostics) {
+	if (lb_show_object_cache_stats()) {
+		if (patched != 0) {
+			gb_printf_err("CodeView checksums: %td patched\n", patched);
+		}
 		gb_printf_err("Object cache: %td reused, %td generated, %td verified, %td IR changes, %td missed, %td errors\n",
 		              counts[lbFingerprint_Reused], gen->output_object_paths.count - overlays - counts[lbFingerprint_Reused],
 		              counts[lbFingerprint_Verified], counts[lbFingerprint_IRChanged],
 		              counts[lbFingerprint_Missed], counts[lbFingerprint_Error]);
-	} else {
+	} else if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
 		gb_printf_err("Fingerprints: %td verified, %td changed, %td new, %td unnecessary, %td missed\n",
 		              counts[lbFingerprint_Verified], counts[lbFingerprint_Changed], counts[lbFingerprint_New],
 		              counts[lbFingerprint_Unnecessary], counts[lbFingerprint_Missed]);

@@ -1356,15 +1356,23 @@ $ODIN build ../test_paths_debug $COMMON "-out:space_out "
 rm -rf cache_test
 mkdir -p cache_test/src
 cp -R ../test_paths_debug/. cache_test/src/
-$ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/one
-CACHE_OUT=$($ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/two 2>&1)
-[[ $(grep -c "type check" <<< "$CACHE_OUT") -eq 0 ]]
-./cache_test/two
-echo "// changed" >> cache_test/src/lib/main.odin
-CACHE_OUT=$($ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/three 2>&1)
-[[ $(grep -c "type check" <<< "$CACHE_OUT") -eq 1 ]]
+$ODIN build cache_test/src -incremental -out:cache_test/app
+rm cache_test/app
+CACHE_OUT=$($ODIN build cache_test/src -incremental -show-timings -out:cache_test/app 2>&1)
+grep -Eq 'LLVM modules: [1-9][0-9]* skipped, 0 generated' <<< "$CACHE_OUT"
+[[ $(./cache_test/app) == "hello world" ]]
+
+printf '%s\n' 'package lib' 'hello :: proc() -> string { return "changed" }' > cache_test/src/lib/main.odin
+CACHE_OUT=$($ODIN build cache_test/src -incremental -show-timings -out:cache_test/app 2>&1)
+grep -Eq 'Object cache: [1-9][0-9]* reused, [1-9][0-9]* generated' <<< "$CACHE_OUT"
+[[ $(./cache_test/app) == "changed" ]]
+$ODIN build cache_test/src -verify-incremental -out:cache_test/app
+
+CACHE_OUT=$($ODIN run -incremental:cache_test/custom -out:cache_test/run cache_test/src -- arg)
+[[ "$CACHE_OUT" == "changed" ]]
+$ODIN test ../test_issue_split_globals -incremental:cache_test/custom -out:cache_test/test
 "$ODIN_FULL" clear-cache -out:cache_test/x
-[[ ! -e cache_test/.odin-cache ]]
+[[ ! -e cache_test/.odin-cache && -d cache_test/custom ]]
 
 PREFIX_DIR="$(cd ../test_paths_prefix_map && pwd -P)"
 $ODIN build ../test_paths_prefix_map $COMMON -debug "-path-prefix-map:..=wrong" "-path-prefix-map:$ROOT_OUT=root" "-path-prefix-map:../test_paths_prefix_map=src" -out:prefix_map

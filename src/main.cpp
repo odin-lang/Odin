@@ -430,6 +430,7 @@ gb_internal void usage(String argv0, String argv1 = {}) {
 	print_usage_line(1, "                  One must contain the program's entry point, all must be in the same package.");
 	print_usage_line(1, "run               Same as 'build', but also then runs the newly compiled executable.");
 	print_usage_line(1, "bundle            Bundles a directory in a specific layout for that platform.");
+	print_usage_line(1, "clear-cache       Removes the default incremental compilation cache.");
 	print_usage_line(1, "check             Parses and type checks a directory of .odin files.");
 	print_usage_line(1, "strip-semicolon   Parses, type checks, and removes unneeded semicolons from the entire program.");
 	print_usage_line(1, "test              Builds and runs procedures with the attribute @(test) in the initial package.");
@@ -484,6 +485,8 @@ enum BuildFlagKind {
 	BuildFlag_NoEscapeAnalysis,
 	BuildFlag_NoAtomicAnalysis,
 	BuildFlag_Linker,
+	BuildFlag_Incremental,
+	BuildFlag_VerifyIncremental,
 	BuildFlag_UseSeparateModules,
 	BuildFlag_UseSingleModule,
 	BuildFlag_NoThreadedChecker,
@@ -583,8 +586,6 @@ enum BuildFlagKind {
 	BuildFlag_InternalIgnorePanic,
 	BuildFlag_InternalModulePerFile,
 	BuildFlag_InternalVerifyFingerprints,
-	BuildFlag_InternalObjectCache,
-	BuildFlag_InternalVerifyObjectCache,
 	BuildFlag_InternalProfileProcedures,
 	BuildFlag_InternalShadowOverlays,
 	BuildFlag_InternalReuseOverlays,
@@ -674,8 +675,8 @@ gb_internal bool build_flag_in_fingerprint(BuildFlagKind kind) {
 	case BuildFlag_KeepTempFiles:
 	case BuildFlag_InternalShuffleGlobalEntities:
 	case BuildFlag_InternalVerifyFingerprints:
-	case BuildFlag_InternalObjectCache:
-	case BuildFlag_InternalVerifyObjectCache:
+	case BuildFlag_Incremental:
+	case BuildFlag_VerifyIncremental:
 
 	// Timings and reports
 	case BuildFlag_InternalProfileProcedures:
@@ -756,6 +757,8 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_NoEscapeAnalysis,        str_lit("no-escape-analysis"),        BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_NoAtomicAnalysis,        str_lit("no-atomic-analysis"),        BuildFlagParam_None,    Command__does_check);
 	add_flag(&build_flags, BuildFlag_Linker,                  str_lit("linker"),                    BuildFlagParam_String,  Command__does_build);
+	add_flag(&build_flags, BuildFlag_Incremental,             str_lit("incremental"),               BuildFlagParam_OptionalString, Command__does_build);
+	add_flag(&build_flags, BuildFlag_VerifyIncremental,       str_lit("verify-incremental"),        BuildFlagParam_OptionalString, Command__does_build);
 	add_flag(&build_flags, BuildFlag_UseSeparateModules,      str_lit("use-separate-modules"),      BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_UseSingleModule,         str_lit("use-single-module"),         BuildFlagParam_None,    Command__does_build);
 	add_flag(&build_flags, BuildFlag_NoThreadedChecker,       str_lit("no-threaded-checker"),       BuildFlagParam_None,    Command__does_check);
@@ -853,8 +856,6 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_InternalIgnorePanic,     str_lit("internal-ignore-panic"),     BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalModulePerFile,   str_lit("internal-module-per-file"),  BuildFlagParam_None,    Command_all);
 	add_flag(&build_flags, BuildFlag_InternalVerifyFingerprints, str_lit("internal-verify-fingerprints"), BuildFlagParam_String,         Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalObjectCache,        str_lit("internal-object-cache"),        BuildFlagParam_OptionalString, Command_build | Command_test);
-	add_flag(&build_flags, BuildFlag_InternalVerifyObjectCache,  str_lit("internal-verify-object-cache"), BuildFlagParam_OptionalString, Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalProfileProcedures,  str_lit("internal-profile-procedures"),  BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalReuseOverlays,     str_lit("internal-reuse-overlays"),      BuildFlagParam_None,           Command_build | Command_test);
 	add_flag(&build_flags, BuildFlag_InternalVerifyOverlayLinks, str_lit("internal-verify-overlay-links"), BuildFlagParam_None,           Command_build | Command_test);
@@ -2015,17 +2016,17 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 							build_context.use_separate_modules = true;
 							break;
 						case BuildFlag_InternalVerifyFingerprints:
-						case BuildFlag_InternalObjectCache:
-						case BuildFlag_InternalVerifyObjectCache:
+						case BuildFlag_Incremental:
+						case BuildFlag_VerifyIncremental:
 							if (build_context.fingerprint_mode != Fingerprint_Disabled) {
-								gb_printf_err("Choose only one fingerprint or object cache mode\n");
+								gb_printf_err("Choose only one of -incremental, -verify-incremental or fingerprint diagnostics\n");
 								bad_flags = true;
 								break;
 							}
 
-							if (bf.kind == BuildFlag_InternalObjectCache) {
+							if (bf.kind == BuildFlag_Incremental) {
 								build_context.fingerprint_mode = Fingerprint_ReuseObjects;
-							} else if (bf.kind == BuildFlag_InternalVerifyObjectCache) {
+							} else if (bf.kind == BuildFlag_VerifyIncremental) {
 								build_context.fingerprint_mode = Fingerprint_VerifyObjects;
 							} else {
 								build_context.fingerprint_mode = Fingerprint_Diagnostics;
@@ -2335,18 +2336,18 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	if (build_context.internal_reuse_overlays) {
 		if (!overlay_link || build_context.fingerprint_mode != Fingerprint_ReuseObjects || build_context.internal_verify_overlays ||
 		    build_context.optimization_level > OptimizationLevel_Minimal || build_context.sanitizer_flags != 0 || build_context.keep_temp_files) {
-			gb_printf_err("-internal-reuse-overlays requires -internal-object-cache, -o:none or -o:minimal and an executable "
+			gb_printf_err("-internal-reuse-overlays requires -incremental, -o:none or -o:minimal and an executable "
 			              "without sanitizers, verification, custom linker flags or -keep-temp-files\n");
 			bad_flags = true;
 		}
 	} else if (build_context.internal_verify_overlay_links && (!overlay_link || build_context.fingerprint_mode != Fingerprint_VerifyObjects)) {
-		gb_printf_err("-internal-verify-overlay-links requires -internal-verify-object-cache and an executable without custom linker flags\n");
+		gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
 		bad_flags = true;
 	} else if (build_context.internal_shadow_overlays && build_context.fingerprint_mode != Fingerprint_VerifyObjects) {
-		gb_printf_err("-%s requires -internal-verify-object-cache\n", build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays");
+		gb_printf_err("-%s requires -verify-incremental\n", build_context.internal_verify_overlays ? "internal-verify-overlays" : "internal-shadow-overlays");
 		bad_flags = true;
 	} else if (build_context.internal_profile_procedures && !lb_using_object_cache()) {
-		gb_printf_err("-internal-profile-procedures requires -internal-object-cache or -internal-verify-object-cache\n");
+		gb_printf_err("-internal-profile-procedures requires -incremental or -verify-incremental\n");
 		bad_flags = true;
 	}
 
@@ -2356,7 +2357,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 		    build_context.lto_kind != LTO_None ||
 		    build_context.build_mode == BuildMode_LLVM_IR ||
 		    build_context.build_mode == BuildMode_Assembly) {
-			gb_printf_err("Fingerprinting and object caching require separate native objects without LTO\n");
+			gb_printf_err("Incremental compilation and fingerprint verification require separate native objects without LTO\n");
 			bad_flags = true;
 		}
 	}
@@ -3206,6 +3207,11 @@ gb_internal int print_show_help(String const arg0, String command, String option
 	} else if (command == "report") {
 		print_usage_header_once();
 		print_usage_line(1, "report  Prints information useful to reporting a bug.");
+	} else if (command == "clear-cache") {
+		print_usage_header_once();
+		print_usage_line(1, "clear-cache   Removes .odin-cache from the current directory.");
+		print_usage_line(2, "Use -out:<path> to select the same output directory as the build.");
+		print_usage_line(2, "This clears all projects in that cache and leaves the build outputs intact.");
 	} else if (command == "root") {
 		print_usage_header_once();
 		print_usage_line(1, "root    Prints the root path where Odin looks for the builtin collections.");
@@ -3502,6 +3508,20 @@ gb_internal int print_show_help(String const arg0, String command, String option
 		if (print_flag("-ignore-warnings")) {
 			print_usage_line(2, "Ignores warning messages.");
 		}
+	}
+
+	if (run_or_build && print_flag("-incremental")) {
+		print_usage_line(2, "Reuses unchanged object files after type checking.");
+		print_usage_line(2, "The default cache is .odin-cache in the output directory.");
+		print_usage_line(2, "Use -incremental:<directory> to choose a different cache directory.");
+		print_usage_line(2, "Requires separate modules and native object files without LTO.");
+		print_usage_line(2, "Use -show-timings to see cache statistics or 'odin clear-cache' to clear the default cache.");
+	}
+
+	if (run_or_build && print_flag("-verify-incremental")) {
+		print_usage_line(2, "Rebuilds all objects and compares each cache hit byte for byte with the fresh object.");
+		print_usage_line(2, "Fails the build on a mismatch. Use this flag in place of -incremental.");
+		print_usage_line(2, "Use -verify-incremental:<directory> to verify a custom cache.");
 	}
 
 	if (check) {
@@ -4539,15 +4559,15 @@ int main(int arg_count, char const **arg_ptr) {
 		// NOTE(bill): Allow for both `odin command path -flags` and `odin command -flags path`
 		// To do this, if the first argument after the command and last argument is NOT a flag,
 		// then put that last parameter first
-		isize end_arg = double_dash_pos >= 0 ? double_dash_pos : args.count-1;
-		if (args[1] == "bundle" && args.count > 4) {
+		isize end_arg = (double_dash_pos >= 0 ? double_dash_pos : args.count) - 1;
+		if (args[1] == "bundle" && end_arg > 3) {
 			if (string_starts_with(args[3], str_lit("-")) &&
 			    !string_starts_with(args[end_arg], str_lit("-"))) {
 				String possible_path = args[end_arg];
 				array_ordered_remove(&args, end_arg);
 				array_inject_at(&args, 3, possible_path);
 			}
-		} else if (args.count > 3) {
+		} else if (end_arg > 2) {
 			if (string_starts_with(args[2], str_lit("-")) &&
 			    !string_starts_with(args[end_arg], str_lit("-"))) {
 				String possible_path = args[end_arg];

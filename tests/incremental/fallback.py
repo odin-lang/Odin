@@ -112,7 +112,7 @@ def check(odin, root, overlays, debug):
             out = Path(tmp) / "app.exe" if overlays else Path(tmp)
             mode = "-internal-reuse-overlays" if overlays else "-build-mode:obj"
             args = [odin, "build", main, "-file", mode, f"-out:{out}", "-show-debug-messages",
-                    f"-internal-object-cache:{directory}", *flags]
+                    f"-incremental:{directory}", *flags]
             p = subprocess.run(args, env=dict(os.environ, ODIN_TEST_FAULT=fault),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             assert p.returncode == 0, (fault, p.stdout)

@@ -501,17 +501,33 @@ endlocal
 if exist cache_test rmdir /S /Q cache_test
 mkdir cache_test\src
 %SystemRoot%\System32\xcopy.exe /E /I /Q ..\test_paths_debug cache_test\src > nul || exit /b
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\one.exe || exit /b
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\two.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
-.\cache_test\two.exe || exit /b
-%ODIN% build cache_test\src -internal-cached -debug -show-timings -out:cache_test\dbg.exe || exit /b
+%ODIN% build cache_test\src -incremental -out:cache_test\app.exe || exit /b
+del cache_test\app.exe
+%ODIN% build cache_test\src -incremental -show-timings -out:cache_test\app.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
+.\cache_test\app.exe > cache_test\result || exit /b
+findstr /B /C:"hello world" cache_test\result || exit /b 1
+
+echo package lib> cache_test\src\lib\main.odin
+echo hello :: proc() -^> string { return "changed" }>> cache_test\src\lib\main.odin
+%ODIN% build cache_test\src -incremental -show-timings -out:cache_test\app.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"Object cache: [1-9][0-9]* reused, [1-9][0-9]* generated" cache_test\log || exit /b 1
+.\cache_test\app.exe > cache_test\result || exit /b
+findstr /B /C:"changed" cache_test\result || exit /b 1
+%ODIN% build cache_test\src -verify-incremental -out:cache_test\app.exe || exit /b
+
+%ODIN% build cache_test\src -incremental -debug -out:cache_test\dbg.exe || exit /b
 del cache_test\dbg.pdb
-%ODIN% build cache_test\src -internal-cached -debug -show-timings -out:cache_test\dbg.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
+%ODIN% build cache_test\src -incremental -debug -show-timings -out:cache_test\dbg.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
 if not exist cache_test\dbg.pdb exit /b 1
-echo // changed>> cache_test\src\lib\main.odin
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\three.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "1" || exit /b
+
+%ODIN% run -incremental:cache_test\custom -out:cache_test\run.exe cache_test\src -- arg > cache_test\result || exit /b
+findstr /B /C:"changed" cache_test\result || exit /b 1
+%ODIN% test ..\test_issue_split_globals -incremental:cache_test\custom -out:cache_test\test.exe || exit /b
 %ODIN% clear-cache -out:cache_test\x.exe || exit /b
 if exist cache_test\.odin-cache exit /b 1
+if not exist cache_test\custom exit /b 1
 
 set "SEG=long_path_segment_0123456789_0123456789_0123456789_0123456789"
 set "LP=%CD%\long_path\%SEG%\%SEG%\%SEG%\%SEG%\%SEG%"
@@ -523,8 +539,9 @@ echo main :: proc() { lib.f() }>> "\\?\%LP%\main.odin"
 echo package lib> "\\?\%LP%\lib\lib.odin"
 echo f :: proc() {}>> "\\?\%LP%\lib\lib.odin"
 %ODIN% check "%LP%" %COMMON% || exit /b
-%ODIN% build "%LP%" %COMMON% -linker:lld -internal-cached "-out:%LP%\out.exe" || exit /b
-%ODIN% build "%LP%" %COMMON% -linker:lld -internal-cached "-out:%LP%\out.exe" 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
+%ODIN% build "%LP%" %COMMON% -linker:lld -incremental "-out:%LP%\out.exe" || exit /b
+%ODIN% build "%LP%" %COMMON% -linker:lld -incremental "-out:%LP%\out.exe" > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
 %ODIN% clear-cache "-out:%LP%\out.exe" || exit /b
 if exist "\\?\%LP%\.odin-cache" exit /b 1
 if not exist "\\?\%LP%\out.exe" exit /b 1

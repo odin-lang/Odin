@@ -16,7 +16,7 @@ from pathlib import Path
 
 def build(odin, root, flags, env):
     exe = root / ("program.exe" if os.name == "nt" else "program")
-    args = [odin, "build", root / "src", f"-out:{exe}", f"-internal-object-cache:{root}/cache", *flags]
+    args = [odin, "build", root / "src", f"-out:{exe}", "-show-timings", f"-incremental:{root}/cache", *flags]
     p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     if p.returncode:
         raise AssertionError(p.stdout)

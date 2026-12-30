@@ -21,10 +21,12 @@ def build(odin, root, mode, *flags, corrupt=False, argv0=None, cache=None):
         flag = {
             "full": "-use-separate-modules",
             "diagnostic": f"-internal-verify-fingerprints:{out}/verify",
-            "cache": f"-internal-object-cache:{cache}",
-            "verify": f"-internal-verify-object-cache:{cache}",
+            "cache": f"-incremental:{cache}",
+            "verify": f"-verify-incremental:{cache}",
         }[mode]
         # Check the same key with the cache option last on reuse and first on verification.
+        if mode == "cache" and "-show-debug-messages" not in flags:
+            flags = (*flags, "-show-debug-messages")
         options = [*flags, flag] if mode == "cache" else [flag, *flags]
         args = [argv0 or odin, "build", root / "src", "-build-mode:obj", f"-out:{out}", *options]
         p = subprocess.run(args, executable=odin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -77,7 +79,7 @@ def compare(odin, root, *flags, generated=None):
         raise AssertionError(msg)
     if f"0 reused, {len(full)} generated, {len(full)} verified," not in report:
         raise AssertionError(report)
-    print(msg.strip())
+    print(match[0])
     # Every completed snapshot should own exactly its current objects.
     entries = project_cache(root / "cache").glob("object-*")
     assert sorted(p.read_bytes() for p in entries) == sorted(full.values())
@@ -133,9 +135,9 @@ def check_project_caches(odin, root, cache=None):
         if concurrent_build and cache:
             exe = out / str(value) / exe.name
             exe.parent.mkdir()
-        mode = "-internal-verify-object-cache" if verify else "-internal-object-cache"
+        mode = "-verify-incremental" if verify else "-incremental"
         args = [odin, "build", src, "-file", f"-out:{exe}", "-thread-count:2", f"-define:VALUE={value}",
-                *flags, f"{mode}:{cache}" if cache else mode]
+                "-show-timings", *flags, f"{mode}:{cache}" if cache else mode]
         p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
         if p.returncode:
             raise AssertionError(p.stdout)
@@ -154,7 +156,7 @@ def check_project_caches(odin, root, cache=None):
     old = set(first.glob("object-*.obj"))
     link(foo, 3, "-debug")
     assert old - set(first.glob("object-*.obj"))
-    check_reuse(link(foo, 3, "-debug", "-show-timings"))
+    check_reuse(link(foo, 3, "-debug"))
     link(foo, 3, "-debug", verify=True)
 
     # Simulate interruption after object publication but before cleanup.
@@ -186,15 +188,37 @@ def check_project_caches(odin, root, cache=None):
     check_reuse(link(bar, 2))
 
 
+def check_run(odin, root):
+    src = root / "run.odin"
+    src.write_text('package main\nimport "core:fmt"\nimport "core:os"\nmain :: proc() {fmt.println(os.args[1])}\n')
+    exe = root / "run.exe"
+    cache = root / "run cache"
+    flags = ["-file", f"-out:{exe}", f"-incremental:{cache}"]
+
+    # Arguments after -- belong to the program, even when they look like compiler flags.
+    cold = subprocess.check_output([odin, "run", src, *flags, "--", "-incremental"], stderr=subprocess.STDOUT, text=True)
+    assert cold.strip() == "-incremental" and not exe.exists(), cold
+    project_cache(cache)
+    warm = subprocess.check_output([odin, "run", *flags, "-show-timings", src, "--", "second argument"],
+                                   stderr=subprocess.STDOUT, text=True)
+    check_reuse(warm)
+    assert "second argument" in warm.splitlines() and not exe.exists(), warm
+
+    verify = [odin, "run", src, "-file", f"-out:{exe}", f"-verify-incremental:{cache}", "--", "third"]
+    result = subprocess.run(verify, capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "third" and not exe.exists(), result
+    assert re.search(r"([1-9]\d*) generated, \1 verified,", result.stderr), result.stderr
+
+
 def check_reset(odin, root):
     out = root / "out"
     out.mkdir()
     cache = out / ".odin-cache"
     obj = out / "main.obj"
     base = [odin, "build", root / "src", "-build-mode:obj", f"-out:{out}"]
-    cached = [*base, "-internal-object-cache"]
+    cached = [*base, "-incremental", "-show-timings"]
     subprocess.run(cached, check=True)
-    subprocess.run([*base, "-internal-verify-object-cache"], check=True)
+    subprocess.run([*base, "-verify-incremental"], check=True)
     project_cache(cache)
     assert not (cache / "projects").exists()
     original = obj.read_bytes()
@@ -659,7 +683,7 @@ main :: proc() {os.exit(a(10) + b(10) + c(10))}
 
             def check(text, expected, generated=0, cached=0):
                 main.write_text(text)
-                result = subprocess.run([*args, f"-internal-object-cache:{root / 'cache'}", "-internal-reuse-overlays"],
+                result = subprocess.run([*args, f"-incremental:{root / 'cache'}", "-internal-reuse-overlays", "-show-timings"],
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 assert result.returncode == 0, result.stdout
                 if generated or cached:
@@ -742,7 +766,7 @@ main :: proc() {
             main = root / "main.odin"
             exe = root / "normal.exe"
             args = [odin, "build", main, "-file", f"-out:{exe}", "-keep-temp-files",
-                    f"-internal-verify-object-cache:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
+                    f"-verify-incremental:{root / 'cache'}", "-internal-verify-overlay-links", *flags]
 
             def check(text, expected, patched=0, fallback=0, static=None, lowered_bodies=None):
                 main.write_text(text)
@@ -1451,7 +1475,7 @@ main :: proc() {
     exe = root / "checks.exe"
     for flags in (("-o:speed",), ("-o:size", "-disable-assert", "-no-bounds-check")):
         subprocess.run([odin, "build", root / "src", *flags, f"-out:{exe}",
-                        f"-internal-object-cache:{root / 'checks'}"], check=True)
+                        f"-incremental:{root / 'checks'}"], check=True)
         for case, message in cases.items():
             if "-no-bounds-check" in flags and case not in ("assert", "assertf", "ensure", "ensuref", "pass"):
                 continue
@@ -1575,7 +1599,7 @@ main :: proc() {
         return helper(v) + offset
     """))
     exe = root / "literal.exe"
-    for flag in ("-use-separate-modules", f"-internal-object-cache:{root}/literal-cache"):
+    for flag in ("-use-separate-modules", f"-incremental:{root}/literal-cache"):
         subprocess.run([odin, "build", src, "-o:speed", flag, f"-out:{exe}"], check=True)
         subprocess.run([exe], check=True)
 
@@ -1787,13 +1811,13 @@ main :: proc() {
     for text in (source, "// shift\n" + source):
         main.write_text(text)
         # The type IDs stay put, but the named RTTI record must follow the new line.
-        for mode, threads in (("object-cache", 8), ("verify-object-cache", 4)):
+        for mode, threads in (("incremental", 8), ("verify-incremental", 4)):
             args = [odin, "build", main.parent, "-debug", f"-out:{exe}", f"-thread-count:{threads}",
-                    f"-internal-shuffle-global-entities:{threads}", f"-internal-{mode}:{cache}"]
+                    f"-internal-shuffle-global-entities:{threads}", "-show-timings", f"-{mode}:{cache}"]
             p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if p.returncode:
                 raise AssertionError(p.stdout)
-            if mode == "verify-object-cache":
+            if mode == "verify-incremental":
                 counts = re.search(r"(\d+) generated, (\d+) verified", p.stdout)
                 if counts is None or counts[1] != counts[2]:
                     raise AssertionError(p.stdout)
@@ -1849,15 +1873,15 @@ main :: proc() {
             lib.write_text(source if case == "base" else "/* shifted */" + source)
             if case == "edit":
                 main.write_text(program.replace("42", "43"))
-            for mode, threads in (("object-cache", 8), ("verify-object-cache", 2)):
+            for mode, threads in (("incremental", 8), ("verify-incremental", 2)):
                 args = [odin, "build", src, *flags, f"-out:{exe}", f"-thread-count:{threads}",
-                        f"-internal-shuffle-global-entities:{threads}", f"-internal-{mode}:{cache}"]
+                        f"-internal-shuffle-global-entities:{threads}", "-show-timings", f"-{mode}:{cache}"]
                 p = subprocess.run(args, capture_output=True, text=True)
                 if p.returncode:
                     raise AssertionError(p.stdout + p.stderr)
                 subprocess.run([exe], check=True)
                 counts = re.search(r"(\d+) generated, (\d+) verified", p.stdout + p.stderr)
-                if mode == "verify-object-cache":
+                if mode == "verify-incremental":
                     if counts is None or counts[1] != counts[2]:
                         raise AssertionError(p.stdout + p.stderr)
                 elif case == "edit" or (case == "shift" and not flags):
@@ -1924,7 +1948,7 @@ main :: proc() {
         raise AssertionError("local type identities collided")
 
     flags = ["-debug", "-thread-count:8", "-internal-shuffle-global-entities:1879",
-             f"-internal-object-cache:{root / 'scope-cache'}"]
+             f"-incremental:{root / 'scope-cache'}"]
     moved = source.replace("collect ::", "unused :: proc() { if true {} }\ncollect ::")
     for text in (source, moved, moved.replace("Local ::", "   Local ::")):
         if ids(text, *flags) != expected:
@@ -2525,8 +2549,8 @@ main :: proc() {
 }
 """)
 
-    def link(mode="object-cache"):
-        args = [odin, "build", src, f"-out:{exe}", f"-internal-{mode}:{cache}"]
+    def link(mode="incremental"):
+        args = [odin, "build", src, f"-out:{exe}", "-show-timings", f"-{mode}:{cache}"]
         p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if p.returncode:
             raise AssertionError(p.stdout)
@@ -2542,14 +2566,14 @@ main :: proc() {
     seed.write_text(seed.read_text().replace("n := 1", "n := first()"))
     log = link()
     assert ", 2 generated," in log, log
-    link("verify-object-cache")
+    link("verify-incremental")
     main.write_text(main.read_text().replace("42", "43").replace("+ 1", "+ 2"))
     link()
-    link("verify-object-cache")
+    link("verify-incremental")
     lib.write_text(lib.read_text().replace("41", "40"))
     main.write_text(main.read_text().replace("43", "42"))
     link()
-    link("verify-object-cache")
+    link("verify-incremental")
     manifest = project_cache(cache) / "manifest.odinc"
     manifest.write_bytes(manifest.read_bytes()[:-1])
     if "Object cache: 0 reused," not in link():
@@ -2608,7 +2632,7 @@ main :: proc() {
     exe = root / "clock.exe"
     stamps = []
     for _ in range(2):
-        args = [odin, "build", src, f"-out:{exe}", f"-internal-object-cache:{root / 'clock-cache'}"]
+        args = [odin, "build", src, f"-out:{exe}", "-show-timings", f"-incremental:{root / 'clock-cache'}"]
         log = subprocess.check_output(args, stderr=subprocess.STDOUT, text=True)
         stamps.append(int(subprocess.check_output([exe], text=True)))
     if stamps[0] == stamps[1] or ", 1 generated," not in log:
@@ -2641,6 +2665,7 @@ main :: proc() {
 """)
         check_project_caches(odin, root)
         check_project_caches(odin, root, root / "explicit")
+        check_run(odin, root)
         check_reset(odin, root)
         original = compare(odin, root)
         check_flags(odin, root, original)
