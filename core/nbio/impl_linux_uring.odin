@@ -122,12 +122,14 @@ uring_init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error)
 
 @(private="package")
 uring_destroy :: proc(l: ^Event_Loop) {
+	// Destroy ring before wake_fd because ring might reference it.
+	uring.destroy(&l.uring.ring)
+
 	linux.close(l.wake_fd)
 	free(l.uring.wake, l.allocator)
 
 	queue.destroy(&l.uring.unqueued)
 	queue.destroy(&l.uring.completed)
-	uring.destroy(&l.uring.ring)
 }
 
 @(private="package")
@@ -562,6 +564,8 @@ dial_callback :: proc(op: ^Operation, res: i32) {
 			op.dial.err = net._dial_error(errno)
 		}
 		close(op.dial.socket)
+		op.dial.socket = 0
+		op.dial._impl.has_socket = false
 	}
 }
 

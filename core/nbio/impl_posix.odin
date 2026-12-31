@@ -762,6 +762,7 @@ dial_exec :: proc(op: ^Operation) -> Op_Result {
 	defer if op.dial.err != nil && .Owns_Fd in op._impl.flags {
 		op._impl.flags -= {.Owns_Fd}
 		posix.close(posix.FD(op.dial.socket))
+		op.dial.socket = 0
 	}
 
 	if op.dial.err != nil || .Done in op._impl.flags {

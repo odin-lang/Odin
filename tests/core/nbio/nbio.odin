@@ -261,6 +261,7 @@ wake_up :: proc(t: ^testing.T) {
 				ev(t, nbio.tick(), nil)
 			}
 			e(t, sync.atomic_load(&hit))
+			thread.join(thr)
 
 			nbio.remove(accept)
 			nbio.close(sock)
@@ -268,6 +269,12 @@ wake_up :: proc(t: ^testing.T) {
 			ev(t, nbio.run(), nil)
 			ev(t, nbio.tick(timeout=0), nil)
 		}
+	}
+
+	// Destroying an event loop while an unread wake_up is pending must not UAF the wake op.
+	if event_loop_guard(t) {
+		ev(t, nbio.tick(timeout=0), nil)
+		nbio.wake_up(nbio.current_thread_event_loop())
 	}
 }
 
@@ -527,7 +534,10 @@ multiple_event_loops :: proc(t: ^testing.T) {
 
 			sock, lerr := nbio.listen_tcp({net.IP4_Loopback, 0})
 			if lerr != nil { return }
-			defer nbio.close(sock)
+			defer {
+				nbio.close(sock)
+				_ = nbio.run()
+			}
 
 			ep, berr := nbio.bound_endpoint(sock)
 			if berr != nil { return }

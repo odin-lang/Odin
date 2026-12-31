@@ -1110,6 +1110,7 @@ dial_errors_and_send_closed_peer :: proc(t: ^testing.T) {
 		refused_ok := false
 		nbio.dial_poly2(ep, t, &refused_ok, proc(op: ^nbio.Operation, t: ^testing.T, ok: ^bool) {
 			e(t, op.dial.err != nil)
+			ev(t, op.dial.socket, nbio.TCP_Socket(0))
 			ok^ = true
 		})
 		ev(t, nbio.run(), nil)

@@ -116,7 +116,7 @@ stat_file :: proc(t: ^testing.T) {
 		nbio.open_poly(#file, &state, on_open)
 
 		on_open :: proc(op: ^nbio.Operation, state: ^State) {
-			ev(state.t, op.open.err, nil)
+			if !ev(state.t, op.open.err, nil) { return }
 			nbio.stat_poly(op.open.handle, state, on_stat)
 		}
 
@@ -146,7 +146,7 @@ read_write_nonzero_offset_and_errors :: proc(t: ^testing.T) {
 		got: [10]byte
 
 		fh, oerr := nbio.open_sync(FILENAME, mode = {.Read, .Write, .Create, .Trunc})
-		ev(t, oerr, nil)
+		if !ev(t, oerr, nil) { return }
 		defer os.remove(FILENAME)
 
 		// Write at offset 16, read back at offset 16.
