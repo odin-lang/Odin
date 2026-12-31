@@ -235,10 +235,16 @@ main :: proc() {
     os.exit(result + count)
 }
 """
-    check(copies, 24)
+    # The first module to hash a pointer to Type_Info.variant depends on worker order.
+    check(copies, 24, flag="-thread-count:1")
+    manifest = cache / "manifest.odinc"
+    before = manifest.read_bytes()
+    for threads in (2, 4, 8):
+        check(copies, 24, flag=f"-thread-count:{threads}")
+        assert manifest.read_bytes() == before, threads
+
     changed = copies.replace("+ 1", "+ 2")
     check(changed, 25, patched=1, lowered_bodies=1, flag="-thread-count:1")
-    manifest = cache / "manifest.odinc"
     before = manifest.read_bytes()
     writing = changed.replace("return 3", "count += 1; return 3")
     check(writing, 26, patched=2, lowered_bodies=2)

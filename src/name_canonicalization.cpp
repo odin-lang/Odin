@@ -608,6 +608,10 @@ gb_internal u64 type_hash_canonical_type(Type *type) {
 		return prev_hash;
 	}
 
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = nullptr;
+	defer (type_observer = prev_type_observer);
+
 	// NOTE(tf2spi): Unwrap type aliases similar to are_types_identical*
 	Type *type_unaliased = type;
 	if (type->kind == Type_Named) {
