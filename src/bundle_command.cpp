@@ -376,6 +376,115 @@ gb_internal void android_remove_directory(String path) {
 #endif
 }
 
+struct AndroidABI {
+	String abi;
+	String target;
+};
+
+gb_global AndroidABI const android_abis[] = {
+	{str_lit("arm64-v8a"),   str_lit("linux_arm64")},
+	{str_lit("armeabi-v7a"), str_lit("linux_arm32")},
+	{str_lit("x86"),         str_lit("linux_i386")},
+	{str_lit("x86_64"),      str_lit("linux_amd64")},
+};
+
+// The library the activity loads: the manifest's `android.app.lib_name` meta-data, else NativeActivity's default, "main".
+gb_internal String android_manifest_lib_name(String manifest) {
+	gbFileContents fc = gb_file_read_contents(permanent_allocator(), false, alloc_cstring(temporary_allocator(), manifest));
+	String text = make_string(cast(u8 *)fc.data, fc.size);
+
+	isize at = string_index(text, str_lit("\"android.app.lib_name\""));
+	if (at < 0) {
+		return str_lit("main");
+	}
+	isize start = at;
+	while (start > 0 && text[start] != '<') {
+		start -= 1;
+	}
+	isize end = at;
+	while (end < text.len && text[end] != '>') {
+		end += 1;
+	}
+	String tag = substring(text, start, end);
+
+	String key = str_lit("android:value=\"");
+	isize value = string_index(tag, key);
+	if (value < 0) {
+		return {};
+	}
+	String rest = substring(tag, value+key.len, tag.len);
+	isize quote = string_index_byte(rest, '"');
+	if (quote < 0) {
+		return {};
+	}
+	return substring(rest, 0, quote);
+}
+
+// Builds `package` once per ABI into `app_directory`/lib/<abi>/lib<name>.so with the compiler itself,
+// passing on the build flags given to `odin bundle android`.
+gb_internal i32 android_build_libraries(String package, String app_directory, String lib_name, u32 abis) {
+	String lib_dir = concatenate_strings(temporary_allocator(), app_directory, str_lit("lib/"));
+	check_if_exists_directory_otherwise_create(lib_dir);
+
+	gbString cmd = gb_string_make(heap_allocator(), "");
+	defer (gb_string_free(cmd));
+
+	for (isize i = 0; i < gb_count_of(android_abis); i++) {
+		if ((abis & (1u<<i)) == 0) {
+			continue;
+		}
+		AndroidABI const &abi = android_abis[i];
+		String abi_dir = concatenate3_strings(temporary_allocator(), lib_dir, abi.abi, str_lit("/"));
+		check_if_exists_directory_otherwise_create(abi_dir);
+		String out = concatenate4_strings(temporary_allocator(), str_lit("-out:"), abi_dir, str_lit("lib"), lib_name);
+		out = concatenate_strings(temporary_allocator(), out, str_lit(".so"));
+
+		gb_string_clear(cmd);
+		cmd = append_quoted(cmd, build_context.odin_executable);
+		cmd = gb_string_appendc(cmd, " build ");
+		cmd = append_quoted(cmd, package);
+		cmd = gb_string_append_fmt(cmd, " -target:%.*s -subtarget:android -build-mode:shared", LIT(abi.target));
+		cmd = gb_string_append_fmt(cmd, " -minimum-os-version:%.*s ", LIT(build_context.minimum_os_version_string));
+		cmd = append_quoted(cmd, out);
+		for (String flag : build_context.android_build_flags) {
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, flag);
+		}
+
+		TIME_SECTION("Android build");
+		i32 result = system_exec_command_line_app("android-build", "%s", cmd);
+		if (result) {
+			return result;
+		}
+	}
+	return 0;
+}
+
+// The ABIs in -android-abis, e.g. "arm64-v8a,x86_64", which is also the default, as bits indexing `android_abis`.
+// Returns 0 for an unknown ABI.
+gb_internal u32 android_parse_abis(String list) {
+	if (list.len == 0) {
+		list = str_lit("arm64-v8a,x86_64");
+	}
+	u32 abis = 0;
+	String          name = {};
+	String_Iterator it   = {list, 0};
+	while (string_split_iterator_next(&it, ',', &name)) {
+		name = string_trim_whitespace(name);
+		isize i = 0;
+		while (i < gb_count_of(android_abis) && android_abis[i].abi != name) {
+			i += 1;
+		}
+		if (i == gb_count_of(android_abis)) {
+			gb_printf_err("Error: unknown Android ABI '%.*s' in -android-abis\n", LIT(name));
+			gb_printf_err("\tThe ABIs are arm64-v8a, armeabi-v7a, x86, and x86_64\n");
+			return 0;
+		}
+		abis |= 1u<<i;
+	}
+	return abis;
+}
+
 i32 bundle_android(String original_init_directory) {
 	TEMPORARY_ALLOCATOR_GUARD();
 
@@ -390,9 +499,34 @@ i32 bundle_android(String original_init_directory) {
 	}
 	init_directory = normalize_path(temporary_allocator(), init_directory, NIX_SEPARATOR_STRING);
 
-	String manifest = concatenate_strings(temporary_allocator(), init_directory, str_lit("AndroidManifest.xml"));
+	// With -android-app, the argument is the Odin package, built here for each ABI. Otherwise it is the
+	// app directory, with its libraries already built in lib/<abi>/.
+	bool build_package = build_context.android_app.len != 0;
+	String app_directory = init_directory;
+	u32 abis = 0;
+	if (build_package) {
+		bool app_directory_ok = false;
+		app_directory = path_to_fullpath(temporary_allocator(), build_context.android_app, &app_directory_ok);
+		if (!app_directory_ok || !path_is_directory(app_directory)) {
+			gb_printf_err("Error: -android-app:%.*s is not a directory\n", LIT(build_context.android_app));
+			return 1;
+		}
+		app_directory = normalize_path(temporary_allocator(), app_directory, NIX_SEPARATOR_STRING);
+		abis = android_parse_abis(build_context.android_abis);
+		if (abis == 0) {
+			return 1;
+		}
+	} else if (build_context.android_abis.len != 0 || build_context.android_build_flags.count != 0) {
+		gb_printf_err("Error: -android-abis and build flags need -android-app:<dir>, with <package> the Odin package to build\n");
+		return 1;
+	}
+
+	String manifest = concatenate_strings(temporary_allocator(), app_directory, str_lit("AndroidManifest.xml"));
 	if (!gb_file_exists(alloc_cstring(temporary_allocator(), manifest))) {
 		gb_printf_err("Error: %.*s does not exist\n", LIT(manifest));
+		if (!build_package) {
+			gb_printf_err("\tTo build an Odin package and bundle it, use: odin bundle android <package> -android-app:<dir>\n");
+		}
 		return 1;
 	}
 
@@ -488,17 +622,28 @@ i32 bundle_android(String original_init_directory) {
 
 	String work = concatenate_strings(temporary_allocator(), output, str_lit(".build/"));
 
-	String res_dir    =concatenate_strings(temporary_allocator(), init_directory, str_lit("res"));
-	String assets_dir = concatenate_strings(temporary_allocator(), init_directory, str_lit("assets"));
-	String lib_dir    = concatenate_strings(temporary_allocator(), init_directory, str_lit("lib"));
+	String res_dir    = concatenate_strings(temporary_allocator(), app_directory, str_lit("res"));
+	String assets_dir = concatenate_strings(temporary_allocator(), app_directory, str_lit("assets"));
+	String lib_dir    = concatenate_strings(temporary_allocator(), app_directory, str_lit("lib"));
 	String res_zip    = concatenate_strings(temporary_allocator(), work, str_lit("res.zip"));
 	String linked_zip = concatenate_strings(temporary_allocator(), work, str_lit("linked.zip"));
 	String module_zip = concatenate_strings(temporary_allocator(), work, app_bundle ? str_lit("base.zip") : str_lit("unaligned.apk"));
 	bool has_res = path_is_directory(res_dir);
 
-	// NOTE(bill): An app without its library cannot start, so this is an error rather than an empty lib/.
-	if (!android_has_native_library(lib_dir)) {
+	if (build_package) {
+		String lib_name = android_manifest_lib_name(manifest);
+		if (lib_name.len == 0) {
+			gb_printf_err("Error: the android.app.lib_name meta-data in %.*s has no android:value\n", LIT(manifest));
+			return 1;
+		}
+		result = android_build_libraries(original_init_directory, app_directory, lib_name, abis);
+		if (result) {
+			return result;
+		}
+	} else if (!android_has_native_library(lib_dir)) {
+		// NOTE(bill): An app without its library cannot start, so this is an error rather than an empty lib/.
 		gb_printf_err("Error: %.*s has no libraries; build one per ABI with -build-mode:shared, e.g. lib/arm64-v8a/libmain.so\n", LIT(lib_dir));
+		gb_printf_err("\tOr let the bundler build them: odin bundle android <package> -android-app:<dir>\n");
 		return 1;
 	}
 
@@ -576,7 +721,20 @@ i32 bundle_android(String original_init_directory) {
 			zip_writer_add(&w, e);
 		}
 		bool ok = zip_writer_add_file(&w, app_bundle ? str_lit("dex/classes.dex") : str_lit("classes.dex"), classes_dex);
-		ok = ok && zip_writer_add_directory(&w, str_lit("lib/"), lib_dir);
+		if (build_package) {
+			// Only the ABIs just built, not ones left in lib/ from earlier builds.
+			for (isize i = 0; i < gb_count_of(android_abis); i++) {
+				if ((abis & (1u<<i)) == 0) {
+					continue;
+				}
+				String abi    = android_abis[i].abi;
+				String prefix = concatenate3_strings(temporary_allocator(), str_lit("lib/"), abi, str_lit("/"));
+				String dir    = concatenate3_strings(temporary_allocator(), lib_dir, str_lit("/"), abi);
+				ok = ok && zip_writer_add_directory(&w, prefix, dir);
+			}
+		} else {
+			ok = ok && zip_writer_add_directory(&w, str_lit("lib/"), lib_dir);
+		}
 		ok = zip_writer_finish(&w) && ok;
 		if (!ok) {
 			gb_printf_err("Error: unable to write %.*s\n", LIT(module_zip));
