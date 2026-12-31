@@ -127,6 +127,14 @@ read :: #force_no_inline proc(x: int) -> int {return leaf.read(x)}
     assert writing["main.obj"] != reading["main.obj"], "missed transitive callee writes"
 
 
+def check_package_operands(odin, root):
+    main, lib = source_files(root)
+    lib.write_text("package lib\nfirst := 1\nsecond := 2\n")
+    edit(odin, root, main, lib_result("lib.first if result == 0 else lib.second"))
+    compare(odin, root, generated=0)
+    edit(odin, root, lib, lib.read_text().replace("second := 2", "second := 3"), generated=1)
+
+
 def check_instances(odin, root):
     main, lib = source_files(root)
     lib.write_text("""package lib
@@ -420,6 +428,7 @@ def main(odin):
         platforms.check_darwin(odin)
 
         cache.check_manifest(odin, root)
+        check_package_operands(odin, root)
         check_loads(odin, root)
         check_removed_consumers(odin)
         check_link(odin, root)

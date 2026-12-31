@@ -56,7 +56,7 @@ struct FingerprintSource {""")
     if ((fp_fault("lower") && m->gen->active_modules.count < m->gen->all_modules.count) ||
         (fp_fault("overlay") && m->overlay_source != nullptr) ||
         (fp_fault("retry") && m->gen->previous != nullptr && m->gen->cache != nullptr)) {
-        type_observe(t_invalid);
+        fp_layout(t_invalid);
     }
 """)
     # Force an intact patch from a different edit to be treated as a hit.
