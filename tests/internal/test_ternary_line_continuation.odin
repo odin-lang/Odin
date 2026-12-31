@@ -25,3 +25,10 @@ ternary_after_line_continuation :: proc(t: ^testing.T) {
 	testing.expect_value(t, d, "y")
 	testing.expect_value(t, e, 10)
 }
+
+@(test)
+explicit_semicolon_before_line_continuation :: proc(t: ^testing.T) {
+	a := 1; \
+	b := 2
+	testing.expect_value(t, a + b, 3)
+}

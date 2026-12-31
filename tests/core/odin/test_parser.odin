@@ -862,3 +862,19 @@ main :: proc() {
 	parser.parse_file(&q, &bad)
 	testing.expect_value(t, bad.syntax_error_count, 2)
 }
+
+@test
+test_parse_semicolon_across_line_continuation :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	for src, errors in map[string]int{
+		"package main\nmain :: proc() {\n\tx := 1\\\n\ty := 2\n\t_, _ = x, y\n}\n" = 1,
+		"package main\nmain :: proc() {\n\tx := 1; \\\n\ty := 2\n\t_, _ = x, y\n}\n" = 0,
+	} {
+		file := ast.File{fullpath = "test.odin", src = src}
+		p := parser.default_parser()
+		p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {}
+		parser.parse_file(&p, &file)
+		testing.expect_value(t, file.syntax_error_count, errors)
+	}
+}

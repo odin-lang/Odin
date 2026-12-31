@@ -2,10 +2,16 @@ package odin_tokenizer
 
 import "core:strings"
 
+Token_Flag :: enum {
+	Line_Continuation,
+}
+Token_Flags :: distinct bit_set[Token_Flag; u32]
+
 Token :: struct {
-	kind: Token_Kind,
-	text: string,
-	pos:  Pos,
+	kind:  Token_Kind,
+	text:  string,
+	pos:   Pos,
+	flags: Token_Flags,
 }
 
 Pos :: struct {
