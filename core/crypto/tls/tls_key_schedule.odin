@@ -41,7 +41,8 @@ Ephemeral_Keys :: struct {
 	secp256r1_priv: ecdh.Private_Key,
 	secp384r1_priv: ecdh.Private_Key,
 
-	mlkem768_decaps: mlkem.Decapsulation_Key,
+	mlkem768_decaps:  mlkem.Decapsulation_Key,
+	mlkem1024_decaps: mlkem.Decapsulation_Key,
 }
 
 @(require_results)
@@ -60,11 +61,10 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 			}
 			did_generate = true
 		case .Secp384r1:
-			if ecdh.curve(&keys.secp384r1_priv) != .Invalid {
-				return false
-			}
-			if !ecdh.private_key_generate(&keys.secp384r1_priv, .SECP384R1) {
-				return false
+			if ecdh.curve(&keys.secp384r1_priv) == .Invalid {
+				if !ecdh.private_key_generate(&keys.secp384r1_priv, .SECP384R1) {
+					return false
+				}
 			}
 			did_generate = true
 		case .X25519:
@@ -102,6 +102,18 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 			}
 			if mlkem.params(&keys.mlkem768_decaps) == .Invalid {
 				if !mlkem.decapsulation_key_generate(&keys.mlkem768_decaps, .ML_KEM_768) {
+					return false
+				}
+			}
+			did_generate = true
+		case .SecP384r1MLKEM1024:
+			if ecdh.curve(&keys.secp384r1_priv)	== .Invalid {
+				if !ecdh.private_key_generate(&keys.secp384r1_priv, .SECP384R1) {
+					return false
+				}
+			}
+			if mlkem.params(&keys.mlkem1024_decaps) == .Invalid {
+				if !mlkem.decapsulation_key_generate(&keys.mlkem1024_decaps, .ML_KEM_1024) {
 					return false
 				}
 			}
@@ -164,8 +176,7 @@ update_handshake_keys_ephemeral :: proc(
 		return false
 	}
 
-	// This is large enough till we support SecP384r1MLKEM1024.
-	shared_secret_buf: [64]byte = ---
+	shared_secret_buf: [48+32]byte = ---
 	defer crypto.zero_explicit(&shared_secret_buf, size_of(shared_secret_buf))
 
 	public_key: ecdh.Public_Key = ---
@@ -178,7 +189,7 @@ update_handshake_keys_ephemeral :: proc(
 			return false
 		}
 
-		shared_secret = shared_secret_buf[:]
+		shared_secret = shared_secret_buf[:64]
 		ecdh_secret_sz := ecdh.SHARED_SECRET_SIZES[.X25519]
 
 		kem_secret := shared_secret[:mlkem.SHARED_SECRET_SIZE]
@@ -194,7 +205,7 @@ update_handshake_keys_ephemeral :: proc(
 			return false
 		}
 
-		shared_secret = shared_secret_buf[:]
+		shared_secret = shared_secret_buf[:64]
 		ecdh_secret_sz := ecdh.SHARED_SECRET_SIZES[.SECP256R1]
 
 		kem_secret := shared_secret[ecdh_secret_sz:ecdh_secret_sz+mlkem.SHARED_SECRET_SIZE]
@@ -203,6 +214,22 @@ update_handshake_keys_ephemeral :: proc(
 		ecdh_secret := shared_secret_buf[:ecdh_secret_sz]
 		ecdh.public_key_set_bytes(&public_key, .SECP256R1, public_key_bytes[:ecdh_sz]) or_return
 		ecdh.ecdh(&private_keys.secp256r1_priv, &public_key, ecdh_secret) or_return
+	case .SecP384r1MLKEM1024:
+		kem_sz := mlkem.CIPHERTEXT_SIZES[.ML_KEM_1024]
+		ecdh_sz := ecdh.PUBLIC_KEY_SIZES[.SECP384R1]
+		if len(public_key_bytes) != kem_sz + ecdh_sz {
+			return false
+		}
+
+		shared_secret = shared_secret_buf[:]
+		ecdh_secret_sz := ecdh.SHARED_SECRET_SIZES[.SECP384R1]
+
+		kem_secret := shared_secret[ecdh_secret_sz:ecdh_secret_sz+mlkem.SHARED_SECRET_SIZE]
+		mlkem.decaps(&private_keys.mlkem1024_decaps, public_key_bytes[ecdh_sz:ecdh_sz+kem_sz], kem_secret) or_return
+
+		ecdh_secret := shared_secret_buf[:ecdh_secret_sz]
+		ecdh.public_key_set_bytes(&public_key, .SECP384R1, public_key_bytes[:ecdh_sz]) or_return
+		ecdh.ecdh(&private_keys.secp384r1_priv, &public_key, ecdh_secret) or_return
 	case .X25519:
 		ecdh.public_key_set_bytes(&public_key, .X25519, public_key_bytes) or_return
 		shared_secret = shared_secret_buf[:ecdh.SHARED_SECRET_SIZES[.X25519]]
