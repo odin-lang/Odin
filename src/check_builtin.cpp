@@ -290,6 +290,7 @@ gb_internal bool check_builtin_objc_procedure(CheckerContext *c, Operand *operan
 		}
 	}
 
+	c->info->uses_objc.store(true, std::memory_order_relaxed);
 
 	ast_node(ce, CallExpr, call);
 	switch (id) {
@@ -3180,6 +3181,10 @@ gb_internal bool check_builtin_procedure_directive(CheckerContext *c, Operand *o
 		MUTEX_GUARD(&c->info->defineables_mutex);
 		array_add(&c->info->defineables, defineable);
 
+		if (build_context.fingerprint_mode != Fingerprint_Disabled &&
+		    text != nullptr && !can_record_fingerprint_site(c)) {
+			ptr_set_add(&c->info->global_config_deps, interned.cstring());
+		}
 	} else {
 		error(call, "Unknown directive call: #%.*s", LIT(name));
 	}

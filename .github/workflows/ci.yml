@@ -403,6 +403,30 @@ jobs:
             echo "::endgroup::"
           done
 
+  incremental_windows:
+    name: Windows amd64 Incremental Compilation
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build Odin
+        run: call build.bat 1
+      - name: Check stale objects
+        run: |
+          python tests\incremental\stale.py "%CD%\odin.exe" || exit /b 1
+          python tests\incremental\stale.py "%CD%\odin.exe" -debug
+      - name: Check fingerprints
+        run: python tests\incremental\fingerprints.py "%CD%\odin.exe"
+      - name: Check incremental objects and overlays
+        run: python tests\incremental\objects.py "%CD%\odin.exe"
+      - name: Check fallback paths
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          python tests\incremental\fallback.py
+
   build_windows:
     name: Windows ${{ matrix.arch }} Build, Check, and Test
     runs-on: windows-2022

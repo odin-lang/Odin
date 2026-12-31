@@ -163,21 +163,28 @@ struct lbModule {
 	LLVMModuleRef mod;
 	LLVMContextRef ctx;
 
-	Checker *checker;
-
 	struct lbGenerator *gen;
 	LLVMTargetMachineRef target_machine;
 
 	lbModule *polymorphic_module;
+	lbModule *overlay_source; // Full module whose selected procedures we lower separately
 
 	CheckerInfo *info;
 	AstPackage * pkg;  // possibly associated
 	AstFile *    file; // possibly associated
 	char const * module_name;
-	String       file_stem; 
+	String       file_stem;
+	String       object_path; // empty for modules with no output
 
 	NamedMetaDataKind metadata_kinds[5];
 	isize metadata_kind_count;
+
+	struct lbModuleFingerprint *fingerprint;
+	TypeObserver *type_observer; // only for the object cache
+	bool cached; // its LLVM context is never created
+
+	LoadFileCache *   load_file;
+	gbString          load_symbol;
 
 	i64 estimated_cost;
 	i32 split_part;
@@ -197,8 +204,6 @@ struct lbModule {
 
 	RwMutex values_mutex;
 
-	std::atomic<u32> global_array_index;
-
 	PtrMap<Entity *, lbValue> values;
 	PtrMap<Entity *, lbAddr>  soa_values;
 	StringMap<lbValue>  members;
@@ -207,35 +212,37 @@ struct lbModule {
 
 	StringMap<LLVMValueRef>   const_strings;
 	String16Map<LLVMValueRef> const_string16s;
+	bool exact_location_names;
 
 	PtrMap<u64/*type hash*/, struct lbFunctionType *> function_type_map;
 
 	StringMap<lbProcedure *> gen_procs;   // key is the canonicalized name
 
-	MPSCQueue<lbProcedure *> procedures_to_generate;
-	Array<Entity *> global_procedures_to_create;
-	Array<Entity *> global_types_to_create;
+	MPSCQueue<lbProcedure *>  procedures_to_generate;
+	Array<lbProcedure *>      loop_imports;
+	Array<Entity *>           global_procedures_to_create;
+	Array<Entity *>           global_types_to_create;
 	Array<lbGlobalVariable *> global_variables;
 
 	BlockingMutex generated_procedures_mutex;
 	Array<lbProcedure *> generated_procedures;
 
-	lbProcedure *curr_procedure;
+	lbProcedure *     curr_procedure;
+	lbGlobalVariable *curr_global;
 
 	LLVMBuilderRef const_dummy_builder;
 
 	LLVMDIBuilderRef debug_builder;
-	LLVMMetadataRef debug_compile_unit;
+	LLVMMetadataRef  debug_compile_unit;
 
-	RecursiveMutex debug_values_mutex;
+	RecursiveMutex                  debug_values_mutex;
 	PtrMap<void *, LLVMMetadataRef> debug_values;
-	Array<lbDebugTypeFrame> debug_type_frames;
+	Array<lbDebugTypeFrame>         debug_type_frames;
 
 
 	StringMap<lbAddr> objc_classes;
 	StringMap<lbAddr> objc_selectors;
 	StringMap<lbAddr> objc_ivars;
-	isize             objc_next_block_id;  // Used to name objective-c blocks. Tracked per module.
 
 	PtrMap<u64/*type hash*/, lbAddr> map_cell_info_map; // address of runtime.Map_Info
 	PtrMap<u64/*type hash*/, lbAddr> soa_field_sizes_map; // address of the table from intrinsics.type_soa_field_sizes
@@ -261,6 +268,14 @@ struct lbEntityCorrection {
 	char const *cname;
 };
 
+enum lbObjCRequestKind : u64 {
+	lbObjCRequest_Invalid,
+	lbObjCRequest_Class,
+	lbObjCRequest_Selector,
+	lbObjCRequest_Ivar,
+	lbObjCRequest_COUNT,
+};
+
 struct lbObjCGlobal {
 	lbModule *module;
 	gbString  global_name;
@@ -272,25 +287,37 @@ struct lbObjCGlobal {
 struct lbGenerator : LinkerData {
 	CheckerInfo *info;
 
-	PtrMap<void *, lbModule *>         modules; // key is `AstPackage *` (`void *` is used for future use)
-	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
+	// Ownership and linker order survive filtering. LLVM only visits active_modules.
+	PtrMap<AstPackage *, lbModule *>   package_modules;
 	PtrMap<AstFile *, lbModule *>      file_modules;
+	PtrMap<u8 *, lbModule *>           load_modules;
+	Array<lbModule *>                  all_modules;
+	Array<lbModule *>                  active_modules;
+	lbGenerator *                      previous;
+	struct lbProjectCache *            cache;
+	Array<u64>                         removed_debug_types;
+	Array<u64>                         removed_objc_requests;
+	bool                               removed_modules;
+	bool                               retry;
+	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
 	lbModule                           default_module;
 	Array<lbModule *>                  type_info_modules; // the will be the default module or several as the type info is a lot of data
 
 	lbModule *equal_module;
+	lbModule *volatile_module;
 
 	// NOTE: with separate modules, each record type's debug info is defined once in one of these, picked by its canonical name,
 	// and every other module only forward declares it
 	Array<lbModule *> debug_types_modules;
-
-	isize used_module_count;
+	lbModule *debug_typeid_module; // Defined from the RTTI table independently of the shared type requests
 
 	bool modules_in_parallel;
 
-	String target_cpu;
-	String target_features;
-	String tune_cpu; // empty: tune for the target CPU
+	String     target_cpu;
+	String     target_features;
+	String     tune_cpu;             // empty: tune for the target CPU
+	String     gdb_script;
+	Slice<u64> glibc_other_bindings; // glibc_symbols indices bound to other libraries
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;
@@ -392,7 +419,9 @@ struct lbTupleFix {
 
 enum lbProcedureFlag : u32 {
 	lbProcedureFlag_WithoutMemcpyPass = 1<<0,
-	lbProcedureFlag_DebugAllocaCopy = 1<<1,
+	lbProcedureFlag_DebugAllocaCopy   = 1<<1,
+	lbProcedureFlag_Imported          = 1<<2,
+	lbProcedureFlag_LoopCandidate     = 1<<3,
 };
 
 struct lbVariadicReuseSlices {
@@ -401,10 +430,11 @@ struct lbVariadicReuseSlices {
 };
 
 struct lbGlobalVariable {
-	lbValue var;
-	lbValue init;
+	lbValue  var;
+	lbValue  init;
 	DeclInfo *decl;
-	bool is_initialized;
+	u32      generated_symbol_count;
+	bool     is_initialized;
 };
 
 
@@ -469,8 +499,9 @@ struct lbProcedure {
 	Array<lbMultiAssignCopySlot> multi_assign_copy_slots;
 	Array<LLVMValueRef> raw_input_parameters;
 
-	u32 global_generated_index;
+	u32 generated_symbol_count;
 
+	Fingerprint      runtime_locations; // Emitted positions for procedure profiling
 	bool             uses_branch_location;
 	TokenPos         branch_location_pos;
 	TokenPos         curr_token_pos;
@@ -619,7 +650,9 @@ gb_internal lbContextData *lb_push_context_onto_stack_from_implicit_parameter(lb
 
 gb_internal lbAddr lb_add_global_generated_from_procedure(lbProcedure *p, Type *type, lbValue value={});
 gb_internal lbAddr lb_add_global_generated_with_name(lbModule *m, Type *type, lbValue value, String name, Entity **entity_=nullptr);
-gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, LLVMValueRef value, unsigned alignment);
+gb_internal String   lb_value_name(LLVMValueRef value);
+gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index);
+gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, char const *name, LLVMValueRef value, unsigned alignment);
 gb_internal lbAddr lb_add_local(lbProcedure *p, Type *type, Entity *e=nullptr, bool zero_init=true, bool force_no_init=false);
 
 gb_internal bool lb_lifetime_markers_enabled(void);
@@ -693,8 +726,6 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e);
 
 gb_internal void lb_store_type_case_implicit(lbProcedure *p, Ast *clause, lbValue value, bool is_default_case);
 gb_internal lbAddr lb_store_range_stmt_val(lbProcedure *p, Ast *stmt_val, lbValue value);
-gb_internal lbValue lb_emit_source_code_location_const(lbProcedure *p, String const &procedure, TokenPos const &pos);
-gb_internal lbValue lb_const_source_code_location_const(lbModule *m, String const &procedure, TokenPos const &pos);
 
 gb_internal lbValue lb_handle_param_value(lbProcedure *p, Type *parameter_type, ParameterValue const &param_value, TypeProc *procedure_type, Ast *call_expression);
 
@@ -721,6 +752,11 @@ gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block
 gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValueRef *values, isize value_count_);
 gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_);
+gb_internal void lb_cache_entity_input(lbModule *m, Entity *e);
+gb_internal void lb_cache_rtti_input(lbModule *m, u64 id, isize index);
+gb_internal void lb_fp_load(lbModule *m, lbModule *owner);
+gb_internal void lb_fp_runtime_location(lbProcedure *p, TokenPos pos);
+gb_internal void lb_reference_global(lbModule *m, lbModule *owner, Entity *e, String const &name);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 gb_internal void lb_set_separate_modules_visibility(LLVMValueRef value, Entity *e);
 
@@ -764,8 +800,10 @@ gb_internal gb_inline i64 lb_max_zero_init_size(void) {
 gb_internal LLVMTypeRef OdinLLVMGetArrayElementType(LLVMTypeRef type);
 gb_internal LLVMTypeRef OdinLLVMGetVectorElementType(LLVMTypeRef type);
 
+gb_internal bool lb_global_variable_has_constant_init(Entity *e, DeclInfo *decl);
 gb_internal String lb_filepath_ll_for_module(lbModule *m);
-gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator);
+gb_internal bool lb_emit_llvm_file(lbModule *m);
+gb_internal int lb_module_cmp(lbModule *x, lbModule *y);
 
 gb_internal LLVMTypeRef lb_type_internal_for_procedures_raw(lbModule *m, Type *type);
 

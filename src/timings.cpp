@@ -118,28 +118,6 @@ gb_internal u64 thread_cpu_time_now(void) {
 #endif
 }
 
-gb_internal f64 thread_cpu_time_freq(void) {
-#if defined(GB_SYSTEM_WINDOWS)
-	gb_local_persist f64 freq = 0;
-	if (freq == 0) {
-		for (isize i = 0; i < 5; i++) {
-			u64 start = time_stamp_time_now();
-			u64 start_cycles = thread_cpu_time_now();
-			u64 end = start;
-			while (end-start < time_stamp__freq()/100) {
-				end = time_stamp_time_now();
-			}
-			u64 end_cycles = thread_cpu_time_now();
-			f64 measured = cast(f64)(end_cycles-start_cycles) * cast(f64)time_stamp__freq() / cast(f64)(end-start);
-			freq = gb_max(freq, measured);
-		}
-	}
-	return freq;
-#else
-	return 1.0e9;
-#endif
-}
-
 gb_internal TimeStamp make_time_stamp(String const &label) {
 	TimeStamp ts = {0};
 	ts.start = time_stamp_time_now();

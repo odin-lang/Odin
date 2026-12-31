@@ -134,6 +134,8 @@ gb_internal Type *lb_type_info_record_type(Type *t) {
 	return nullptr;
 }
 
+gb_internal void lb_profile_rtti(lbModule *m, u64 id, isize index);
+
 gb_internal lbValue lb_typeid(lbModule *m, Type *type) {
 	GB_ASSERT(!build_context.no_rtti);
 
@@ -141,6 +143,9 @@ gb_internal lbValue lb_typeid(lbModule *m, Type *type) {
 
 	u64 data = type_hash_canonical_type(type);
 	GB_ASSERT(data != 0);
+	if (collect_procedure_profiles() && m->curr_procedure != nullptr) {
+		lb_profile_rtti(m, data, -1);
+	}
 
 	lbValue res = {};
 	res.value = LLVMConstInt(lb_type(m, t_typeid), data, false);
@@ -156,6 +161,10 @@ gb_internal lbValue lb_type_info(lbProcedure *p, Type *type) {
 
 	isize index = lb_type_info_index(m->info, type);
 	GB_ASSERT(index >= 0);
+	lb_cache_rtti_input(m, type_hash_canonical_type(type), index);
+	if (collect_procedure_profiles() && m->curr_procedure != nullptr) {
+		lb_profile_rtti(m, type_hash_canonical_type(type), index);
+	}
 
 	lbValue global = lb_global_type_info_data_ptr(m);
 
@@ -413,7 +422,10 @@ gb_internal void lb_setup_type_info_data_giant_array(lbModule *m, i64 global_typ
 		GB_ASSERT(index >= 0);
 
 		if (giant_const_values[index] == nullptr) {
-			giant_const_values[index] = DECLARE_GLOBAL_TYPE_INFO_ENTRY(m, entry_type(info->type_info_types_hash_map[index].type), index);
+			// A record in another module can move even when all our own slots stay put.
+			TypeInfoPair const &tt = info->type_info_types_hash_map[index];
+			lb_cache_rtti_input(m, tt.hash, index);
+			giant_const_values[index] = DECLARE_GLOBAL_TYPE_INFO_ENTRY(m, entry_type(tt.type), index);
 		}
 		return giant_const_values[index];
 	};

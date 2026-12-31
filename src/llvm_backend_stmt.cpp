@@ -3253,8 +3253,8 @@ gb_internal void lb_build_static_variables(lbProcedure *p, AstValueDecl *vd) {
 		String mangled_name = {};
 		{
 			gbString str = gb_string_make_length(permanent_allocator(), p->name.text, p->name.len);
-			str = gb_string_appendc(str, "-");
-			str = gb_string_append_fmt(str, ".%.*s-%d", LIT(name), e->token.pos.offset);
+			// Copies of a literal in different modules must agree on the same static.
+			str = gb_string_append_fmt(str, "-.%.*s-%d", LIT(name), e->scope->index);
 			mangled_name.text = cast(u8 *)str;
 			mangled_name.len = gb_string_length(str);
 		}
@@ -3276,7 +3276,7 @@ gb_internal void lb_build_static_variables(lbProcedure *p, AstValueDecl *vd) {
 			if (is_type_any(e->type)) {
 				Type *var_type = default_type(value.type);
 
-				gbString var_name = gb_string_make(temporary_allocator(), "__$static_any::");
+				gbString var_name = gb_string_make(permanent_allocator(), "__$static_any::");
 				var_name = gb_string_append_length(var_name, mangled_name.text, mangled_name.len);
 
 				lbAddr var_global = lb_add_global_generated_with_name(p->module, var_type, value, make_string_c(var_name), nullptr);

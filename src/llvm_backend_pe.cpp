@@ -1,0 +1,592 @@
+// Verify each linked image against its own input objects. Section placement is
+// local to one link, so only compare addresses after resolving the COFF target.
+struct lbPEAddress {
+	String file;
+	u32    rva;
+	u32    size; // Filled for procedure COMDATs
+};
+
+struct lbPEUnwind {
+	IMAGE_AMD64_RUNTIME_FUNCTION_ENTRY *range;
+	String info; // Empty until the linked bytes match the object's .xdata
+};
+
+struct lbPEImage {
+	String                      data;
+	u64                         base;
+	u32                         tls_start;
+	u32                         tls_end;
+	Slice<IMAGE_SECTION_HEADER> sections;
+	Slice<lbPEUnwind>           unwind;
+	StringMap<lbPEAddress>      publics;
+	StringMap<StringMap<u32>>   locals; // Object name -> private symbol -> RVA
+	isize                       code;
+	isize                       relocations;
+	isize                       records;
+};
+
+gb_internal void lb_pe_destroy(lbPEImage *image) {
+	for (auto &entry : image->locals) {
+		string_map_destroy(&entry.value);
+	}
+	string_map_destroy(&image->locals);
+	string_map_destroy(&image->publics);
+}
+
+struct lbPEView {
+	IMAGE_SECTION_HEADER *section;
+	String                bytes;
+};
+
+// The range must fit in one virtual section. Only its file-backed prefix has bytes.
+gb_internal lbPEView lb_pe_resolve(lbPEImage *image, u32 rva, u32 size = 0) {
+	for (auto &section : image->sections) {
+		if (rva < section.VirtualAddress) {
+			break;
+		}
+		u32 offset = rva-section.VirtualAddress;
+		if (offset >= section.Misc.VirtualSize || size > section.Misc.VirtualSize-offset) {
+			continue;
+		}
+		u32 end = gb_min(section.SizeOfRawData, section.Misc.VirtualSize);
+		if (offset > end) {
+			return {&section};
+		}
+		auto *data = image->data.text + section.PointerToRawData;
+		return {&section, make_string(data+offset, end-offset)};
+	}
+	return {};
+}
+
+gb_internal bool lb_pe_open(lbPEImage *image, String path) {
+	String data = cache_read_file(path);
+	if (data.len < gb_size_of(IMAGE_DOS_HEADER)) {
+		return false;
+	}
+
+	auto *dos = cast(IMAGE_DOS_HEADER *)data.text;
+	isize offset = dos->e_lfanew;
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE || offset < 0 || offset > data.len-gb_size_of(IMAGE_NT_HEADERS64)) {
+		return false;
+	}
+
+	auto *nt   = cast(IMAGE_NT_HEADERS64 *)(data.text+offset);
+	auto &file = nt->FileHeader;
+	auto &opt  = nt->OptionalHeader;
+	if (nt->Signature != IMAGE_NT_SIGNATURE || file.Machine != IMAGE_FILE_MACHINE_AMD64) {
+		return false;
+	}
+	if (file.SizeOfOptionalHeader != gb_size_of(opt) || opt.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+		return false;
+	}
+	if (opt.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+		return false;
+	}
+
+	offset += gb_size_of(*nt);
+	if (offset + file.NumberOfSections*IMAGE_SIZEOF_SECTION_HEADER > data.len) {
+		return false;
+	}
+
+	image->data     = data;
+	image->base     = opt.ImageBase;
+	image->sections = {cast(IMAGE_SECTION_HEADER *)(data.text+offset), file.NumberOfSections};
+
+	u64 end = opt.SizeOfHeaders;
+	for (auto &section : image->sections) {
+		if (cast(isize)section.PointerToRawData + section.SizeOfRawData > data.len) {
+			return false;
+		}
+		if (section.VirtualAddress < end) {
+			return false;
+		}
+		end = cast(u64)section.VirtualAddress + section.Misc.VirtualSize;
+		if (end > opt.SizeOfImage) {
+			return false;
+		}
+	}
+
+	// LINK can merge .tls into .rdata. TLS offsets are relative to the template.
+	auto &tls = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
+	if (opt.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS && tls.Size != 0) {
+		String bytes = lb_pe_resolve(image, tls.VirtualAddress).bytes;
+		if (gb_min(tls.Size, bytes.len) < gb_size_of(IMAGE_TLS_DIRECTORY64)) {
+			return false;
+		}
+		auto *dir = cast(IMAGE_TLS_DIRECTORY64 *)bytes.text;
+		u64 start = dir->StartAddressOfRawData;
+		u64 limit = dir->EndAddressOfRawData;
+		if (start < image->base || limit < start || limit-image->base > opt.SizeOfImage) {
+			return false;
+		}
+		image->tls_start = cast(u32)(start-image->base);
+		image->tls_end   = cast(u32)(limit-image->base);
+	}
+
+	auto &dir = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+	if (dir.Size == 0) {
+		return true;
+	}
+	String bytes = lb_pe_resolve(image, dir.VirtualAddress).bytes;
+	auto *entries = cast(IMAGE_AMD64_RUNTIME_FUNCTION_ENTRY *)bytes.text;
+	if ((dir.VirtualAddress & 3) != 0 || dir.Size > bytes.len || dir.Size % gb_size_of(*entries) != 0) {
+		return false;
+	}
+
+	u32 previous_end = 0;
+	image->unwind = slice_make<lbPEUnwind>(temporary_allocator(), dir.Size/gb_size_of(*entries));
+	for_array(i, image->unwind) {
+		auto &entry = entries[i];
+		if (entry.BeginAddress < previous_end || entry.BeginAddress >= entry.EndAddress) {
+			return false;
+		}
+		image->unwind[i].range = &entry;
+		previous_end = entry.EndAddress;
+	}
+	return true;
+}
+
+gb_internal String lb_pe_pop_field(String *line) {
+	isize end = line->len;
+	while (line->len > 0 && line->text[line->len-1] != ' ') {
+		line->len--;
+	}
+
+	String field = make_string(line->text+line->len, end-line->len);
+	*line = string_trim_trailing_whitespace(*line);
+	return field;
+}
+
+gb_internal bool lb_pe_read_map(lbPEImage *image, String map) {
+	String_Iterator it = {cache_read_file(map)};
+	String line = {};
+	bool publics = false;
+	bool local   = false;
+	while (string_split_iterator_next(&it, '\n', &line)) {
+		line = string_trim_whitespace(line);
+		if (!publics) {
+			publics = string_index(line, str_lit("Publics by Value")) >= 0;
+			continue;
+		}
+
+		if (line == "Static symbols") {
+			local = true;
+			continue;
+		}
+
+		if (line.len < 5 || line[4] != ':' || string_starts_with(line, str_lit("0000:"))) {
+			continue;
+		}
+
+		// Read from the right. A symbol may contain spaces, followed by
+		// a 16-digit address, optional flags and the owning object.
+		String row = substring(line, gb_min(13, line.len), line.len);
+		String file = lb_pe_pop_field(&row);
+		String field = {};
+		while (row.len != 0 && field.len != 16) {
+			field = lb_pe_pop_field(&row);
+		}
+		String symbol = string_trim_whitespace(row);
+		if (line.len < 32 || symbol.len == 0 || field.len != 16) {
+			gb_printf_err("Invalid symbol row in '%.*s': %.*s\n", LIT(map), LIT(line));
+			return false;
+		}
+
+		u64 address = 0;
+		for (isize i = 0; i < field.len; i++) {
+			i32 digit = gb_hex_digit_to_int(field[i]);
+			if (digit < 0) {
+				gb_printf_err("Invalid map address '%.*s' in '%.*s'\n", LIT(field), LIT(map));
+				return false;
+			}
+			address = (address << 4) | digit;
+		}
+		if (address < image->base || address-image->base > U32_MAX) {
+			gb_printf_err("Invalid map address for '%.*s' in '%.*s'\n", LIT(symbol), LIT(map));
+			return false;
+		}
+
+		u32 rva = cast(u32)(address-image->base);
+		if (!local) {
+			if (string_map_get(&image->publics, symbol) != nullptr) {
+				gb_printf_err("Duplicate map symbol '%.*s' in '%.*s'\n", LIT(symbol), LIT(map));
+				return false;
+			}
+			string_map_set(&image->publics, symbol, lbPEAddress{file, rva});
+			continue;
+		}
+
+		auto *names = string_map_get(&image->locals, file);
+		if (names == nullptr) {
+			string_map_set(&image->locals, file, StringMap<u32>{});
+			names = string_map_get(&image->locals, file);
+		}
+
+		// The linker can repeat static names. An ambiguous name cannot locate a section.
+		if (string_map_get(names, symbol) != nullptr) {
+			rva = 0;
+		}
+		string_map_set(names, symbol, rva);
+	}
+
+	if (!publics) {
+		gb_printf_err("Missing public symbols in linker map '%.*s'\n", LIT(map));
+		return false;
+	}
+	return true;
+}
+
+struct lbPEObject {
+	lbCOFFObject obj;
+	lbPEImage *  image;
+	Slice<u32>   rvas;    // COFF section index -> start in this image
+	Array<isize> pending;
+};
+
+// The first reference locates the section. All subsequent references, including
+// back edges through constants and jump tables, must agree with that placement.
+gb_internal bool lb_pe_bind(lbPEObject *input, IMAGE_SYMBOL *symbol, u32 address) {
+	if (symbol->SectionNumber <= 0 || address <= symbol->Value) {
+		return false;
+	}
+
+	isize index = symbol->SectionNumber-1;
+	u32 rva = address-symbol->Value;
+	if (input->rvas[index] != 0) {
+		return input->rvas[index] == rva;
+	}
+
+	input->rvas[index] = rva;
+	array_add(&input->pending, index);
+	return true;
+}
+
+// Undo the linker's fixup, then check the result against the target symbol.
+gb_internal bool lb_pe_relocation(lbPEObject *input, IMAGE_SYMBOL *symbol, u16 type, u32 site, u64 value) {
+	auto *image = input->image;
+	u32 target = cast(u32)value;
+	if (type == IMAGE_REL_AMD64_ADDR64) {
+		u64 rva = value-image->base;
+		if (rva > U32_MAX) {
+			return false;
+		}
+		target = cast(u32)rva;
+	} else if (type >= IMAGE_REL_AMD64_REL32 && type <= IMAGE_REL_AMD64_REL32_5) {
+		// REL32_n counts n more bytes after the displacement.
+		u32 bias = type-IMAGE_REL_AMD64_REL32;
+		target += site + 4 + bias;
+	} else if (type != IMAGE_REL_AMD64_ADDR32NB && type != IMAGE_REL_AMD64_SECREL) {
+		return false;
+	}
+
+	if (symbol->StorageClass == IMAGE_SYM_CLASS_STATIC) {
+		return type != IMAGE_REL_AMD64_SECREL && lb_pe_bind(input, symbol, target);
+	}
+	if (symbol->StorageClass != IMAGE_SYM_CLASS_EXTERNAL && symbol->StorageClass != IMAGE_SYM_CLASS_WEAK_EXTERNAL) {
+		return false;
+	}
+
+	String name = lb_coff_symbol(symbol, input->obj.strings);
+	auto *dest = string_map_get(&image->publics, name);
+	if (dest == nullptr) {
+		return false;
+	}
+	if (type != IMAGE_REL_AMD64_SECREL) {
+		return target == dest->rva;
+	}
+	u32 rva = dest->rva;
+	if (rva >= image->tls_start && rva < image->tls_end) {
+		return target == rva-image->tls_start;
+	}
+	auto *section = lb_pe_resolve(image, rva).section;
+	return section != nullptr && target == rva-section->VirtualAddress;
+}
+
+gb_internal bool lb_pe_verify_section(lbPEObject *input, isize index) {
+	auto &obj = input->obj;
+	auto *image = input->image;
+	auto *section = obj.sections+index;
+	if (!lb_coff_section_valid(obj, section)) {
+		return false;
+	}
+
+	u32 rva  = input->rvas[index];
+	u32 size = section->SizeOfRawData;
+	auto output = lb_pe_resolve(image, rva, size);
+	if (output.section == nullptr) {
+		return false;
+	}
+	if ((section->Characteristics & IMAGE_SCN_CNT_CODE) != 0) {
+		if ((output.section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) {
+			return false;
+		}
+		image->code++;
+	}
+
+	String data = output.bytes;
+	if ((section->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) != 0) {
+		// Only the part backed by file bytes needs an explicit zero check.
+		isize count = gb_min(size, data.len);
+		for (isize i = 0; i < count; i++) {
+			if (data[i] != 0) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (data.text == nullptr || size > data.len) {
+		return false;
+	}
+
+	// Compare the unchanged spans literally and resolve each fixup in between.
+	auto *raw    = obj.data.text + section->PointerToRawData;
+	isize offset = 0;
+	for (auto const &rel : lb_coff_relocations(obj, section)) {
+		isize pos = rel.VirtualAddress;
+		isize width = lb_coff_relocation_width(rel, size);
+		auto *symbol = lb_coff_target(obj, rel.SymbolTableIndex);
+		if (symbol == nullptr || width == 0 || pos < offset) {
+			return false;
+		}
+		if (gb_memcompare(raw+offset, data.text+offset, pos-offset) != 0) {
+			return false;
+		}
+
+		u64 linked = 0, addend = 0;
+		gb_memcopy(&linked, data.text+pos, width);
+		gb_memcopy(&addend, raw+pos, width);
+		u32 site = rva+rel.VirtualAddress;
+		if (!lb_pe_relocation(input, symbol, rel.Type, site, linked-addend)) {
+			String name = lb_coff_symbol(symbol, obj.strings);
+			gb_printf_err("Linked relocation mismatch at RVA %08x (type %u, '%.*s')\n", site, rel.Type, LIT(name));
+			return false;
+		}
+		offset = pos+width;
+	}
+
+	image->relocations += section->NumberOfRelocations;
+	return gb_memcompare(raw+offset, data.text+offset, size-offset) == 0;
+}
+
+// Exception records are sorted by RVA. Include an entry which starts before
+// the section but overlaps it, so a missing boundary cannot look like a leaf.
+gb_internal Slice<lbPEUnwind> lb_pe_unwind_range(lbPEImage *image, u32 rva, u32 size) {
+	isize lo = 0;
+	isize hi = image->unwind.count;
+	while (lo < hi) {
+		isize mid = lo + (hi-lo)/2;
+		if (image->unwind[mid].range->EndAddress <= rva) {
+			lo = mid+1;
+		} else {
+			hi = mid;
+		}
+	}
+
+	isize end = lo;
+	while (end < image->unwind.count && image->unwind[end].range->BeginAddress < rva+size) {
+		end++;
+	}
+	return slice(image->unwind, lo, end);
+}
+
+gb_internal bool lb_pe_verify_pdata(lbPEObject *input, IMAGE_SECTION_HEADER *pdata) {
+	auto &obj = input->obj;
+	auto *image = input->image;
+	if (!lb_coff_section_valid(obj, pdata)) {
+		return false;
+	}
+
+	// LLVM emits one image-relative fixup for each field of RUNTIME_FUNCTION.
+	auto relocs = lb_coff_relocations(obj, pdata);
+	if (relocs.count % 3 != 0 || relocs.count*gb_size_of(u32) != pdata->SizeOfRawData) {
+		return false;
+	}
+
+	for (isize i = 0; i < relocs.count; i += 3) {
+		struct {
+			isize section;
+			u32   offset;
+		} fields[3];
+		for (isize j = 0; j < 3; j++) {
+			auto &rel = relocs[i+j];
+			if (rel.Type != IMAGE_REL_AMD64_ADDR32NB || rel.VirtualAddress != (i+j)*gb_size_of(u32)) {
+				return false;
+			}
+			auto *sym = lb_coff_target(obj, rel.SymbolTableIndex);
+			if (sym == nullptr || sym->SectionNumber <= 0) {
+				return false;
+			}
+			u32 addend = lb_coff_u32(obj.data.text+pdata->PointerToRawData+rel.VirtualAddress);
+			if (sym->Value > U32_MAX-addend) {
+				return false;
+			}
+			fields[j] = {sym->SectionNumber-1, sym->Value+addend};
+		}
+
+		auto const &begin = fields[0];
+		auto const &end   = fields[1];
+		auto const &xdata = fields[2];
+		u32 rva = input->rvas[begin.section];
+		if (rva == 0) {
+			continue; // Discarded COMDAT
+		}
+		if (begin.section != end.section || begin.offset >= end.offset ||
+		    end.offset > obj.sections[begin.section].SizeOfRawData) {
+			return false;
+		}
+
+		auto entries = lb_pe_unwind_range(image, rva+begin.offset, end.offset-begin.offset);
+		if (entries.count != 1 || entries[0].info.len != 0) {
+			return false;
+		}
+		auto &entry = entries[0];
+		if (entry.range->BeginAddress != rva+begin.offset || entry.range->EndAddress != rva+end.offset) {
+			return false;
+		}
+
+		// Only plain AMD64 version 1 records have a known extent here.
+		u32 address = entry.range->UnwindData;
+		String info = lb_pe_resolve(image, address).bytes;
+		if ((address & 3) != 0 || info.len < 4 || info[0] != 1) {
+			return false;
+		}
+		auto *section = obj.sections+xdata.section;
+		if (!lb_coff_section_valid(obj, section) || section->NumberOfRelocations != 0) {
+			return false;
+		}
+		isize size = 4 + 2*info[2];
+		if ((section->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) == 0 ||
+		    size > info.len || xdata.offset+size > section->SizeOfRawData) {
+			return false;
+		}
+		auto *raw = obj.data.text + section->PointerToRawData + xdata.offset;
+		if (gb_memcompare(raw, info.text, size) != 0) {
+			return false;
+		}
+		entry.info = make_string(info.text, size);
+		image->records++;
+	}
+	return true;
+}
+
+gb_internal bool lb_pe_verify_object(lbPEImage *image, String path) {
+	TEMPORARY_ALLOCATOR_GUARD();
+	lbPEObject input = {};
+	auto &obj = input.obj;
+	if (!lb_coff_open(&obj, cache_read_file(path))) {
+		return false;
+	}
+
+	input.image = image;
+	input.rvas  = slice_make<u32>(temporary_allocator(), obj.header->NumberOfSections);
+	input.pending.allocator = temporary_allocator();
+
+	// Start with the map, then follow relocations to unnamed sections.
+	String file = remove_directory_from_path(path);
+	auto *locals = string_map_get(&image->locals, file);
+
+	for (isize i = 0; i < obj.header->NumberOfSymbols; /**/) {
+		auto *sym = lb_coff_next_symbol(&obj, &i);
+		if (sym == nullptr) {
+			return false;
+		}
+		if (sym->SectionNumber <= 0 || sym->NumberOfAuxSymbols != 0) {
+			continue;
+		}
+
+		String name = lb_coff_symbol(sym, obj.strings);
+		if (sym->StorageClass == IMAGE_SYM_CLASS_EXTERNAL) {
+			auto *addr = string_map_get(&image->publics, name);
+			if (addr == nullptr || addr->file != file) {
+				continue;
+			}
+			if (!lb_pe_bind(&input, sym, addr->rva)) {
+				return false;
+			}
+			if (ISFCN(sym->Type) && sym->Value == 0) {
+				addr->size = obj.sections[sym->SectionNumber-1].SizeOfRawData;
+			}
+		} else if (sym->StorageClass == IMAGE_SYM_CLASS_STATIC && locals != nullptr) {
+			auto *rva = string_map_get(locals, name);
+			if (rva != nullptr && !lb_pe_bind(&input, sym, *rva)) {
+				return false;
+			}
+		}
+	}
+
+	while (input.pending.count != 0) {
+		isize index = array_pop(&input.pending);
+		if (!lb_pe_verify_section(&input, index)) {
+			gb_printf_err("Linked section mismatch in %.8s (%td, RVA %08x)\n",
+			              obj.sections[index].Name, index+1, input.rvas[index]);
+			return false;
+		}
+	}
+
+	for_array(i, input.rvas) {
+		auto *section = obj.sections+i;
+		if (gb_memcompare(section->Name, ".pdata\0", 8) == 0) {
+			if (!lb_pe_verify_pdata(&input, section)) {
+				gb_printf_err("Linked unwind mismatch in section %td\n", i+1);
+				return false;
+			}
+			continue;
+		}
+
+		u32 flags = section->Characteristics;
+		u32 skip = IMAGE_SCN_LNK_COMDAT | IMAGE_SCN_MEM_DISCARDABLE | IMAGE_SCN_LNK_REMOVE;
+		if (input.rvas[i] != 0 || (flags & skip) != 0 || (flags & IMAGE_SCN_MEM_READ) == 0) {
+			continue;
+		}
+		bool code = (flags & IMAGE_SCN_CNT_CODE) != 0 && section->SizeOfRawData != 0;
+		if (code || section->NumberOfRelocations != 0) {
+			gb_printf_err("Unresolved input section %.8s (%td)\n", section->Name, i+1);
+			return false;
+		}
+	}
+
+	// After all .pdata sections, every linked entry covering code in this
+	// object must have matched an input record and fit inside that section.
+	for_array(i, input.rvas) {
+		auto &section = obj.sections[i];
+		u32 rva  = input.rvas[i];
+		u32 size = section.SizeOfRawData;
+		if (rva == 0 || size == 0 || (section.Characteristics & IMAGE_SCN_CNT_CODE) == 0) {
+			continue;
+		}
+
+		for (auto &entry : lb_pe_unwind_range(image, rva, size)) {
+			if (entry.info.len == 0 || entry.range->BeginAddress < rva || entry.range->EndAddress > rva+size) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// A stale baseline and its linked image could agree on the wrong unwind
+// program. Compare coverage and unwind codes against the fresh link as well.
+gb_internal bool lb_pe_same_unwind(lbPEImage *reference, lbPEAddress *before, lbPEImage *patched, lbPEAddress *after) {
+	if (before->size == 0 || before->size != after->size) {
+		return false;
+	}
+
+	auto original = lb_pe_unwind_range(reference, before->rva, before->size);
+	auto overlay  = lb_pe_unwind_range(patched,   after->rva,  after->size);
+	if (original.count != overlay.count) {
+		return false;
+	}
+
+	for (isize i = 0; i < original.count; i++) {
+		auto &a = original[i];
+		auto &b = overlay[i];
+		if (a.info.len == 0 || a.info != b.info) {
+			return false;
+		}
+		if (a.range->BeginAddress-before->rva != b.range->BeginAddress-after->rva ||
+		    a.range->EndAddress-before->rva != b.range->EndAddress-after->rva) {
+			return false;
+		}
+	}
+	return true;
+}

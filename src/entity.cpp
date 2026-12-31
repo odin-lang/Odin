@@ -76,7 +76,7 @@ enum EntityFlag : u64 {
 	EntityFlag_Init          = 1ull<<31,
 	EntityFlag_Subtype       = 1ull<<32,
 	EntityFlag_Fini          = 1ull<<33,
-	EntityFlag_PolyConstArg  = 1ull<<34, // passed to a `$` parameter, so a local procedure may be called outside its parent
+	EntityFlag_PolyConstArg  = 1ull<<34, // passed to a `$` parameter or called from a procedure literal passed to one
 	EntityFlag_SoaSplit      = 1ull<<35,
 
 	EntityFlag_CustomLinkName = 1ull<<40,
@@ -118,7 +118,10 @@ struct ParameterValue {
 	Entity *proc_entity;
 	union {
 		ExactValue value;
-		Ast *ast_value;
+		struct {
+			Ast *        expr;
+			Slice<Ast *> sites; // Bindings in a default expression lowered at the call site
+		} runtime;
 	};
 };
 
@@ -134,6 +137,7 @@ gb_internal gb_inline bool has_parameter_value(ParameterValue const &param_value
 
 enum EntityConstantFlags : u32 {
 	EntityConstantFlag_ImplicitEnumValue = 1<<0,
+	EntityConstantFlag_Volatile          = 1<<1,
 };
 
 enum ProcedureOptimizationMode : u8 {
@@ -244,12 +248,13 @@ struct Entity {
 	Entity *    aliased_of;
 
 	std::atomic<struct lbModule *> code_gen_module;
-	std::atomic<struct lbProcedure *> code_gen_procedure;
 	std::atomic<String *>             ir_mangled_name; // the backend's name for it, published once as modules may name it in parallel
 
 	u64         order_in_src;
 	String      deprecated_message;
 	String      warning_message;
+
+	std::atomic<u64> interface_fingerprint;
 
 	// IMPORTANT NOTE(bill): This must be a discriminated union because of patching
 	// later entity kinds
@@ -271,7 +276,6 @@ struct Entity {
 			Ast *init_expr; // only used for some variables within procedure bodies
 			i32  field_index;
 			i32  field_group_index;
-			u8   bit_field_bit_size;
 
 			ParameterValue param_value;
 
@@ -287,6 +291,7 @@ struct Entity {
 			i64        custom_align;
 			CommentGroup *docs;
 			CommentGroup *comment;
+			u8         bit_field_bit_size;
 			bool       is_foreign;
 			bool       is_export;
 			bool       is_global;
@@ -391,6 +396,13 @@ struct Entity {
 
 gb_internal AsmRegClass check_asm_reg_class_from_type(Type *type);
 gb_internal bool is_type_internally_pointer_like(Type *t);
+
+gb_internal Entity *entity_alias_target(Entity *e) {
+	while ((e->flags & EntityFlag_Overridden) != 0 && e->aliased_of != nullptr) {
+		e = e->aliased_of;
+	}
+	return e;
+}
 
 gb_internal InternedString entity_interned_name(Entity *entity) {
 	auto name = entity->interned_name.load();

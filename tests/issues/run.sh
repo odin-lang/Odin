@@ -604,6 +604,13 @@ else
 	exit 1
 fi
 
+if [[ $($ODIN check ../test_issue_polymorphic_defer $COMMON_CHECK 2>&1 >/dev/null | grep -c "parameters do not match") -eq 7 ]]; then
+	echo "SUCCESSFUL 1/1"
+else
+	echo "SUCCESSFUL 0/1"
+	exit 1
+fi
+
 if [[ $($ODIN check ../test_issue_7947 $COMMON_CHECK 2>&1 >/dev/null | grep -c "Error: Unspecialized polymorphic procedure literal") -eq 1 ]]; then
 	echo "SUCCESSFUL 1/1"
 else
@@ -1332,11 +1339,15 @@ if command -v timeout > /dev/null; then
 	[[ $WALK_STATUS -ne 124 ]]
 fi
 echo keep > walk_outside/keep.txt
-ln -s ../../walk_outside walk_cache/.odin-cache/outside
-echo gone > walk_cache/.odin-cache/gone.txt
+printf '0' > walk_outside/cache.lock
+printf 'ODNC' > walk_outside/manifest.odinc
+CACHE_LINK=walk_cache/.odin-cache/outside-0123456789abcdef
+ln -s ../../walk_outside "$CACHE_LINK"
+echo keep > walk_cache/.odin-cache/keep.txt
 (cd walk_cache && "$ODIN_FULL" clear-cache)
-[[ ! -e walk_cache/.odin-cache ]]
-[[ -f walk_outside/keep.txt ]]
+[[ -f walk_cache/.odin-cache/keep.txt && -L "$CACHE_LINK" ]]
+if "$ODIN_FULL" clear-cache "$CACHE_LINK"; then exit 1; fi
+[[ -f walk_outside/keep.txt && -f walk_outside/manifest.odinc ]]
 
 ROOT_OUT="$($ODIN root)"
 ODIN_ROOT="$ROOT_OUT" $ODIN check ../test_paths_debug $COMMON_CHECK
@@ -1349,15 +1360,25 @@ $ODIN build ../test_paths_debug $COMMON "-out:space_out "
 rm -rf cache_test
 mkdir -p cache_test/src
 cp -R ../test_paths_debug/. cache_test/src/
-$ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/one
-CACHE_OUT=$($ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/two 2>&1)
-[[ $(grep -c "type check" <<< "$CACHE_OUT") -eq 0 ]]
-./cache_test/two
-echo "// changed" >> cache_test/src/lib/main.odin
-CACHE_OUT=$($ODIN build cache_test/src -internal-cached -show-timings -out:cache_test/three 2>&1)
-[[ $(grep -c "type check" <<< "$CACHE_OUT") -eq 1 ]]
-"$ODIN_FULL" clear-cache -out:cache_test/x
-[[ ! -e cache_test/.odin-cache ]]
+$ODIN build cache_test/src -incremental -out:cache_test/app
+rm cache_test/app
+CACHE_OUT=$($ODIN build cache_test/src -incremental -show-timings -out:cache_test/app 2>&1)
+grep -Eq 'LLVM modules: [1-9][0-9]* skipped, 0 generated' <<< "$CACHE_OUT"
+[[ $(./cache_test/app) == "hello world" ]]
+
+printf '%s\n' 'package lib' 'hello :: proc() -> string { return "changed" }' > cache_test/src/lib/main.odin
+CACHE_OUT=$($ODIN build cache_test/src -incremental -show-timings -out:cache_test/app 2>&1)
+grep -Eq 'Object cache: [1-9][0-9]* reused, [1-9][0-9]* generated' <<< "$CACHE_OUT"
+[[ $(./cache_test/app) == "changed" ]]
+$ODIN build cache_test/src -verify-incremental -out:cache_test/app
+
+CACHE_OUT=$($ODIN run -incremental:cache_test/custom -out:cache_test/run cache_test/src -- arg)
+[[ "$CACHE_OUT" == "changed" ]]
+$ODIN test ../test_issue_split_globals -incremental:cache_test/custom -out:cache_test/test
+"$ODIN_FULL" clear-cache cache_test/.odin-cache
+[[ ! -e cache_test/.odin-cache && -d cache_test/custom ]]
+"$ODIN_FULL" clear-cache cache_test/custom
+[[ ! -e cache_test/custom && -f cache_test/app ]]
 
 PREFIX_DIR="$(cd ../test_paths_prefix_map && pwd -P)"
 $ODIN build ../test_paths_prefix_map $COMMON -debug "-path-prefix-map:..=wrong" "-path-prefix-map:$ROOT_OUT=root" "-path-prefix-map:../test_paths_prefix_map=src" -out:prefix_map

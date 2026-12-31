@@ -596,11 +596,11 @@ gb_internal i32 linker_lto_optimization_level(void) {
 	return 2;
 }
 
-gb_internal i32 linker_stage(LinkerData *gen) {
+gb_internal i32 linker_stage(LinkerData *gen, String verify_image = {}, String verify_map = {}) {
 	i32 result = 0;
 	Timings *timings = &global_timings;
 
-	String output_filename = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Output]);
+	String output_filename = verify_image.len != 0 ? verify_image : path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Output]);
 	debugf("Linking %.*s\n", LIT(output_filename));
 
 	if (is_arch_wasm()) {
@@ -740,7 +740,7 @@ try_cross_linking:;
 
 
 		if (is_windows) {
-			timings_start_section(timings, section_name);
+			timings_start_section(timings, verify_image.len != 0 ? str_lit("Verify overlay link") : section_name);
 
 			gbString lib_str = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(lib_str));
@@ -898,7 +898,11 @@ try_cross_linking:;
 				link_settings = gb_string_append_fmt(link_settings, " /ENTRY:wmainCRTStartup");
 			}
 
-			if (build_context.build_paths[BuildPath_Symbols].name != "") {
+			if (verify_image.len != 0) {
+				// Keep the verification image, map and implicit PDB separate from user outputs.
+				link_settings = gb_string_appendc(link_settings, " /MAP:");
+				link_settings = append_quoted(link_settings, verify_map);
+			} else if (build_context.build_paths[BuildPath_Symbols].name != "") {
 				String symbol_path = path_to_string(heap_allocator(), build_context.build_paths[BuildPath_Symbols]);
 				link_settings = gb_string_appendc(link_settings, " /PDB:");
 				link_settings = append_quoted(link_settings, symbol_path);
@@ -913,6 +917,11 @@ try_cross_linking:;
 
 				// radlink writes 0 (as '/RAD_TIME_STAMP:0'), lld-link and link.exe write a hash of the image.
 				link_settings = gb_string_append_fmt(link_settings, " /BREPRO");
+
+				// Folding identical procedures is expensive for overlays and confuses the debugger.
+				if (build_context.ODIN_DEBUG || use_overlay_cache() || verify_image.len != 0) {
+					link_settings = gb_string_appendc(link_settings, " /OPT:NOICF");
+				}
 			}
 
 			if (build_context.windows_sdk_root.len > 0) {
@@ -924,10 +933,6 @@ try_cross_linking:;
 				link_settings = gb_string_append_fmt(link_settings, " /DEBUG");
 				if (build_context.metrics.os == TargetOs_uefi && build_context.linker_choice == Linker_lld) {
 					link_settings = gb_string_append_fmt(link_settings, " /ignore:longsections");
-				}
-				if (build_context.build_mode != BuildMode_StaticLibrary) {
-					// NOTE(bill): `/opt:ref` would also fold identical functions, which is slow and confuses the debugger
-					link_settings = gb_string_append_fmt(link_settings, " /OPT:NOICF");
 				}
 			}
 

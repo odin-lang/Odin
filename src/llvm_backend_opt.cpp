@@ -405,8 +405,7 @@ gb_internal void lb_run_remove_unused_function_pass(lbModule *m) {
 			if (first_use != nullptr)  {
 				continue;
 			}
-			String name = {};
-			name.text = cast(u8 *)LLVMGetValueName2(curr_func, cast(size_t *)&name.len);
+			String name = lb_value_name(curr_func);
 
 			if (LLVMIsDeclaration(curr_func)) {
 				// Ignore for the time being
@@ -456,8 +455,7 @@ gb_internal void lb_run_remove_unused_globals_pass(lbModule *m) {
 			if (first_use != nullptr)  {
 				continue;
 			}
-			String name = {};
-			name.text = cast(u8 *)LLVMGetValueName2(curr_global, cast(size_t *)&name.len);
+			String name = lb_value_name(curr_global);
 
 			LLVMLinkage linkage = LLVMGetLinkage(curr_global);
 			if (linkage != LLVMInternalLinkage) {
@@ -858,7 +856,7 @@ gb_internal void lb_merge_aggregate_returns(lbFastIselLowering *s, LLVMValueRef 
 }
 
 // NOTE(bill): If a a constant has too many fields to store one at a time is set or copied from a constant instead
-gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueRef store) {
+gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueRef store, u32 index) {
 	lbModule *m = s->m;
 	LLVMValueRef value = LLVMGetOperand(store, 0);
 	LLVMValueRef ptr   = LLVMGetOperand(store, 1);
@@ -880,7 +878,11 @@ gb_internal void lb_lower_large_constant_store(lbFastIselLowering *s, LLVMValueR
 		return;
 	}
 
-	LLVMValueRef global = lb_add_private_constant(m, value, alignment);
+	// These stores are lowered after procedure generation, in function order.
+	LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(store));
+	String owner = lb_value_name(fn);
+	gbString name = lb_global_name(m, "ccpy.fast$", owner, index);
+	LLVMValueRef global = lb_add_private_constant(m, name, value, alignment);
 	LLVMBuildMemCpy(s->builder, ptr, alignment, global, alignment, size);
 
 	LLVMInstructionEraseFromParent(store);
@@ -895,9 +897,7 @@ gb_internal void lb_redirect_unselectable_call(lbFastIselLowering *s, LLVMValueR
 	if (!LLVMIsAFunction(callee)) {
 		return;
 	}
-	size_t      name_len = 0;
-	char const *name_text = LLVMGetValueName2(callee, &name_len);
-	String      name = make_string(cast(u8 const *)name_text, name_len);
+	String name = lb_value_name(callee);
 
 	LLVMTypeRef fn_type = LLVMGlobalGetValueType(callee);
 	if (LLVMGetCalledFunctionType(call) != fn_type || LLVMIsFunctionVarArg(fn_type)) {
@@ -1166,14 +1166,15 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 				}
 			}
 		}
-		for (LLVMValueRef store : work) {
+		for_array(i, work) {
+			LLVMValueRef store = work[i];
 			if (lb_scalarize_aggregate_store(&s, store)) {
 				continue;
 			}
 			if (LLVMIsALoadInst(LLVMGetOperand(store, 0))) {
 				lb_lower_large_loaded_store(&s, store);
 			} else {
-				lb_lower_large_constant_store(&s, store);
+				lb_lower_large_constant_store(&s, store, cast(u32)i);
 			}
 		}
 
@@ -1300,13 +1301,11 @@ gb_internal void lb_pad_zero_sized_globals(lbModule *m) {
 		}
 		LLVMDisposeValueMetadataEntries(metadata);
 
-		size_t name_len = 0;
-		char const *name_text = LLVMGetValueName2(g, &name_len);
-		gbString name = gb_string_make_length(heap_allocator(), name_text, name_len);
-		defer (gb_string_free(name));
+		TEMPORARY_ALLOCATOR_GUARD();
+		String name = copy_string(temporary_allocator(), lb_value_name(g));
 
 		LLVMReplaceAllUsesWith(g, padded);
 		LLVMDeleteGlobal(g);
-		LLVMSetValueName2(padded, name, name_len);
+		LLVMSetValueName2(padded, cast(char const *)name.text, name.len);
 	}
 }

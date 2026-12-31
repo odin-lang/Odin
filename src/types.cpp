@@ -367,6 +367,7 @@ struct Type {
 	std::atomic<i64>    cached_size;
 	std::atomic<i64>    cached_align;
 	std::atomic<u64>    canonical_hash;
+	std::atomic<u64>    layout_fingerprint;
 	std::atomic<Type *> cached_pointer;
 	union {
 #define TYPE_KIND(k, ...) GB_JOIN2(Type, k) k;
@@ -436,6 +437,22 @@ gb_internal void wait_for_record_signal(Wait_Signal *signal, Futex *checking_thr
 
 // set once checking is done; until then a type may still be incomplete or part of an illegal cycle
 gb_global std::atomic<bool> global_types_are_complete;
+
+// The types which lowering a module looked inside. It can reach a type through pointers
+// that nothing in the module names, so the object cache records what was actually read.
+struct TypeObserver {
+	PtrSet<Type *> types;
+	Array<u64> *   layouts;
+};
+gb_global gb_thread_local TypeObserver *type_observer;
+
+gb_internal u64 fp_layout(Type *t);
+
+gb_internal gb_inline void type_observe(Type *t) {
+	if (type_observer != nullptr && t != nullptr && !ptr_set_exists(&type_observer->types, t)) {
+		fp_layout(t);
+	}
+}
 
 gb_internal u32 type_info_flags_of_type(Type *type) {
 	if (type == nullptr) {
@@ -989,6 +1006,7 @@ gb_internal void type_path_pop(TypePath *tp) {
 #define FAILURE_ALIGNMENT 0
 
 gb_internal Type *base_type(Type *t) {
+	type_observe(t);
 	for (;;) {
 		if (t == nullptr) {
 			break;
@@ -1009,6 +1027,7 @@ gb_internal Type *base_named_type(Type *t) {
 		return t_invalid;
 	}
 
+	type_observe(t);
 	Type *prev_named = t;
 	t = t->Named.base;
 	for (;;) {
@@ -1040,6 +1059,7 @@ gb_internal Type *core_type(Type *t) {
 	// each step strictly unwraps one layer; this only bounds a cycle
 	enum { CORE_TYPE_MAX_DEPTH = 1024 };
 
+	type_observe(t);
 	for (isize depth = 0; depth < CORE_TYPE_MAX_DEPTH; depth += 1) {
 		if (t == nullptr) {
 			return t;
@@ -3177,6 +3197,7 @@ gb_internal bool is_type_constant_type_for_unions(Type *t) {
 }
 
 gb_internal bool is_type_union_constantable(Type *type) {
+	type_observe(type);
 	Type *bt = base_type(type);
 	GB_ASSERT(bt->kind == Type_Union);
 
@@ -4906,6 +4927,7 @@ gb_internal i64 type_size_of_struct_pretend_is_packed(Type *ot) {
 
 
 gb_internal i64 type_size_of(Type *t) {
+	type_observe(t);
 	if (t != nullptr && t->kind == Type_Named && global_types_are_complete.load(std::memory_order_relaxed)) {
 		t = base_type(t);
 	}
@@ -4951,6 +4973,7 @@ gb_internal i64 type_size_of(Type *t) {
 }
 
 gb_internal i64 type_align_of(Type *t) {
+	type_observe(t);
 	if (t != nullptr && t->kind == Type_Named && global_types_are_complete.load(std::memory_order_relaxed)) {
 		t = base_type(t);
 	}
@@ -5290,6 +5313,7 @@ gb_internal i64 *type_set_offsets_of(Slice<Entity *> const &fields, bool is_pack
 }
 
 gb_internal bool type_set_offsets(Type *t) {
+	type_observe(t);
 	t = base_type(t);
 	if (t->kind == Type_Struct) {
 		wait_for_struct_fields(t);

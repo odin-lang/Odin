@@ -151,6 +151,7 @@ findstr /c:"DW_CC_nocall" dwarf_nocall_windows\*.ll >nul && exit /b 1
 %ODIN% check "..\test_issue_8819" %COMMON% || exit /b
 %ODIN% check "..\test_issue_8819_errors" %COMMON% 2>&1 | find /c "Error: Unreachable defer statement" | findstr /x "2" || exit /b
 %ODIN% check "..\test_issue_8819_errors" %COMMON% 2>&1 | find /c "Error: Unreachable deferred procedure call" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_polymorphic_defer" %COMMON% 2>&1 | find /c "parameters do not match" | findstr /x "7" || exit /b
 %ODIN% check "..\test_issue_7947" %COMMON% 2>&1 | find /c "Error: Unspecialized polymorphic procedure literal" | findstr /x "1" || exit /b
 %ODIN% check "..\test_issue_7502_cycle" -no-entry-point %COMMON% 2>&1 | find /c "Error:" | findstr /x "3" || exit /b
 %ODIN% check "..\test_issue_8097" -no-entry-point %COMMON% 2>&1 | find /c "Error: Invalid use of a polymorphic type" | findstr /x "4" || exit /b
@@ -473,19 +474,26 @@ if not exist tempfiles\dll\t-helper.obj exit /b 1
 %ODIN% build ..\test_paths_resource %COMMON% -resource:..\test_paths_resource\res.rc -linker:lld -out:resource_lld.exe || exit /b
 .\resource_lld.exe || exit /b
 
-if exist walk_cache\.odin-cache\outside rmdir walk_cache\.odin-cache\outside
+set "CACHE_LINK=walk_cache\.odin-cache\outside-0123456789abcdef"
+if exist "%CACHE_LINK%" rmdir "%CACHE_LINK%"
 if exist walk_cache rmdir /S /Q walk_cache
 if exist walk_outside rmdir /S /Q walk_outside
 mkdir walk_cache\.odin-cache\sub
 mkdir walk_outside
 echo keep> walk_outside\keep.txt
-echo gone> walk_cache\.odin-cache\sub\gone.txt
-mklink /J walk_cache\.odin-cache\outside walk_outside > nul || exit /b
+<nul set /p "=0"> walk_outside\cache.lock
+echo ODNC> walk_outside\manifest.odinc
+echo keep> walk_cache\.odin-cache\sub\keep.txt
+mklink /J "%CACHE_LINK%" walk_outside > nul || exit /b
 pushd walk_cache
 "%ODIN_FULL%" clear-cache || exit /b
 popd
-if exist walk_cache\.odin-cache exit /b 1
+if not exist walk_cache\.odin-cache\sub\keep.txt exit /b 1
+if not exist "%CACHE_LINK%\keep.txt" exit /b 1
+"%ODIN_FULL%" clear-cache "%CACHE_LINK%" && exit /b 1
 if not exist walk_outside\keep.txt exit /b 1
+if not exist walk_outside\manifest.odinc exit /b 1
+rmdir "%CACHE_LINK%" || exit /b
 
 for /f "delims=" %%R in ('%ODIN% root') do set "ROOT_OUT=%%R"
 setlocal
@@ -500,17 +508,36 @@ endlocal
 if exist cache_test rmdir /S /Q cache_test
 mkdir cache_test\src
 %SystemRoot%\System32\xcopy.exe /E /I /Q ..\test_paths_debug cache_test\src > nul || exit /b
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\one.exe || exit /b
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\two.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
-.\cache_test\two.exe || exit /b
-%ODIN% build cache_test\src -internal-cached -debug -show-timings -out:cache_test\dbg.exe || exit /b
+%ODIN% build cache_test\src -incremental -out:cache_test\app.exe || exit /b
+del cache_test\app.exe
+%ODIN% build cache_test\src -incremental -show-timings -out:cache_test\app.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
+.\cache_test\app.exe > cache_test\result || exit /b
+findstr /B /C:"hello world" cache_test\result || exit /b 1
+
+echo package lib> cache_test\src\lib\main.odin
+echo hello :: proc() -^> string { return "changed" }>> cache_test\src\lib\main.odin
+%ODIN% build cache_test\src -incremental -show-timings -out:cache_test\app.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"Object cache: [1-9][0-9]* reused, [1-9][0-9]* generated" cache_test\log || exit /b 1
+.\cache_test\app.exe > cache_test\result || exit /b
+findstr /B /C:"changed" cache_test\result || exit /b 1
+%ODIN% build cache_test\src -verify-incremental -out:cache_test\app.exe || exit /b
+
+%ODIN% build cache_test\src -incremental -debug -out:cache_test\dbg.exe || exit /b
 del cache_test\dbg.pdb
-%ODIN% build cache_test\src -internal-cached -debug -show-timings -out:cache_test\dbg.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
+%ODIN% build cache_test\src -incremental -debug -show-timings -out:cache_test\dbg.exe > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
 if not exist cache_test\dbg.pdb exit /b 1
-echo // changed>> cache_test\src\lib\main.odin
-%ODIN% build cache_test\src -internal-cached -show-timings -out:cache_test\three.exe 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "1" || exit /b
-%ODIN% clear-cache -out:cache_test\x.exe || exit /b
+
+%ODIN% run -incremental:cache_test\custom -out:cache_test\run.exe cache_test\src -- arg > cache_test\result || exit /b
+findstr /B /C:"changed" cache_test\result || exit /b 1
+%ODIN% test ..\test_issue_split_globals -incremental:cache_test\custom -out:cache_test\test.exe || exit /b
+%ODIN% clear-cache cache_test\.odin-cache || exit /b
 if exist cache_test\.odin-cache exit /b 1
+if not exist cache_test\custom exit /b 1
+%ODIN% clear-cache cache_test\custom || exit /b
+if exist cache_test\custom exit /b 1
+if not exist cache_test\app.exe exit /b 1
 
 set "SEG=long_path_segment_0123456789_0123456789_0123456789_0123456789"
 set "LP=%CD%\long_path\%SEG%\%SEG%\%SEG%\%SEG%\%SEG%"
@@ -522,9 +549,10 @@ echo main :: proc() { lib.f() }>> "\\?\%LP%\main.odin"
 echo package lib> "\\?\%LP%\lib\lib.odin"
 echo f :: proc() {}>> "\\?\%LP%\lib\lib.odin"
 %ODIN% check "%LP%" %COMMON% || exit /b
-%ODIN% build "%LP%" %COMMON% -linker:lld -internal-cached "-out:%LP%\out.exe" || exit /b
-%ODIN% build "%LP%" %COMMON% -linker:lld -internal-cached "-out:%LP%\out.exe" 2>&1 | %SystemRoot%\System32\find.exe /c "type check" | findstr /x "0" || exit /b
-%ODIN% clear-cache "-out:%LP%\out.exe" || exit /b
+%ODIN% build "%LP%" %COMMON% -linker:lld -incremental "-out:%LP%\out.exe" || exit /b
+%ODIN% build "%LP%" %COMMON% -linker:lld -incremental "-out:%LP%\out.exe" > cache_test\log 2>&1 || exit /b
+findstr /R /C:"LLVM modules: [1-9][0-9]* skipped, 0 generated" cache_test\log || exit /b 1
+%ODIN% clear-cache "%LP%\.odin-cache" || exit /b
 if exist "\\?\%LP%\.odin-cache" exit /b 1
 if not exist "\\?\%LP%\out.exe" exit /b 1
 rmdir /S /Q "\\?\%CD%\long_path" || exit /b

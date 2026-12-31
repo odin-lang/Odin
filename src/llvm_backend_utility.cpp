@@ -1403,48 +1403,33 @@ gb_internal i32 lb_convert_struct_index(lbModule *m, Type *t, i32 index) {
 }
 
 gb_internal LLVMTypeRef lb_type_padding_filler(lbModule *m, i64 padding, i64 padding_align) {
-	MUTEX_GUARD(&m->pad_types_mutex);
-	if (padding % padding_align == 0) {
-		for (auto pd : m->pad_types) {
-			if (pd.padding == padding && pd.padding_align == padding_align) {
-				return pd.type;
-			}
-		}
-	} else {
-		for (auto pd : m->pad_types) {
-			if (pd.padding == padding && pd.padding_align == 1) {
-				return pd.type;
-			}
-		}
-	}
-
-	// NOTE(bill): limit to `[N x u64]` to prevent ABI issues
+	// Use the same alignment for lookup and construction. A previous
+	// request for byte padding must not change the type chosen here.
 	padding_align = gb_clamp(padding_align, 1, 8);
-	if (padding % padding_align == 0) {
-		LLVMTypeRef elem = nullptr;
-		isize len = padding/padding_align;
-		switch (padding_align) {
-		case 1: elem = lb_type(m, t_u8);  break;
-		case 2: elem = lb_type(m, t_u16); break;
-		case 4: elem = lb_type(m, t_u32); break;
-		case 8: elem = lb_type(m, t_u64); break;
-		}
-
-		GB_ASSERT_MSG(elem != nullptr, "Invalid lb_type_padding_filler padding and padding_align: %lld", padding_align);
-
-		LLVMTypeRef type = nullptr;
-		if (len != 1) {
-			type = llvm_array_type(elem, len);
-		} else {
-			type = elem;
-		}
-		array_add(&m->pad_types, lbPadType{padding, padding_align, type});
-		return type;
-	} else {
-		LLVMTypeRef type = llvm_array_type(lb_type(m, t_u8), padding);
-		array_add(&m->pad_types, lbPadType{padding, 1, type});
-		return type;
+	if (padding % padding_align != 0) {
+		padding_align = 1;
 	}
+
+	MUTEX_GUARD(&m->pad_types_mutex);
+	for (auto pd : m->pad_types) {
+		if (pd.padding == padding && pd.padding_align == padding_align) {
+			return pd.type;
+		}
+	}
+
+	LLVMTypeRef elem = nullptr;
+	switch (padding_align) {
+	case 1: elem = lb_type(m, t_u8);  break;
+	case 2: elem = lb_type(m, t_u16); break;
+	case 4: elem = lb_type(m, t_u32); break;
+	case 8: elem = lb_type(m, t_u64); break;
+	}
+	GB_ASSERT_MSG(elem != nullptr, "Invalid lb_type_padding_filler padding and padding_align: %lld", padding_align);
+
+	isize len = padding/padding_align;
+	LLVMTypeRef type = len == 1 ? elem : llvm_array_type(elem, len);
+	array_add(&m->pad_types, lbPadType{padding, padding_align, type});
+	return type;
 }
 
 
@@ -2626,101 +2611,74 @@ gb_internal void lb_set_wasm_export_attributes(LLVMValueRef value, String export
 }
 
 
-gb_internal lbAddr lb_handle_objc_find_or_register_selector(lbProcedure *p, String const &name) {
-	lbModule *m = p->module;
-	lbAddr *found = string_map_get(&m->objc_selectors, name);
-	if (found) {
+gb_internal lbObjCGlobal lb_enqueue_objc_global(lbModule *m, lbObjCRequestKind kind, String name, Type *impl) {
+	lbObjCGlobal g = {};
+	g.module = m;
+	g.name = name;
+	g.class_impl_type = impl;
+
+	MPSCQueue<lbObjCGlobal> *queue = nullptr;
+	char const *prefix = nullptr;
+	switch (kind) {
+	case lbObjCRequest_Class:
+		queue = &m->gen->objc_classes;
+		prefix = "__$objc_Class::";
+		g.type = t_objc_Class;
+		break;
+	case lbObjCRequest_Selector:
+		queue = &m->gen->objc_selectors;
+		prefix = "__$objc_SEL::";
+		g.type = t_objc_SEL;
+		break;
+	case lbObjCRequest_Ivar:
+		queue = &m->gen->objc_ivars;
+		prefix = "__$objc_ivar::";
+		g.type = t_int;
+		break;
+	default:
+		GB_PANIC("Invalid Objective-C request");
+	}
+	g.global_name = gb_string_make(permanent_allocator(), prefix);
+	g.global_name = gb_string_append_length(g.global_name, name.text, name.len);
+	mpsc_enqueue(queue, g);
+	return g;
+}
+
+gb_internal lbAddr lb_objc_global(lbModule *m, StringMap<lbAddr> *globals, lbObjCRequestKind kind, String name, Type *impl) {
+	if (lbAddr *found = string_map_get(globals, name)) {
 		return *found;
 	}
 
-	lbModule *default_module = &p->module->gen->default_module;
+	lbObjCGlobal g = lb_enqueue_objc_global(m, kind, name, impl);
+	LLVMTypeRef t = lb_type(m, g.type);
+	lbValue v = {};
+	v.value = LLVMAddGlobal(m->mod, t, g.global_name);
+	v.type = kind == lbObjCRequest_Ivar ? t_int_ptr : alloc_type_pointer(g.type);
 
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_SEL::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	LLVMTypeRef t = lb_type(m, t_objc_SEL);
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type = alloc_type_pointer(t_objc_SEL);
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstNull(t));
-		lb_add_member(m, make_string_c(global_name), g);
+	if (m == &m->gen->default_module) {
+		LLVMSetInitializer(v.value, LLVMConstNull(t));
+		lb_add_member(m, make_string_c(g.global_name), v);
 	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
+		LLVMSetLinkage(v.value, LLVMExternalLinkage);
 	}
 
-	mpsc_enqueue(&m->gen->objc_selectors, lbObjCGlobal{m, global_name, name, t_objc_SEL});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_selectors, name, addr);
+	lbAddr addr = lb_addr(v);
+	string_map_set(globals, name, addr);
 	return addr;
+}
+
+gb_internal lbAddr lb_handle_objc_find_or_register_selector(lbProcedure *p, String const &name) {
+	return lb_objc_global(p->module, &p->module->objc_selectors, lbObjCRequest_Selector, name, nullptr);
 }
 
 gb_internal lbAddr lb_handle_objc_find_or_register_class(lbProcedure *p, String const &name, Type *class_impl_type) {
-	lbModule *m = p->module;
-	lbAddr *found = string_map_get(&m->objc_classes, name);
-	if (found) {
-		return *found;
-	}
-
-	lbModule *default_module = &p->module->gen->default_module;
-
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_Class::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	LLVMTypeRef t = lb_type(m, t_objc_Class);
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type = alloc_type_pointer(t_objc_Class);
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstNull(t));
-		lb_add_member(m, make_string_c(global_name), g);
-	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
-	}
-	mpsc_enqueue(&m->gen->objc_classes, lbObjCGlobal{m, global_name, name, t_objc_Class, class_impl_type});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_classes, name, addr);
-	return addr;
+	return lb_objc_global(p->module, &p->module->objc_classes, lbObjCRequest_Class, name, class_impl_type);
 }
 
 gb_internal lbAddr lb_handle_objc_find_or_register_ivar(lbModule *m, Type *self_type) {
-
 	String name = self_type->Named.type_name->TypeName.objc_class_name;
 	GB_ASSERT(name != "");
-
-	lbAddr *found = string_map_get(&m->objc_ivars, name);
-	if (found) {
-		return *found;
-	}
-
-	lbModule *default_module = &m->gen->default_module;
-
-	gbString global_name = gb_string_make(permanent_allocator(), "__$objc_ivar::");
-	global_name = gb_string_append_length(global_name, name.text, name.len);
-
-	// Create a global variable to store offset of the ivar in an instance of an object
-	LLVMTypeRef t = lb_type(m, t_int);
-
-	lbValue g = {};
-	g.value = LLVMAddGlobal(m->mod, t, global_name);
-	g.type  = t_int_ptr;
-
-	if (default_module == m) {
-		LLVMSetInitializer(g.value, LLVMConstInt(t, 0, true));
-		lb_add_member(m, make_string_c(global_name), g);
-	} else {
-		LLVMSetLinkage(g.value, LLVMExternalLinkage);
-	}
-
-	mpsc_enqueue(&m->gen->objc_ivars, lbObjCGlobal{m, global_name, name, t_int, self_type});
-
-	lbAddr addr = lb_addr(g);
-	string_map_set(&m->objc_ivars, name, addr);
-	return addr;
+	return lb_objc_global(m, &m->objc_ivars, lbObjCRequest_Ivar, name, self_type);
 }
 
 gb_internal lbValue lb_handle_objc_ivar_for_objc_object_pointer(lbProcedure *p, lbValue self) {
@@ -2776,12 +2734,12 @@ gb_internal void lb_emit_forwarding_call(lbProcedure *p, lbValue callee, Array<l
 }
 
 gb_internal void lb_create_objc_block_helper_procs(
-	lbModule *m, LLVMTypeRef block_lit_type, isize capture_field_offset, isize block_id,
+	lbModule *m, LLVMTypeRef block_lit_type, isize capture_field_offset, String block_name,
 	Slice<lbValue> capture_values, Slice<isize> objc_object_indices,
 	lbProcedure *&out_copy_helper, lbProcedure *&out_dispose_helper
 ) {
-	gbString copy_helper_name    = gb_string_append_fmt(gb_string_make(temporary_allocator(), ""), "__$%s::objc_block_copy_helper_%lld", m->module_name, block_id);
-	gbString dispose_helper_name = gb_string_append_fmt(gb_string_make(temporary_allocator(), ""), "__$%s::objc_block_dispose_helper_%lld", m->module_name, block_id);
+	String copy_helper_name    = concatenate_strings(permanent_allocator(), block_name, str_lit("$copy"));
+	String dispose_helper_name = concatenate_strings(permanent_allocator(), block_name, str_lit("$dispose"));
 
 	// copy:    Block_Literal *dst, Block_Literal *src, i32 field_apropos
 	// dispose: Block_Literal *src, i32 field_apropos
@@ -2793,8 +2751,8 @@ gb_internal void lb_create_objc_block_helper_procs(
 	Type *copy_proc_type    = alloc_type_proc(nullptr, copy_tuple,    3, nullptr, 0, false, ProcCC_CDecl);
 	Type *dispose_proc_type = alloc_type_proc(nullptr, dispose_tuple, 2, nullptr, 0, false, ProcCC_CDecl);
 
-	lbProcedure *copy_proc    = lb_create_dummy_procedure(m, make_string((u8*)copy_helper_name, gb_string_length(copy_helper_name)), copy_proc_type);
-	lbProcedure *dispose_proc = lb_create_dummy_procedure(m, make_string((u8*)dispose_helper_name, gb_string_length(dispose_helper_name)), dispose_proc_type);
+	lbProcedure *copy_proc    = lb_create_dummy_procedure(m, copy_helper_name, copy_proc_type);
+	lbProcedure *dispose_proc = lb_create_dummy_procedure(m, dispose_helper_name, dispose_proc_type);
 	LLVMSetLinkage(copy_proc->value, LLVMPrivateLinkage);
 	LLVMSetLinkage(dispose_proc->value, LLVMPrivateLinkage);
 
@@ -2890,7 +2848,7 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 
 	lbModule *m = p->module;
 
-	const isize block_id = m->objc_next_block_id++;
+	String block_name = make_string_c(lb_global_name(m, "__$objc_block$", p));
 	const isize capture_arg_count = ce->args.count - 1;
 
 	Type *block_result_type = type_of_expr(expr);
@@ -2935,7 +2893,7 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 
 	// Create proc with the block signature
 	// (takes a block literal pointer as the first parameter, followed by any expected ones from the user's proc)
-	gbString block_invoker_name = gb_string_append_fmt(gb_string_make(permanent_allocator(), ""), "__$%s::objc_block_invoker_%lld", m->module_name, block_id);
+	String block_invoker_name = concatenate_strings(permanent_allocator(), block_name, str_lit("$invoke"));
 
 	// Add + 1 because the first parameter received is the block literal pointer itself
 	auto invoker_args = array_make<Type *>(temporary_allocator(), block_forward_args + 1, block_forward_args + 1);
@@ -2960,25 +2918,21 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 	Type *invoker_proc_type = alloc_type_proc(nullptr, invoker_args_tuple, invoker_args_tuple->Tuple.variables.count,
 												invoker_results_tuple, user_proc.result_count, false, ProcCC_CDecl);
 
-	lbProcedure *invoker_proc = lb_create_dummy_procedure(m, make_string((u8*)block_invoker_name,
-									gb_string_length(block_invoker_name)), invoker_proc_type);
+	lbProcedure *invoker_proc = lb_create_dummy_procedure(m, block_invoker_name, invoker_proc_type);
 
 	LLVMSetLinkage(invoker_proc->value, LLVMPrivateLinkage);
 	lb_add_function_type_attributes(invoker_proc->value, lb_get_function_type(m, invoker_proc_type), ProcCC_CDecl);
 
 	// Create the block descriptor and block literal
-	gbString block_lit_type_name = gb_string_make(temporary_allocator(), "");
-	block_lit_type_name = gb_string_append_fmt(block_lit_type_name, "__$%s::ObjC_Block_Literal_%lld", m->module_name, block_id);
-
-	gbString block_desc_type_name = gb_string_make(temporary_allocator(), "");
-	block_desc_type_name = gb_string_append_fmt(block_desc_type_name, "__$%s::ObjC_Block_Descriptor_%lld", m->module_name,block_id);
+	String block_lit_type_name  = concatenate_strings(temporary_allocator(), block_name, str_lit("$Literal"));
+	String block_desc_type_name = concatenate_strings(temporary_allocator(), block_name, str_lit("$Descriptor"));
 
 	LLVMTypeRef  block_lit_type = {};
 	LLVMTypeRef  block_desc_type = {};
 	LLVMValueRef block_desc_initializer = {};
 
 	{
-		block_desc_type = LLVMStructCreateNamed(m->ctx, block_desc_type_name);
+		block_desc_type = LLVMStructCreateNamed(m->ctx, cast(char const *)block_desc_type_name.text);
 
 		LLVMTypeRef fields_types[4] = {
 			lb_type_int,    // Reserved
@@ -2991,7 +2945,7 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 	}
 
 	{
-		block_lit_type = LLVMStructCreateNamed(m->ctx, block_lit_type_name);
+		block_lit_type = LLVMStructCreateNamed(m->ctx, cast(char const *)block_lit_type_name.text);
 
 		auto fields = array_make<LLVMTypeRef>(temporary_allocator());
 
@@ -3015,7 +2969,7 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 
 	// Generate copy and dispose helper functions for captured params that are Objective-C objects (or a Block)
 	if (has_objc_fields) {
-		lb_create_objc_block_helper_procs(m, block_lit_type, capture_fields_offset, block_id,
+		lb_create_objc_block_helper_procs(m, block_lit_type, capture_fields_offset, block_name,
 			slice(captured_values, 0, captured_values.count),
 			slice(objc_captures, 0, objc_captures.count),
 			copy_helper, dispose_helper);
@@ -3033,10 +2987,8 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 	}
 
 	// Create global block descriptor
-	gbString desc_global_name = gb_string_make(temporary_allocator(), "");
-	desc_global_name = gb_string_append_fmt(desc_global_name, "__$%s::objc_block_desc_%lld", m->module_name, block_id);
-
-	LLVMValueRef p_descriptor = LLVMAddGlobal(m->mod, block_desc_type, desc_global_name);
+	String desc_global_name = concatenate_strings(temporary_allocator(), block_name, str_lit("$desc"));
+	LLVMValueRef p_descriptor = LLVMAddGlobal(m->mod, block_desc_type, cast(char const *)desc_global_name.text);
 	LLVMSetInitializer(p_descriptor, block_desc_initializer);
 
 
@@ -3083,8 +3035,7 @@ gb_internal lbValue lb_handle_objc_block(lbProcedure *p, Ast *expr) {
 		raw_flags |= BLOCK_HAS_COPY_DISPOSE;
 	}
 
-	gbString block_var_name = gb_string_make(temporary_allocator(), "__$objc_block_literal_");
-	block_var_name = gb_string_append_fmt(block_var_name, "%lld", block_id);
+	char const *block_var_name = cast(char const *)block_name.text;
 
 	lbValue block_result = {};
 	block_result.type = block_result_type;
@@ -3451,8 +3402,7 @@ gb_internal void lb_do_para_poly_diagnostics(lbGenerator *gen) {
 	map_init(&procs);
 	defer (map_destroy(&procs));
 
-	for (auto &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		for (lbProcedure *p : m->generated_procedures) {
 			Entity *e = p->entity;
 			if (e == nullptr) {
@@ -3624,8 +3574,7 @@ gb_internal void lb_do_module_diagnostics(lbGenerator *gen) {
 	array_init(&modules, heap_allocator());
 	defer (array_free(&modules));
 
-	for (auto &em : gen->modules) {
-		lbModule *m = em.value;
+	for (lbModule *m : gen->active_modules) {
 
 		{
 			lbDiagModuleEntry entry = {};

@@ -452,19 +452,23 @@ struct PathPrefixMap {
 	String to;
 };
 
-struct BuildCacheData {
-	u64 crc;
-	String cache_dir;
-
-	// manifests
-	String files_path;
-	String args_path;
-	String env_path;
-	String outputs_path;
-
-	bool copy_already_done;
+enum FingerprintMode {
+	Fingerprint_Disabled,
+	Fingerprint_Diagnostics,
+	Fingerprint_ReuseObjects,
+	Fingerprint_VerifyObjects,
 };
 
+// Ordered by how far the overlay runs. The two public modes cache COMDATs.
+// Standalone diagnostics leave the ordinary object layout alone.
+enum OverlayMode : u8 {
+	OverlayMode_Disabled,
+	OverlayMode_Shadow,
+	OverlayMode_Reuse,
+	OverlayMode_VerifyObjects,
+	OverlayMode_VerifyLinks,
+	OverlayMode_VerifyReuse,
+};
 
 enum LTOKind : i32 {
 	LTO_None,
@@ -646,9 +650,12 @@ struct BuildContext {
 	bool   use_separate_modules;
 	LTOKind lto_kind;
 	bool   module_per_file;
-	bool   cached;
-	BuildCacheData build_cache_data;
 
+	String          fingerprint_dir; // diagnostics or local object cache
+	FingerprintMode fingerprint_mode;
+	OverlayMode     overlay_mode;
+
+	bool internal_profile_procedures;
 	bool internal_no_inline;
 	bool internal_by_reference;
 	bool internal_weak_monomorphization;
@@ -734,6 +741,98 @@ struct BuildContext {
 };
 
 gb_global BuildContext build_context = {0};
+
+gb_internal bool build_uses_object_cache(void) {
+	return build_context.fingerprint_mode == Fingerprint_ReuseObjects ||
+	       build_context.fingerprint_mode == Fingerprint_VerifyObjects;
+}
+
+gb_internal bool set_fingerprint_mode(FingerprintMode mode, String dir) {
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		gb_printf_err("Choose only one of -incremental, -verify-incremental or fingerprint diagnostics\n");
+		return false;
+	}
+
+	build_context.fingerprint_mode     = mode;
+	build_context.fingerprint_dir      = dir;
+	build_context.use_separate_modules = true;
+	return true;
+}
+
+gb_internal bool validate_incremental_build_flags() {
+	bool overlay_link = build_context.build_mode == BuildMode_Executable &&
+	                    !build_context.print_linker_flags &&
+	                    build_context.extra_linker_flags.len == 0;
+	FingerprintMode mode = build_context.fingerprint_mode;
+	if (build_context.overlay_mode == OverlayMode_VerifyLinks) {
+		if (!overlay_link || mode != Fingerprint_VerifyObjects) {
+			gb_printf_err("-internal-verify-overlay-links requires -verify-incremental and an executable without custom linker flags\n");
+			return false;
+		}
+	} else if (build_context.overlay_mode != OverlayMode_Disabled && mode != Fingerprint_VerifyObjects) {
+		char const *flag = build_context.overlay_mode == OverlayMode_VerifyObjects ? "internal-verify-overlays" : "internal-shadow-overlays";
+		gb_printf_err("-%s requires -verify-incremental\n", flag);
+		return false;
+	} else if (build_context.internal_profile_procedures && !build_uses_object_cache()) {
+		gb_printf_err("-internal-profile-procedures requires -incremental or -verify-incremental\n");
+		return false;
+	}
+
+	if (mode == Fingerprint_Disabled) {
+		return true;
+	}
+
+	if (build_context.use_single_module               ||
+	    build_context.ignore_llvm_build               ||
+	    build_context.lto_kind != LTO_None            ||
+	    build_context.build_mode == BuildMode_LLVM_IR ||
+	    build_context.build_mode == BuildMode_Assembly) {
+		gb_printf_err("Incremental compilation and fingerprint verification require separate native objects without LTO\n");
+		return false;
+	}
+
+	return true;
+}
+
+// The target and final linker choice are known only after init_build_paths.
+gb_internal void configure_procedure_overlays() {
+#if defined(GB_SYSTEM_WINDOWS)
+	if (!build_uses_object_cache() || build_context.overlay_mode != OverlayMode_Disabled) {
+		return;
+	}
+	if (build_context.metrics.os != TargetOs_windows || build_context.metrics.arch != TargetArch_amd64) {
+		return;
+	}
+	if (build_context.build_mode != BuildMode_Executable || build_context.optimization_level > OptimizationLevel_Minimal) {
+		return;
+	}
+	if (build_context.print_linker_flags || build_context.extra_linker_flags.len != 0) {
+		return;
+	}
+	if (build_context.sanitizer_flags != 0 || build_context.keep_temp_files) {
+		return;
+	}
+	switch (build_context.linker_choice) {
+	case Linker_Default:
+	case Linker_radlink:
+	case Linker_lld:
+		break;
+	default:
+		return;
+	}
+
+	build_context.overlay_mode = build_context.fingerprint_mode == Fingerprint_VerifyObjects
+	                           ? OverlayMode_VerifyReuse : OverlayMode_Reuse;
+#endif
+}
+
+gb_internal bool use_overlay_cache() {
+	return build_context.overlay_mode == OverlayMode_Reuse || build_context.overlay_mode == OverlayMode_VerifyReuse;
+}
+
+gb_internal bool collect_procedure_profiles() {
+	return build_context.internal_profile_procedures || build_context.overlay_mode != OverlayMode_Disabled;
+}
 
 gb_internal bool IS_ODIN_DEBUG(void) {
 	return build_context.ODIN_DEBUG;
@@ -1195,7 +1294,7 @@ gb_global String const SEPARATOR_STRING =
 
 gb_global String const WASM_MODULE_NAME_SEPARATOR = str_lit("..");
 
-gb_internal String internal_odin_root_dir(void);
+gb_internal String odin_executable_path(void);
 
 gb_internal String odin_root_dir(void) {
 	if (global_module_path_set) {
@@ -1216,19 +1315,22 @@ gb_internal String odin_root_dir(void) {
 		global_module_path_set = true;
 		return global_module_path;
 	}
-	return internal_odin_root_dir();
+
+	// The directory of the executable, with its trailing separator
+	String path = odin_executable_path();
+	while (path.len != 0 && path[path.len-1] != '/' && path[path.len-1] != '\\') {
+		path.len--;
+	}
+	global_module_path = path;
+	global_module_path_set = true;
+	return path;
 }
 
 
 #if defined(GB_SYSTEM_WINDOWS)
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	wchar_t *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<wchar_t>(heap_allocator(), 300);
 
@@ -1251,23 +1353,8 @@ gb_internal String internal_odin_root_dir(void) {
 	text = permanent_alloc_array<wchar_t>(len+1);
 
 	GetModuleFileNameW(nullptr, text, cast(int)len);
-	path = string16_to_string(heap_allocator(), make_string16(cast(u16 *)text, len));
-
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-
 	array_free(&path_buf);
-
-	return path;
+	return string16_to_string(heap_allocator(), make_string16(cast(u16 *)text, len-1));
 }
 
 #elif defined(GB_SYSTEM_OSX)
@@ -1276,14 +1363,9 @@ gb_internal String internal_odin_root_dir(void) {
 
 gb_internal String path_to_fullpath(gbAllocator a, String s, bool *ok_);
 
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	u8 *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<char>(heap_allocator(), 300);
 	defer (array_free(&path_buf));
@@ -1306,20 +1388,7 @@ gb_internal String internal_odin_root_dir(void) {
 	text = permanent_alloc_array<u8>(len + 1);
 	gb_memmove(text, &path_buf[0], len);
 
-	path = path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
-
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-	return path;
+	return path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
 }
 #else
 
@@ -1328,14 +1397,9 @@ gb_internal String internal_odin_root_dir(void) {
 
 gb_internal String path_to_fullpath(gbAllocator a, String s, bool *ok_);
 
-gb_internal String internal_odin_root_dir(void) {
-	String path = global_module_path;
-	isize len, i;
+gb_internal String odin_executable_path(void) {
+	isize len;
 	u8 *text;
-
-	if (global_module_path_set) {
-		return global_module_path;
-	}
 
 	auto path_buf = array_make<char>(heap_allocator(), 300);
 	defer (array_free(&path_buf));
@@ -1468,19 +1532,7 @@ gb_internal String internal_odin_root_dir(void) {
 
 	gb_memmove(text, &path_buf[0], len);
 
-	path = path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
-	for (i = path.len-1; i >= 0; i--) {
-		u8 c = path[i];
-		if (c == '/' || c == '\\') {
-			break;
-		}
-		path.len--;
-	}
-
-	global_module_path = path;
-	global_module_path_set = true;
-
-	return path;
+	return path_to_fullpath(heap_allocator(), make_string(text, len), nullptr);
 }
 #endif
 
@@ -2253,6 +2305,11 @@ gb_internal void init_build_context(TargetMetrics *cross_target, Subtarget subta
 		if (bc->lto_kind == LTO_Thin_Files) {
 			bc->module_per_file = true;
 		}
+	}
+
+	if (bc->fingerprint_mode != Fingerprint_Disabled && !bc->use_separate_modules) {
+		gb_printf_err("Fingerprinting and object caching require a target that supports separate modules\n");
+		gb_exit(1);
 	}
 
 	bc->ODIN_VALGRIND_SUPPORT = false;

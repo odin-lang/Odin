@@ -243,9 +243,52 @@ gb_internal void lb_add_procedure_debug_info(lbModule *m, lbProcedure *p, String
 	lb_set_llvm_metadata(m, p, p->debug_info);
 }
 
+gb_internal void lb_set_procedure_body_attributes(lbProcedure *p) {
+	lbModule *m = p->module;
+	Entity *entity = p->entity;
+	if (m->debug_builder != nullptr) {
+		lb_add_procedure_debug_info(m, p, p->name);
+	}
+
+	AstPackage *pkg = entity->pkg;
+	if (pkg == nullptr && entity->file != nullptr) {
+		// NOTE: procedure literals have no package
+		pkg = entity->file->pkg;
+	}
+	if (pkg && ((pkg->kind == Package_Normal) || (pkg->kind == Package_Init))) {
+		if (build_context.sanitizer_flags & SanitizerFlag_Address && !entity->Procedure.no_sanitize_address) {
+			p->sanitize_address = true;
+			lb_add_attribute_to_proc(m, p->value, "sanitize_address");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Memory && !entity->Procedure.no_sanitize_memory) {
+			lb_add_attribute_to_proc(m, p->value, "sanitize_memory");
+		}
+		if (build_context.sanitizer_flags & SanitizerFlag_Thread && !entity->Procedure.no_sanitize_thread) {
+			lb_add_attribute_to_proc(m, p->value, "sanitize_thread");
+		}
+	}
+
+	if (entity->Procedure.has_instrumentation) {
+		Entity *instrumentation_enter = m->info->instrumentation_enter_entity;
+		Entity *instrumentation_exit  = m->info->instrumentation_exit_entity;
+		if (instrumentation_enter && instrumentation_exit) {
+			String enter = lb_get_entity_name(m, instrumentation_enter);
+			String exit  = lb_get_entity_name(m, instrumentation_exit);
+
+			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-entry"), enter);
+			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-exit"),  exit);
+		}
+	}
+}
+
 gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool ignore_body) {
 	GB_ASSERT(entity != nullptr);
 	GB_ASSERT(entity->kind == Entity_Procedure);
+
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
+
 	// Skip codegen for unspecialized polymorphic procedures
 	if (is_type_polymorphic(entity->type) && !entity->Procedure.is_foreign) {
 		Type *bt = base_type(entity->type);
@@ -263,7 +306,7 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 	String link_name = {};
 
 	if (ignore_body) {
-		lbModule *other_module = lb_module_of_entity(m->gen, entity, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, entity);
 		link_name = lb_get_entity_name(other_module, entity);
 	} else {
 		link_name = lb_get_entity_name(m, entity);
@@ -285,8 +328,6 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 	lbProcedure *p = permanent_alloc_item<lbProcedure>();
 
 	p->module = m;
-	entity->code_gen_module = m;
-	entity->code_gen_procedure = p;
 	p->entity = entity;
 	p->name = link_name;
 
@@ -335,11 +376,13 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 
 	{
 		TEMPORARY_ALLOCATOR_GUARD();
-		char *c_link_name = alloc_cstring(temporary_allocator(), lb_procedure_symbol_name(p->name, p->type));
-		// the compiler may have declared this intrinsic itself (e.g. `llvm.memset`), and a second
-		// declaration would be renamed and so no longer be the intrinsic
+		String symbol = lb_procedure_symbol_name(p->name, p->type);
+		char *c_link_name = alloc_cstring(temporary_allocator(), symbol);
+
+		// FastISel can declare memmove first. As with LLVM intrinsics, a
+		// second declaration would silently change the symbol name.
 		LLVMValueRef existing = nullptr;
-		if (p->is_foreign && string_starts_with(p->name, str_lit("llvm."))) {
+		if (symbol == "memmove" || (p->is_foreign && string_starts_with(p->name, str_lit("llvm.")))) {
 			existing = LLVMGetNamedFunction(m->mod, c_link_name);
 		}
 		if (existing != nullptr && LLVMGlobalGetValueType(existing) == func_type) {
@@ -535,38 +578,8 @@ gb_internal lbProcedure *lb_create_procedure(lbModule *m, Entity *entity, bool i
 		}
 	}
 
-	if (m->debug_builder && p->body != nullptr) {
-		lb_add_procedure_debug_info(m, p, p->name);
-	}
-
-	AstPackage *pkg = entity->pkg;
-	if (pkg == nullptr && entity->file != nullptr) {
-		// NOTE: procedure literals have no package
-		pkg = entity->file->pkg;
-	}
-	if (p->body && pkg && ((pkg->kind == Package_Normal) || (pkg->kind == Package_Init))) {
-		if (build_context.sanitizer_flags & SanitizerFlag_Address && !entity->Procedure.no_sanitize_address) {
-			p->sanitize_address = true;
-			lb_add_attribute_to_proc(m, p->value, "sanitize_address");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Memory && !entity->Procedure.no_sanitize_memory) {
-			lb_add_attribute_to_proc(m, p->value, "sanitize_memory");
-		}
-		if (build_context.sanitizer_flags & SanitizerFlag_Thread && !entity->Procedure.no_sanitize_thread) {
-			lb_add_attribute_to_proc(m, p->value, "sanitize_thread");
-		}
-	}
-
-	if (p->body && entity->Procedure.has_instrumentation) {
-		Entity *instrumentation_enter = m->info->instrumentation_enter_entity;
-		Entity *instrumentation_exit  = m->info->instrumentation_exit_entity;
-		if (instrumentation_enter && instrumentation_exit) {
-			String enter = lb_get_entity_name(m, instrumentation_enter);
-			String exit  = lb_get_entity_name(m, instrumentation_exit);
-
-			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-entry"), enter);
-			lb_add_attribute_to_proc_with_string(m, p->value, make_string_c("instrument-function-exit"),  exit);
-		}
+	if (p->body != nullptr) {
+		lb_set_procedure_body_attributes(p);
 	}
 
 	lbValue proc_value = {p->value, p->type};
@@ -1089,9 +1102,7 @@ gb_internal String lb_called_function_name(LLVMValueRef call) {
 		return {};
 	}
 
-	size_t len = 0;
-	char const *name = LLVMGetValueName2(callee, &len);
-	return make_string(cast(u8 const *)name, cast(isize)len);
+	return lb_value_name(callee);
 }
 
 gb_internal bool lb_is_memory_intrinsic_call(LLVMValueRef call) {
@@ -1247,9 +1258,13 @@ gb_internal void lb_drop_unneeded_copies(lbProcedure *p) {
 struct lbWriteScan {
 	bool                writes;  // it writes outside its own memory, or calls something unknown
 	Array<LLVMValueRef> callees; // it is read-only only if these are
+	Array<lbWriteScan *> callers;
 };
 
 struct lbReadOnlyCalls {
+	bool                                overlay;
+	lbModule *                          caller;
+	PtrMap<u64, struct lbCachedCall>    calls;
 	lbGenerator *                       gen;
 	PtrMap<LLVMValueRef, lbProcedure *> definitions; // a called function's definition (null: none)
 	PtrMap<LLVMValueRef, lbWriteScan *> scans;       // the procedures scanned so far
@@ -1326,9 +1341,9 @@ gb_internal lbCallWrites lb_call_writes(LLVMValueRef call) {
 	return lbCallWrites_Callee;
 }
 
-gb_internal lbWriteScan *lb_scan_writes(lbProcedure *p) {
-	lbWriteScan *scan = permanent_alloc_item<lbWriteScan>();
-	array_init(&scan->callees, heap_allocator());
+gb_internal void lb_scan_writes(lbProcedure *p, lbWriteScan *scan) {
+	scan->writes = false;
+	scan->callees.count = 0;
 	for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(p->value); bb != nullptr && !scan->writes; bb = LLVMGetNextBasicBlock(bb)) {
 		for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i != nullptr && !scan->writes; i = LLVMGetNextInstruction(i)) {
 			switch (LLVMGetInstructionOpcode(i)) {
@@ -1350,7 +1365,6 @@ gb_internal lbWriteScan *lb_scan_writes(lbProcedure *p) {
 			}
 		}
 	}
-	return scan;
 }
 
 gb_internal lbProcedure *lb_procedure_with_body(lbModule *m, u32 hash, String const &name) {
@@ -1377,9 +1391,7 @@ gb_internal lbProcedure *lb_find_definition(lbGenerator *gen, LLVMValueRef fn) {
 		return nullptr;
 	}
 
-	size_t len = 0;
-	char const *cname = LLVMGetValueName2(fn, &len);
-	String name = make_string(cast(u8 const *)cname, cast(isize)len);
+	String name = lb_value_name(fn);
 	u32    hash = string_hash(name);
 
 	lbProcedure *def = nullptr;
@@ -1394,7 +1406,7 @@ gb_internal lbProcedure *lb_find_definition(lbGenerator *gen, LLVMValueRef fn) {
 		if (decl == nullptr || *decl == nullptr || (*decl)->entity == nullptr) {
 			return nullptr;
 		}
-		def = lb_procedure_with_body(lb_module_of_entity(gen, (*decl)->entity, *m), hash, name);
+		def = lb_procedure_with_body(lb_module_of_entity(gen, (*decl)->entity), hash, name);
 	}
 	if (def != nullptr && lb_may_be_replaced(def)) {
 		return nullptr;
@@ -1415,13 +1427,21 @@ gb_internal lbProcedure *lb_definition_of(lbReadOnlyCalls *r, LLVMValueRef fn) {
 	return def;
 }
 
+gb_internal bool lb_cache_query(lbReadOnlyCalls *r, LLVMValueRef fn);
+
 gb_internal bool lb_is_read_only(lbReadOnlyCalls *r, LLVMValueRef fn) {
-	lbProcedure *def = lb_definition_of(r, fn);
-	if (def == nullptr) {
-		return false;
+	if (r->overlay || build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+		return lb_cache_query(r, fn);
 	}
-	lbWriteScan **scan = map_get(&r->scans, def->value);
-	return scan != nullptr && !(*scan)->writes;
+
+	lbProcedure *def = lb_definition_of(r, fn);
+	lbWriteScan **scan = def != nullptr ? map_get(&r->scans, def->value) : nullptr;
+	bool answer = scan != nullptr && !(*scan)->writes;
+	if (build_context.fingerprint_mode == Fingerprint_VerifyObjects && lb_cache_query(r, fn) != answer) {
+		gb_printf_err("Read-only call mismatch in '%.*s'\n", LIT(r->caller->file_stem));
+		r->gen->retry = true;
+	}
+	return answer;
 }
 
 gb_internal LLVMValueRef lb_call_given(LLVMValueRef temp) {
@@ -1585,27 +1605,89 @@ gb_internal lbValue lb_address_of_load_to_read(lbProcedure *p, lbValue value) {
 	return lbValue{c.temp, ptr.type};
 }
 
+enum lbReadOnlyDecision {
+	lbReadOnly_RangeSnapshot,
+	lbReadOnly_ParameterCopy,
+	lbReadOnly_ArgumentCopy,
+	lbReadOnly_COUNT,
+};
+
+gb_internal void lb_fp_read_only_decision(lbModule *m, LLVMValueRef inst, lbReadOnlyDecision kind, bool result);
+
+gb_internal LLVMValueRef lb_kept_copy_callee(lbKeptCopy const &c) {
+	if (c.param) {
+		return LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy));
+	}
+	LLVMValueRef call = lb_call_given(c.temp);
+	return call != nullptr ? LLVMGetCalledValue(call) : nullptr;
+}
+
+gb_internal void lb_cache_analyze_calls(lbReadOnlyCalls *r);
+
+gb_internal void lb_apply_read_only_calls(lbGenerator *gen, lbReadOnlyCalls &r) {
+	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
+	for (lbModule *m : gen->active_modules) {
+		r.caller = m;
+		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
+			bool read_only = true;
+			for (LLVMValueRef fn : sc.callees) {
+				read_only = read_only && lb_is_read_only(&r, fn);
+			}
+			lb_fp_read_only_decision(m, sc.placeholder, lbReadOnly_RangeSnapshot, read_only);
+			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
+			LLVMInstructionEraseFromParent(sc.placeholder);
+		}
+		array_free(&m->snapshot_calls);
+	}
+
+	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.
+	for (lbModule *m : gen->active_modules) {
+		r.caller = m;
+		for (lbKeptCopy const &c : m->kept_copies) {
+			bool drop = false;
+			if (c.param) {
+				drop = lb_is_read_only(&r, lb_kept_copy_callee(c));
+			} else {
+				LLVMValueRef call = lb_call_given(c.temp);
+				drop = call != nullptr &&
+				       lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
+				       lb_nothing_writes_between(&r, c.copy, call);
+			}
+
+			lb_fp_read_only_decision(m, c.copy, c.param ? lbReadOnly_ParameterCopy : lbReadOnly_ArgumentCopy, drop);
+			if (drop) {
+				lb_drop_copy(c.copy, c.temp);
+			} else if (!c.param) {
+				array_add(&m->call_temps, c.temp);
+			}
+		}
+		array_free(&m->kept_copies);
+	}
+}
+
 gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
+	TEMPORARY_ALLOCATOR_GUARD();
 	lbReadOnlyCalls r = {};
 	r.gen = gen;
+	defer (map_destroy(&r.calls));
+	if (build_uses_object_cache()) {
+		lb_cache_analyze_calls(&r);
+		if (build_context.fingerprint_mode == Fingerprint_ReuseObjects) {
+			lb_apply_read_only_calls(gen, r);
+			return;
+		}
+	}
 
 	// NOTE(bill): Only what the kept copies' calls and the range loops' calls reach is scanned.
 	// The callees of a procedure that writes need no scan.
-	Array<lbProcedure *> work = {};
-	array_init(&work, heap_allocator());
-	for (auto const &entry : gen->modules) {
-		for (lbKeptCopy const &c : entry.value->kept_copies) {
-			LLVMValueRef fn = nullptr;
-			if (c.param) {
-				fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy));
-			} else if (LLVMValueRef call = lb_call_given(c.temp)) {
-				fn = LLVMGetCalledValue(call);
-			}
-			if (lbProcedure *def = lb_definition_of(&r, fn)) {
+	auto work = array_make<lbProcedure *>(temporary_allocator());
+	for (lbModule *m : gen->active_modules) {
+		for (lbKeptCopy const &c : m->kept_copies) {
+			if (lbProcedure *def = lb_definition_of(&r, lb_kept_copy_callee(c))) {
 				array_add(&work, def);
 			}
 		}
-		for (lbSnapshotCalls const &sc : entry.value->snapshot_calls) {
+		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
 			for (LLVMValueRef fn : sc.callees) {
 				lbProcedure *def = lb_definition_of(&r, fn);
 				if (def != nullptr) {
@@ -1615,16 +1697,16 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 		}
 	}
 
-	Array<lbWriteScan *> scanned = {};
-	array_init(&scanned, heap_allocator());
 	while (work.count > 0) {
 		lbProcedure *p = array_pop(&work);
 		if (map_get(&r.scans, p->value) != nullptr) {
 			continue;
 		}
-		lbWriteScan *scan = lb_scan_writes(p);
+		lbWriteScan *scan = temporary_alloc_item<lbWriteScan>();
+		scan->callees.allocator = temporary_allocator();
+		scan->callers.allocator = temporary_allocator();
+		lb_scan_writes(p, scan);
 		map_set(&r.scans, p->value, scan);
-		array_add(&scanned, scan);
 		for (isize i = 0; i < scan->callees.count && !scan->writes; i++) {
 			lbProcedure *def = lb_definition_of(&r, scan->callees[i]);
 			if (def == nullptr) {
@@ -1636,31 +1718,20 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 	}
 
 	// NOTE(bill): A procedure writes when anything it calls writes.
-	PtrMap<lbWriteScan *, Array<lbWriteScan *>> callers = {};
-	Array<lbWriteScan *> writers = {};
-	array_init(&writers, heap_allocator());
-	for (lbWriteScan *scan : scanned) {
+	auto writers = array_make<lbWriteScan *>(temporary_allocator());
+	for (auto const &entry : r.scans) {
+		lbWriteScan *scan = entry.value;
 		if (scan->writes) {
 			array_add(&writers, scan);
 			continue;
 		}
 		for (LLVMValueRef callee : scan->callees) {
 			lbWriteScan *callee_scan = *map_get(&r.scans, lb_definition_of(&r, callee)->value);
-			Array<lbWriteScan *> *list = map_get(&callers, callee_scan);
-			if (list == nullptr) {
-				map_set(&callers, callee_scan, Array<lbWriteScan *>{});
-				list = map_get(&callers, callee_scan);
-				array_init(list, heap_allocator());
-			}
-			array_add(list, scan);
+			array_add(&callee_scan->callers, scan);
 		}
 	}
-	while (writers.count > 0) {
-		Array<lbWriteScan *> *list = map_get(&callers, array_pop(&writers));
-		if (list == nullptr) {
-			continue;
-		}
-		for (lbWriteScan *caller : *list) {
+	while (writers.count != 0) {
+		for (lbWriteScan *caller : array_pop(&writers)->callers) {
 			if (!caller->writes) {
 				caller->writes = true;
 				array_add(&writers, caller);
@@ -1668,52 +1739,8 @@ gb_internal void lb_drop_copies_for_read_only_calls(lbGenerator *gen) {
 		}
 	}
 
-	// NOTE(bill): A range loop may run over its snapshot when every procedure its body calls is read-only.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (lbSnapshotCalls const &sc : m->snapshot_calls) {
-			bool read_only = true;
-			for (LLVMValueRef fn : sc.callees) {
-				read_only = read_only && lb_is_read_only(&r, fn);
-			}
-			LLVMReplaceAllUsesWith(sc.placeholder, LLVMConstInt(LLVMTypeOf(sc.placeholder), read_only, false));
-			LLVMInstructionEraseFromParent(sc.placeholder);
-		}
-		array_free(&m->snapshot_calls);
-	}
+	lb_apply_read_only_calls(gen, r);
 
-	// NOTE(bill): The callers' copies left are temporaries for lb_share_copy_slots.
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (lbKeptCopy const &c : m->kept_copies) {
-			if (c.param) {
-				if (lb_is_read_only(&r, LLVMGetBasicBlockParent(LLVMGetInstructionParent(c.copy)))) {
-					lb_drop_copy(c.copy, c.temp);
-				}
-				continue;
-			}
-			LLVMValueRef call = lb_call_given(c.temp);
-			if (call != nullptr &&
-			    lb_is_read_only(&r, LLVMGetCalledValue(call)) &&
-			    lb_nothing_writes_between(&r, c.copy, call)) {
-				lb_drop_copy(c.copy, c.temp);
-				continue;
-			}
-			array_add(&m->call_temps, c.temp);
-		}
-		array_free(&m->kept_copies);
-	}
-
-	for (lbWriteScan *scan : scanned) {
-		array_free(&scan->callees);
-	}
-	for (auto &entry : callers) {
-		array_free(&entry.value);
-	}
-	map_destroy(&callers);
-	array_free(&writers);
-	array_free(&scanned);
-	array_free(&work);
 	map_destroy(&r.scans);
 	map_destroy(&r.definitions);
 }
@@ -2050,8 +2077,7 @@ gb_internal void lb_place_copy_slots(Array<lbCopySlotRange> ranges) {
 gb_internal void lb_share_copy_slots(lbGenerator *gen) {
 	Array<lbCopySlotRange> ranges = {};
 	array_init(&ranges, heap_allocator());
-	for (auto const &entry : gen->modules) {
-		lbModule         *m      = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		LLVMTargetDataRef layout = LLVMGetModuleDataLayout(m->mod);
 		LLVMValueRef      mark   = LLVMMetadataAsValue(m->ctx, LLVMMDNodeInContext2(m->ctx, nullptr, 0));
 		unsigned          kind   = lb_metadata_kind(m, ODIN_METADATA_CALL_TEMP);
@@ -2155,9 +2181,13 @@ gb_internal void lb_build_nested_proc(lbProcedure *p, AstProcLit *pd, Entity *e)
 	GB_ASSERT(pd->body != nullptr);
 	lbModule *m = p->module;
 
-	if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || e->code_gen_procedure != nullptr) {
-		// NOTE(bill): Nothing depends upon it so doesn't need to be built
-		// NOTE(tf2spi): Code may already be generated (i.e. loop unrolling), don't regen it
+	if (e->min_dep_count.load(std::memory_order_relaxed) == 0 || map_get(&m->values, e) != nullptr) {
+		// Loop unrolling can revisit the same declaration within one module.
+		return;
+	}
+
+	// A copy of the enclosing literal in another module only needs a declaration.
+	if (USE_SEPARATE_MODULES && (e->flags & EntityFlag_PolyConstArg) != 0 && lb_module_of_entity(m->gen, e) != m) {
 		return;
 	}
 
@@ -2167,7 +2197,6 @@ gb_internal void lb_build_nested_proc(lbProcedure *p, AstProcLit *pd, Entity *e)
 		// This is an unspecialized polymorphic procedure, skip codegen
 		return;
 	}
-	e->code_gen_procedure = nested_proc;
 
 	lbValue value = {};
 	value.value = nested_proc->value;
@@ -2311,6 +2340,171 @@ gb_internal LLVMValueRef lb_join_vector(lbProcedure *p, LLVMValueRef value, LLVM
 	return pieces[0];
 }
 
+gb_internal bool lb_import_inline_bodies(void) {
+	return build_context.optimization_level >= OptimizationLevel_Size &&
+	       build_context.fingerprint_mode   != Fingerprint_Disabled   &&
+	       build_context.lto_kind           == LTO_None               &&
+	       !build_context.internal_no_inline;
+}
+
+// Ordered by eligibility. A rejected import depends on this category.
+enum lbInlineImport {
+	lbInlineImport_None,
+	lbInlineImport_Forced,
+	lbInlineImport_OneCall,
+	lbInlineImport_TwoCalls,
+	lbInlineImport_Helper,
+};
+
+gb_internal lbInlineImport lb_inline_import_kind(Entity *e) {
+	DeclFingerprint *fp = e->decl_info->fingerprint;
+	u64 const excluded = EntityFlag_CustomLinkage_Internal |
+	                     EntityFlag_CustomLinkage_Strong   |
+	                     EntityFlag_CustomLinkage_Weak     |
+	                     EntityFlag_CustomLinkage_LinkOnce;
+
+	auto const &proc = e->Procedure;
+
+	if (fp != nullptr                                                                          &&
+	    (fp->flags & DeclFingerprint_Sealed) != 0                                              &&
+	    (fp->flags & (DeclFingerprint_InternalLinkage | DeclFingerprint_LocalDefinition)) == 0 &&
+	    (e->flags & excluded) == 0                                                             &&
+	    (e->scope->flags & ScopeFlag_File) != 0                                                &&
+	    !proc.is_export                                                                        &&
+	    !proc.is_foreign                                                                       &&
+	    !proc.is_objc_impl_or_import                                                           &&
+	    !proc.is_memcpy_like                                                                   &&
+	    proc.optimization_mode != ProcedureOptimizationMode_None                               &&
+	    proc.link_section.len == 0) {
+		if ((e->flags & EntityFlag_Cold) == 0) {
+			if (fp->procedure_weight <= 128) {
+				return lbInlineImport_Helper;
+			}
+			if (!proc.generated_from_polymorphic && fp->procedure_weight <= 768) {
+				return fp->procedure_weight <= 320 ? lbInlineImport_TwoCalls : lbInlineImport_OneCall;
+			}
+		}
+		return lbInlineImport_Forced;
+	}
+	return lbInlineImport_None;
+}
+
+gb_internal u64 lb_rejected_import_key(Entity *e, lbInlineImport kind) {
+	Fingerprint h = {e->interface_fingerprint.load(std::memory_order_relaxed)};
+	fp_add(&h, str_lit("no import"));
+	fp_add(&h, kind);
+	return h.hash;
+}
+
+gb_internal void lb_import_body(lbProcedure *callee) {
+	lbModule *m = callee->module;
+	Entity *e = callee->entity;
+	AstProcLit *lit = &e->decl_info->proc_lit->ProcLit;
+	if (m->overlay_source == nullptr) {
+		lb_cache_input(m, e->decl_info->fingerprint->locations);
+		callee->flags |= lbProcedureFlag_Imported;
+		LLVMSetLinkage(callee->value, LLVMAvailableExternallyLinkage);
+		if (build_context.optimization_level == OptimizationLevel_Size && lit->inlining == ProcInlining_none) {
+			lb_add_attribute_to_proc(m, callee->value, "inlinehint");
+		}
+	}
+
+	callee->body = lit->body;
+	lb_set_procedure_body_attributes(callee);
+	mpsc_enqueue(&m->procedures_to_generate, callee);
+}
+
+gb_internal void lb_inline_callee(lbProcedure *p, LLVMValueRef fn, ProcInlining inlining) {
+	lbModule *m = p->module;
+	Entity **found = map_get(&m->procedure_values, fn);
+	if (found == nullptr) {
+		return;
+	}
+
+	Entity *e = *found;
+	if (e->Procedure.is_foreign) {
+		return;
+	}
+	AstProcLit *lit = &e->decl_info->proc_lit->ProcLit;
+	lbInlineImport required = lbInlineImport_Forced;
+	if (inlining != ProcInlining_inline && lit->inlining != ProcInlining_inline) {
+		if (m->overlay_source != nullptr) {
+			return;
+		}
+		if ((p->flags & lbProcedureFlag_Imported) != 0) {
+			required = lbInlineImport_Helper;
+		} else {
+			lbTargetList *t = p->target_list;
+			while (t != nullptr && t->continue_ == nullptr) {
+				t = t->prev;
+			}
+			if (t == nullptr) {
+				return;
+			}
+			required = lbInlineImport_OneCall;
+		}
+	}
+
+	lbModule *owner = lb_module_of_entity(m->gen, e);
+	if (owner == m || (m->overlay_source != nullptr && owner != m->overlay_source)) {
+		return;
+	}
+
+	if (m->overlay_source == nullptr) {
+		if (inlining == ProcInlining_no_inline || lit->inlining == ProcInlining_no_inline) {
+			return;
+		}
+		// Record rejections even if another call already imported the body.
+		lbInlineImport kind = lb_inline_import_kind(e);
+		if (kind < required) {
+			lb_cache_input(m, lb_rejected_import_key(e, kind));
+			return;
+		}
+	}
+
+	auto *callee = string_map_must_get(&m->procedures, lb_get_entity_name(owner, e));
+	if (callee->body != nullptr) {
+		return;
+	}
+	if (required == lbInlineImport_OneCall) {
+		if ((callee->flags & lbProcedureFlag_LoopCandidate) == 0) {
+			callee->flags |= lbProcedureFlag_LoopCandidate;
+			array_add(&m->loop_imports, callee);
+		}
+		return;
+	}
+	lb_import_body(callee);
+}
+
+// A loop makes a body eligible, but LLVM can inline it at every call in the
+// module. Count direct calls before generating any of the optional bodies.
+gb_internal void lb_import_loop_bodies(lbModule *m) {
+	for (lbProcedure *callee : m->loop_imports) {
+		if (callee->body != nullptr) {
+			continue; // Already imported by a forced call or as a helper
+		}
+		Entity *e = callee->entity;
+		lbInlineImport kind = lb_inline_import_kind(e);
+		if (kind != lbInlineImport_Helper) {
+			int limit = kind == lbInlineImport_OneCall ? 1 : 2;
+			int calls = 0;
+			for (LLVMUseRef use = LLVMGetFirstUse(callee->value); use != nullptr && calls <= limit; use = LLVMGetNextUse(use)) {
+				// Only count the callee operand. The function can also be an argument.
+				LLVMValueRef user = LLVMGetUser(use);
+				if (LLVMIsACallInst(user) && LLVMGetOperandUse(user, cast(unsigned)LLVMGetNumOperands(user)-1) == use) {
+					calls++;
+				}
+			}
+			if (calls > limit) {
+				lb_cache_input(m, lb_rejected_import_key(e, kind));
+				continue;
+			}
+		}
+		lb_import_body(callee);
+	}
+	array_clear(&m->loop_imports);
+}
+
 gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue return_ptr, Array<lbValue> const &processed_args, Type *abi_rt, lbAddr context_ptr, ProcInlining inlining, ProcTailing tailing) {
 	GB_ASSERT(p->module->ctx == LLVMGetTypeContext(LLVMTypeOf(value.value)));
 
@@ -2404,6 +2598,9 @@ gb_internal lbValue lb_emit_call_internal(lbProcedure *p, lbValue value, lbValue
 			}
 		}
 
+		if (p->module->overlay_source != nullptr || lb_import_inline_bodies()) {
+			lb_inline_callee(p, fn, inlining);
+		}
 		LLVMValueRef ret = LLVMBuildCall2(p->builder, fnp, fn, args, arg_count, "");
 
 		LLVMSetInstructionCallConv(ret, lb_calling_convention_kind(proc_type->Proc.calling_convention));
@@ -6327,21 +6524,12 @@ gb_internal lbValue lb_build_builtin_proc(lbProcedure *p, Ast *expr, TypeAndValu
 
 			LLVMValueRef array = LLVMConstArray(llvm_u16, buffer, cast(unsigned int)n);
 
-			char *name = nullptr;
-			{
-				isize max_len = 7+8+1;
-				name = gb_alloc_array(permanent_allocator(), char, max_len);
-				u32 id = m->global_array_index.fetch_add(1);
-				isize len = gb_snprintf(name, max_len, "csbs$%x", id);
-				len -= 1;
-			}
+			// The intrinsic returns writable storage, even for identical literals.
+			gbString name = lb_global_name(m, "csbw$", p);
 			LLVMTypeRef type = LLVMTypeOf(array);
 			LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
 			LLVMSetInitializer(global_data, array);
-			LLVMSetUnnamedAddress(global_data, LLVMGlobalUnnamedAddr);
 			LLVMSetLinkage(global_data, LLVMInternalLinkage);
-
-
 
 			LLVMValueRef indices[] = {
 				LLVMConstInt(lb_type(m, t_u32), 0, false),
@@ -6557,54 +6745,13 @@ gb_internal lbValue lb_handle_param_value(lbProcedure *p, Type *parameter_type, 
 		}
 	case ParameterValue_Expression:
 		{
-			Ast *orig = param_value.original_ast_expr;
-			if (orig->kind == Ast_BasicDirective) {
-				gbString expr = expr_to_string_exact(call_expression, permanent_allocator());
-				return lb_const_string(p->module, make_string_c(expr));
-			}
-
-			isize param_idx = -1;
-			String param_str = {0};
-			{
-				Ast *call = unparen_expr(orig);
-				GB_ASSERT(call->kind == Ast_CallExpr);
-				ast_node(ce, CallExpr, call);
-				GB_ASSERT(ce->proc->kind == Ast_BasicDirective);
-				GB_ASSERT(ce->args.count == 1);
-				Ast *target = ce->args[0];
-				GB_ASSERT(target->kind == Ast_Ident);
-				String target_str = target->Ident.token.string;
-
-				param_idx = lookup_procedure_parameter(procedure_type, target_str);
-				param_str = target_str;
-			}
-			GB_ASSERT(param_idx >= 0);
-
-
-			Ast *target_expr = nullptr;
-			ast_node(ce, CallExpr, call_expression);
-
-			if (ce->split_args->positional.count > param_idx) {
-				target_expr = ce->split_args->positional[param_idx];
-			}
-
-			for_array(i, ce->split_args->named) {
-				Ast *arg = ce->split_args->named[i];
-				ast_node(fv, FieldValue, arg);
-				GB_ASSERT(fv->field->kind == Ast_Ident);
-				String name = fv->field->Ident.token.string;
-				if (name == param_str) {
-					target_expr = fv->value;
-					break;
-				}
-			}
-
+			Ast *target_expr = caller_expression(call_expression, procedure_type, param_value);
 			gbString expr = expr_to_string_exact(target_expr, permanent_allocator());
 			return lb_const_string(p->module, make_string_c(expr));
 		}
 
 	case ParameterValue_Value:
-		return lb_build_expr(p, param_value.ast_value);
+		return lb_build_expr(p, param_value.runtime.expr);
 	}
 	return lb_const_nil(p->module, parameter_type);
 }

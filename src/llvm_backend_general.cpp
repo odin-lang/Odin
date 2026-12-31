@@ -41,12 +41,7 @@ gb_internal void lb_llvm_diagnostic_handler(LLVMDiagnosticInfoRef di, void *) {
 	}
 }
 
-gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
-	lbModule *m = cast(lbModule *)data;
-	Checker *c = m->checker;
-	m->info = &c->info;
-
-
+gb_internal void lb_set_module_name(lbModule *m) {
 	String name = build_context.build_paths[BuildPath_Output].name;
 	gbString module_name = gb_string_make(heap_allocator(), "");
 	module_name = gb_string_append_length(module_name, name.text, name.len);
@@ -80,7 +75,19 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 		}
 		module_name = gb_string_appendc(module_name, "$parapoly");
 	}
-	if (m->is_debug_types_module) {
+	if (m->load_file != nullptr) {
+		String path = m->load_file->path;
+		u64 id = fnv64a(path.text, path.len);
+		gbString symbol = gb_string_make(permanent_allocator(), "__odin_load$");
+		m->load_symbol = gb_string_append_fmt(symbol, "%016llx", cast(unsigned long long)id);
+		module_name = gb_string_append_fmt(module_name, "$load$%016llx", cast(unsigned long long)id);
+	}
+	if (m == m->gen->volatile_module) {
+		module_name = gb_string_appendc(module_name, "$volatile");
+	}
+	if (m == m->gen->debug_typeid_module) {
+		module_name = gb_string_appendc(module_name, "$debug_typeid");
+	} else if (m->is_debug_types_module) {
 		module_name = gb_string_appendc(module_name, "$debug_types");
 	}
 	if (m->split_part > 0) {
@@ -88,6 +95,11 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	}
 
 	m->module_name = module_name;
+}
+
+gb_internal WORKER_TASK_PROC(lb_init_module_context) {
+	lbModule *m = cast(lbModule *)data;
+	GB_ASSERT(!m->cached);
 	m->ctx = LLVMContextCreate();
 	lb_metadata_kind(m, ODIN_METADATA_IS_PACKED);
 	lb_metadata_kind(m, ODIN_METADATA_MIN_ALIGN);
@@ -109,7 +121,7 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 		"PIC Level", 9,
 		LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), get_reloc_mode(), true)));
 
-	if (build_context.ODIN_DEBUG) {
+	if (build_context.ODIN_DEBUG && m->load_file == nullptr) {
 		enum {DEBUG_METADATA_VERSION = 3};
 
 		LLVMMetadataRef debug_ref = LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(m->ctx), DEBUG_METADATA_VERSION, true));
@@ -164,14 +176,15 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 		array_init(&m->generated_procedures,   a, 0, 1<<10);
 	} else {
 		mpsc_init(&m->procedures_to_generate, a);
-		map_init(&m->procedure_values,               c->info.all_procedures.count*2);
-		array_init(&m->generated_procedures,   a, 0, c->info.all_procedures.count*2);
+		map_init(&m->procedure_values,               m->info->all_procedures.count*2);
+		array_init(&m->generated_procedures,   a, 0, m->info->all_procedures.count*2);
 	}
 
 
 	array_init(&m->global_procedures_to_create, a, 0, 1024);
 	array_init(&m->global_types_to_create, a, 0, 1024);
 	array_init(&m->global_variables, a);
+	m->loop_imports.allocator = a;
 	map_init(&m->debug_values);
 	array_init(&m->debug_type_frames, a);
 
@@ -195,15 +208,32 @@ gb_internal WORKER_TASK_PROC(lb_init_module_worker_proc) {
 	return 0;
 }
 
-gb_internal void lb_init_module(lbModule *m, bool do_threading) {
-	if (do_threading) {
-		thread_pool_add_task(lb_init_module_worker_proc, m);
-	} else {
-		lb_init_module_worker_proc(m);
-	}
+gb_internal lbModule *lb_new_module(lbGenerator *gen) {
+	lbModule *m = permanent_alloc_item<lbModule>();
+	array_add(&gen->all_modules, m);
+	return m;
 }
 
-gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes) {
+gb_internal lbModule *lb_new_source_module(lbGenerator *gen, AstPackage *pkg, AstFile *file) {
+	lbModule *m = lb_new_module(gen);
+	m->pkg = pkg;
+	m->file = file;
+	if (LLVM_WEAK_MONOMORPHIZATION) {
+		lbModule *pm = lb_new_module(gen);
+		pm->pkg = pkg;
+		pm->file = file;
+		pm->polymorphic_module = pm;
+		m->polymorphic_module = pm;
+	}
+	return m;
+}
+
+struct lbInstanceSize {
+	Entity *e;
+	i64     size;
+};
+
+gb_internal i64 lb_estimate_module_share(CheckerInfo *info, PtrMap<AstFile *, i64> *sizes, Array<lbInstanceSize> *instances) {
 	i64 total = 0;
 	for (Entity *e : info->entities) {
 		if (e->file == nullptr || e->min_dep_count.load(std::memory_order_relaxed) == 0) {
@@ -213,32 +243,63 @@ gb_internal i64 lb_estimate_file_code_sizes(CheckerInfo *info, PtrMap<AstFile *,
 			continue;
 		}
 		DeclInfo *d = e->decl_info;
+		if (d == nullptr) {
+			continue;
+		}
+
 		Ast *code = nullptr;
-		if (e->kind == Entity_Procedure) {
-			if (d != nullptr && d->proc_lit != nullptr && d->proc_lit->kind == Ast_ProcLit) {
-				code = d->proc_lit->ProcLit.body;
-			}
+		if (e->kind == Entity_Procedure && d->proc_lit != nullptr && d->proc_lit->kind == Ast_ProcLit) {
+			code = d->proc_lit->ProcLit.body;
 		} else if (e->kind == Entity_Variable) {
-			if (d != nullptr) {
-				code = d->init_expr;
-			}
+			code = d->init_expr;
 		}
 		if (code == nullptr) {
 			continue;
 		}
-		i64 size = gb_max(cast(i64)(ast_end_token(code).pos.offset - ast_token(code).pos.offset), 1);
-		i64 *found = map_get(sizes, e->file);
-		if (found) {
+
+		i64 size;
+		if (e->kind == Entity_Procedure && build_context.fingerprint_mode != Fingerprint_Disabled) {
+			size = cast(i64)d->fingerprint->procedure_weight;
+		} else {
+			size = ast_end_token(code).pos.offset - ast_token(code).pos.offset;
+		}
+		size = gb_max(size, 1);
+
+		if (!LLVM_WEAK_MONOMORPHIZATION && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
+			array_add(instances, lbInstanceSize{e, size});
+		}
+		if (i64 *found = map_get(sizes, e->file)) {
 			*found += size;
 		} else {
 			map_set(sizes, e->file, size);
 		}
 		total += size;
 	}
-	return total;
+
+	if (build_context.fingerprint_mode == Fingerprint_Disabled) {
+		// Preserve the legacy partition. gb_max used to evaluate the collection
+		// twice when the share exceeded one, doubling the accumulated file sizes.
+		i64 share = total / 32;
+		if (share > 1) {
+			for (auto &entry : *sizes) {
+				entry.value *= 2;
+			}
+		}
+		return gb_max(share, 1);
+	}
+
+	// Small changes to many instances of one procedure can otherwise move
+	// unrelated files. Round file totals up in eight steps per doubling.
+	total = 0;
+	for (auto &entry : *sizes) {
+		i64 step = gb_max(prev_pow2(entry.value) / 8, 1);
+		entry.value = align_formula(entry.value, step);
+		total += entry.value;
+	}
+	return gb_max(total / 64, 1);
 }
 
-gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, AstPackage *pkg, PtrMap<AstFile *, i64> *file_sizes, i64 share, bool do_threading) {
+gb_internal void lb_split_package_into_modules(lbGenerator *gen, AstPackage *pkg, PtrMap<AstFile *, i64> *file_sizes, i64 share) {
 	i64 pkg_size = 0;
 	for (AstFile *f : pkg->files) {
 		i64 *size = map_get(file_sizes, f);
@@ -248,11 +309,9 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, Ast
 		return;
 	}
 
-	auto files = array_make<AstFile *>(heap_allocator(), 0, pkg->files.count);
-	defer (array_free(&files));
-	for (AstFile *f : pkg->files) {
-		array_add(&files, f);
-	}
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	auto files = array_clone(temporary_allocator(), pkg->files);
 	array_sort(files, [](void const *a, void const *b) -> int {
 		return string_compare((*cast(AstFile **)a)->fullpath, (*cast(AstFile **)b)->fullpath);
 	});
@@ -264,25 +323,7 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, Ast
 	i64 group_size = 0;
 	for (AstFile *f : files) {
 		if (group == nullptr || group_size >= group_size_target) {
-			group = permanent_alloc_item<lbModule>();
-			group->file    = f;
-			group->pkg     = pkg;
-			group->gen     = gen;
-			group->checker = c;
-			map_set(&gen->modules, cast(void *)group, group);
-			lb_init_module(group, do_threading);
-
-			if (LLVM_WEAK_MONOMORPHIZATION) {
-				auto pm = permanent_alloc_item<lbModule>();
-				pm->file    = f;
-				pm->pkg     = pkg;
-				pm->gen     = gen;
-				pm->checker = c;
-				group->polymorphic_module = pm;
-				pm->polymorphic_module    = pm;
-				map_set(&gen->modules, cast(void *)pm, pm);
-				lb_init_module(pm, do_threading);
-			}
+			group = lb_new_source_module(gen, pkg, f);
 			group_size = 0;
 		}
 		map_set(&gen->file_modules, f, group);
@@ -291,97 +332,92 @@ gb_internal void lb_split_package_into_modules(lbGenerator *gen, Checker *c, Ast
 	}
 }
 
-gb_internal lbModule *lb_module_of_file(lbGenerator *gen, AstFile *file) {
-	lbModule **found = map_get(&gen->modules, cast(void *)file);
-	if (found == nullptr) {
-		found = map_get(&gen->file_modules, file);
+gb_internal lbModule *lb_source_module(lbGenerator *gen, AstFile *file, AstPackage *pkg) {
+	if (file != nullptr) {
+		if (lbModule **m = map_get(&gen->file_modules, file)) {
+			return *m;
+		}
 	}
-	if (found == nullptr && file->pkg != nullptr) {
-		found = map_get(&gen->modules, cast(void *)file->pkg);
+	if (pkg != nullptr) {
+		if (lbModule **m = map_get(&gen->package_modules, pkg)) {
+			return *m;
+		}
 	}
-	return found ? *found : &gen->default_module;
+	return &gen->default_module;
 }
 
 gb_internal GB_COMPARE_PROC(llvm_global_entity_cmp);
 
-struct lbInstanceSize {
-	Entity *e;
-	i64     size;
+struct lbInstanceGroup {
+	i64                   size;
+	Array<lbInstanceSize> instances;
 };
 
-gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, PtrMap<AstFile *, i64> *file_sizes, i64 share, bool do_threading) {
-	PtrMap<lbModule *, i64> module_sizes = {};
-	map_init(&module_sizes);
-	defer (map_destroy(&module_sizes));
-	for (auto const &entry : gen->info->packages) {
-		for (AstFile *f : entry.value->files) {
-			i64 *size = map_get(file_sizes, f);
-			lbModule *m = lb_module_of_file(gen, f);
-			i64 *total = map_get(&module_sizes, m);
-			if (total) {
-				*total += size ? *size : 0;
-			} else {
-				map_set(&module_sizes, m, size ? *size : 0);
-			}
+gb_internal void lb_split_instances_into_modules(lbGenerator *gen, PtrMap<AstFile *, i64> *file_sizes, Array<lbInstanceSize> const &instances, i64 share) {
+	OrderedInsertPtrMap<lbModule *, lbInstanceGroup> groups = {};
+	defer (map_destroy(&groups));
+
+	for (lbInstanceSize const &inst : instances) {
+		AstFile *f = inst.e->file;
+		lbModule *m = lb_source_module(gen, f, f->pkg);
+		lbInstanceGroup *group = map_get(&groups, m);
+		if (group == nullptr) {
+			map_set(&groups, m, lbInstanceGroup{});
+			group = map_get(&groups, m);
+			group->instances.allocator = temporary_allocator();
+		}
+		array_add(&group->instances, inst);
+	}
+
+	for (auto const &entry : *file_sizes) {
+		AstFile *f = entry.key;
+		lbModule *m = lb_source_module(gen, f, f->pkg);
+		if (lbInstanceGroup *group = map_get(&groups, m)) {
+			group->size += entry.value;
 		}
 	}
 
-	PtrMap<lbModule *, isize> module_instances = {};
-	map_init(&module_instances);
-	defer (map_destroy(&module_instances));
-	auto instances = array_make<Array<lbInstanceSize>>(heap_allocator());
-	defer ({
-		for (auto &list : instances) {
-			array_free(&list);
-		}
-		array_free(&instances);
-	});
-	auto modules = array_make<lbModule *>(heap_allocator());
-	defer (array_free(&modules));
-
-	for (Entity *e : gen->info->entities) {
-		if (e->kind != Entity_Procedure || !e->Procedure.generated_from_polymorphic || e->file == nullptr ||
-		    e->min_dep_count.load(std::memory_order_relaxed) == 0) {
+	for (auto &entry : groups) {
+		lbModule *m = entry.key;
+		auto &list = entry.value.instances;
+		i64 total = entry.value.size;
+		if (total <= share + share/2) {
 			continue;
-		}
-		if (e->scope == nullptr || (e->scope->flags & ScopeFlag_File) == 0) {
-			continue;
-		}
-		DeclInfo *d = e->decl_info;
-		if (d == nullptr || d->proc_lit == nullptr || d->proc_lit->kind != Ast_ProcLit || d->proc_lit->ProcLit.body == nullptr) {
-			continue;
-		}
-		lbModule *m = lb_module_of_file(gen, e->file);
-		i64 *total = map_get(&module_sizes, m);
-		if (total == nullptr || *total <= share + share/2) {
-			continue;
-		}
-		Ast *body = d->proc_lit->ProcLit.body;
-		i64 size = gb_max(cast(i64)(ast_end_token(body).pos.offset - ast_token(body).pos.offset), 1);
-
-		isize *index = map_get(&module_instances, m);
-		if (index == nullptr) {
-			map_set(&module_instances, m, instances.count);
-			array_add(&instances, array_make<lbInstanceSize>(heap_allocator()));
-			array_add(&modules, m);
-			index = map_get(&module_instances, m);
-		}
-		array_add(&instances[*index], lbInstanceSize{e, size});
-	}
-
-	for_array(i, modules) {
-		lbModule *m = modules[i];
-		auto &list = instances[i];
-		i64 total = *map_get(&module_sizes, m);
-		i64 instances_size = 0;
-		for (auto const &inst : list) {
-			instances_size += inst.size;
 		}
 
 		isize part_count = cast(isize)((total + share - 1) / share);
-		if (part_count < 2) {
+		auto parts = slice_make<lbModule *>(temporary_allocator(), part_count);
+		parts[0] = m;
+		for (isize k = 1; k < part_count; k++) {
+			lbModule *pm = lb_new_module(gen);
+			pm->file       = m->file;
+			pm->pkg        = m->pkg;
+			pm->split_part = cast(i32)k;
+			parts[k] = pm;
+		}
+
+		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+			// Linear hashing: fold the upper buckets that don't exist yet into their lower halves.
+			// Adding a part then splits just one bucket.
+			isize capacity = next_pow2_isize(part_count);
+			for (auto const &inst : list) {
+				Entity *e = inst.e;
+				Fingerprint key = {};
+				fp_add(&key, e->token.string);
+				fp_add(&key, type_hash_canonical_type(proc_entity_full_type(e)));
+
+				isize part = cast(isize)(key.hash & (capacity-1));
+				if (part >= part_count) {
+					part -= capacity/2;
+				}
+
+				if (part != 0) {
+					e->decl_info->proc->code_gen_module.store(parts[part], std::memory_order_relaxed);
+				}
+			}
 			continue;
 		}
+
 		array_sort(list, [](void const *a, void const *b) -> int {
 			lbInstanceSize const *x = cast(lbInstanceSize const *)a;
 			lbInstanceSize const *y = cast(lbInstanceSize const *)b;
@@ -391,24 +427,11 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 			return llvm_global_entity_cmp(&x->e, &y->e);
 		});
 
-		auto parts = array_make<lbModule *>(heap_allocator(), part_count);
-		auto loads = array_make<i64>(heap_allocator(), part_count);
-		defer (array_free(&parts));
-		defer (array_free(&loads));
-		parts[0] = m;
-		loads[0] = gb_max(total - instances_size, 0);
-		for (isize k = 1; k < part_count; k++) {
-			lbModule *pm = permanent_alloc_item<lbModule>();
-			pm->file       = m->file;
-			pm->pkg        = m->pkg;
-			pm->gen        = gen;
-			pm->checker    = c;
-			pm->split_part = cast(i32)k;
-			map_set(&gen->modules, cast(void *)pm, pm);
-			lb_init_module(pm, do_threading);
-			parts[k] = pm;
+		auto loads = slice_make<i64>(temporary_allocator(), part_count);
+		loads[0] = total;
+		for (auto const &inst : list) {
+			loads[0] -= inst.size;
 		}
-
 		for (auto const &inst : list) {
 			isize best = 0;
 			for (isize k = 1; k < part_count; k++) {
@@ -425,8 +448,15 @@ gb_internal void lb_split_instances_into_modules(lbGenerator *gen, Checker *c, P
 }
 
 gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
-	auto modules = lb_modules_in_order(gen, heap_allocator());
-	defer (array_free(&modules));
+	auto &modules = gen->all_modules;
+	for (lbModule *m : modules) {
+		m->gen = gen;
+		m->info = gen->info;
+		lb_set_module_name(m);
+	}
+	array_sort(modules, [](void const *a, void const *b) -> int {
+		return lb_module_cmp(*cast(lbModule **)a, *cast(lbModule **)b);
+	});
 
 	StringSet taken = {};
 	string_set_init(&taken, modules.count);
@@ -447,8 +477,17 @@ gb_internal void lb_set_module_file_stems(lbGenerator *gen) {
 			gb_string_free(numbered);
 		}
 		m->file_stem = stem;
+		if (m->load_file != nullptr && stem.len > name.len) {
+			m->load_symbol = gb_string_append_length(m->load_symbol, stem.text+name.len, stem.len-name.len);
+		}
 	}
 }
+
+#if LLVM_VERSION_MAJOR >= 22
+gb_internal WORKER_TASK_PROC(lb_debug_file_checksum_worker_proc);
+#endif
+
+gb_global isize const LB_LOAD_MODULE_MIN_SIZE = gb_megabytes(1);
 
 gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 	if (global_error_collector.count != 0) {
@@ -461,124 +500,88 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		return false;
 	}
 
-	isize thread_count = gb_max(build_context.thread_count, 1);
-	isize worker_count = thread_count-1;
-	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
-
 	String init_fullpath = c->parser->init_fullpath;
 	linker_data_init(gen, &c->info, init_fullpath);
 
 	gen->info = &c->info;
 
-	map_init(&gen->modules, gen->info->packages.count*2);
+	// Fingerprint and embed the same bytes, even if lowering has to be retried.
+	if (gen->previous != nullptr) {
+		gen->gdb_script = gen->previous->gdb_script;
+	} else if (build_context.ODIN_DEBUG && !string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) &&
+	           build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
+		String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
+		gbFileContents fc = gb_file_read_contents(permanent_allocator(), false, alloc_cstring(temporary_allocator(), path));
+		gen->gdb_script = make_string(cast(u8 *)fc.data, fc.size);
+	}
+
+	// Even an unused binding to another library suppresses .symver in every module.
+	// Collect it once for both the fingerprint and the symbol version pass.
+	if (glibc_version_is_given()) {
+		auto bindings = array_make<u64>(permanent_allocator());
+		for (Entity *e : gen->info->entities) {
+			String name = {};
+			if (glibc_binding_of(e, &name) == GlibcBinding_Other) {
+				auto versions = glibc_symbol_versions(name);
+				if (versions.count != 0) {
+					array_add(&bindings, cast(u64)(versions.data - glibc_symbols.data));
+				}
+			}
+		}
+		fp_unique_hashes(bindings);
+		gen->glibc_other_bindings = slice_from_array(bindings);
+	}
+
+	gen->all_modules.allocator = permanent_allocator();
+	map_init(&gen->package_modules, gen->info->packages.count);
 	map_init(&gen->modules_through_ctx, gen->info->packages.count*2);
 	map_init(&gen->file_modules);
 	array_init(&gen->global_init_procedures, heap_allocator());
 
 	if (USE_SEPARATE_MODULES) {
 		bool module_per_file = build_context.module_per_file && (build_context.optimization_level <= 0 || build_context.lto_kind != LTO_None);
+
+		TEMPORARY_ALLOCATOR_GUARD();
+
 		PtrMap<AstFile *, i64> file_sizes = {};
 		map_init(&file_sizes, 1024);
-		i64 share = gb_max(lb_estimate_file_code_sizes(gen->info, &file_sizes) / 32, 1);
+		defer (map_destroy(&file_sizes));
+
+		auto instances = array_make<lbInstanceSize>(temporary_allocator());
+		i64 share = lb_estimate_module_share(gen->info, &file_sizes, &instances);
 
 		for (auto const &entry : gen->info->packages) {
 			AstPackage *pkg = entry.value;
-			auto m = permanent_alloc_item<lbModule>();
-			m->pkg = pkg;
-			m->gen = gen;
-			m->checker = c;
-			map_set(&gen->modules, cast(void *)pkg, m);
-			lb_init_module(m, do_threading);
-
-			if (LLVM_WEAK_MONOMORPHIZATION) {
-				auto pm = permanent_alloc_item<lbModule>();
-				pm->pkg = pkg;
-				pm->gen = gen;
-				pm->checker = c;
-				m->polymorphic_module  = pm;
-				pm->polymorphic_module = pm;
-
-				map_set(&gen->modules, cast(void *)pm, pm); // point to itself just add it to the list
-
-				lb_init_module(pm, do_threading);
-			}
-
-			bool allow_for_per_file = pkg->kind == Package_Runtime || module_per_file;
-			if (!allow_for_per_file) {
-				lb_split_package_into_modules(gen, c, pkg, &file_sizes, share, do_threading);
-			}
-
-			#if 0
-			if (!allow_for_per_file) {
-				if (pkg->files.count >= 20) {
-					isize proc_count = 0;
-					for (Entity *e : gen->info->entities) {
-						if (e->kind != Entity_Procedure) {
-							continue;
-						}
-						if (e->Procedure.is_foreign) {
-							continue;
-						}
-						if (e->pkg == pkg) {
-							proc_count += 1;
-						}
-					}
-
-					if (proc_count >= 300) {
-						allow_for_per_file = true;
-					}
-				}
-			}
-			#endif
-
-			if (!allow_for_per_file) {
+			map_set(&gen->package_modules, pkg, lb_new_source_module(gen, pkg, nullptr));
+			if (pkg->kind != Package_Runtime && !module_per_file) {
+				lb_split_package_into_modules(gen, pkg, &file_sizes, share);
 				continue;
 			}
-			// NOTE(bill): Probably per file is not a good idea, so leave this for later
 			for (AstFile *file : pkg->files) {
-				auto m  = permanent_alloc_item<lbModule>();
-				m->file = file;
-				m->pkg  = pkg;
-				m->gen  = gen;
-				m->checker = c;
-				map_set(&gen->modules, cast(void *)file, m);
-				lb_init_module(m, do_threading);
-
-
-				if (LLVM_WEAK_MONOMORPHIZATION) {
-					auto pm  = permanent_alloc_item<lbModule>();
-					pm->file = file;
-					pm->pkg  = pkg;
-					pm->gen  = gen;
-					pm->checker = c;
-					m->polymorphic_module  = pm;
-					pm->polymorphic_module = pm;
-
-					map_set(&gen->modules, cast(void *)pm, pm); // point to itself just add it to the list
-
-					lb_init_module(pm, do_threading);
-				}
+				map_set(&gen->file_modules, file, lb_new_source_module(gen, pkg, file));
 			}
 		}
 
 		if (!LLVM_WEAK_MONOMORPHIZATION) {
-			lb_split_instances_into_modules(gen, c, &file_sizes, share, do_threading);
-		}
-
-		if (LLVM_WEAK_MONOMORPHIZATION) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			gen->equal_module = m;
-			m->gen            = gen;
-			m->checker        = c;
-			map_set(&gen->modules, cast(void *)m, m); // point to itself just add it to the list
-			lb_init_module(m, do_threading);
+			lb_split_instances_into_modules(gen, &file_sizes, instances, share);
+		} else {
+			gen->equal_module = lb_new_module(gen);
 		}
 	}
 
-	gen->default_module.gen = gen;
-	gen->default_module.checker = c;
-	map_set(&gen->modules, cast(void *)1, &gen->default_module);
-	lb_init_module(&gen->default_module, do_threading);
+	array_add(&gen->all_modules, &gen->default_module);
+
+	// Only the object cache changes the partition. The debug constant and
+	// the code that embeds its value can be emitted in a single small object.
+	if (build_uses_object_cache()) {
+		for (auto const &entry : builtin_pkg->scope->elements) {
+			Entity *e = entry.value;
+			if (e != nullptr && is_volatile_constant(e) && (e->flags & EntityFlag_Used) != 0) {
+				gen->volatile_module = lb_new_module(gen);
+				break;
+			}
+		}
+	}
 
 	// NOTE(bill): with `-use-separate-modules`, the type info is made in modules of its own of about a thousand entries each
 	// as it is a lot of data for the default module to make and to emit on its own
@@ -591,12 +594,8 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		array_add(&gen->type_info_modules, &gen->default_module);
 	} else {
 		for (isize i = 0; i < type_info_part_count; i++) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			m->gen        = gen;
-			m->checker    = c;
+			lbModule *m = lb_new_module(gen);
 			m->split_part = cast(i32)(i+1);
-			map_set(&gen->modules, cast(void *)m, m);
-			lb_init_module(m, do_threading);
 			array_add(&gen->type_info_modules, m);
 		}
 	}
@@ -604,31 +603,54 @@ gb_internal bool lb_init_generator(lbGenerator *gen, Checker *c) {
 		gen->type_info_modules[i]->type_info_part = i;
 	}
 
+	// A #load constant retains the file cache's buffer. Register it before workers
+	// start, but only define the data if a live reference actually needs it.
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		for (auto const &entry : gen->info->load_file_cache) {
+			LoadFileCache *file = entry.value;
+			if (file->data.len < LB_LOAD_MODULE_MIN_SIZE) {
+				continue;
+			}
+
+			lbModule *m = lb_new_module(gen);
+			m->load_file = file;
+			map_set(&gen->load_modules, file->data.text, m);
+		}
+	}
+
 	array_init(&gen->debug_types_modules, heap_allocator());
 	if (build_context.ODIN_DEBUG && USE_SEPARATE_MODULES) {
 		isize const debug_types_module_count = 8;
 		for (isize i = 0; i < debug_types_module_count; i++) {
-			lbModule *m = permanent_alloc_item<lbModule>();
-			m->gen        = gen;
-			m->checker    = c;
+			lbModule *m = lb_new_module(gen);
 			m->split_part = cast(i32)(i+1);
 			m->is_debug_types_module = true;
 			mpsc_init(&m->debug_homed_types, heap_allocator());
-			map_set(&gen->modules, cast(void *)m, m);
-			lb_init_module(m, do_threading);
 			array_add(&gen->debug_types_modules, m);
+		}
+
+		// Other targets define the enum in each module that uses it.
+		if (build_context.fingerprint_mode != Fingerprint_Disabled &&
+		    build_context.metrics.os == TargetOs_windows && !build_context.no_rtti) {
+			gen->debug_typeid_module = lb_new_module(gen);
+			gen->debug_typeid_module->is_debug_types_module = true;
 		}
 	}
 
-	thread_pool_wait();
-
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		LLVMContextRef ctx = LLVMGetModuleContext(m->mod);
-		map_set(&gen->modules_through_ctx, ctx, m);
-	}
-
 	lb_set_module_file_stems(gen);
+	gen->active_modules = gen->all_modules;
+
+#if LLVM_VERSION_MAJOR >= 22
+	if (build_context.ODIN_DEBUG) {
+		// NOTE(bill): the files are hashed for their debug info on the thread pool, while the stages below are mostly on one thread.
+		// Nothing waits for them and a file not hashed yet when its debug info is made is hashed then.
+		for (auto const &entry : gen->info->packages) {
+			for (AstFile *f : entry.value->files) {
+				thread_pool_add_task(lb_debug_file_checksum_worker_proc, f);
+			}
+		}
+	}
+#endif
 
 	mpsc_init(&gen->entities_to_correct_linkage, heap_allocator());
 	mpsc_init(&gen->objc_selectors, heap_allocator());
@@ -729,14 +751,33 @@ gb_internal void lb_make_global_private_const(lbAddr const &addr) {
 	lb_make_global_private_const(addr.addr.value);
 }
 
-// NOTE(bill): A private constant for a store to copy from. It needs a name of its own:
-// ThinLTO tells globals apart by name, and every unnamed one in a module would share a single identity.
-gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, LLVMValueRef value, unsigned alignment) {
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "ccpy$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
+gb_internal String lb_value_name(LLVMValueRef value) {
+	size_t len = 0;
+	char const *text = LLVMGetValueName2(value, &len);
+	return make_string(cast(u8 const *)text, cast(isize)len);
+}
 
+gb_internal gbString lb_global_name(lbModule *m, char const *prefix, String owner, u32 index) {
+	gbString name = gb_string_make(temporary_allocator(), prefix);
+	name = gb_string_append_length(name, m->file_stem.text, m->file_stem.len);
+	return gb_string_append_fmt(name, "$%.*s$%x", LIT(owner), index);
+}
+
+gb_internal gbString lb_global_name(lbModule *m, char const *prefix, lbProcedure *p) {
+	// Several global initializers can share a startup procedure. Number
+	// their symbols per declaration, just as we do for procedure bodies.
+	lbGlobalVariable *var = m->curr_global;
+	if (var != nullptr && (p == nullptr || p->is_startup)) {
+		String owner = lb_get_entity_name(m, var->decl->entity);
+		return lb_global_name(m, prefix, owner, ++var->generated_symbol_count);
+	}
+
+	GB_ASSERT(p != nullptr);
+	return lb_global_name(m, prefix, p->name, ++p->generated_symbol_count);
+}
+
+// ThinLTO needs a distinct name for each private constant.
+gb_internal LLVMValueRef lb_add_private_constant(lbModule *m, char const *name, LLVMValueRef value, unsigned alignment) {
 	LLVMValueRef global = LLVMAddGlobal(m->mod, LLVMTypeOf(value), name);
 	LLVMSetInitializer(global, value);
 	LLVMSetGlobalConstant(global, true);
@@ -890,74 +931,42 @@ gb_internal bool lb_is_instr_terminating(LLVMValueRef instr) {
 	return false;
 }
 
-gb_internal lbModule *lb_module_of_expr(lbGenerator *gen, Ast *expr) {
-	GB_ASSERT(expr != nullptr);
-	lbModule **found = nullptr;
-	AstFile *file = expr->file();
-	if (file) {
-		found = map_get(&gen->modules, cast(void *)file);
-		if (found) {
-			return *found;
-		}
-		found = map_get(&gen->file_modules, file);
-		if (found) {
-			return *found;
-		}
+gb_internal bool lb_is_volatile_entity(Entity *e) {
+	if (e->kind == Entity_Constant) {
+		return is_volatile_constant(e);
+	}
+	if ((e->kind != Entity_Procedure && e->kind != Entity_Variable) || e->decl_info == nullptr) {
+		return false;
+	}
+	// Internal symbols and their users must stay in the same module.
+	DeclFingerprint *fp = e->decl_info->fingerprint;
+	return fp != nullptr && (fp->flags & DeclFingerprint_Inherited) == DeclFingerprint_VolatileConstant &&
+	       (e->flags & EntityFlag_CustomLinkage_Internal) == 0 && fp_is_live_declaration(e);
+}
 
-		if (file->pkg) {
-			found = map_get(&gen->modules, cast(void *)file->pkg);
-			if (found) {
-				return *found;
+gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e) {
+	if (e->kind == Entity_Procedure && (e->flags & EntityFlag_PolyConstArg) != 0 && (e->scope->flags & ScopeFlag_File) == 0) {
+		for (DeclInfo *d = enclosing_proc_decl(e->decl_info); d != nullptr; d = enclosing_proc_decl(d)) {
+			Entity *parent = d->entity.load();
+			if (parent != nullptr && !parent->Procedure.is_anonymous && (parent->scope->flags & ScopeFlag_File) != 0) {
+				e = parent;
+				break;
 			}
 		}
 	}
-
-	return &gen->default_module;
-}
-
-gb_internal lbModule *lb_module_of_entity_internal(lbGenerator *gen, Entity *e, lbModule *curr_module) {
-	lbModule **found = nullptr;
-
-	if (e->kind == Entity_Procedure && e->decl_info) {
-	    	lbModule *mod = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);
-		if (mod) {
-			return mod;
-		}
+	if (gen->volatile_module != nullptr && lb_is_volatile_entity(e)) {
+		return gen->volatile_module;
 	}
-	if (e->file) {
-		found = map_get(&gen->modules, cast(void *)e->file);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
-		found = map_get(&gen->file_modules, e->file);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
+	lbModule *m = nullptr;
+	if (e->kind == Entity_Procedure && e->decl_info != nullptr) {
+		m = e->decl_info->proc->code_gen_module.load(std::memory_order_relaxed);
 	}
-	if (e->pkg) {
-		found = map_get(&gen->modules, cast(void *)e->pkg);
-		if (found) {
-			GB_ASSERT(*found != nullptr);
-			return *found;
-		}
+	// A retry may have repartitioned this procedure.
+	if (m == nullptr || m->gen != gen) {
+		m = lb_source_module(gen, e->file, e->pkg);
 	}
-	return &gen->default_module;
-}
-
-
-gb_internal lbModule *lb_module_of_entity(lbGenerator *gen, Entity *e, lbModule *curr_module) {
-	GB_ASSERT(e != nullptr);
-	GB_ASSERT(curr_module != nullptr);
-	lbModule *m = lb_module_of_entity_internal(gen, e, curr_module);
-
-	if (USE_SEPARATE_MODULES) {
-		if (e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
-			if (m->polymorphic_module) {
-				return m->polymorphic_module;
-			}
-		}
+	if (m->polymorphic_module != nullptr && e->kind == Entity_Procedure && e->Procedure.generated_from_polymorphic) {
+		return m->polymorphic_module;
 	}
 	return m;
 }
@@ -1284,33 +1293,40 @@ gb_internal lbValue lb_build_addr_ptr(lbProcedure *p, Ast *expr) {
 	return lb_addr_get_ptr(p, addr);
 }
 
-gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenPos pos) {
-	String file = get_file_path_string(pos.file_id);
-	i32 line    = pos.line;
-	i32 col     = pos.column;
+struct lbSourceLocation {
+	String file;
+	i32    line;
+	i32    column;
+	String procedure;
+};
 
+gb_internal lbSourceLocation lb_source_location(TokenPos pos, String procedure = {}) {
+	String file = get_file_path_string(pos.file_id);
 	switch (build_context.source_code_location_info) {
 	case SourceCodeLocationInfo_Normal:
 		file = path_prefix_map_apply(file);
 		break;
 	case SourceCodeLocationInfo_Obfuscated:
 		file = obfuscate_string(file, "F");
-		line = obfuscate_i32(line);
-		col  = obfuscate_i32(col);
+		procedure = obfuscate_string(procedure, "P");
+		pos.line = obfuscate_i32(pos.line);
+		pos.column = obfuscate_i32(pos.column);
 		break;
 	case SourceCodeLocationInfo_Filename:
 		file = last_path_element(file);
 		break;
 	case SourceCodeLocationInfo_None:
-		file = str_lit("");
-		line = 0;
-		col  = 0;
-		break;
+		return {str_lit(""), 0, 0, str_lit("")};
 	}
+	return {file, pos.line, pos.column, procedure};
+}
 
-	arr[0] = lb_find_or_add_entity_string(p->module, file, false);
-	arr[1] = lb_const_int(p->module, t_i32, line);
-	arr[2] = lb_const_int(p->module, t_i32, col);
+gb_internal void lb_set_file_line_col(lbProcedure *p, Array<lbValue> arr, TokenPos pos) {
+	lb_fp_runtime_location(p, pos);
+	auto loc = lb_source_location(pos);
+	arr[0] = lb_find_or_add_entity_string(p->module, loc.file, false);
+	arr[1] = lb_const_int(p->module, t_i32, loc.line);
+	arr[2] = lb_const_int(p->module, t_i32, loc.column);
 }
 
 gb_internal bool lb_bounds_check_disabled(lbProcedure *p) {
@@ -1959,7 +1975,7 @@ gb_internal bool lb_is_type_proc_recursive(Type *t) {
 		}
 		switch (t->kind) {
 		case Type_Named:
-			t = t->Named.base;
+			t = base_type(t);
 			break;
 		case Type_Pointer:
 			t = t->Pointer.elem;
@@ -2196,7 +2212,8 @@ gb_internal void lb_store_const_leaves(lbProcedure *p, LLVMTargetDataRef td, LLV
 		// does for big constants. This prevents LLVM from splitting a single store of the whole array
 		// into per-element stores (which slows down compilation a lot).
 		unsigned global_alignment = cast(unsigned)LLVMABIAlignmentOfType(td, t);
-		LLVMValueRef global = lb_add_private_constant(p->module, c, global_alignment);
+		gbString name = lb_global_name(p->module, "ccpy$", p);
+		LLVMValueRef global = lb_add_private_constant(p->module, name, c, global_alignment);
 		LLVMBuildMemCpy(p->builder, ptr, alignment, global, global_alignment, LLVMConstInt(i64_type, cast(u64)size, false));
 		return;
 	}
@@ -2756,64 +2773,38 @@ gb_internal void lb_clone_struct_type(LLVMTypeRef dst, LLVMTypeRef src) {
 	LLVMStructSetBody(dst, fields, field_count, LLVMIsPackedStruct(src));
 }
 
-gb_internal DeclInfo *lb_enclosing_proc_decl(DeclInfo *decl) {
-	for (DeclInfo *d = decl->parent; d != nullptr; d = d->parent) {
-		if (d->proc_lit != nullptr) {
-			return d;
-		}
-	}
-	return nullptr;
-}
-
 gb_internal String lb_local_proc_name(lbModule *m, DeclInfo *decl) {
 	String *cached = decl->proc->local_proc_name.load();
 	if (cached != nullptr) {
 		return *cached;
 	}
 
-	String prefix = str_lit("_proclit");
-	if (DeclInfo *enclosing = lb_enclosing_proc_decl(decl)) {
-		Entity *pe = enclosing->entity.load();
-		if (pe != nullptr && !pe->Procedure.is_anonymous && lb_enclosing_proc_decl(enclosing) == nullptr) {
-			prefix = lb_get_entity_name(m, pe);
-		} else {
-			prefix = lb_local_proc_name(m, enclosing);
-		}
-	}
-
-	String name = {};
 	Entity *e = decl->entity.load();
-	if (e != nullptr && !e->Procedure.is_anonymous) {
-		// NOTE(bill): parent.name-guid, named by declaration position (and type, for polymorphic instances, which share it)
-		String pd_name = (e->flags & EntityFlag_CustomLinkName) ? e->Procedure.link_name : e->token.string;
-		isize name_len = prefix.len + 1 + pd_name.len + 1 + 10 + 1 + 16 + 1;
-		char *name_text = gb_alloc_array(permanent_allocator(), char, name_len);
-		i32 guid = e->token.pos.offset;
-		if (decl->proc->para_poly_original != nullptr) {
-			name_len = gb_snprintf(name_text, name_len, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d-%llx", LIT(prefix), LIT(pd_name), guid,
-			                       cast(unsigned long long)type_hash_canonical_type(proc_entity_full_type(e)));
-		} else {
-			name_len = gb_snprintf(name_text, name_len, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d", LIT(prefix), LIT(pd_name), guid);
-		}
-		name = make_string(cast(u8 *)name_text, name_len-1);
+	String name = {};
+	if (e == nullptr || e->Procedure.is_anonymous) {
+		TypeWriter w = {};
+		TEMPORARY_ALLOCATOR_GUARD();
+		type_writer_make_string(&w, temporary_allocator());
+		write_literal_name(&w, decl);
+		name = copy_string(permanent_allocator(), make_string_c(cast(gbString)w.user_data));
 	} else {
-		// NOTE(bill): parent$anon-pkg:file:offset, named by position rather than a counter, as the order these are generated in varies
-		// A literal in a specialized polymorphic signature (e.g. a parameter's default) also gets that signature's type hash,
-		// as every specialization checks its own copy of it at the same position
-		TokenPos pos = ast_token(decl->proc_lit).pos;
-		AstFile *lit_file = decl->proc_lit->file();
-		String lit_pkg  = (lit_file && lit_file->pkg) ? lit_file->pkg->name : str_lit("");
-		String lit_name = lit_file ? filename_without_directory(lit_file->fullpath) : str_lit("");
-		isize name_len = prefix.len + lit_pkg.len + lit_name.len + 6 + 2 + 11 + 1 + 16 + 1;
-		char *name_text = gb_alloc_array(permanent_allocator(), char, name_len);
-		Type *signature = decl->proc->enclosing_signature;
-		if (signature != nullptr && signature->kind == Type_Proc && signature->Proc.is_poly_specialized) {
-			name_len = gb_snprintf(name_text, name_len, "%.*s$anon-%.*s:%.*s:%d-%llx", LIT(prefix), LIT(lit_pkg), LIT(lit_name), pos.offset,
-			                       cast(unsigned long long)type_hash_canonical_type(signature));
-		} else {
-			name_len = gb_snprintf(name_text, name_len, "%.*s$anon-%.*s:%.*s:%d", LIT(prefix), LIT(lit_pkg), LIT(lit_name), pos.offset);
+		DeclInfo *parent = enclosing_proc_decl(decl);
+		Entity *pe = parent->entity.load();
+
+		String prefix = pe != nullptr ? lb_get_entity_name(m, pe) : lb_local_proc_name(m, parent);
+		String local = (e->flags & EntityFlag_CustomLinkName) ? e->Procedure.link_name : e->token.string;
+
+		isize capacity = prefix.len + 1 + local.len + 1 + 10 + 1 + 16 + 1;
+
+		char *buf = gb_alloc_array(permanent_allocator(), char, capacity);
+
+		isize len = gb_snprintf(buf, capacity, "%.*s" ABI_PKG_NAME_SEPARATOR "%.*s-%d", LIT(prefix), LIT(local), e->scope->index) - 1;
+
+		if (decl->proc->para_poly_original != nullptr) {
+			u64 hash = type_hash_canonical_type(proc_entity_full_type(e));
+			len += gb_snprintf(buf+len, capacity-len, "-%llx", cast(unsigned long long)hash) - 1;
 		}
-		name = make_string(cast(u8 *)name_text, name_len-1);
+		name = make_string(cast(u8 *)buf, len);
 	}
 
 	String *s = permanent_alloc_item<String>();
@@ -2828,7 +2819,7 @@ gb_internal String lb_get_entity_name(lbModule *m, Entity *e) {
 	GB_ASSERT(m != nullptr);
 	GB_ASSERT(e != nullptr);
 	if (e->kind == Entity_Procedure && !e->Procedure.is_foreign && e->decl_info != nullptr && e->decl_info->proc_lit != nullptr &&
-	    lb_enclosing_proc_decl(e->decl_info) != nullptr) {
+	    (e->Procedure.is_anonymous || enclosing_proc_decl(e->decl_info) != nullptr)) {
 		return lb_local_proc_name(m, e->decl_info);
 	}
 	if (e->kind == Entity_Procedure && e->Procedure.link_name.len != 0) {
@@ -3346,7 +3337,7 @@ gb_internal LLVMTypeRef lb_type_internal(lbModule *m, Type *type) {
 		break;
 	case Type_Named:
 		{
-			Type *base = base_type(type->Named.base);
+			Type *base = base_type(type);
 
 			switch (base->kind) {
 			case Type_Basic:
@@ -3776,6 +3767,10 @@ gb_internal LLVMTypeRef lb_type(lbModule *m, Type *type) {
 	}
 
 	LLVMTypeRef llvm_type = nullptr;
+
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
 
 	m->internal_type_level += 1;
 	llvm_type = lb_type_internal(m, type);
@@ -4268,88 +4263,119 @@ general_end:;
 
 
 
+gb_internal LLVMValueRef lb_add_load_global(lbModule *m, lbModule *owner) {
+	// Keep the trailing zero for cstring conversions and the alignment for typed slices.
+	LLVMTypeRef type = llvm_array_type(LLVMInt8TypeInContext(m->ctx), owner->load_file->data.len+1);
+	LLVMValueRef global = LLVMAddGlobal(m->mod, type, owner->load_symbol);
+	LLVMSetVisibility(global, LLVMHiddenVisibility);
+	LLVMSetGlobalConstant(global, true);
+	LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
+	LLVMSetAlignment(global, MINIMUM_SLICE_ALIGNMENT);
+	return global;
+}
+
+gb_internal LLVMValueRef lb_load_data_ptr(lbModule *m, String str) {
+	if (str.len < LB_LOAD_MODULE_MIN_SIZE || m->fingerprint == nullptr) {
+		return nullptr;
+	}
+
+	lbModule **found = map_get(&m->gen->load_modules, str.text);
+	if (found == nullptr || (*found)->load_file->data.len != str.len) {
+		return nullptr;
+	}
+
+	lbModule *owner = *found;
+	LLVMValueRef global = LLVMGetNamedGlobal(m->mod, owner->load_symbol);
+	if (global == nullptr) {
+		global = lb_add_load_global(m, owner);
+		lb_fp_load(m, owner);
+	}
+	return global;
+}
+
+gb_internal LLVMValueRef lb_string_data(lbModule *m, String const &str) {
+	return LLVMConstStringInContext(m->ctx, cast(char const *)str.text, cast(unsigned)str.len, false);
+}
+
+gb_internal LLVMValueRef lb_string_data(lbModule *m, String16 const &str) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
+	LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
+	for (isize i = 0; i < str.len; i++) {
+		values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
+	}
+	values[str.len] = LLVMConstInt(llvm_u16, 0, false);
+	return LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
+}
+
+gb_internal LLVMValueRef lb_string_data_ptr(lbModule *m, LLVMValueRef data, void const *bytes, isize size, unsigned alignment, bool custom_link_section) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	LLVMTypeRef type = LLVMTypeOf(data);
+	LLVMValueRef global = nullptr;
+	gbString name = nullptr;
+	if (custom_link_section) {
+		// The caller sets the section on this global, so it cannot be shared.
+		name = lb_global_name(m, "csect$", m->curr_procedure);
+	} else {
+		unsigned width = LLVMGetIntTypeWidth(LLVMGetElementType(type));
+		u64 hash = wyhash(bytes, size, 0);
+		name = gb_string_make(temporary_allocator(), "csbs$");
+		name = gb_string_append_fmt(name, "%u$%u$%016llx", width, alignment, cast(unsigned long long)hash);
+
+		// LLVM uniques constants within a context. Never share by hash alone.
+		while ((global = LLVMGetNamedGlobal(m->mod, name)) != nullptr) {
+			if (LLVMGetLinkage(global) == LLVMPrivateLinkage && LLVMIsGlobalConstant(global) &&
+			    LLVMGetInitializer(global) == data && LLVMGetAlignment(global) == alignment) {
+				break;
+			}
+			hash = wyhash(bytes, size, hash);
+			name = gb_string_append_fmt(name, "$%016llx", cast(unsigned long long)hash);
+		}
+	}
+	if (global == nullptr) {
+		global = LLVMAddGlobal(m->mod, type, name);
+		LLVMSetInitializer(global, data);
+		lb_make_global_private_const(global);
+		LLVMSetAlignment(global, alignment);
+	}
+	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
+	return LLVMConstInBoundsGEP2(type, global, indices, 2);
+}
+
 gb_internal LLVMValueRef lb_find_or_add_entity_string_ptr(lbModule *m, String const &str, bool custom_link_section) {
 	StringHashKey key = {};
-	LLVMValueRef *found = nullptr;
-
 	if (!custom_link_section) {
-		key = string_hash_string(str);
-		found = string_map_get(&m->const_strings, key);
-	}
-	if (found != nullptr) {
-		return *found;
-	} else {
-		LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-		LLVMValueRef data = LLVMConstStringInContext(m->ctx,
-			cast(char const *)str.text,
-			cast(unsigned)str.len,
-			false);
-
-
-		u32 id = m->global_array_index.fetch_add(1);
-		gbString name = gb_string_make(temporary_allocator(), "csbs$");
-		name = gb_string_appendc(name, m->module_name);
-		name = gb_string_append_fmt(name, "$%x", id);
-
-		LLVMTypeRef type = LLVMTypeOf(data);
-		LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-		LLVMSetInitializer(global_data, data);
-		lb_make_global_private_const(global_data);
-		LLVMSetAlignment(global_data, 1);
-
-		LLVMValueRef ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-		if (!custom_link_section) {
-			string_map_set(&m->const_strings, key, ptr);
+		LLVMValueRef ptr = lb_load_data_ptr(m, str);
+		if (ptr != nullptr) {
+			return ptr;
 		}
-		return ptr;
+		key = string_hash_string(str);
+		LLVMValueRef *found = string_map_get(&m->const_strings, key);
+		if (found != nullptr) {
+			return *found;
+		}
 	}
+
+	LLVMValueRef ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len, 1, custom_link_section);
+	if (!custom_link_section) {
+		string_map_set(&m->const_strings, key, ptr);
+	}
+	return ptr;
 }
 
 gb_internal LLVMValueRef lb_find_or_add_entity_string16_ptr(lbModule *m, String16 const &str, bool custom_link_section) {
 	String16HashKey key = {};
-	LLVMValueRef *found = nullptr;
-
 	if (!custom_link_section) {
 		key = string_hash_string(str);
-		found = string16_map_get(&m->const_string16s, key);
-	}
-	if (found != nullptr) {
-		return *found;
-	}
-
-
-
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-
-	LLVMValueRef data = nullptr;
-	{
-		LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
-
-		TEMPORARY_ALLOCATOR_GUARD();
-
-		LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
-
-		for (isize i = 0; i < str.len; i++) {
-			values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
+		LLVMValueRef *found = string16_map_get(&m->const_string16s, key);
+		if (found != nullptr) {
+			return *found;
 		}
-		values[str.len] = LLVMConstInt(llvm_u16, 0, false);
-
-		data = LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
 	}
 
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csbs$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 2);
-
-	LLVMValueRef ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
+	LLVMValueRef ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len*gb_size_of(u16), 2, custom_link_section);
 	if (!custom_link_section) {
 		string16_map_set(&m->const_string16s, key, ptr);
 	}
@@ -4371,112 +4397,49 @@ gb_internal lbValue lb_find_or_add_entity_string(lbModule *m, String const &str,
 	return res;
 }
 
-gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *m, String const &str, Type *slice_type) {
+gb_internal lbValue lb_find_or_add_entity_string_byte_slice_with_type(lbModule *m, String const &str, Type *slice_type, bool custom_link_section) {
 	GB_ASSERT(is_type_slice(slice_type));
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-	LLVMValueRef data = LLVMConstStringInContext(m->ctx,
-		cast(char const *)str.text,
-		cast(unsigned)str.len,
-		false);
+	Type *elem = base_type(slice_type)->Slice.elem;
+	i64 size   = type_size_of(elem);
+	i64 align  = is_type_u8_slice(slice_type) ? 1 : gb_max(type_align_of(elem), MINIMUM_SLICE_ALIGNMENT);
+	GB_ASSERT(size > 0);
 
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csba$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 1);
-
-	i64 data_len = str.len;
 	LLVMValueRef ptr = nullptr;
-	if (data_len != 0) {
-		ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-	} else {
+	if (str.len == 0) {
 		ptr = LLVMConstNull(lb_type(m, t_u8_ptr));
+	} else if (!custom_link_section && align <= MINIMUM_SLICE_ALIGNMENT) {
+		ptr = lb_load_data_ptr(m, str);
 	}
-	i64 align = MINIMUM_SLICE_ALIGNMENT;
+	if (ptr == nullptr) {
+		ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len, cast(unsigned)align, custom_link_section);
+	}
 	if (!is_type_u8_slice(slice_type)) {
-		Type *bt = base_type(slice_type);
-		Type *elem = bt->Slice.elem;
-		i64 sz = type_size_of(elem);
-		align = gb_max(type_align_of(elem), align);
-		GB_ASSERT(sz > 0);
-		GB_ASSERT(align > 0);
-
-		LLVMSetAlignment(global_data, (u32)align);
 		ptr = LLVMConstPointerCast(ptr, lb_type(m, alloc_type_pointer(elem)));
-		data_len /= sz;
 	}
 
-	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), data_len, true);
-
-	lbValue res = {};
-	res.value = llvm_const_slice_with_type(m, slice_type, ptr, len);
-	res.type = slice_type;
-	return res;
+	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), str.len/size, true);
+	return lbValue{llvm_const_slice_with_type(m, slice_type, ptr, len), slice_type};
 }
 
-gb_internal lbValue lb_find_or_add_entity_string16_slice_with_type(lbModule *m, String16 const &str, Type *slice_type) {
+gb_internal lbValue lb_find_or_add_entity_string16_slice_with_type(lbModule *m, String16 const &str, Type *slice_type, bool custom_link_section) {
 	GB_ASSERT(is_type_slice(slice_type));
-	LLVMValueRef indices[2] = {llvm_zero(m), llvm_zero(m)};
-	LLVMValueRef data = nullptr;
-	{
-		LLVMTypeRef llvm_u16 = LLVMInt16TypeInContext(m->ctx);
+	Type *elem = base_type(slice_type)->Slice.elem;
+	i64 size   = is_type_u16_slice(slice_type) ? 1 : type_size_of(elem);
+	i64 align  = is_type_u16_slice(slice_type) ? 2 : gb_max(type_align_of(elem), MINIMUM_SLICE_ALIGNMENT);
+	GB_ASSERT(size > 0);
 
-		TEMPORARY_ALLOCATOR_GUARD();
-
-		LLVMValueRef *values = gb_alloc_array(temporary_allocator(), LLVMValueRef, str.len+1);
-
-		for (isize i = 0; i < str.len; i++) {
-			values[i] = LLVMConstInt(llvm_u16, str.text[i], false);
-		}
-		values[str.len] = LLVMConstInt(llvm_u16, 0, false);
-
-		data = LLVMConstArray(llvm_u16, values, cast(unsigned)(str.len+1));
-	}
-
-	u32 id = m->global_array_index.fetch_add(1);
-	gbString name = gb_string_make(temporary_allocator(), "csba$");
-	name = gb_string_appendc(name, m->module_name);
-	name = gb_string_append_fmt(name, "$%x", id);
-
-	LLVMTypeRef type = LLVMTypeOf(data);
-	LLVMValueRef global_data = LLVMAddGlobal(m->mod, type, name);
-	LLVMSetInitializer(global_data, data);
-	lb_make_global_private_const(global_data);
-	LLVMSetAlignment(global_data, 2);
-
-	i64 data_len = str.len;
 	LLVMValueRef ptr = nullptr;
-	if (data_len != 0) {
-		ptr = LLVMConstInBoundsGEP2(type, global_data, indices, 2);
-	} else {
+	if (str.len == 0) {
 		ptr = LLVMConstNull(lb_type(m, t_u8_ptr));
+	} else {
+		ptr = lb_string_data_ptr(m, lb_string_data(m, str), str.text, str.len*gb_size_of(u16), cast(unsigned)align, custom_link_section);
 	}
-	i64 align = MINIMUM_SLICE_ALIGNMENT;
 	if (!is_type_u16_slice(slice_type)) {
-		Type *bt = base_type(slice_type);
-		Type *elem = bt->Slice.elem;
-		i64 sz = type_size_of(elem);
-		align = gb_max(type_align_of(elem), align);
-		GB_ASSERT(sz > 0);
-		GB_ASSERT(align > 0);
-
-		LLVMSetAlignment(global_data, (u32)align);
 		ptr = LLVMConstPointerCast(ptr, lb_type(m, alloc_type_pointer(elem)));
-		data_len /= sz;
 	}
 
-	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), data_len, true);
-
-	lbValue res = {};
-	res.value = llvm_const_slice_with_type(m, slice_type, ptr, len);
-	res.type = slice_type;
-	return res;
+	LLVMValueRef len = LLVMConstInt(lb_type(m, t_int), str.len/size, true);
+	return lbValue{llvm_const_slice_with_type(m, slice_type, ptr, len), slice_type};
 }
 
 
@@ -4511,11 +4474,11 @@ gb_internal lbValue lb_find_ident(lbProcedure *p, lbModule *m, Entity *e, Ast *e
 		return lb_find_procedure_value_from_entity(m, e);
 	}
 	if (USE_SEPARATE_MODULES) {
-		lbModule *other_module = lb_module_of_entity(m->gen, e, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, e);
 		if (other_module != m) {
 			String name = lb_get_entity_name(other_module, e);
 
-			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
+			lb_reference_global(m, other_module, e, name);
 
 			lbValue g = {};
 			g.value = LLVMAddGlobal(m->mod, lb_type(m, e->type), alloc_cstring(permanent_allocator(), name));
@@ -4558,9 +4521,12 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 
 	lbModule *other_module = m;
 	if (USE_SEPARATE_MODULES) {
-		other_module = lb_module_of_entity(gen, e, m);
+		other_module = lb_module_of_entity(gen, e);
 	}
 	bool ignore_body = other_module != m;
+	if (ignore_body) {
+		lb_cache_entity_input(m, e);
+	}
 
 	lbProcedure *proc = lb_create_procedure(m, e, ignore_body);
 	if (proc == nullptr) {
@@ -4576,7 +4542,7 @@ gb_internal lbValue lb_find_procedure_value_from_entity(lbModule *m, Entity *e) 
 	if (!ignore_body) {
 		GB_ASSERT_MSG(!gen->modules_in_parallel, "missing procedure '%.*s' (%s)", LIT(e->token.string), token_pos_to_string(e->token.pos));
 		mpsc_enqueue(&m->procedures_to_generate, proc);
-	} else {
+	} else if (m->overlay_source == nullptr && !other_module->cached) {
 		rw_mutex_shared_lock(&other_module->values_mutex);
 		auto *found = map_get(&other_module->values, e);
 		rw_mutex_shared_unlock(&other_module->values_mutex);
@@ -4609,9 +4575,7 @@ gb_internal void lb_set_anonymous_proc_linkage(lbModule *m, lbProcedure *p) {
 		// Mach-O has no COMDATs, but merges weak definitions itself
 		// COFF needs the COMDAT named after its symbol, which can be decorated (e.g. `stdcall`)
 		TEMPORARY_ALLOCATOR_GUARD();
-		size_t      name_len  = 0;
-		char const *name_text = LLVMGetValueName2(p->value, &name_len);
-		String      name      = make_string(cast(u8 const *)name_text, name_len);
+		String name = lb_value_name(p->value);
 		LLVMSetComdat(p->value, LLVMGetOrInsertComdat(m->mod, alloc_cstring(temporary_allocator(), name)));
 	}
 }
@@ -4625,7 +4589,8 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 
 	// NOTE(bill): another module may only be added to before the modules are generated in parallel
 	if (m == &gen->default_module && parent == nullptr && !gen->modules_in_parallel) {
-		target_module = lb_module_of_expr(gen, expr);
+		AstFile *file = expr->file();
+		target_module = lb_source_module(gen, file, file != nullptr ? file->pkg : nullptr);
 	}
 	GB_ASSERT(target_module != nullptr);
 
@@ -4646,7 +4611,7 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 		// NOTE: another module may be making one for the same literal at the same time
 		if (pl->decl->entity.compare_exchange_strong(e, new_e)) {
 			e = new_e;
-			pl->decl->proc->code_gen_module = target_module;
+			pl->decl->proc->code_gen_module = target_module->overlay_source != nullptr ? target_module->overlay_source : target_module;
 		}
 	}
 
@@ -4667,7 +4632,7 @@ gb_internal lbValue lb_generate_anonymous_proc_lit(lbModule *m, Ast *expr, lbPro
 		rw_mutex_shared_lock(&target_module->values_mutex);
 		lbValue *found = map_get(&target_module->values, e);
 		rw_mutex_shared_unlock(&target_module->values_mutex);
-		if (found == nullptr) {
+		if (found == nullptr && !target_module->cached) {
 			lbProcedure *tp = lb_create_procedure(target_module, e, false);
 			lb_set_anonymous_proc_linkage(target_module, tp);
 			mpsc_enqueue(&target_module->procedures_to_generate, tp);
@@ -4734,18 +4699,8 @@ gb_internal lbAddr lb_add_global_generated_with_name(lbModule *m, Type *type, lb
 
 
 gb_internal lbAddr lb_add_global_generated_from_procedure(lbProcedure *p, Type *type, lbValue value) {
-	GB_ASSERT(type != nullptr);
-	type = default_type(type);
-
-	u32 index = ++p->global_generated_index;
-
-	gbString s = gb_string_make(temporary_allocator(), "ggv$");
-	// s = gb_string_appendc(s, p->module->module_name);
-	// s = gb_string_appendc(s, "$");
-	s = gb_string_append_length(s, p->name.text, p->name.len);
-	s = gb_string_append_fmt(s, "$%u", index);
-
-	String name = make_string(cast(u8 const *)s, gb_string_length(s));
+	gbString str = lb_global_name(p->module, "ggv$", p);
+	String name = copy_string(permanent_allocator(), make_string_c(str));
 	return lb_add_global_generated_with_name(p->module, type, value, name);
 }
 
@@ -4786,7 +4741,7 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 	}
 
 	if (USE_SEPARATE_MODULES) {
-		lbModule *other_module = lb_module_of_entity(m->gen, e, m);
+		lbModule *other_module = lb_module_of_entity(m->gen, e);
 
 		bool is_external = other_module != m;
 		if (!is_external) {
@@ -4810,7 +4765,7 @@ gb_internal lbValue lb_find_value_from_entity(lbModule *m, Entity *e) {
 			LLVMSetLinkage(g.value, LLVMExternalLinkage);
 			lb_set_separate_modules_visibility(g.value, e);
 
-			lb_set_entity_from_other_modules_linkage_correctly(other_module, e, name);
+			lb_reference_global(m, other_module, e, name);
 
 			lb_apply_thread_local_model(g.value, e->Variable.thread_local_model);
 

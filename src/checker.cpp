@@ -14,6 +14,7 @@ gb_internal void add_comparison_procedures_for_fields(CheckerContext *c, Type *t
 gb_internal Type *check_type(CheckerContext *ctx, Ast *e);
 gb_internal void check_procedure_later(Checker *c, ProcInfo *info);
 gb_internal void check_escapes(Checker *c);
+gb_internal void fingerprint_declarations(CheckerInfo *info);
 
 gb_internal bool is_operand_value(Operand o) {
 	switch (o.mode) {
@@ -333,18 +334,20 @@ gb_internal void add_scope(CheckerContext *c, Ast *node, Scope *scope) {
 	GB_ASSERT(scope != nullptr);
 	scope->node = node;
 	switch (node->kind) {
-	case Ast_BlockStmt:       node->BlockStmt.scope       = scope; break;
-	case Ast_IfStmt:          node->IfStmt.scope          = scope; break;
-	case Ast_ForStmt:         node->ForStmt.scope         = scope; break;
-	case Ast_RangeStmt:       node->RangeStmt.scope       = scope; break;
-	case Ast_CaseClause:      node->CaseClause.scope      = scope; break;
-	case Ast_SwitchStmt:      node->SwitchStmt.scope      = scope; break;
-	case Ast_TypeSwitchStmt:  node->TypeSwitchStmt.scope  = scope; break;
-	case Ast_ProcType:        node->ProcType.scope        = scope; break;
-	case Ast_StructType:      node->StructType.scope      = scope; break;
-	case Ast_UnionType:       node->UnionType.scope       = scope; break;
-	case Ast_EnumType:        node->EnumType.scope        = scope; break;
-	case Ast_BitFieldType:    node->BitFieldType.scope    = scope; break;
+	#define SET_SCOPE(Kind) case Ast_##Kind: node->Kind.scope = scope; scope->index = node->Kind.scope_index; break
+	SET_SCOPE(BlockStmt);
+	SET_SCOPE(IfStmt);
+	SET_SCOPE(ForStmt);
+	SET_SCOPE(RangeStmt);
+	SET_SCOPE(CaseClause);
+	SET_SCOPE(SwitchStmt);
+	SET_SCOPE(TypeSwitchStmt);
+	SET_SCOPE(StructType);
+	SET_SCOPE(UnionType);
+	SET_SCOPE(EnumType);
+	SET_SCOPE(BitFieldType);
+	#undef SET_SCOPE
+	case Ast_ProcType: node->ProcType.scope = scope; break;
 	default: GB_PANIC("Invalid node for add_scope: %.*s", LIT(ast_strings[node->kind]));
 	}
 }
@@ -391,11 +394,6 @@ gb_internal void check_open_scope(CheckerContext *c, Ast *node) {
 	case Ast_BitFieldType:
 		scope->flags |= ScopeFlag_Type;
 		break;
-	}
-	if (c->decl && c->decl->proc_lit) {
-		// NOTE(bill): numbered by position rather than in checking order, as that order varies
-		// (e.g. with which caller instantiates a record first); 0 is the procedure's own scope
-		scope->index = node->kind == Ast_ProcType ? 0 : 1 + ast_token(node).pos.offset;
 	}
 	c->scope = scope;
 	c->state_flags |= StateFlag_bounds_check;
@@ -920,6 +918,77 @@ gb_internal void check_scope_usage(Checker *c, Scope *scope, u64 vet_flags) {
 }
 
 
+struct ProcedureFingerprint {
+	u64 interface_hash;
+	u64 abi;
+};
+
+enum DeclFingerprintFlag : u64 {
+	DeclFingerprint_Sealed              = 1<<0,
+	DeclFingerprint_VolatileConstant    = 1<<1,
+	DeclFingerprint_InternalLinkage     = 1<<2,
+	DeclFingerprint_ConstantProcLiteral = 1<<3,
+	DeclFingerprint_LocalDefinition     = 1<<4,
+
+	DeclFingerprint_Inherited = DeclFingerprint_VolatileConstant | DeclFingerprint_InternalLinkage,
+};
+
+// The dependency sets answer reachability. Keep binding sites separately so swapping
+// two uses of the same pair of entities changes the fingerprint, not the live set.
+struct DeclFingerprint {
+	Array<Ast *>          sites;
+	Array<DeclInfo *>     children;
+	u64                   flags;
+	u64                   procedure_weight;
+	ProcedureFingerprint *procedure; // Only collected for procedure profiling
+	u64                   hash;      // Source bytes and resolved semantics
+	u64                   locations; // Declaration and child positions bound to that hash
+};
+
+gb_internal bool is_volatile_constant(Entity *e) {
+	return e->kind == Entity_Constant && (e->Constant.flags & EntityConstantFlag_Volatile) != 0;
+}
+
+gb_internal DeclFingerprint *decl_fingerprint(DeclInfo *d) {
+	if (d->fingerprint == nullptr) {
+		d->fingerprint = permanent_alloc_item<DeclFingerprint>();
+		d->fingerprint->sites.allocator    = heap_allocator();
+		d->fingerprint->children.allocator = heap_allocator();
+	}
+
+	return d->fingerprint;
+}
+
+gb_internal bool can_record_fingerprint_site(CheckerContext *c) {
+	// A signature probe can be replayed without visiting any of its expressions.
+	// Use the selected procedure's full, bound signature at the caller instead.
+	return c->decl != nullptr &&
+	       c->trial_entities == nullptr &&
+	       !is_error_muted() && !c->no_polymorphic_errors &&
+	       (c->poly_dep_capture == nullptr || c->poly_dep_capture->decl != c->decl);
+}
+
+gb_internal void record_fingerprint_site(CheckerContext *c, Ast *node) {
+	if (build_context.fingerprint_mode == Fingerprint_Disabled || node == nullptr) {
+		return;
+	}
+
+	if (c->default_sites != nullptr) {
+		array_add(c->default_sites, node);
+	}
+
+	if (!can_record_fingerprint_site(c)) {
+		return;
+	}
+
+	rw_mutex_lock(&c->decl->deps_mutex);
+	auto &sites = decl_fingerprint(c->decl)->sites;
+	if (sites.count == 0 || sites[sites.count-1] != node) {
+		array_add(&sites, node);
+	}
+	rw_mutex_unlock(&c->decl->deps_mutex);
+}
+
 gb_internal void add_dependency(CheckerInfo *info, DeclInfo *d, Entity *e) {
 	rw_mutex_lock(&d->deps_mutex);
 	ptr_set_add(&d->deps, e);
@@ -940,38 +1009,28 @@ gb_internal void add_type_info_dependency(CheckerInfo *info, DeclInfo *d, Type *
 	rw_mutex_unlock(&d->type_info_deps_mutex);
 }
 
+template <typename T>
+gb_internal void poly_dep_add_unique(Array<T *> *deps, T *item) {
+	for (T *dep : *deps) {
+		if (dep == item) {
+			return;
+		}
+	}
+	array_add(deps, item);
+}
+
 gb_internal void poly_dep_capture_entity(CheckerContext *c, Entity *e) {
 	for (PolyProcDepCapture *cap = c->poly_dep_capture; cap != nullptr; cap = cap->parent) {
-		if (cap->decl != c->decl) {
-			continue;
-		}
-		bool found = false;
-		for (Entity *dep : cap->deps) {
-			if (dep == e) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			array_add(&cap->deps, e);
+		if (cap->decl == c->decl && !cap->unreplayable) {
+			poly_dep_add_unique(&cap->deps, e);
 		}
 	}
 }
 
 gb_internal void poly_dep_capture_type_info(CheckerContext *c, Type *t) {
 	for (PolyProcDepCapture *cap = c->poly_dep_capture; cap != nullptr; cap = cap->parent) {
-		if (cap->decl != c->decl) {
-			continue;
-		}
-		bool found = false;
-		for (Type *dep : cap->type_info_deps) {
-			if (dep == t) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			array_add(&cap->type_info_deps, t);
+		if (cap->decl == c->decl && !cap->unreplayable) {
+			poly_dep_add_unique(&cap->type_info_deps, t);
 		}
 	}
 }
@@ -1138,10 +1197,10 @@ gb_internal Entity *add_global_entity(Entity *entity, Scope *scope=builtin_pkg->
 	return entity;
 }
 
-gb_internal void add_global_constant(char const *name, Type *type, ExactValue value) {
+gb_internal Entity *add_global_constant(char const *name, Type *type, ExactValue value) {
 	Entity *entity = alloc_entity(Entity_Constant, nullptr, make_token_ident(name), type);
 	entity->Constant.value = value;
-	add_global_entity(entity);
+	return add_global_entity(entity);
 }
 
 
@@ -1535,7 +1594,8 @@ gb_internal void init_universal(void) {
 
 	add_global_bool_constant("ODIN_VALGRIND_SUPPORT",           bc->ODIN_VALGRIND_SUPPORT);
 
-	add_global_constant("ODIN_COMPILE_TIMESTAMP", t_untyped_integer, exact_value_i64(odin_compile_timestamp()));
+	Entity *timestamp = add_global_constant("ODIN_COMPILE_TIMESTAMP", t_untyped_integer, exact_value_i64(odin_compile_timestamp()));
+	timestamp->Constant.flags |= EntityConstantFlag_Volatile;
 
 	{
 		String version = {};
@@ -1726,6 +1786,20 @@ gb_internal void init_universal(void) {
 
 
 
+// NOTE(bill): Only populated during checking and fingerprinting before LLVM starts.
+// A type can occur on several workers.
+// Deduplicate only if we need to replay it.
+gb_global PerThreadArray<Type *> *active_debug_type_queue;
+
+gb_internal void record_debug_type(Type *t) {
+	if (active_debug_type_queue == nullptr || t == nullptr) {
+		return;
+	}
+	if (t->kind != Type_Basic && t->kind != Type_Generic && t != t_invalid) {
+		per_thread_array_add(active_debug_type_queue, t);
+	}
+}
+
 gb_internal void init_checker_info(CheckerInfo *i) {
 	gbAllocator a = heap_allocator();
 
@@ -1747,14 +1821,16 @@ gb_internal void init_checker_info(CheckerInfo *i) {
 	array_init(&i->fini_procedures, a, 0, 0);
 	array_init(&i->required_foreign_imports_through_force, a, 0, 0);
 	array_init(&i->defineables, a);
+	ptr_set_init(&i->global_config_deps, 0);
 
 	map_init(&i->objc_msgSend_types);
-	mpsc_init(&i->objc_class_implementations, a);
-	string_set_init(&i->obcj_class_name_set, 0);
+	array_init(&i->objc_class_implementations, a, 0, 0);
+	string_map_init(&i->objc_class_by_name, 0);
 	map_init(&i->objc_method_implementations);
 
 	string_map_init(&i->load_file_cache);
 	array_init(&i->all_procedures, a);
+	array_init(&i->constant_proc_literals, a);
 	mpsc_init(&i->all_procedures_queue, a);
 
 	per_thread_array_init(&i->entity_queue,     global_thread_pool.threads.count);
@@ -1786,6 +1862,8 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	map_destroy(&i->global_untyped);
 	array_free(&i->link_names);
 
+	active_debug_type_queue = nullptr;
+	per_thread_array_destroy(&i->debug_type_queue);
 	per_thread_array_destroy(&i->min_dep_type_info_queue);
 	map_destroy(&i->min_dep_type_info_index_map);
 
@@ -1794,8 +1872,10 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	array_free(&i->variable_init_order);
 	array_free(&i->required_foreign_imports_through_force);
 	array_free(&i->defineables);
+	ptr_set_destroy(&i->global_config_deps);
 
 	array_free(&i->all_procedures);
+	array_free(&i->constant_proc_literals);
 
 	mpsc_destroy(&i->all_procedures_queue);
 
@@ -1817,12 +1897,9 @@ gb_internal void destroy_checker_info(CheckerInfo *i) {
 	array_free(&i->raddbg_type_views);
 
 	map_destroy(&i->objc_msgSend_types);
-	string_set_destroy(&i->obcj_class_name_set);
+	array_free(&i->objc_class_implementations);
+	string_map_destroy(&i->objc_class_by_name);
 	map_destroy(&i->objc_method_implementations);
-
-	// NOTE(harold): Disabling this: It can cause the 'count == 0' assert to trigger
-	//               when there's checker errors and the queue is still full as it did not reach the generation stage.
-	// mpsc_destroy(&i->objc_class_implementations);
 
 	string_map_destroy(&i->load_file_cache);
 	string_map_destroy(&i->load_directory_cache);
@@ -2339,6 +2416,12 @@ gb_internal void add_entity_use(CheckerContext *c, Ast *identifier, Entity *enti
 	}
 	if (identifier != nullptr && identifier->kind == Ast_Ident) {
 		add_semantic_ident(c->info, identifier, entity, false);
+
+		// A default can pass the nil singleton's identifier, which points at
+		// its first use in any file. check_expr_base records actual nil sites.
+		if (entity->kind != Entity_Nil) {
+			record_fingerprint_site(c, identifier);
+		}
 	}
 	if ((entity->flags & EntityFlag_Disabled) && identifier != nullptr && c->decl != nullptr) {
 		// calls to a disabled procedure are dropped, but its value may still be taken
@@ -3580,7 +3663,7 @@ gb_internal void generate_minimum_dependency_set(Checker *c, Entity *start) {
 		str_lit("multi_pointer_slice_expr_error"),
 	);
 
-	FORCE_ADD_RUNTIME_ENTITIES(c->info.objc_class_implementations.count.load(std::memory_order_relaxed) > 0,
+	FORCE_ADD_RUNTIME_ENTITIES(c->info.objc_class_implementations.count != 0,
 		str_lit("objc_lookUpClass"),
 		str_lit("sel_registerName"),
 		str_lit("objc_allocateClassPair"),
@@ -7202,7 +7285,7 @@ gb_internal GlibcBinding glibc_binding_of(Entity *e, String *link_name) {
 	return GlibcBinding_Other;
 }
 
-// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error, 
+// NOTE(bill): with -minimum-glibc-version, a glibc binding the program uses that the floor's release has no version of is an error,
 // as the program would not start on that glibc. Only what is in the minimum dependency set counts,
 // so the unused bindings of a package, such as most of `core:sys/posix`, stay silent.
 gb_internal void check_glibc_versions(Checker *c) {
@@ -7224,6 +7307,39 @@ gb_internal void check_glibc_versions(Checker *c) {
 	}
 }
 
+// A procedure literal passed to a $ parameter can be emitted in the
+// specialization's module before its enclosing procedure has been lowered.
+// Predeclare the named locals it references, just like named $ arguments.
+gb_internal void mark_literal_proc_dependencies(CheckerInfo *info, TypeProc *pt) {
+	for (isize i = 0; i < pt->param_count; i++) {
+		Entity *param = pt->params->Tuple.variables[i];
+		if (param->kind != Entity_Constant || param->Constant.value.kind != ExactValue_Procedure) {
+			continue;
+		}
+
+		Ast *expr = unparen_expr(param->Constant.value.value_procedure);
+		if (expr == nullptr || expr->kind != Ast_ProcLit) {
+			continue;
+		}
+
+		DeclInfo *literal = expr->ProcLit.decl;
+		if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+			DeclFingerprint *fp = decl_fingerprint(literal);
+			if ((fp->flags & DeclFingerprint_ConstantProcLiteral) != 0) {
+				continue;
+			}
+			fp->flags |= DeclFingerprint_ConstantProcLiteral;
+			array_add(&info->constant_proc_literals, literal);
+		}
+
+		FOR_PTR_SET(dep, literal->deps) {
+			if (dep->kind == Entity_Procedure && !dep->Procedure.is_foreign && (dep->scope->flags & ScopeFlag_File) == 0) {
+				dep->flags |= EntityFlag_PolyConstArg;
+			}
+		}
+	}
+}
+
 gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 	GB_ASSERT(c->procs_to_check.count == 0);
 	global_after_checking_procedure_bodies = true;
@@ -7238,8 +7354,9 @@ gb_internal void check_min_dep_bodies_were_checked(Checker *c) {
 			continue;
 		}
 		Entity *original = e;
-		while ((e->flags & EntityFlag_Overridden) && e->aliased_of != nullptr) {
-			e = e->aliased_of;
+		e = entity_alias_target(e);
+		if (build_context.use_separate_modules && e->Procedure.generated_from_polymorphic) {
+			mark_literal_proc_dependencies(&c->info, &proc_entity_full_type(e)->Proc);
 		}
 		if (e->Procedure.is_foreign || (e->flags & EntityFlag_ProcBodyChecked) != 0) {
 			continue;
@@ -7553,6 +7670,14 @@ gb_internal void check_deferred_procedures(Checker *c) {
 			continue;
 		}
 
+		if (GenProcsData *gen = src->Procedure.gen_procs) {
+			for (Entity *e : gen->procs) {
+				if ((e->flags & EntityFlag_Used) != 0 && entity_has_deferred_procedure(e)) {
+					mpsc_enqueue(&c->procs_with_deferred_to_check, e);
+				}
+			}
+		}
+
 		if (dst->flags & EntityFlag_Disabled) {
 			// Prevent procedures that have been disabled from acting as deferrals.
 			src->Procedure.deferred_procedure = {};
@@ -7703,7 +7828,7 @@ gb_internal void check_deferred_procedures(Checker *c) {
 				} else {
 					gbString s = type_to_string(tsrc);
 					gbString d = type_to_string(dst_params);
-					error(src->token, "Deferred procedure '%.*s' parameters do not match the results of initial procedure '%.*s':\n\t(%s) =/= (%s)",
+					error(src->token, "Deferred procedure '%.*s' parameters do not match the inputs and results of initial procedure '%.*s':\n\t(%s) =/= (%s)",
 					      LIT(dst->token.string), LIT(src->token.string),
 					      d, s
 					);
@@ -8157,7 +8282,17 @@ gb_internal GB_COMPARE_PROC(fini_procedures_cmp) {
 	return init_procedures_cmp(b, a);
 }
 
+gb_internal GB_COMPARE_PROC(objc_method_data_cmp) {
+	ObjcMethodData const *x = cast(ObjcMethodData const *)a;
+	ObjcMethodData const *y = cast(ObjcMethodData const *)b;
+	return entity_source_order_cmp(x->proc_entity, y->proc_entity);
+}
+
 gb_internal void check_sort_init_and_fini_procedures(Checker *c) {
+	for (auto &kv : c->info.objc_method_implementations) {
+		array_sort(kv.value, objc_method_data_cmp);
+	}
+	array_sort(c->info.objc_class_implementations, init_procedures_cmp);
 	array_sort(c->info.init_procedures, init_procedures_cmp);
 	array_sort(c->info.fini_procedures, fini_procedures_cmp);
 
@@ -8243,6 +8378,14 @@ gb_internal void check_export_entities_post(Checker *c) {
 
 gb_internal void check_parsed_files(Checker *c) {
 	global_checker_ptr.store(c, std::memory_order_relaxed);
+
+	if (build_context.ODIN_DEBUG &&
+	    build_context.fingerprint_mode == Fingerprint_ReuseObjects &&
+	    !build_context.keep_temp_files &&
+	    !build_context.build_diagnostics) {
+		per_thread_array_init(&c->info.debug_type_queue, global_thread_pool.threads.count);
+		active_debug_type_queue = &c->info.debug_type_queue;
+	}
 
 	TIME_SECTION("map full filepaths to scope");
 	add_type_info_type(&c->builtin_ctx, t_invalid);
@@ -8617,6 +8760,11 @@ gb_internal void check_parsed_files(Checker *c) {
 		}
 	}
 
+
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !any_errors()) {
+		TIME_SECTION("Fingerprint declarations");
+		fingerprint_declarations(&c->info);
+	}
 
 	TIME_SECTION("type check finish");
 }

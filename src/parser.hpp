@@ -187,6 +187,8 @@ struct AstFile {
 	isize        directive_count;
 
 	Ast *          curr_proc;
+	Ast *          literal_owner;
+	i32            literal_count;
 	isize          error_count;
 
 	CommentGroup *lead_comment;     // Comment (block) before the decl
@@ -196,8 +198,6 @@ struct AstFile {
 
 	// This is effectively a queue but does not require any multi-threading capabilities
 	Array<Ast *> delayed_decls_queues[AstDelayQueue_COUNT];
-
-	std::atomic<isize> seen_load_directive_count;
 
 #define PARSER_MAX_FIX_COUNT 6
 	isize    fix_count;
@@ -280,8 +280,6 @@ struct Parser {
 	std::atomic<isize>     file_to_process_count;
 	std::atomic<isize>     total_token_count;
 	std::atomic<isize>     total_line_count;
-
-	std::atomic<isize>     total_seen_load_directive_count;
 
 	WorkerTaskProc *       package_parsed_proc; // if set, a task for each package once its files are parsed
 };
@@ -527,6 +525,8 @@ struct AsmMemClassify {
 		Slice<Ast *> args;  \
 	}) \
 	AST_KIND(ProcLit, "procedure literal", struct { \
+		Ast *literal_owner; \
+		i32 literal_index; \
 		Ast *type; \
 		Ast *body; \
 		u64  tags; \
@@ -687,12 +687,14 @@ AST_KIND(_StmtBegin,     "", bool) \
 AST_KIND(_ComplexStmtBegin, "", bool) \
 	AST_KIND(BlockStmt, "block statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Slice<Ast *> stmts; \
 		Ast *label;         \
 		Token open, close; \
 	}) \
 	AST_KIND(IfStmt, "if statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token;     \
 		Ast *label;      \
 		Ast * init;      \
@@ -714,6 +716,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 	}) \
 	AST_KIND(ForStmt, "for statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token; \
 		Ast *label; \
 		Ast *init; \
@@ -724,6 +727,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 	}) \
 	AST_KIND(RangeStmt, "range statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token; \
 		Ast *label; \
 		Ast *init; \
@@ -738,6 +742,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 	}) \
 	AST_KIND(CaseClause, "case clause", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token;             \
 		Slice<Ast *> list;   \
 		Slice<Ast *> stmts;  \
@@ -745,6 +750,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 	}) \
 	AST_KIND(SwitchStmt, "switch statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token;  \
 		Ast *label;   \
 		Ast *init;    \
@@ -754,6 +760,7 @@ AST_KIND(_ComplexStmtBegin, "", bool) \
 	}) \
 	AST_KIND(TypeSwitchStmt, "type switch statement", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token; \
 		Ast *label;  \
 		Ast *tag;    \
@@ -866,6 +873,8 @@ AST_KIND(_TypeBegin, "", bool) \
 	}) \
 	AST_KIND(ProcType, "procedure type", struct { \
 		Scope *scope; \
+		i32 scope_count; \
+		i32 literal_count; \
 		Token token;   \
 		Ast *params;  \
 		Ast *results; \
@@ -906,6 +915,7 @@ AST_KIND(_TypeBegin, "", bool) \
 	}) \
 	AST_KIND(StructType, "struct type", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token;                \
 		Slice<Ast *> fields;        \
 		isize field_count;          \
@@ -923,6 +933,7 @@ AST_KIND(_TypeBegin, "", bool) \
 	}) \
 	AST_KIND(UnionType, "union type", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token        token;         \
 		Slice<Ast *> variants;      \
 		Ast *polymorphic_params;    \
@@ -933,6 +944,7 @@ AST_KIND(_TypeBegin, "", bool) \
 	}) \
 	AST_KIND(EnumType, "enum type", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token        token; \
 		Ast *        base_type; \
 		Slice<Ast *> fields; /* FieldValue */ \
@@ -945,6 +957,7 @@ AST_KIND(_TypeBegin, "", bool) \
 	}) \
 	AST_KIND(BitFieldType, "bit field type", struct { \
 		Scope *scope; \
+		i32 scope_index; \
 		Token token; \
 		Ast * backing_type;  \
 		Token open; \
@@ -1015,12 +1028,12 @@ struct Ast {
 	AST_KINDS
 #undef AST_KIND
 	};
-	
-	
-	// NOTE(bill): I know I dislike methods but this is hopefully a temporary thing 
+
+
+	// NOTE(bill): I know I dislike methods but this is hopefully a temporary thing
 	// for refactoring purposes
 	gb_inline AstFile *file() const {
-		// NOTE(bill): This doesn't need to call get_ast_file_from_id which 
+		// NOTE(bill): This doesn't need to call get_ast_file_from_id which
 		return global_files[this->file_id];
 	}
 	gb_inline AstFile *thread_safe_file() const {

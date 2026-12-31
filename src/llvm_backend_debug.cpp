@@ -19,6 +19,13 @@ gb_internal void lb_set_llvm_metadata(lbModule *m, void *key, LLVMMetadataRef va
 }
 
 #if LLVM_VERSION_MAJOR >= 22
+gb_internal void lb_debug_checksum_hex(u8 *hex, u8 const *digest) {
+	for (isize i = 0; i < 16; i++) {
+		hex[2*i+0] = "0123456789abcdef"[digest[i] >> 4];
+		hex[2*i+1] = "0123456789abcdef"[digest[i] & 15];
+	}
+}
+
 // NOTE(bill): with the source's checksum, a debugger can tell when the file it shows is not the one that was compiled.
 // MD5 is the only kind a DWARF 5 line table holds, and it holds none unless every file has one.
 gb_internal String lb_debug_file_checksum(AstFile *f) {
@@ -28,10 +35,7 @@ gb_internal String lb_debug_file_checksum(AstFile *f) {
 		md5(f->tokenizer.start, f->tokenizer.end - f->tokenizer.start, digest);
 
 		u8 *hex = gb_alloc_array(permanent_allocator(), u8, 32);
-		for (isize i = 0; i < 16; i++) {
-			hex[2*i+0] = "0123456789abcdef"[digest[i] >> 4];
-			hex[2*i+1] = "0123456789abcdef"[digest[i] & 15];
-		}
+		lb_debug_checksum_hex(hex, digest);
 
 		String *s = permanent_alloc_item<String>();
 		*s = make_string(hex, 32);
@@ -48,27 +52,81 @@ gb_internal WORKER_TASK_PROC(lb_debug_file_checksum_worker_proc) {
 }
 #endif
 
-gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f) {
+gb_internal AstFile *lb_debug_compile_unit_file(lbModule *m) {
+	CheckerInfo *info = m->info;
+	AstPackage  *pkg  = m->pkg;
+	if (USE_SEPARATE_MODULES) {
+		if (m->file != nullptr) {
+			return m->file;
+		}
+	} else {
+		if (info->entry_point != nullptr) {
+			Ast *ident = info->entry_point->identifier.load();
+			if (ident != nullptr && ident->file_id != 0) {
+				return ident->file();
+			}
+		}
+		pkg = info->init_package;
+	}
+
+	if (pkg == nullptr || pkg->files.count == 0) {
+		pkg = info->runtime_package;
+	}
+	return pkg != nullptr && pkg->files.count != 0 ? pkg->files[0] : nullptr;
+}
+
+gb_internal void lb_cache_input     (lbModule *m, u64 key, bool checksum = false);
+gb_internal void lb_cache_debug_type(lbModule *m, String name, Type *type);
+gb_internal void lb_cache_view      (lbModule *m, String view);
+
+gb_internal u64 lb_fp_debug_source(String path, String checksum) {
+	Fingerprint source = {};
+	fp_add(&source, path);
+	fp_add(&source, checksum);
+	return source.hash;
+}
+
+gb_internal LLVMMetadataRef lb_get_file_metadata(lbModule *m, AstFile *f, bool scope_only = false) {
 	if (f == nullptr || m->debug_builder == nullptr) {
 		return nullptr;
 	}
+
 	MUTEX_GUARD(&m->debug_values_mutex);
-	LLVMMetadataRef res = lb_get_llvm_metadata(m, f);
+	// CodeView only emits checksums for files in the line table. Cache scopes
+	// separately so a later line reference still records the checksum.
+	scope_only = scope_only && build_uses_object_cache() && build_context.metrics.os == TargetOs_windows;
+
+	void *key = scope_only ? cast(void *)&f->fullpath : f;
+	LLVMMetadataRef res = lb_get_llvm_metadata(m, key);
+
 	if (res == nullptr) {
 		String path = path_prefix_map_apply(f->fullpath);
+		String checksum = {};
 	#if LLVM_VERSION_MAJOR >= 22
-		String checksum = lb_debug_file_checksum(f);
-		res = LLVMDIBuilderCreateFileWithChecksum(m->debug_builder,
-			cast(char const *)path.text, path.len,
-			"", 0,
-			CSK_MD5, cast(char const *)checksum.text, checksum.len,
-			nullptr, 0);
+		// CodeView type-only objects have no line table. Their references to
+		// source files serve only as scopes and carry no source checksum.
+		if (m->fingerprint != nullptr && m->is_debug_types_module && build_context.metrics.os == TargetOs_windows) {
+			res = LLVMDIBuilderCreateFile(m->debug_builder, cast(char const *)path.text, path.len, "", 0);
+		} else {
+			checksum = lb_debug_file_checksum(f);
+			res = LLVMDIBuilderCreateFileWithChecksum(m->debug_builder,
+				cast(char const *)path.text, path.len,
+				"", 0,
+				CSK_MD5, cast(char const *)checksum.text, checksum.len,
+				nullptr, 0);
+		}
 	#else
 		res = LLVMDIBuilderCreateFile(m->debug_builder,
 			cast(char const *)path.text, path.len,
 			"", 0);
 	#endif
-		lb_set_llvm_metadata(m, f, res);
+		if (m->fingerprint != nullptr) {
+			if (scope_only) {
+				checksum = {};
+			}
+			lb_cache_input(m, lb_fp_debug_source(path, checksum), checksum.len != 0);
+		}
+		lb_set_llvm_metadata(m, key, res);
 	}
 	return res;
 }
@@ -104,7 +162,11 @@ gb_internal void lb_add_raddbg_generated_view(lbModule *m, String const &type_na
 	s = gb_string_appendc(s, "\", expr: \"");
 	s = gb_string_append_length(s, expr, gb_string_length(expr));
 	s = gb_string_appendc(s, "\"}");
-	mpsc_enqueue(&m->gen->raddebug_generated_views, copy_string(permanent_allocator(), make_string(cast(u8 *)s, gb_string_length(s))));
+	String view = copy_string(permanent_allocator(), make_string(cast(u8 *)s, gb_string_length(s)));
+	lb_cache_view(m, view);
+	if (m->overlay_source == nullptr) {
+		mpsc_enqueue(&m->gen->raddebug_generated_views, view);
+	}
 }
 
 
@@ -913,9 +975,25 @@ gb_internal GB_COMPARE_PROC(lb_debug_named_type_cmp) {
 	return string_compare(x->name, y->name);
 }
 
+gb_internal u64 lb_debug_typeid_key(CheckerInfo *info) {
+	Fingerprint h = {};
+	fp_add(&h, str_lit("debug-typeid"));
+	for (TypeInfoPair const &tt : info->type_info_types_hash_map) {
+		if (tt.type != nullptr && tt.type != t_invalid) {
+			fp_add(&h, tt.hash);
+		}
+	}
+	return h.hash;
+}
+
 // NOTE(bill): `typeid` is an enum of every type in the type table, named by its canonical name.
 // Meaning that a debugger shows which type a `typeid` is.
 gb_internal LLVMMetadataRef lb_debug_typeid_enum(lbModule *m) {
+	// The enum also changes when a type is added, so individual slot dependencies are insufficient.
+	if (build_uses_object_cache()) {
+		lb_cache_input(m, lb_debug_typeid_key(m->info));
+	}
+
 	auto types = array_make<lbDebugNamedType>(heap_allocator(), 0, m->info->type_info_types_hash_map.count);
 	defer (array_free(&types));
 	for (TypeInfoPair const &tt : m->info->type_info_types_hash_map) {
@@ -1336,26 +1414,31 @@ gb_internal LLVMMetadataRef lb_debug_type_internal(lbModule *m, Type *type) {
 	return nullptr;
 }
 
-gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Scope *scope) {
-	LLVMMetadataRef found = nullptr;
-	for (;;) {
-		if (scope == nullptr) {
-			return nullptr;
-		}
+gb_internal u64 lb_debug_type_key(Entity *e) {
+	Fingerprint h = {};
+	fp_add(&h, e->file->fullpath);
+	fp_add(&h, e->token.pos.line);
+	fp_add(&h, fp_layout(e->type));
+	return h.hash;
+}
+
+gb_internal LLVMMetadataRef lb_get_base_scope_metadata(lbModule *m, Entity *e) {
+	for (Scope *scope = e->scope; scope != nullptr; scope = scope->parent) {
 		if (scope->flags & ScopeFlag_Proc) {
-			found = lb_get_llvm_metadata(m, scope->procedure_entity);
-			if (found) {
-				return found;
+			if (LLVMMetadataRef proc = lb_get_llvm_metadata(m, scope->procedure_entity)) {
+				return proc;
 			}
 		}
 		if (scope->flags & ScopeFlag_File) {
-			found = lb_get_file_metadata(m, scope->file);
-			if (found) {
-				return found;
+			// CodeView records the local definition here, but the source checksum belongs to the module with the line table.
+			bool local = build_uses_object_cache() && build_context.metrics.os == TargetOs_windows &&
+			             e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr;
+			if (LLVMMetadataRef file = lb_get_file_metadata(m, scope->file, local)) {
+				return file;
 			}
 		}
-		scope = scope->parent;
 	}
+	return nullptr;
 }
 
 // NOTE: gdb looks a declared enum up by name and stops at the first declaration it finds rather than the definition,
@@ -1372,6 +1455,55 @@ gb_internal bool lb_debug_type_is_defined_everywhere(Type *bt) {
 	case Type_Basic:  return bt->Basic.kind == Basic_typeid;
 	}
 	return false;
+}
+
+gb_internal bool lb_debug_type_is_record(Type *type, Type *bt) {
+	switch (bt->kind) {
+	case Type_Struct:
+	case Type_Union:
+	case Type_Slice:
+	case Type_DynamicArray:
+	case Type_FixedCapacityDynamicArray:
+	case Type_Map:
+	case Type_BitSet:
+	case Type_BitField:
+	case Type_Enum:
+	case Type_Matrix:
+		return true;
+	case Type_Tuple:
+		return bt->Tuple.variables.count != 1;
+	case Type_Basic:
+		// NOTE(bill): the `typeid` debug-info enum is as mahussive as the type table
+		// This means we defined once like the record/any types or else its `id` differs between the module defining `typeid` and the rest
+		if (type->kind == Type_Basic) {
+			switch (type->Basic.kind) {
+			case Basic_typeid: return !build_context.no_rtti;
+			case Basic_any:    return true;
+			}
+		}
+		break;
+	}
+	return false;
+}
+
+gb_internal lbModule *lb_debug_type_owner(lbGenerator *gen, Type *type, Type *bt, String *name) {
+	auto &modules = gen->debug_types_modules;
+	if (modules.count == 0 || bt->kind == Type_Tuple || lb_debug_type_is_defined_everywhere(bt)) {
+		return nullptr;
+	}
+
+	// Keep local definitions and records referring to them with their users.
+	bool local = false;
+	*name = type_to_canonical_string(temporary_allocator(), type, &local);
+	if (type == t_typeid && gen->debug_typeid_module != nullptr) {
+		return gen->debug_typeid_module;
+	}
+
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && local) {
+		return nullptr;
+	}
+
+	return modules[string_hash(*name) % modules.count];
 }
 
 gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
@@ -1399,43 +1531,14 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 		return found;
 	}
 
-	bool is_record = false;
-	Type *record_bt = base_type(type);
-	switch (record_bt->kind) {
-	case Type_Struct:
-	case Type_Union:
-	case Type_Slice:
-	case Type_DynamicArray:
-	case Type_FixedCapacityDynamicArray:
-	case Type_Map:
-	case Type_BitSet:
-	case Type_BitField:
-	case Type_Enum:
-	case Type_Matrix:
-		is_record = true;
-		break;
-	case Type_Tuple:
-		is_record = record_bt->Tuple.variables.count != 1;
-		break;
-	case Type_Basic:
-		// NOTE(bill): the `typeid` debug-info enum is as mahussive as the type table
-		// This means we defined once like the record/any types or else its `id` differs between the module defining `typeid` and the rest
-		if (type->kind == Type_Basic) {
-			switch (type->Basic.kind) {
-			case Basic_typeid: is_record = !build_context.no_rtti; break;
-			case Basic_any:    is_record = true;                   break;
-			}
-		}
-		break;
-	}
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = m->type_observer;
+	defer (type_observer = prev_type_observer);
 
-	Array<lbModule *> const &types_modules = m->gen->debug_types_modules;
+	Type *record_bt = base_type(type);
+	bool is_record = lb_debug_type_is_record(type, record_bt);
 	String record_name = {};
-	lbModule *owner = nullptr;
-	if (is_record && types_modules.count != 0 && record_bt->kind != Type_Tuple && !lb_debug_type_is_defined_everywhere(record_bt)) {
-		record_name = type_to_canonical_string(temporary_allocator(), type);
-		owner = types_modules[string_hash(record_name) % types_modules.count];
-	}
+	lbModule *owner = is_record ? lb_debug_type_owner(m->gen, type, record_bt, &record_name) : nullptr;
 	if (owner != nullptr && owner != m) {
 		// NOTE(bill): The record is defined once in its debug types module and only forward declared here.
 		// Enums are matched by name, as the C API cannot give an enumeration an identifier.
@@ -1473,7 +1576,7 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 
 		LLVMMetadataRef scope = nullptr;
 		if (type->kind == Type_Named && type->Named.type_name != nullptr) {
-			scope = lb_get_file_metadata(m, type->Named.type_name->file);
+			scope = lb_get_file_metadata(m, type->Named.type_name->file, true);
 		}
 
 		LLVMMetadataRef forward_decl = LLVMDIBuilderCreateForwardDecl(
@@ -1483,7 +1586,12 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 			cast(char const *)identifier.text, cast(size_t)identifier.len
 		);
 		lb_set_llvm_metadata(m, type, forward_decl);
-		mpsc_enqueue(&owner->debug_homed_types, type);
+		if (owner != m->gen->debug_typeid_module) {
+			lb_cache_debug_type(m, record_name, type);
+			if (m->overlay_source == nullptr && !owner->cached) {
+				mpsc_enqueue(&owner->debug_homed_types, type);
+			}
+		}
 		return forward_decl;
 	}
 
@@ -1506,7 +1614,13 @@ gb_internal LLVMMetadataRef lb_debug_type(lbModule *m, Type *type) {
 
 		if (type->Named.type_name != nullptr) {
 			Entity *e = type->Named.type_name;
-			scope = lb_get_base_scope_metadata(m, e->scope);
+
+			// NOTE(bill): CodeView stores definition locations even in type-only objects with no checksums
+			if (build_uses_object_cache() && build_context.metrics.os == TargetOs_windows && e->file != nullptr &&
+			    (is_record || e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr)) {
+				lb_cache_input(m, lb_debug_type_key(e));
+			}
+			scope = lb_get_base_scope_metadata(m, e);
 			if (scope != nullptr) {
 				file = LLVMDIScopeGetFile(scope);
 			}
@@ -1784,7 +1898,8 @@ gb_internal gbString lb_debug_append_name_prefix(gbString s, AstFile *file, Enti
 gb_internal gbString lb_debug_append_proc_name(gbString s, DeclInfo *decl) {
 	Entity *e = decl->entity.load();
 	bool is_literal = e == nullptr || e->Procedure.is_anonymous;
-	if (DeclInfo *enclosing = lb_enclosing_proc_decl(decl)) {
+
+	if (DeclInfo *enclosing = enclosing_proc_decl(decl)) {
 		s = lb_debug_append_proc_name(s, enclosing);
 		s = gb_string_appendc(s, "::");
 	} else {
@@ -1797,6 +1912,7 @@ gb_internal gbString lb_debug_append_proc_name(gbString s, DeclInfo *decl) {
 		}
 		s = lb_debug_append_name_prefix(s, decl->proc_lit->file(), named);
 	}
+
 	if (is_literal) {
 		s = gb_string_append_fmt(s, "proc@%d", ast_token(decl->proc_lit).pos.line);
 	} else {
@@ -1831,87 +1947,64 @@ gb_internal void lb_add_debug_info_global_variable_expr(lbModule *m, String cons
 		expr, decl, 8/*AlignInBits*/);
 }
 
-gb_internal void lb_add_debug_info_for_global_constant_internal_i64(lbModule *m, Entity *e, LLVMMetadataRef dtype, i64 v) {
-	LLVMMetadataRef expr = LLVMDIBuilderCreateConstantValueExpression(m->debug_builder, v);
+gb_internal Type *lb_debug_constant(Entity *e, i64 *v) {
+	if (e->kind != Entity_Constant || is_blank_ident(e->token)) {
+		return nullptr;
+	}
+
+	Type *t = e->type;
+	ExactValue const &value = e->Constant.value;
+	if (value.kind == ExactValue_Bool && is_type_boolean(t)) {
+		*v = cast(i64)value.value_bool;
+		return default_type(t);
+	}
+	if (value.kind != ExactValue_Integer) {
+		return nullptr;
+	}
+
+	if (is_type_integer(t) || is_type_enum(t)) {
+		bool negative = big_int_is_neg(&value.value_integer);
+		*v = negative ? exact_value_to_i64(value) : cast(i64)exact_value_to_u64(value);
+		if (is_type_untyped(t)) {
+			return negative ? t_i64 : t_u64;
+		}
+		return t;
+	}
+	if (is_type_rune(t)) {
+		*v = exact_value_to_i64(value);
+		return t_rune;
+	}
+	if (is_type_pointer(t)) {
+		*v = cast(i64)exact_value_to_u64(value);
+		return default_type(t);
+	}
+	return nullptr;
+}
+
+gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *gen, Entity *e) {
+	i64 v = 0;
+	Type *t = lb_debug_constant(e, &v);
+	if (t == nullptr) {
+		return;
+	}
+
+	lbModule *m = &gen->default_module;
+	if (USE_SEPARATE_MODULES) {
+		m = lb_module_of_entity(gen, e);
+	}
+	if (m->cached) {
+		return;
+	}
+	LLVMMetadataRef dtype = lb_debug_type(m, t);
+	LLVMMetadataRef expr  = LLVMDIBuilderCreateConstantValueExpression(m->debug_builder, v);
 
 	TEMPORARY_ALLOCATOR_GUARD();
 	String name = lb_debug_info_mangle_constant_name(e, temporary_allocator(), nullptr);
 
 	lb_add_debug_info_global_variable_expr(m, name, dtype, expr);
-	if ((e->pkg && e->pkg->kind == Package_Init) ||
-	    (e->scope && (e->scope->flags & ScopeFlag_Global))) {
+	if ((e->pkg != nullptr && e->pkg->kind == Package_Init) ||
+	    (e->scope != nullptr && (e->scope->flags & ScopeFlag_Global) != 0)) {
 		lb_add_debug_info_global_variable_expr(m, e->token.string, dtype, expr);
-	}
-}
-
-gb_internal void lb_add_debug_info_for_global_constant_from_entity(lbGenerator *gen, Entity *e) {
-	if (e == nullptr || e->kind != Entity_Constant) {
-		return;
-	}
-	if (is_blank_ident(e->token)) {
-		return;
-	}
-	lbModule *m = &gen->default_module;
-	if (USE_SEPARATE_MODULES) {
-		m = lb_module_of_entity(gen, e, m);
-	}
-	GB_ASSERT(m != nullptr);
-
-	if (is_type_integer(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = nullptr;
-			i64 v = 0;
-			bool is_signed = false;
-			if (big_int_is_neg(&value.value_integer)) {
-				v = exact_value_to_i64(value);
-				is_signed = true;
-			} else {
-				v = cast(i64)exact_value_to_u64(value);
-			}
-			if (is_type_untyped(e->type)) {
-				dtype = lb_debug_type(m, is_signed ? t_i64 : t_u64);
-			} else {
-				dtype = lb_debug_type(m, e->type);
-			}
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_rune(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, t_rune);
-			i64 v = exact_value_to_i64(value);
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_boolean(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Bool) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = cast(i64)value.value_bool;
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_enum(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = 0;
-			if (big_int_is_neg(&value.value_integer)) {
-				v = exact_value_to_i64(value);
-			} else {
-				v = cast(i64)exact_value_to_u64(value);
-			}
-
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
-	} else if (is_type_pointer(e->type)) {
-		ExactValue const &value = e->Constant.value;
-		if (value.kind == ExactValue_Integer) {
-			LLVMMetadataRef dtype = lb_debug_type(m, default_type(e->type));
-			i64 v = cast(i64)exact_value_to_u64(value);
-			lb_add_debug_info_for_global_constant_internal_i64(m, e, dtype, v);
-		}
 	}
 }
 
@@ -2001,6 +2094,8 @@ gb_internal WORKER_TASK_PROC(lb_debug_define_homed_types_worker_proc) {
 	return 0;
 }
 
+gb_internal void lb_fp_debug_types(lbDebugTypesPart *part);
+
 gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 	lbDebugTypesPart *part = cast(lbDebugTypesPart *)data;
 	lbModule *m = part->m;
@@ -2040,28 +2135,42 @@ gb_internal WORKER_TASK_PROC(lb_debug_types_anchor_worker_proc) {
 		LLVMDIBuilderCreateExpression(m->debug_builder, nullptr, 0), nullptr, ptr_bits
 	);
 	LLVMGlobalSetMetadata(global, 0, global_expr);
+	if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+		lb_fp_debug_types(part);
+	}
 	return 0;
 }
 
 gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threading) {
-	auto parts = array_make<lbDebugTypesPart>(heap_allocator(), gen->debug_types_modules.count);
+	isize shared_count = gen->debug_types_modules[0]->cached ? 0 : gen->debug_types_modules.count;
+	lbModule *typeid_module = gen->debug_typeid_module;
+
+	bool emit_typeid = typeid_module != nullptr && !typeid_module->cached;
+	if (shared_count == 0 && !emit_typeid) {
+		return;
+	}
+
+	auto parts = array_make<lbDebugTypesPart>(heap_allocator(), shared_count + (emit_typeid ? 1 : 0));
 	defer (array_free(&parts));
-	for_array(i, parts) {
-		parts[i].m = gen->debug_types_modules[i];
-		string_set_init(&parts[i].seen);
-		array_init(&parts[i].homed, heap_allocator());
+
+	auto shared = array_slice(parts, 0, shared_count);
+
+	for_array(i, shared) {
+		shared[i].m = gen->debug_types_modules[i];
+		string_set_init(&shared[i].seen);
+		array_init(&shared[i].homed, heap_allocator());
 	}
 
 	for (;;) {
 		bool any = false;
-		for (lbDebugTypesPart &part : parts) {
+		for (lbDebugTypesPart &part : shared) {
 			part.pending = part.m->debug_homed_types.count.load();
 			any |= part.pending != 0;
 		}
 		if (!any) {
 			break;
 		}
-		for (lbDebugTypesPart &part : parts) {
+		for (lbDebugTypesPart &part : shared) {
 			if (part.pending == 0) {
 				continue;
 			}
@@ -2074,6 +2183,13 @@ gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threa
 		thread_pool_wait();
 	}
 
+	// The typeid enum needs no requests from consumers.
+	lbDebugNamedType id = {str_lit("typeid"), t_typeid};
+	if (emit_typeid) {
+		parts[shared_count].m = typeid_module;
+		parts[shared_count].homed = array_make_from_ptr(&id, 1, 1);
+	}
+
 	for (lbDebugTypesPart &part : parts) {
 		if (do_threading) {
 			thread_pool_add_task(lb_debug_types_anchor_worker_proc, &part);
@@ -2083,7 +2199,7 @@ gb_internal void lb_debug_generate_types_modules(lbGenerator *gen, bool do_threa
 	}
 	thread_pool_wait();
 
-	for (lbDebugTypesPart &part : parts) {
+	for (lbDebugTypesPart &part : shared) {
 		string_set_destroy(&part.seen);
 		array_free(&part.homed);
 	}

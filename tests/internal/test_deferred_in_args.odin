@@ -45,6 +45,23 @@ test_deferred_in_args :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen.small, 1)
 }
 
+@(private="file", deferred_in=end_specialized)
+begin_specialized :: proc($T: typeid, seen: ^T, value: T) {}
+
+@(private="file")
+end_specialized :: proc(seen: ^int, value: int) {
+	seen^ = value
+}
+
+@(test)
+test_deferred_in_specialization :: proc(t: ^testing.T) {
+	seen: int
+	{
+		begin_specialized(int, &seen, 42)
+	}
+	testing.expect_value(t, seen, 42)
+}
+
 @(private="file", deferred_in=end_written)
 begin_written :: #force_no_inline proc(seen: ^Seen, big_ptr: ^Big, big: Big) {
 	big_ptr.a = 3

@@ -957,7 +957,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	nctx.scope = scope;
 	nctx.allow_polymorphic_types = true;
 	nctx.polymorphic_scope = scope;
-	if (use_lookup) {
+
+	if (use_lookup || build_context.fingerprint_mode != Fingerprint_Disabled) {
+		capture.unreplayable = !use_lookup;
 		nctx.poly_dep_capture = &capture;
 	}
 
@@ -983,7 +985,6 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	} else {
 		success = check_procedure_type(&nctx, final_proc_type, clone_ast(pt->node), &operands);
 	}
-	nctx.poly_dep_capture = old_c->poly_dep_capture;
 
 	if (!success) {
 		record_lookup(nullptr);
@@ -999,6 +1000,51 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 			return false;
 		}
 	}
+
+	Ast *ident = nullptr;
+	DeferredProcedure dp = base_entity->Procedure.deferred_procedure;
+	if (Entity *dst = dp.entity) {
+		if (dst == base_entity || entity_has_deferred_procedure(dst)) {
+			dp = {};
+		} else if (is_type_polymorphic(dst->type)) {
+			bool by_ptr  = dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out_by_ptr;
+			bool use_in  = dp.kind == DeferredProcedure_in         || dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
+			bool use_out = dp.kind == DeferredProcedure_out        || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
+
+			auto dst_ops = array_make<Operand>(heap_allocator(), 0, operands.count + 4);
+			defer (array_free(&dst_ops));
+
+			if (use_in) {
+				for (Operand const &o : operands) {
+					Operand po = o;
+					if (by_ptr && po.type != nullptr) {
+						po.type = alloc_type_pointer(po.type);
+					}
+					array_add(&dst_ops, po);
+				}
+			}
+			if (use_out) {
+				ident = clone_ast(base_entity->identifier);
+				Type *res = base_type(final_proc_type)->Proc.results;
+				if (res != nullptr && res->kind == Type_Tuple) {
+					for (Entity *rv : res->Tuple.variables) {
+						Operand po = {Addressing_Value};
+						po.type = by_ptr ? alloc_type_pointer(rv->type) : rv->type;
+						po.expr = ident;
+						array_add(&dst_ops, po);
+					}
+				}
+			}
+			PolyProcData dpd = {};
+			if (find_or_generate_polymorphic_procedure(&nctx, dst, nullptr, &dst_ops, poly_def_node, &dpd)) {
+				dp.entity = dpd.gen_entity;
+			} else {
+				dp = {};
+			}
+		}
+	}
+
+	nctx.poly_dep_capture = old_c->poly_dep_capture;
 
 	u64 final_hash = proc_type_identity_hash(final_proc_type);
 	rw_mutex_shared_lock(&gen_procs->mutex); // @local-mutex
@@ -1028,7 +1074,9 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 
 	// NOTE(bill): Clone a polymorphic procedure's body before taking `gen_procs`' exclusive lock so lookups of it don't wait on the clone
 	Ast *proc_lit = clone_ast(old_decl->proc_lit);
-	Ast *ident = clone_ast(base_entity->identifier);
+	if (ident == nullptr) {
+		ident = clone_ast(base_entity->identifier);
+	}
 
 	// Re-check under the exclusive lock (the lookups above ran under a released shared lock) and
 	// hold it across construction + array_add so find-then-publish is atomic. (@local-mutex)
@@ -1084,6 +1132,7 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 		entity_type = strip_poly_specialized_proc_type(final_proc_type);
 	}
 	Entity *entity = alloc_entity_procedure(nullptr, token, entity_type, tags);
+	entity->Procedure.deferred_procedure = dp;
 	entity->state.store(EntityState_Resolved);
 	entity->identifier = ident;
 
@@ -1117,6 +1166,7 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	}
 
 	d->entity.store(entity);
+	scope->procedure_entity = entity;
 
 	AstFile *file = base_entity->file;
 
@@ -1143,52 +1193,6 @@ gb_internal bool find_or_generate_polymorphic_procedure(CheckerContext *old_c, E
 	if (poly_proc_data) {
 		poly_proc_data->gen_entity = entity;
 		poly_proc_data->proc_info  = proc_info;
-	}
-
-	if (base_entity->Procedure.deferred_procedure.entity != nullptr) {
-		DeferredProcedure dp = base_entity->Procedure.deferred_procedure;
-		Entity *dst = dp.entity;
-		// NOTE(bill): Skip self-deferral and chaining (both invalid, reported by check_deferred_procedures).
-		// handling them here would otherwise recurse through find_or_generate_polymorphic_procedure.
-		if (dst == nullptr || dst == base_entity || dst->Procedure.deferred_procedure.entity != nullptr) {
-			// Leave this instantiation without a deferred procedure
-			// The error is reported during validation
-		} else if (!is_type_polymorphic(dst->type)) {
-			entity->Procedure.deferred_procedure = dp;
-		} else {
-			bool by_ptr  = dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out_by_ptr;
-			bool use_in  = dp.kind == DeferredProcedure_in         || dp.kind == DeferredProcedure_in_by_ptr  || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
-			bool use_out = dp.kind == DeferredProcedure_out        || dp.kind == DeferredProcedure_out_by_ptr || dp.kind == DeferredProcedure_in_out || dp.kind == DeferredProcedure_in_out_by_ptr;
-
-			auto dst_ops = array_make<Operand>(heap_allocator(), 0, operands.count + 4);
-			defer (array_free(&dst_ops));
-
-			if (use_in) {
-				for (Operand const &o : operands) {
-					Operand po = o;
-					if (by_ptr && po.type != nullptr) {
-						po.type = alloc_type_pointer(po.type);
-					}
-					array_add(&dst_ops, po);
-				}
-			}
-			if (use_out) {
-				Type *res = base_type(final_proc_type)->Proc.results;
-				if (res != nullptr && res->kind == Type_Tuple) {
-					for (Entity *rv : res->Tuple.variables) {
-						Operand po = {Addressing_Value};
-						po.type = by_ptr ? alloc_type_pointer(rv->type) : rv->type;
-						po.expr = ident;
-						array_add(&dst_ops, po);
-					}
-				}
-			}
-			PolyProcData dpd = {};
-			if (find_or_generate_polymorphic_procedure(&nctx, dst, nullptr, &dst_ops, poly_def_node, &dpd)) {
-				entity->Procedure.deferred_procedure.kind   = dp.kind;
-				entity->Procedure.deferred_procedure.entity = dpd.gen_entity;
-			}
-		}
 	}
 
 	return true;
@@ -2135,10 +2139,7 @@ gb_internal Entity *resolve_alias_entity(CheckerContext *c, Entity *e, Type *nam
 	if (e->kind == Entity_Constant && e->state == EntityState_Unresolved) {
 		check_entity_decl(c, e, nullptr, named_type);
 	}
-	while ((e->flags & EntityFlag_Overridden) && e->aliased_of != nullptr) {
-		e = e->aliased_of;
-	}
-	return e;
+	return entity_alias_target(e);
 }
 
 gb_thread_local Array<Entity *> in_progress_alias_expansions;
@@ -7638,6 +7639,26 @@ gb_internal isize lookup_procedure_parameter(Type *type, String const &parameter
 	return lookup_procedure_parameter(&type->Proc, parameter_name);
 }
 
+gb_internal Ast *caller_expression(Ast *call, TypeProc *pt, ParameterValue const &value) {
+	Ast *orig = unparen_expr(value.original_ast_expr);
+	if (orig->kind == Ast_BasicDirective) {
+		return call;
+	}
+
+	String name = orig->CallExpr.args[0]->Ident.token.string;
+	isize index = lookup_procedure_parameter(pt, name);
+	GB_ASSERT(index >= 0);
+
+	AstSplitArgs *args = call->CallExpr.split_args;
+	for (Ast *arg : args->named) {
+		ast_node(fv, FieldValue, arg);
+		if (fv->field->Ident.token.string == name) {
+			return fv->value;
+		}
+	}
+	return index < args->positional.count ? args->positional[index] : nullptr;
+}
+
 // Resolve a deferred untyped argument (`{...}`, `.Member`) now that its parameter type is known.
 // `param_type` is the concrete (post-substitution) parameter/element type for the slot. On success the
 // operand is checked against it as if it had been written with that type; on failure it is marked
@@ -8094,6 +8115,15 @@ gb_internal CallArgumentError check_call_arguments_internal(CheckerContext *c, A
 		for (isize i = 0; i < pt->param_count; i++) {
 			Operand *o = &ordered_operands[i];
 			Entity *param = pt->params->Tuple.variables[i];
+
+			// LLVM evaluates these defaults in the caller.
+			// Replay the selected expression's bindings there including on a specialization lookup hit.
+			if (build_context.fingerprint_mode != Fingerprint_Disabled && !visited[i] &&
+			    param->kind == Entity_Variable && param->Variable.param_value.kind == ParameterValue_Value) {
+				for (Ast *site : param->Variable.param_value.runtime.sites) {
+					record_fingerprint_site(c, site);
+				}
+			}
 			if (o->deferred_untyped_arg && !visited[i] && param->kind == Entity_Variable && !is_type_polymorphic(param->type)) {
 				o->deferred_untyped_arg = false;
 				o->mode = Addressing_Value;
@@ -14618,6 +14648,7 @@ gb_internal ExprKind check_expr_base(CheckerContext *c, Operand *o, Ast *node, T
 	check_rtti_type_disallowed(node, o->type, "An expression is using a type, %s, which has been disallowed");
 
 	add_type_and_value(c, node, o->mode, o->type, o->value);
+	record_fingerprint_site(c, node);
 	return kind;
 }
 

@@ -255,13 +255,7 @@ struct SipHashContext {
 	bool  is_initialized;
 };
 
-struct TypeidHashContext {
-	SipHashContext sip;
-};
-
-
-void typeid_hash_context_init(TypeidHashContext *hash_ctx) {
-	SipHashContext *sip = &hash_ctx->sip;
+gb_internal void sip_hash_init(SipHashContext *sip) {
 	sip->c_rounds = 2;
 	sip->d_rounds = 4;
 
@@ -323,9 +317,11 @@ void sip_block(SipHashContext *sip, void const *ptr, isize len) {
 	}
 }
 
-void typeid_hash_context_update(TypeidHashContext *ctx, void const *ptr, isize len) {
-	GB_ASSERT(ctx->sip.is_initialized);
-	SipHashContext *sip = &ctx->sip;
+gb_internal void sip_hash_update(SipHashContext *sip, void const *ptr, isize len) {
+	GB_ASSERT(sip->is_initialized);
+	if (len == 0) {
+		return;
+	}
 
 	u8 const *data = cast(u8 const *)ptr;
 	sip->total_length += len;
@@ -354,26 +350,42 @@ void typeid_hash_context_update(TypeidHashContext *ctx, void const *ptr, isize l
 	}
 }
 
-u64 typeid_hash_context_fini(TypeidHashContext *ctx) {
-	GB_ASSERT(ctx->sip.is_initialized);
-	SipHashContext *sip = &ctx->sip;
+gb_internal void sip_hash_last_block(SipHashContext *sip) {
+	GB_ASSERT(sip->is_initialized);
 
 	u8 tmp[SIP_BLOCK_SIZE] = {};
 	gb_memcopy(tmp, sip->buf, gb_min(sip->last_block, SIP_BLOCK_SIZE));
 	tmp[7] = u8(sip->total_length & 0xff);
 	sip_block(sip, tmp, SIP_BLOCK_SIZE);
+}
 
-	sip->v2 ^= 0xff;
-
+gb_internal u64 sip_hash_output(SipHashContext *sip) {
 	for (isize i = 0; i < sip->d_rounds; i++) {
 		sip_compress(sip);
 	}
+	return sip->v0 ^ sip->v1 ^ sip->v2 ^ sip->v3;
+}
 
-	u64 res = sip->v0 ^ sip->v1 ^ sip->v2 ^ sip->v3;
-
+gb_internal u64 typeid_hash_context_fini(SipHashContext *sip) {
+	sip_hash_last_block(sip);
+	sip->v2 ^= 0xff;
+	u64 res = sip_hash_output(sip);
 	*sip = {};
+	return res != 0 ? res : 1;
+}
 
-	return res ? res : 1;
+gb_internal void sip_hash128_init(SipHashContext *sip) {
+	sip_hash_init(sip);
+	sip->v1 ^= 0xee;
+}
+
+gb_internal void sip_hash128_fini(SipHashContext *sip, u64 out[2]) {
+	sip_hash_last_block(sip);
+	sip->v2 ^= 0xee;
+	out[0] = sip_hash_output(sip);
+	sip->v1 ^= 0xdd;
+	out[1] = sip_hash_output(sip);
+	*sip = {};
 }
 
 
@@ -381,7 +393,8 @@ u64 typeid_hash_context_fini(TypeidHashContext *ctx) {
 struct TypeWriter {
 	TypeWriterProc *  proc;
 	void *            user_data;
-	TypeidHashContext hash_ctx;
+	SipHashContext    hash_ctx;
+	bool              has_local_type;
 };
 
 bool type_writer_append(TypeWriter *w, void const *ptr, isize len) {
@@ -429,19 +442,20 @@ void type_writer_destroy_string(TypeWriter *w) {
 
 
 TYPE_WRITER_PROC(type_writer_hasher_writer_proc) {
-	TypeidHashContext *ctx = cast(TypeidHashContext *)w->user_data;
-	typeid_hash_context_update(ctx, ptr, len);
+	sip_hash_update(cast(SipHashContext *)w->user_data, ptr, len);
 	return true;
 }
 
-void type_writer_make_hasher(TypeWriter *w, TypeidHashContext *ctx) {
-	typeid_hash_context_init(ctx);
+void type_writer_make_hasher(TypeWriter *w, SipHashContext *ctx) {
+	sip_hash_init(ctx);
 	w->user_data = ctx;
 	w->proc = type_writer_hasher_writer_proc;
 }
 
 
 
+
+gb_internal void write_literal_name(TypeWriter *w, DeclInfo *decl);
 
 gb_internal void write_canonical_params(TypeWriter *w, Type *params) {
 	type_writer_appendc(w, "(");
@@ -495,26 +509,8 @@ gb_internal void write_canonical_params(TypeWriter *w, Type *params) {
 			write_type_to_canonical_string(w, v->type);
 			break;
 		case Entity_Constant:
-			{
-				type_writer_appendc(w, CANONICAL_PARAM_CONST);
-				if (v->Constant.value.kind == ExactValue_Procedure) {
-					// NOTE: a procedure is named by its declaration, as different procedures can be spelt the same (See #5318)
-					Ast *expr = unparen_expr(v->Constant.value.value_procedure);
-					Entity *proc = strip_entity_wrapping(expr);
-					if (proc != nullptr) {
-						write_canonical_entity_name(w, proc);
-						break;
-					}
-					if (expr->kind == Ast_ProcLit) {
-						DeclInfo *parent = expr->ProcLit.decl->parent;
-						if (parent != nullptr && parent->entity) {
-							write_canonical_entity_name(w, parent->entity);
-							type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
-						}
-					}
-				}
-				write_canonical_exact_value(w, v->Constant.value);
-			}
+			type_writer_appendc(w, CANONICAL_PARAM_CONST);
+			write_canonical_exact_value(w, v->Constant.value);
 			break;
 		default:
 			GB_PANIC("TODO(bill): handle non type/const parapoly parameter values");
@@ -537,6 +533,17 @@ gb_internal void write_canonical_constant_expr(TypeWriter *w, Ast *expr) {
 }
 
 gb_internal void write_canonical_exact_value(TypeWriter *w, ExactValue const &v) {
+	if (v.kind == ExactValue_Procedure) {
+		Ast *expr = unparen_expr(v.value_procedure);
+		if (Entity *proc = strip_entity_wrapping(expr)) {
+			write_canonical_entity_name(w, proc);
+			return;
+		}
+		if (expr->kind == Ast_ProcLit) {
+			write_literal_name(w, expr->ProcLit.decl);
+			return;
+		}
+	}
 	if (v.kind == ExactValue_Compound && v.value_compound != nullptr && v.value_compound->kind == Ast_CompoundLit) {
 		ast_node(cl, CompoundLit, v.value_compound);
 		type_writer_appendb(w, '{');
@@ -601,6 +608,10 @@ gb_internal u64 type_hash_canonical_type(Type *type) {
 		return prev_hash;
 	}
 
+	TypeObserver *prev_type_observer = type_observer;
+	type_observer = nullptr;
+	defer (type_observer = prev_type_observer);
+
 	// NOTE(tf2spi): Unwrap type aliases similar to are_types_identical*
 	Type *type_unaliased = type;
 	if (type->kind == Type_Named) {
@@ -630,10 +641,13 @@ gb_internal u64 type_hash_canonical_type(Type *type) {
 	return hash;
 }
 
-gb_internal String type_to_canonical_string(gbAllocator allocator, Type *type) {
+gb_internal String type_to_canonical_string(gbAllocator allocator, Type *type, bool *has_local_type) {
 	TypeWriter w = {};
 	type_writer_make_string(&w, allocator);
 	write_type_to_canonical_string(&w, type);
+	if (has_local_type != nullptr) {
+		*has_local_type = w.has_local_type;
+	}
 
 	gbString s = cast(gbString)w.user_data;
 	return make_string(cast(u8 const *)s, gb_string_length(s));
@@ -656,26 +670,67 @@ gb_internal gbString string_canonical_entity_name(gbAllocator allocator, Entity 
 
 
 
+gb_internal DeclInfo *enclosing_proc_decl(DeclInfo *decl) {
+	// A default argument is checked in the caller's context.
+	// Its owner is the signature.
+	Type *sig = decl->proc->enclosing_signature;
+	if (sig != nullptr && sig->Proc.scope != nullptr && sig->Proc.scope->procedure_entity != nullptr) {
+		return sig->Proc.scope->procedure_entity->decl_info;
+	}
+
+	for (DeclInfo *d = decl->parent; d != nullptr; d = d->parent) {
+		if (d->proc_lit != nullptr) {
+			return d;
+		}
+	}
+	return nullptr;
+}
+
+gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e);
+
+gb_internal void write_canonical_proc_prefix(TypeWriter *w, DeclInfo *decl) {
+	Entity *e = decl->entity.load();
+	if (e == nullptr || e->Procedure.is_anonymous) {
+		write_literal_name(w, decl);
+		type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
+	} else {
+		write_canonical_parent_prefix(w, e);
+	}
+}
+
+gb_internal void write_literal_name(TypeWriter *w, DeclInfo *decl) {
+	Ast *lit = decl->proc_lit;
+
+	AstFile *file = lit->file();
+
+	Ast *owner = lit->ProcLit.literal_owner;
+	if (owner != nullptr) {
+		String name = owner->Ident.token.string;
+		type_writer_append(w, name.text, name.len);
+		type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
+	} else if (DeclInfo *parent = enclosing_proc_decl(decl)) {
+		write_canonical_proc_prefix(w, parent);
+	}
+
+	String name = filename_without_directory(file->fullpath);
+	type_writer_append_fmt(w, CANONICAL_ANON_PREFIX "-%.*s:%.*s:%d", LIT(file->pkg->name), LIT(name), lit->ProcLit.literal_index);
+
+	Type *sig = decl->proc->enclosing_signature;
+	if (sig != nullptr) {
+		type_writer_appendc(w, "$default");
+		if (sig->Proc.is_poly_specialized) {
+			type_writer_append_fmt(w, "-%llx", cast(unsigned long long)type_hash_canonical_type(sig));
+		}
+	}
+}
+
 gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	GB_ASSERT(e != nullptr);
 	if (e->kind == Entity_Procedure || e->kind == Entity_AsmTemplate ||
 	    e->kind == Entity_TypeName  || e->kind == Entity_Variable) {
-		if (e->kind == Entity_Procedure && (e->Procedure.is_export || e->Procedure.is_foreign)) {
-			// no prefix
-			return;
-		}
 		InternedString interned = entity_interned_name(e);
-
-		if (e->parent_proc_decl.load(std::memory_order_relaxed)) {
-			Entity *p = e->parent_proc_decl.load(std::memory_order_relaxed)->entity;
-			write_canonical_parent_prefix(w, p);
-			type_writer_append(w, p->token.string.text, p->token.string.len);
-			if (is_type_polymorphic_or_specialized_proc(proc_entity_full_type(p))) {
-				type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
-				write_type_to_canonical_string(w, proc_entity_full_type(p));
-			}
-			type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
-
+		if (DeclInfo *parent = e->parent_proc_decl.load(std::memory_order_relaxed)) {
+			write_canonical_proc_prefix(w, parent);
 		} else if (e->pkg && (scope_lookup_current(e->pkg->scope, interned) == e)) {
 			type_writer_append(w, e->pkg->name.text, e->pkg->name.len);
 			if (e->pkg->name == "llvm") {
@@ -693,16 +748,17 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 	} else {
 		GB_PANIC("TODO(bill): handle entity kind: %d", e->kind);
 	}
-	if (e->kind == Entity_Procedure && e->Procedure.is_anonymous) {
-		String file_name = filename_without_directory(e->file->fullpath);
-		type_writer_append_fmt(w, CANONICAL_ANON_PREFIX "_%.*s:%d", LIT(file_name), e->token.pos.offset);
-	} else {
-		type_writer_append(w, e->token.string.text, e->token.string.len);
-	}
+
+	type_writer_append(w, e->token.string.text, e->token.string.len);
 
 	if (is_type_polymorphic_or_specialized_proc(proc_entity_full_type(e))) {
 		type_writer_appendc(w, CANONICAL_TYPE_SEPARATOR);
 		write_type_to_canonical_string(w, proc_entity_full_type(e));
+	}
+
+	// Same-named nested procedures in sibling scopes each start numbering at 1.
+	if (e->scope->index > 0) {
+		type_writer_append_fmt(w, CANONICAL_NAME_SEPARATOR "$%d", e->scope->index);
 	}
 	type_writer_appendc(w, CANONICAL_NAME_SEPARATOR);
 
@@ -711,6 +767,11 @@ gb_internal void write_canonical_parent_prefix(TypeWriter *w, Entity *e) {
 
 gb_internal void write_canonical_entity_name(TypeWriter *w, Entity *e) {
 	GB_ASSERT(e != nullptr);
+
+	if (e->kind == Entity_Procedure && e->Procedure.is_anonymous) {
+		write_literal_name(w, e->decl_info);
+		return;
+	}
 
 	if (e->token.string == "_") {
 		GB_PANIC("_ string");
@@ -752,20 +813,9 @@ gb_internal void write_canonical_entity_name(TypeWriter *w, Entity *e) {
 			s = s->parent;
 		}
 
-		if (s->decl_info != nullptr && s->decl_info->entity)  {
-			Entity *parent = s->decl_info->entity;
-			write_canonical_parent_prefix(w, parent);
-			if (e->scope->index > 0) {
-				write_scope_index_suffix = true;
-			}
+		if (s->decl_info != nullptr && s->decl_info->proc_lit != nullptr) {
+			write_canonical_proc_prefix(w, s->decl_info);
 
-			goto write_base_name;
-		} else if (s->decl_info != nullptr && s->decl_info->proc_lit != nullptr) {
-			Ast *proc_lit = s->decl_info->proc_lit;
-			String file_name = filename_without_directory(proc_lit->file()->fullpath);
-			type_writer_append(w, e->pkg->name.text, e->pkg->name.len);
-			type_writer_append_fmt(w, CANONICAL_NAME_SEPARATOR CANONICAL_ANON_PREFIX "_%.*s:%d" CANONICAL_NAME_SEPARATOR,
-			                       LIT(file_name), ast_token(proc_lit).pos.offset);
 			if (e->scope->index > 0) {
 				write_scope_index_suffix = true;
 			}
@@ -1119,7 +1169,11 @@ gb_internal void write_type_to_canonical_string(TypeWriter *w, Type *type) {
 
 	case Type_Named:
 		if (type->Named.type_name != nullptr) {
-			write_canonical_entity_name(w, type->Named.type_name);
+			Entity *e = type->Named.type_name;
+			if (e->parent_proc_decl.load(std::memory_order_relaxed) != nullptr) {
+				w->has_local_type = true;
+			}
+			write_canonical_entity_name(w, e);
 		} else {
 			type_writer_append(w, type->Named.name.text, type->Named.name.len);
 		}

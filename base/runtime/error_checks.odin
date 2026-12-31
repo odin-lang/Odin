@@ -24,47 +24,49 @@ type_assertion_trap_contextless :: proc "contextless" () -> ! {
 
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-bounds_check_error_contextless :: proc "contextless" (file: string, line, column: i32, index, count: int) {
+bounds_check_error_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, index, count: int) {
 	if uint(index) < uint(count) {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc "contextless" (file: string, line, column: i32, index, count: int) -> ! {
-		print_caller_location(Source_Code_Location{file, line, column, ""})
-		print_string(" Index ")
-		print_i64(i64(index))
-		print_string(" is out of range 0..<")
-		print_i64(i64(count))
-		print_byte('\n')
-		bounds_trap()
-	}
-	handle_error(file, line, column, index, count)
+	bounds_handle_error_contextless(file, line, column, index, count)
+}
+
+@(private="file", cold, no_instrumentation)
+bounds_handle_error_contextless :: #force_no_inline proc "contextless" (file: string, line, column: i32, index, count: int) -> ! {
+	print_caller_location(Source_Code_Location{file, line, column, ""})
+	print_string(" Index ")
+	print_i64(i64(index))
+	print_string(" is out of range 0..<")
+	print_i64(i64(count))
+	print_byte('\n')
+	bounds_trap()
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-bounds_check_error_with_context :: proc (file: string, line, column: i32, index, count: int) {
+bounds_check_error_with_context :: #force_inline proc (file: string, line, column: i32, index, count: int) {
 	if uint(index) < uint(count) {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc (file: string, line, column: i32, index, count: int) -> ! {
-		buf: [128]byte = ---
-		i := 0
-		_ = write_i64(&i, buf[:], i64(index))
-		_ = write_string(&i, buf[:], " is out of range 0..<")
-		_ = write_i64(&i, buf[:], i64(count))
-
-		p := context.assertion_failure_proc
-		if p == nil {
-			p = default_assertion_failure_proc
-		}
-		p("Bounds check failed", string(buf[:i]), Source_Code_Location{file, line, column, ""})
-	}
-	handle_error(file, line, column, index, count)
+	bounds_handle_error_with_context(file, line, column, index, count)
 }
 
-@(no_instrumentation)
-slice_handle_error_contextless :: proc "contextless" (file: string, line, column: i32, lo, hi: int, len: int) -> ! {
+@(private="file", cold, no_instrumentation)
+bounds_handle_error_with_context :: #force_no_inline proc (file: string, line, column: i32, index, count: int) -> ! {
+	buf: [128]byte = ---
+	i := 0
+	_ = write_i64(&i, buf[:], i64(index))
+	_ = write_string(&i, buf[:], " is out of range 0..<")
+	_ = write_i64(&i, buf[:], i64(count))
+
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = default_assertion_failure_proc
+	}
+	p("Bounds check failed", string(buf[:i]), Source_Code_Location{file, line, column, ""})
+}
+
+@(cold, no_instrumentation)
+slice_handle_error_contextless :: #force_no_inline proc "contextless" (file: string, line, column: i32, lo, hi: int, len: int) -> ! {
 	print_caller_location(Source_Code_Location{file, line, column, ""})
 	print_string(" Invalid slice indices ")
 	print_i64(i64(lo))
@@ -76,8 +78,8 @@ slice_handle_error_contextless :: proc "contextless" (file: string, line, column
 	bounds_trap()
 }
 
-@(disabled=ODIN_NO_BOUNDS_CHECK)
-slice_handle_error_with_context :: proc (file: string, line, column: i32, lo, hi: int, len: int) -> ! {
+@(cold, disabled=ODIN_NO_BOUNDS_CHECK)
+slice_handle_error_with_context :: #force_no_inline proc (file: string, line, column: i32, lo, hi: int, len: int) -> ! {
 	buf: [128]byte = ---
 	i := 0
 	_ = write_i64(&i, buf[:], i64(lo))
@@ -93,8 +95,8 @@ slice_handle_error_with_context :: proc (file: string, line, column: i32, lo, hi
 	p("Invalid slice indices", string(buf[:i]), Source_Code_Location{file, line, column, ""})
 }
 
-@(no_instrumentation)
-multi_pointer_slice_handle_error_contextless :: proc "contextless" (file: string, line, column: i32, lo, hi: int) -> ! {
+@(cold, no_instrumentation)
+multi_pointer_slice_handle_error_contextless :: #force_no_inline proc "contextless" (file: string, line, column: i32, lo, hi: int) -> ! {
 	print_caller_location(Source_Code_Location{file, line, column, ""})
 	print_string(" Invalid slice indices ")
 	print_i64(i64(lo))
@@ -104,8 +106,8 @@ multi_pointer_slice_handle_error_contextless :: proc "contextless" (file: string
 	bounds_trap()
 }
 
-@(no_instrumentation)
-multi_pointer_slice_handle_error_with_context :: proc (file: string, line, column: i32, lo, hi: int) -> ! {
+@(cold, no_instrumentation)
+multi_pointer_slice_handle_error_with_context :: #force_no_inline proc (file: string, line, column: i32, lo, hi: int) -> ! {
 	buf: [64]byte = ---
 	i := 0
 	_ = write_i64(&i, buf[:], i64(lo))
@@ -121,7 +123,7 @@ multi_pointer_slice_handle_error_with_context :: proc (file: string, line, colum
 
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-multi_pointer_slice_expr_error_contextless :: proc "contextless" (file: string, line, column: i32, lo, hi: int) {
+multi_pointer_slice_expr_error_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, lo, hi: int) {
 	if lo <= hi {
 		return
 	}
@@ -129,7 +131,7 @@ multi_pointer_slice_expr_error_contextless :: proc "contextless" (file: string, 
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-multi_pointer_slice_expr_error_with_context :: proc (file: string, line, column: i32, lo, hi: int) {
+multi_pointer_slice_expr_error_with_context :: #force_inline proc (file: string, line, column: i32, lo, hi: int) {
 	if lo <= hi {
 		return
 	}
@@ -137,7 +139,7 @@ multi_pointer_slice_expr_error_with_context :: proc (file: string, line, column:
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-slice_expr_error_hi_contextless :: proc "contextless" (file: string, line, column: i32, hi: int, len: int) {
+slice_expr_error_hi_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, hi: int, len: int) {
 	if 0 <= hi && hi <= len {
 		return
 	}
@@ -145,7 +147,7 @@ slice_expr_error_hi_contextless :: proc "contextless" (file: string, line, colum
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-slice_expr_error_hi_with_context :: proc (file: string, line, column: i32, hi: int, len: int) {
+slice_expr_error_hi_with_context :: #force_inline proc (file: string, line, column: i32, hi: int, len: int) {
 	if 0 <= hi && hi <= len {
 		return
 	}
@@ -153,7 +155,7 @@ slice_expr_error_hi_with_context :: proc (file: string, line, column: i32, hi: i
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-slice_expr_error_lo_hi_contextless :: proc "contextless" (file: string, line, column: i32, lo, hi: int, len: int) {
+slice_expr_error_lo_hi_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, lo, hi: int, len: int) {
 	if 0 <= lo && lo <= len && lo <= hi && hi <= len {
 		return
 	}
@@ -161,7 +163,7 @@ slice_expr_error_lo_hi_contextless :: proc "contextless" (file: string, line, co
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-slice_expr_error_lo_hi_with_context :: proc (file: string, line, column: i32, lo, hi: int, len: int) {
+slice_expr_error_lo_hi_with_context :: #force_inline proc (file: string, line, column: i32, lo, hi: int, len: int) {
 	if 0 <= lo && lo <= len && lo <= hi && hi <= len {
 		return
 	}
@@ -170,100 +172,104 @@ slice_expr_error_lo_hi_with_context :: proc (file: string, line, column: i32, lo
 
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-matrix_bounds_check_error_contextless :: proc "contextless" (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) {
+matrix_bounds_check_error_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) {
 	if uint(row_index) < uint(row_count) &&
 	   uint(column_index) < uint(column_count) {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc "contextless" (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) -> ! {
-		print_caller_location(Source_Code_Location{file, line, column, ""})
-		print_string(" Matrix indices [")
-		print_i64(i64(row_index))
-		print_string(", ")
-		print_i64(i64(column_index))
-		print_string("] is out of range [0..<")
-		print_i64(i64(row_count))
-		print_string(", 0..<")
-		print_i64(i64(column_count))
-		print_string("]")
-		print_byte('\n')
-		bounds_trap()
-	}
-	handle_error(file, line, column, row_index, column_index, row_count, column_count)
+	matrix_bounds_handle_error_contextless(file, line, column, row_index, column_index, row_count, column_count)
+}
+
+@(private="file", cold, no_instrumentation)
+matrix_bounds_handle_error_contextless :: #force_no_inline proc "contextless" (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) -> ! {
+	print_caller_location(Source_Code_Location{file, line, column, ""})
+	print_string(" Matrix indices [")
+	print_i64(i64(row_index))
+	print_string(", ")
+	print_i64(i64(column_index))
+	print_string("] is out of range [0..<")
+	print_i64(i64(row_count))
+	print_string(", 0..<")
+	print_i64(i64(column_count))
+	print_string("]")
+	print_byte('\n')
+	bounds_trap()
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-matrix_bounds_check_error_with_context :: proc (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) {
+matrix_bounds_check_error_with_context :: #force_inline proc (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) {
 	if uint(row_index) < uint(row_count) &&
 	   uint(column_index) < uint(column_count) {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) -> ! {
-		buf: [128]u8 = ---
-		i := 0
-		_ = write_string(&i, buf[:], "[")
-		_ = write_i64(&i, buf[:], i64(row_index))
-		_ = write_string(&i, buf[:], ", ")
-		_ = write_i64(&i, buf[:], i64(column_index))
-		_ = write_string(&i, buf[:], "] is out of range [0..<")
-		_ = write_i64(&i, buf[:], i64(row_count))
-		_ = write_string(&i, buf[:], ", 0..<")
-		_ = write_i64(&i, buf[:], i64(column_count))
-		_ = write_string(&i, buf[:], "]")
+	matrix_bounds_handle_error_with_context(file, line, column, row_index, column_index, row_count, column_count)
+}
 
-		p := context.assertion_failure_proc
-		if p == nil {
-			p = default_assertion_failure_proc
-		}
-		p("Invalid matrix indices", string(buf[:i]), Source_Code_Location{file, line, column, ""})
+@(private="file", cold, no_instrumentation)
+matrix_bounds_handle_error_with_context :: #force_no_inline proc (file: string, line, column: i32, row_index, column_index, row_count, column_count: int) -> ! {
+	buf: [128]u8 = ---
+	i := 0
+	_ = write_string(&i, buf[:], "[")
+	_ = write_i64(&i, buf[:], i64(row_index))
+	_ = write_string(&i, buf[:], ", ")
+	_ = write_i64(&i, buf[:], i64(column_index))
+	_ = write_string(&i, buf[:], "] is out of range [0..<")
+	_ = write_i64(&i, buf[:], i64(row_count))
+	_ = write_string(&i, buf[:], ", 0..<")
+	_ = write_i64(&i, buf[:], i64(column_count))
+	_ = write_string(&i, buf[:], "]")
+
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = default_assertion_failure_proc
 	}
-	handle_error(file, line, column, row_index, column_index, row_count, column_count)
+	p("Invalid matrix indices", string(buf[:i]), Source_Code_Location{file, line, column, ""})
 }
 
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-unroll_tail_error_contextless :: proc "contextless" (file: string, line, column: i32, left, n: int) {
+unroll_tail_error_contextless :: #force_inline proc "contextless" (file: string, line, column: i32, left, n: int) {
 	if left == 0 {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc "contextless" (file: string, line, column: i32, left, n: int) -> ! {
-		print_caller_location(Source_Code_Location{file, line, column, ""})
-		print_string(" #unroll(")
-		print_i64(i64(n))
-		print_string(", tail=.None): ")
-		print_i64(i64(left))
-		print_string(" left over after the last group")
-		print_byte('\n')
-		bounds_trap()
-	}
-	handle_error(file, line, column, left, n)
+	unroll_tail_handle_error_contextless(file, line, column, left, n)
+}
+
+@(private="file", cold, no_instrumentation)
+unroll_tail_handle_error_contextless :: #force_no_inline proc "contextless" (file: string, line, column: i32, left, n: int) -> ! {
+	print_caller_location(Source_Code_Location{file, line, column, ""})
+	print_string(" #unroll(")
+	print_i64(i64(n))
+	print_string(", tail=.None): ")
+	print_i64(i64(left))
+	print_string(" left over after the last group")
+	print_byte('\n')
+	bounds_trap()
 }
 
 @(disabled=ODIN_NO_BOUNDS_CHECK)
-unroll_tail_error_with_context :: proc (file: string, line, column: i32, left, n: int) {
+unroll_tail_error_with_context :: #force_inline proc (file: string, line, column: i32, left, n: int) {
 	if left == 0 {
 		return
 	}
-	@(cold, no_instrumentation)
-	handle_error :: proc (file: string, line, column: i32, left, n: int) -> ! {
-		buf: [128]u8 = ---
-		i := 0
-		_ = write_string(&i, buf[:], "#unroll(")
-		_ = write_i64(&i, buf[:], i64(n))
-		_ = write_string(&i, buf[:], ", tail=.None): ")
-		_ = write_i64(&i, buf[:], i64(left))
-		_ = write_string(&i, buf[:], " left over after the last group")
+	unroll_tail_handle_error_with_context(file, line, column, left, n)
+}
 
-		p := context.assertion_failure_proc
-		if p == nil {
-			p = default_assertion_failure_proc
-		}
-		p("Unroll tail check failed", string(buf[:i]), Source_Code_Location{file, line, column, ""})
+@(private="file", cold, no_instrumentation)
+unroll_tail_handle_error_with_context :: #force_no_inline proc (file: string, line, column: i32, left, n: int) -> ! {
+	buf: [128]u8 = ---
+	i := 0
+	_ = write_string(&i, buf[:], "#unroll(")
+	_ = write_i64(&i, buf[:], i64(n))
+	_ = write_string(&i, buf[:], ", tail=.None): ")
+	_ = write_i64(&i, buf[:], i64(left))
+	_ = write_string(&i, buf[:], " left over after the last group")
+
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = default_assertion_failure_proc
 	}
-	handle_error(file, line, column, left, n)
+	p("Unroll tail check failed", string(buf[:i]), Source_Code_Location{file, line, column, ""})
 }
 
 

@@ -3319,6 +3319,17 @@ gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_
 		}
 	} else {
 		expr = unparen_expr(expr);
+
+		Array<Ast *> sites = {};
+		sites.allocator = heap_allocator();
+		defer (array_free(&sites));
+
+		auto *prev_sites = ctx->default_sites;
+		if (build_context.fingerprint_mode != Fingerprint_Disabled && allow_caller_location && expr != nullptr && expr->kind != Ast_BasicLit) {
+			ctx->default_sites = &sites;
+		}
+		defer (ctx->default_sites = prev_sites);
+
 		if (expr && expr->kind == Ast_Uninit) {
 			error(expr, "Default parameter cannot be ---");
 		} else if (in_type) {
@@ -3360,14 +3371,14 @@ gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_
 								error(expr, "Default parameter cannot be a local variable");
 							} else {
 								param_value.kind = ParameterValue_Value;
-								param_value.ast_value = expr;
+								param_value.runtime.expr = expr;
 								add_entity_use(ctx, e->identifier, e);
 							}
 						}
 					}
 				} else if ((allow_caller_location && o.mode == Addressing_Context) || is_address_of_compound_literal(expr)) {
 					param_value.kind = ParameterValue_Value;
-					param_value.ast_value = expr;
+					param_value.runtime.expr = expr;
 				} else if (o.value.kind != ExactValue_Invalid) {
 					param_value.kind = ParameterValue_Constant;
 					param_value.value = o.value;
@@ -3387,6 +3398,10 @@ gb_internal ParameterValue handle_parameter_value(CheckerContext *ctx, Type *in_
 				// error(o.expr, "Invalid constant parameter, got '%s' %d %d", s, o.mode, o.value.kind);
 				gb_string_free(s);
 			}
+		}
+
+		if (param_value.kind == ParameterValue_Value && sites.count != 0) {
+			param_value.runtime.sites = slice_clone_from_array(permanent_allocator(), sites);
 		}
 	}
 
@@ -3608,8 +3623,8 @@ gb_internal Type *check_get_params(CheckerContext *ctx, Scope *scope, Ast *_para
 			case ParameterValue_Expression:
 			case ParameterValue_Value:
 				// Special case for polymorphic procedures as default values
-				if (param_value.ast_value != nullptr) {
-					Entity *e = entity_from_expr(param_value.ast_value);
+				if (param_value.runtime.expr != nullptr) {
+					Entity *e = entity_from_expr(param_value.runtime.expr);
 					if (e != nullptr && e->kind == Entity_Procedure && is_type_polymorphic(e->type)) {
 						// Allow polymorphic procedures as default parameter values
 						// The type will be correctly determined at call site
@@ -5084,8 +5099,9 @@ gb_internal Type *make_soa_struct_internal(CheckerContext *ctx, Ast *array_typ_e
 	} else {
 		SoaTypeWorkerData *wd = permanent_alloc_item<SoaTypeWorkerData>();
 		wd->ctx = *ctx;
-		wd->type = soa_struct;
-		wd->wait_to_finish = true;
+		wd->ctx.default_sites = nullptr;
+		wd->type              = soa_struct;
+		wd->wait_to_finish    = true;
 
 		mpsc_enqueue(&ctx->checker->soa_types_to_complete, soa_struct);
 		thread_pool_add_task(complete_soa_type_worker, wd);

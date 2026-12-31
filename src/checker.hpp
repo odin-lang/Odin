@@ -265,8 +265,9 @@ struct DeclInfo {
 	CommentGroup *comment;
 	CommentGroup *docs;
 
-	RwMutex          deps_mutex;
-	PtrSet<Entity *> deps;
+	RwMutex                 deps_mutex;
+	PtrSet<Entity *>        deps;
+	struct DeclFingerprint *fingerprint; // optional, protected by deps_mutex while checking
 
 	RwMutex type_info_deps_mutex;
 	TypeSet type_info_deps;
@@ -837,7 +838,8 @@ struct CheckerInfo {
 	RwMutex minimum_dependency_type_info_mutex;
 	PtrMap</*type info hash*/u64, /*min dep index*/isize> min_dep_type_info_index_map;
 
-	PerThreadArray<TypeInfoPair> min_dep_type_info_queue; // hashed and deduplicated after the minimum dependency set
+	PerThreadArray<Type *>       debug_type_queue;         // Candidates for replaying cached debug type requests
+	PerThreadArray<TypeInfoPair> min_dep_type_info_queue;  // hashed and deduplicated after the minimum dependency set
 	Array<TypeInfoPair>          type_info_types_hash_map; // 2 * type_info_types.count
 
 
@@ -849,8 +851,9 @@ struct CheckerInfo {
 	Array<Entity *> entities;
 	Array<Entity *> required_foreign_imports_through_force;
 
-	BlockingMutex     defineables_mutex;
-	Array<Defineable> defineables;
+	BlockingMutex        defineables_mutex;
+	Array<Defineable>    defineables;
+	PtrSet<char const *> global_config_deps; // #config uses without a recorded fingerprint site
 
 
 	// Below are accessed within procedures
@@ -892,12 +895,13 @@ struct CheckerInfo {
 
 	MPSCQueue<Ast *> intrinsics_entry_point_usage;
 
+	std::atomic<bool> uses_objc;
 	BlockingMutex objc_objc_msgSend_mutex;
 	PtrMap<Ast *, ObjcMsgData> objc_msgSend_types;
 
 	BlockingMutex objc_class_name_mutex;
-	StringSet obcj_class_name_set;
-	MPSCQueue<Entity *> objc_class_implementations;
+	StringMap<Type *> objc_class_by_name;
+	Array<Entity *> objc_class_implementations;
 
 	BlockingMutex objc_method_mutex;
 	PtrMap<Type *, Array<ObjcMethodData>> objc_method_implementations;
@@ -908,6 +912,7 @@ struct CheckerInfo {
 
 	MPSCQueue<ProcInfo *> all_procedures_queue;
 	Array<ProcInfo *> all_procedures;
+	Array<DeclInfo *> constant_proc_literals; // Live procedure literals passed to $ parameters
 
 	PerThreadArray<ProcInfo *>   checked_bodies_queue; // for `check_escapes`
 	PerThreadArray<CheckedCall>  checked_calls_queue;  // for `check_escapes`
@@ -985,6 +990,7 @@ struct CheckerContext {
 	Ast *call_proc_hint; // the callee of the call being checked
 
 	PolyProcDepCapture *poly_dep_capture;
+	Array<Ast *> *      default_sites;
 };
 
 gb_internal u64 check_vet_flags(CheckerContext *c);

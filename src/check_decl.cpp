@@ -654,7 +654,7 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 		e->deprecated_message = ac.deprecated_message;
 
 		if (e->kind == Entity_TypeName && ac.objc_class != "") {
-
+			ctx->info->uses_objc.store(true, std::memory_order_relaxed);
 			e->TypeName.objc_class_name = ac.objc_class;
 
 			if (ac.objc_is_implementation) {
@@ -664,13 +664,15 @@ gb_internal void check_type_decl(CheckerContext *ctx, Entity *e, Ast *init_expr,
 				e->TypeName.objc_context_provider  = ac.objc_context_provider;
 
 				mutex_lock(&ctx->info->objc_class_name_mutex);
-				bool class_exists = string_set_update(&ctx->info->obcj_class_name_set, ac.objc_class);
+				bool class_exists = string_map_get(&ctx->info->objc_class_by_name, ac.objc_class) != nullptr;
+				if (!class_exists) {
+					string_map_set(&ctx->info->objc_class_by_name, ac.objc_class, e->type);
+					array_add(&ctx->info->objc_class_implementations, e);
+				}
 				mutex_unlock(&ctx->info->objc_class_name_mutex);
 				if (class_exists) {
 					error(e->token, "@(objc_class) name '%.*s' has already been used elsewhere", LIT(ac.objc_class));
 				}
-
-				mpsc_enqueue(&ctx->info->objc_class_implementations, e);
 
 				GB_ASSERT(e->TypeName.objc_ivar == nullptr || e->TypeName.objc_ivar->kind == Type_Named);
 
@@ -1741,13 +1743,13 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 	// NOTE(harold): See export/linkage note above(where is_export is assigned) regarding Objective-C method implementations
 	bool is_foreign = e->Procedure.is_foreign;
 	bool is_export  = e->Procedure.is_export;
-	
+
 	if (ac.linkage.len != 0) {
 		     if (ac.linkage == "internal")  { e->flags |= EntityFlag_CustomLinkage_Internal; }
 		else if (ac.linkage == "strong")    { e->flags |= EntityFlag_CustomLinkage_Strong;   }
 		else if (ac.linkage == "weak")      { e->flags |= EntityFlag_CustomLinkage_Weak;     }
 		else if (ac.linkage == "link_once") { e->flags |= EntityFlag_CustomLinkage_LinkOnce; }
-		
+
 		if (is_foreign && (e->flags & EntityFlag_CustomLinkage_Internal)) {
 			error(e->token, "A foreign procedure may not have an \"internal\" linkage");
 		}
@@ -1892,7 +1894,7 @@ gb_internal void check_proc_decl(CheckerContext *ctx, Entity *e, DeclInfo *d) {
 			add_link_name_use(ctx->info, name, e, d, LinkNameUse_Procedure);
 		}
 	}
-	
+
 	if (e->Procedure.link_name.len > 0 ) {
 		e->flags |= EntityFlag_CustomLinkName;
 	}
@@ -1989,7 +1991,7 @@ gb_internal void check_global_variable_decl(CheckerContext *ctx, Entity *e, Ast 
 
 		add_link_name_use(ctx->info, name, e, decl, LinkNameUse_Variable);
 	}
-	
+
 	if (e->Variable.link_name.len > 0) {
 		e->flags |= EntityFlag_CustomLinkName;
 	}
@@ -2459,6 +2461,17 @@ gb_internal void check_entity_decl(CheckerContext *ctx, Entity *e, DeclInfo *d, 
 			break;
 		case Entity_Constant:
 			check_const_decl(&c, e, d->type_expr, d->init_expr, named_type);
+
+			if (build_context.fingerprint_mode != Fingerprint_Disabled && e->kind == Entity_Constant) {
+				rw_mutex_shared_lock(&d->deps_mutex);
+				defer (rw_mutex_shared_unlock(&d->deps_mutex));
+				FOR_PTR_SET(dep, d->deps) {
+					if (is_volatile_constant(dep)) {
+						e->Constant.flags |= EntityConstantFlag_Volatile;
+						break;
+					}
+				}
+			}
 			break;
 		case Entity_TypeName: {
 			check_type_decl(&c, e, d->init_expr, named_type);
@@ -2512,6 +2525,10 @@ gb_internal void add_deps_from_child_to_parent(DeclInfo *decl) {
 	for (DeclInfo *p = decl->parent; p != nullptr && (p->scope->flags & (ScopeFlag_Pkg | ScopeFlag_Global)) == 0; p = p->parent) {
 		rw_mutex_shared_lock(&decl->deps_mutex);
 		rw_mutex_lock(&p->deps_mutex);
+
+		if (build_context.fingerprint_mode != Fingerprint_Disabled && p == decl->parent) {
+			array_add(&decl_fingerprint(p)->children, decl);
+		}
 
 		FOR_PTR_SET(e, decl->deps) {
 			ptr_set_add(&p->deps, e);

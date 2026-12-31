@@ -145,7 +145,7 @@ gb_internal int i32_cmp(i32 x, i32 y) {
 gb_internal u32 fnv32a(void const *data, isize len) {
 	u8 const *bytes = cast(u8 const *)data;
 	u32 h = 0x811c9dc5;
-	
+
 	for (; len >= 8; len -= 8, bytes += 8) {
 		h = (h ^ bytes[0]) * 0x01000193;
 		h = (h ^ bytes[1]) * 0x01000193;
@@ -166,7 +166,7 @@ gb_internal u32 fnv32a(void const *data, isize len) {
 gb_internal u64 fnv64a(void const *data, isize len, u64 seed=0xcbf29ce484222325ull) {
 	u8 const *bytes = cast(u8 const *)data;
 	u64 h = seed;
-	
+
 	for (; len >= 8; len -= 8, bytes += 8) {
 		h = (h ^ bytes[0]) * 0x100000001b3ull;
 		h = (h ^ bytes[1]) * 0x100000001b3ull;
@@ -429,6 +429,10 @@ gb_internal bool sub_overflow_u64(u64 x, u64 y, u64 *result) {
 gb_internal void mul_overflow_u64(u64 x, u64 y, u64 *lo, u64 *hi) {
 #if defined(GB_COMPILER_MSVC) && defined(GB_ARCH_64_BIT)
 	*lo = _umul128(x, y, hi);
+#elif defined(__SIZEOF_INT128__)
+	__uint128_t product = cast(__uint128_t)x * y;
+	*lo = cast(u64)product;
+	*hi = cast(u64)(product >> 64);
 #else
 	// URL(bill): https://stackoverflow.com/questions/25095741/how-can-i-multiply-64-bit-operands-and-get-128-bit-result-portably#25096197
 	u64 u1, v1, w1, t, w3, k;
@@ -930,15 +934,137 @@ gb_internal char **command_line_to_spawn_argv(const char *cmd_line, int *_argc) 
 #include "json.cpp"
 #include "path.cpp"
 
+gb_internal bool file_write_parts(char const *path, String const *parts, isize count) {
+	gbFile f = {};
+	if (gb_file_open_mode(&f, gbFileMode_Write, path) != gbFileError_None) {
+		return false;
+	}
+	defer (gb_file_close(&f));
+
+	isize offset = 0;
+	for (isize i = 0; i < count; i++) {
+		String part = parts[i];
+		if (part.len == 0) {
+			continue;
+		}
+
+		isize n = 0;
+		if (!gb_file_write_at_check(&f, part.text, part.len, offset, &n) || n != part.len) {
+			return false;
+		}
+		offset += n;
+	}
+
+	return true;
+}
+
+gb_internal bool file_open_locked(gbFile *file, String path, bool create = true) {
+	TEMPORARY_ALLOCATOR_GUARD();
+#if defined(GB_SYSTEM_WINDOWS)
+	String16 name = string_to_win32_path(temporary_allocator(), path);
+	HANDLE handle = CreateFileW(cast(wchar_t *)name.text, GENERIC_READ|GENERIC_WRITE,
+	                            FILE_SHARE_READ|FILE_SHARE_WRITE, nullptr, create ? OPEN_ALWAYS : OPEN_EXISTING,
+	                            FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (handle == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+
+	OVERLAPPED offset = {};
+	if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset)) {
+		CloseHandle(handle);
+		return false;
+	}
+
+	file->fd.p = handle;
+#else
+	int fd = open(alloc_cstring(temporary_allocator(), path), O_RDWR|O_CLOEXEC|(create ? O_CREAT : O_NOFOLLOW), 0600);
+	if (fd < 0) {
+		return false;
+	}
+
+	struct flock lock = {};
+	lock.l_type   = F_WRLCK;
+	lock.l_whence = SEEK_SET;
+	while (fcntl(fd, F_SETLKW, &lock) == -1) {
+		if (errno != EINTR) {
+			close(fd);
+			return false;
+		}
+	}
+
+	struct stat s = {};
+	if (fstat(fd, &s) != 0 || s.st_nlink == 0) {
+		close(fd);
+		return false;
+	}
+	file->fd.i = fd;
+#endif
+	file->ops = gbDefaultFileOperations;
+	return true;
+}
+
+gb_internal bool file_close_and_remove_locked(gbFile *file, String path) {
+#if defined(GB_SYSTEM_WINDOWS)
+	// Open handles prevent deletion.
+	gb_file_close(file);
+#else
+	defer (gb_file_close(file));
+#endif
+	return gb_file_remove(alloc_cstring(temporary_allocator(), path)) != 0;
+}
+
+// Write beside the destination so a single rename publishes all parts together.
+gb_internal bool file_write_atomic(String path, String const *parts, isize count) {
+	TEMPORARY_ALLOCATOR_GUARD();
+
+#if defined(GB_SYSTEM_WINDOWS)
+	u32 pid = GetCurrentProcessId();
+#else
+	u32 pid = cast(u32)getpid();
+#endif
+
+	gbString name = gb_string_make_length(temporary_allocator(), path.text, path.len);
+	name = gb_string_append_fmt(name, ".%u.%u.tmp", pid, thread_current_id());
+
+	if (file_write_parts(name, parts, count)) {
+#if defined(GB_SYSTEM_WINDOWS)
+		String16 from = string_to_win32_path(temporary_allocator(), make_string_c(name));
+		String16 to   = string_to_win32_path(temporary_allocator(), path);
+
+		// Windows can deny replacement while a reader has the old
+		// entry open, even when the handle allows sharing for deletion.
+		for (int attempt = 0; /**/; attempt++) {
+			if (MoveFileExW(cast(wchar_t *)from.text, cast(wchar_t *)to.text, MOVEFILE_REPLACE_EXISTING)) {
+				return true;
+			}
+
+			DWORD err = GetLastError();
+			if (attempt == 3 || (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)) {
+				break;
+			}
+
+			Sleep(1);
+		}
+#else
+		if (rename(name, alloc_cstring(temporary_allocator(), path)) == 0) {
+			return true;
+		}
+#endif
+	}
+
+	gb_file_remove(name);
+	return false;
+}
+
 struct LoadedFile {
 	void *handle;
-	
+
 	void const *data;
 	i32         size;
 };
 enum LoadedFileError {
 	LoadedFile_None,
-	
+
 	LoadedFile_Empty,
 	LoadedFile_FileTooLarge,
 	LoadedFile_Invalid,

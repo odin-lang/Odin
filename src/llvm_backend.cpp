@@ -30,6 +30,13 @@
 #include "llvm_backend_stmt.cpp"
 #include "llvm_backend_proc.cpp"
 #include "llvm_backend_asm.cpp"
+#if defined(GB_SYSTEM_WINDOWS)
+#include "llvm_backend_coff.cpp"
+#include "llvm_backend_pe.cpp"
+#endif
+#include "llvm_backend_cache.cpp"
+#include "llvm_backend_profile.cpp"
+#include "llvm_backend_overlay.cpp"
 
 gb_internal String get_default_microarchitecture() {
 	String default_march = str_lit("generic");
@@ -200,7 +207,7 @@ gb_internal GB_COMPARE_PROC(foreign_library_cmp) {
 }
 
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name) {
-	if (other_module == nullptr) {
+	if (other_module == nullptr || other_module->cached) {
 		return;
 	}
 	char const *cname = alloc_cstring(permanent_allocator(), name);
@@ -997,7 +1004,6 @@ gb_internal lbValue lb_map_set_proc_for_type(lbModule *m, Type *type) {
 
 
 	lbValue map_info = lb_gen_map_info_ptr(p->module, type);
-	LLVM_SET_VALUE_NAME(map_info.value, "map_info");
 
 	{
 		auto args = array_make<lbValue>(temporary_allocator(), 3);
@@ -1752,6 +1758,27 @@ String lb_get_objc_type_encoding(Type *t, isize pointer_depth = 0) {
 	return str_lit("");
 }
 
+gb_internal String lb_objc_method_encoding(ObjcMethodData const &md) {
+	auto &proc = md.proc_entity->type->Proc;
+	GB_ASSERT(proc.result_count <= 1);
+
+	String encoding = str_lit("v");
+	if (proc.result_count != 0) {
+		encoding = lb_get_objc_type_encoding(proc.results->Tuple.variables[0]->type);
+	}
+
+	String receiver = md.ac.objc_is_class_method ? str_lit("#:") : str_lit("@:");
+	encoding = concatenate_strings(temporary_allocator(), encoding, receiver);
+
+	for (isize i = md.ac.objc_is_class_method ? 0 : 1;
+	     i < proc.param_count; i++) {
+		String param = lb_get_objc_type_encoding(proc.params->Tuple.variables[i]->type);
+		encoding = concatenate_strings(temporary_allocator(), encoding, param);
+	}
+
+	return encoding;
+}
+
 struct lbObjCGlobalClass {
 	lbObjCGlobal g;
 	union {
@@ -1760,71 +1787,52 @@ struct lbObjCGlobalClass {
 	};
 };
 
-gb_internal void lb_register_objc_thing(
+gb_internal lbAddr lb_objc_global_addr(lbModule *m, lbObjCGlobal const &g) {
+	if (lbValue *found = string_map_get(&m->members, g.global_name)) {
+		return lb_addr(*found);
+	}
+
+	// A different module requested the global. Define it here in the startup module.
+	LLVMTypeRef t = lb_type(m, g.type);
+	lbValue v = {};
+	v.value = LLVMAddGlobal(m->mod, t, g.global_name);
+	v.type = alloc_type_pointer(g.type);
+	LLVMSetInitializer(v.value, LLVMConstNull(t));
+	return lb_addr(v);
+}
+
+gb_internal void lb_register_objc_class(
+	lbProcedure *p,
 	StringSet &handled,
-	lbModule *m,
 	Array<lbValue> &args,
 	Array<lbObjCGlobalClass> &class_impls,
 	StringMap<lbObjCGlobalClass> &class_map,
-	lbProcedure *p,
-	lbObjCGlobal const &g,
-	char const *call
+	lbObjCGlobalClass &cls
 ) {
+	auto const &g = cls.g;
 	if (string_set_update(&handled, g.name)) {
 		return;
 	}
 
-	lbAddr addr = {};
-	lbValue *found = string_map_get(&m->members, g.global_name);
-	if (found) {
-		addr = lb_addr(*found);
-	} else {
-		lbValue v = {};
-		LLVMTypeRef t = lb_type(m, g.type);
-		v.value = LLVMAddGlobal(m->mod, t, g.global_name);
-		v.type = alloc_type_pointer(g.type);
-		addr = lb_addr(v);
-		LLVMSetInitializer(v.value, LLVMConstNull(t));
-	}
-
-	// If this class requires an implementation, save it for registration below.
-	if (g.class_impl_type != nullptr) {
-
-		// Make sure the superclass has been initialized before us
-		auto &tn = g.class_impl_type->Named.type_name->TypeName;
-		Type *superclass = tn.objc_superclass;
-		if (superclass != nullptr) {
-			auto &superclass_global = string_map_must_get(&class_map, superclass->Named.type_name->TypeName.objc_class_name);
-			lb_register_objc_thing(handled, m, args, class_impls, class_map, p, superclass_global.g, call);
-			GB_ASSERT(superclass_global.class_global.addr.value);
-		}
-
-		lbObjCGlobalClass impl_global = {};
-		impl_global.g            = g;
-		impl_global.class_global = addr;
-
-		array_add(&class_impls, impl_global);
-
-		lbObjCGlobalClass* class_global = string_map_get(&class_map, g.name);
-		if (class_global != nullptr) {
-			class_global->class_global = addr;
-		}
-	}
-	else {
-		lbValue class_ptr  = {};
-		lbValue class_name = lb_const_value(m, t_cstring, exact_value_string(g.name));
-
+	lbModule *m = p->module;
+	lbAddr addr = lb_objc_global_addr(m, g);
+	if (g.class_impl_type == nullptr) {
 		args.count = 1;
-		args[0] = class_name;
-		class_ptr = lb_emit_runtime_call(p, call, args);
-
-		lb_addr_store(p, addr, class_ptr);
-
-		lbObjCGlobalClass* class_global = string_map_get(&class_map, g.name);
-		if (class_global != nullptr) {
-			class_global->class_value = class_ptr;
-		}
+		args[0] = lb_const_value(m, t_cstring, exact_value_string(g.name));
+		cls.class_value = lb_emit_runtime_call(p, "objc_lookUpClass", args);
+		lb_addr_store(p, addr, cls.class_value);
+		return;
 	}
+
+	// Superclasses must be registered before their subclasses.
+	Type *superclass = g.class_impl_type->Named.type_name->TypeName.objc_superclass;
+	if (superclass != nullptr) {
+		auto &parent = string_map_must_get(&class_map, superclass->Named.type_name->TypeName.objc_class_name);
+		lb_register_objc_class(p, handled, args, class_impls, class_map, parent);
+	}
+
+	cls.class_global = addr;
+	array_add(&class_impls, cls);
 }
 
 gb_internal GB_COMPARE_PROC(objc_global_cmp) {
@@ -1837,16 +1845,55 @@ gb_internal GB_COMPARE_PROC(objc_global_cmp) {
 	return cmp;
 }
 
+gb_internal Array<lbObjCGlobal> lb_collect_objc_globals(MPSCQueue<lbObjCGlobal> *queue) {
+	auto globals = array_make<lbObjCGlobal>(temporary_allocator(), 0, queue->count);
+	for (lbObjCGlobal g = {}; mpsc_dequeue(queue, &g); /**/) {
+		array_add(&globals, g);
+	}
+	array_sort(globals, objc_global_cmp);
+
+	isize count = 0;
+	for (auto const &g : globals) {
+		if (count == 0 || globals[count-1].name != g.name) {
+			globals[count++] = g;
+		}
+	}
+	globals.count = count;
+	return globals;
+}
+
 gb_internal GB_COMPARE_PROC(objc_class_type_cmp) {
 	Type *x = *cast(Type **)a;
 	Type *y = *cast(Type **)b;
 	return entity_source_order_cmp(x->Named.type_name, y->Named.type_name);
 }
 
-gb_internal GB_COMPARE_PROC(objc_method_data_cmp) {
-	ObjcMethodData const *x = cast(ObjcMethodData const *)a;
-	ObjcMethodData const *y = cast(ObjcMethodData const *)b;
-	return entity_source_order_cmp(x->proc_entity, y->proc_entity);
+gb_internal void lb_fp_objc_startup(CheckerInfo *info, Fingerprint *h) {
+	FingerprintContext c = {};
+	c.info = info;
+
+	map_init(&c.compounds);
+	defer (map_destroy(&c.compounds));
+
+	for (Entity *e : info->objc_class_implementations) {
+		auto &tn = e->TypeName;
+		fp_add(h, fp_interface(&c, e));
+		fp_add(h, fp_interface(&c, tn.objc_context_provider));
+		if (tn.objc_ivar != nullptr) {
+			fp_add(h, type_size_of(tn.objc_ivar));
+			fp_add(h, type_align_of(tn.objc_ivar));
+		}
+
+		auto *methods = map_get(&info->objc_method_implementations, e->type);
+		if (methods == nullptr) {
+			continue;
+		}
+		for (auto const &md : *methods) {
+			fp_add(h, fp_interface(&c, md.proc_entity));
+			fp_add(h, md.ac.objc_name);
+			fp_add(h, lb_objc_method_encoding(md));
+		}
+	}
 }
 
 gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
@@ -1866,13 +1913,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 	auto class_impls = array_make<lbObjCGlobalClass>(temporary_allocator(), 0, 16);
 
 	// Register all class implementations unconditionally, even if not statically referenced
-	auto implementations = array_make<Entity *>(temporary_allocator(), 0, 16);
-	for (Entity *e = {}; mpsc_dequeue(&gen->info->objc_class_implementations, &e); /**/) {
-		array_add(&implementations, e);
-	}
-	array_sort(implementations, init_procedures_cmp);
-
-	for (Entity *e : implementations) {
+	for (Entity *e : gen->info->objc_class_implementations) {
 		GB_ASSERT(e->kind == Entity_TypeName && e->TypeName.objc_is_implementation);
 		lb_handle_objc_find_or_register_class(p, e->TypeName.objc_class_name, e->type);
 
@@ -1925,10 +1966,6 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 	}
 	array_sort(referenced_classes, objc_global_cmp);
 
-	for (auto &kv : m->info->objc_method_implementations) {
-		array_sort(kv.value, objc_method_data_cmp);
-	}
-
 	// Add all class globals to a map so that we can look them up dynamically
 	// in order to resolve out-of-order because classes that are being implemented
 	// require their superclasses to be registered before them.
@@ -1945,7 +1982,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 
 	// Register class globals, gathering classes that must be implemented
 	for (auto &kv : global_class_map) {
-		lb_register_objc_thing(handled, m, args, class_impls, global_class_map, p, kv.value.g, "objc_lookUpClass");
+		lb_register_objc_class(p, handled, args, class_impls, global_class_map, kv.value);
 	}
 
 	// Prefetch selectors for implemented methods so that they can also be registered.
@@ -1963,28 +2000,17 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		}
 	}
 
-	// Now we can register all referenced selectors
-	auto selectors = array_make<lbObjCGlobal>(temporary_allocator());
-	for (lbObjCGlobal g = {}; mpsc_dequeue(&gen->objc_selectors, &g); /**/) {
-		array_add(&selectors, g);
+	// Class and selector names occupy separate namespaces.
+	for (auto const &g : lb_collect_objc_globals(&gen->objc_selectors)) {
+		lbAddr addr = lb_objc_global_addr(m, g);
+		args.count = 1;
+		args[0] = lb_const_value(m, t_cstring, exact_value_string(g.name));
+		lb_addr_store(p, addr, lb_emit_runtime_call(p, "sel_registerName", args));
 	}
-	array_sort(selectors, objc_global_cmp);
-	for (lbObjCGlobal const &g : selectors) {
-		lb_register_objc_thing(handled, m, args, class_impls, global_class_map, p, g, "sel_registerName");
-	}
-
 
 	// Emit method wrapper implementations and registration
 	auto wrapper_args     = array_make<Type *>(temporary_allocator(), 2, 8);
 	auto get_context_args = array_make<lbValue>(temporary_allocator(), 1);
-
-
-	PtrMap<Type *, lbObjCGlobal> ivar_map{};
-	map_init(&ivar_map, gen->objc_ivars.count);
-
-	for (lbObjCGlobal g = {}; mpsc_dequeue(&gen->objc_ivars, &g); /**/) {
-		map_set(&ivar_map, g.class_impl_type, g);
-	}
 
 	for (auto const &cd : class_impls) {
 		auto &g = cd.g;
@@ -2067,10 +2093,9 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 			GB_ASSERT(md.proc_entity->kind == Entity_Procedure);
 			Type *method_type = md.proc_entity->type;
 
-			String proc_name = make_string_c("__$objc_method::");
-			proc_name = concatenate_strings(temporary_allocator(), proc_name, g.name);
-			proc_name = concatenate_strings(temporary_allocator(), proc_name, str_lit("::"));
-			proc_name = concatenate_strings(permanent_allocator(), proc_name, md.ac.objc_name);
+			// Class and instance methods can have the same name.
+			String kind = md.ac.objc_is_class_method ? str_lit("::+") : str_lit("::-");
+			String proc_name = concatenate4_strings(permanent_allocator(), str_lit("__$objc_method::"), g.name, kind, md.ac.objc_name);
 
 			wrapper_args.count = 2;
 			wrapper_args[0] = md.ac.objc_is_class_method ? t_objc_Class : class_ptr_type;
@@ -2150,26 +2175,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 			}
 			lb_end_procedure_body(wrapper_proc);
 
-			// Add the method to the class
-			String method_encoding = str_lit("v");
-
-			GB_ASSERT(method_type->Proc.result_count <= 1);
-			if (method_type->Proc.result_count != 0) {
-				method_encoding = lb_get_objc_type_encoding(method_type->Proc.results->Tuple.variables[0]->type);
-			}
-
-			if (!md.ac.objc_is_class_method) {
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, str_lit("@:"));
-			} else {
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, str_lit("#:"));
-			}
-
-			for (isize i = 0; i < method_param_count; i++) {
-				Type *param_type = method_type->Proc.params->Tuple.variables[i + method_param_offset]->type;
-				String param_encoding = lb_get_objc_type_encoding(param_type);
-
-				method_encoding = concatenate_strings(temporary_allocator(), method_encoding, param_encoding);
-			}
+			String method_encoding = lb_objc_method_encoding(md);
 
 			// Emit method registration
 			lbAddr* sel_address = string_map_get(&m->objc_selectors, md.ac.objc_selector);
@@ -2219,37 +2225,10 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		lb_emit_runtime_call(p, "objc_registerClassPair", args);
 	}
 
-	// Register ivar offsets for any `objc_ivar_get` expressions emitted.
-	auto ivars = array_make<lbObjCGlobal>(temporary_allocator(), 0, ivar_map.count);
-	for (auto const& kv : ivar_map) {
-		array_add(&ivars, kv.value);
-	}
-	array_sort(ivars, objc_global_cmp);
-	for (lbObjCGlobal const& g : ivars) {
-		lbAddr ivar_addr = {};
-		lbValue *found = string_map_get(&m->members, g.global_name);
-
-		if (found) {
-			ivar_addr = lb_addr(*found);
-			GB_ASSERT(ivar_addr.addr.type == t_int_ptr);
-		} else {
-			// Defined in an external package, define it now in the main package
-			LLVMTypeRef t = lb_type(m, t_int);
-
-			lbValue global = {};
-			global.value = LLVMAddGlobal(m->mod, t, g.global_name);
-			global.type  = t_int_ptr;
-
-			LLVMSetInitializer(global.value, LLVMConstInt(t, 0, true));
-
-			ivar_addr = lb_addr(global);
-		}
-
-		Entity *e = g.class_impl_type->Named.type_name;
-		GB_ASSERT(e->kind == Entity_TypeName);
-
-		String class_name = e->TypeName.objc_class_name;
-		lbValue class_value = string_map_must_get(&global_class_map, class_name).class_value;
+	// A method wrapper can be the first user of an ivar through its context provider.
+	for (auto const &g : lb_collect_objc_globals(&gen->objc_ivars)) {
+		lbAddr ivar_addr = lb_objc_global_addr(m, g);
+		lbValue class_value = string_map_must_get(&global_class_map, g.name).class_value;
 
 		args.count = 2;
 		args[0] = class_value;
@@ -2264,6 +2243,7 @@ gb_internal void lb_finalize_objc_names(lbGenerator *gen, lbProcedure *p) {
 		lb_addr_store(p, ivar_addr, ivar_offset_int);
 
 		if (build_context.bedrock) {
+			Entity *e = g.class_impl_type->Named.type_name;
 			error(e->token, "Objective-C related things are not allowed with '-bedrock'");
 		}
 	}
@@ -2434,7 +2414,9 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 					cc.link_section = e->Variable.link_section;
 
 					ExactValue v = tav.value;
+					m->curr_global = var;
 					lbValue init = lb_const_value(m, e->type, v, cc);
+					m->curr_global = nullptr;
 
 					LLVMDeleteGlobal(g.value);
 					g.value = nullptr;
@@ -2499,9 +2481,8 @@ gb_internal void lb_create_global_variable(lbModule *m, lbGlobalVariable *var) {
 			gbString name = gb_string_make(heap_allocator(), "");
 			defer (gb_string_free(name));
 			if (e->Variable.is_foreign || e->Variable.is_export || (e->flags & EntityFlag_CustomLinkName)) {
-				size_t link_name_len = 0;
-				char const *link_name = LLVMGetValueName2(g.value, &link_name_len);
-				name = gb_string_append_length(name, link_name, link_name_len);
+				String link_name = lb_value_name(g.value);
+				name = gb_string_append_length(name, link_name.text, link_name.len);
 			} else {
 				if (e->file != nullptr) {
 					name = lb_debug_append_name_prefix(name, e->file, e);
@@ -2566,7 +2547,9 @@ gb_internal void lb_global_init_procedure_generate_body(lbModule *m, lbProcedure
 	lb_begin_procedure_body(p);
 
 	for (lbGlobalVariable *var : p->global_variables) {
+		m->curr_global = var;
 		lb_init_global_var(m, p, var->decl->entity, var->decl->init_expr, *var);
+		m->curr_global = nullptr;
 
 		lbBlock *next = lb_create_block(p, "global.init", true);
 		lb_emit_jump(p, next);
@@ -2585,18 +2568,27 @@ gb_internal void lb_add_global_variable_to_initialize(lbModule *m, lbGlobalVaria
 		p = gen->global_init_procedures[gen->global_init_procedures.count-1];
 	}
 	if (p == nullptr || p->module != m) {
-		gbString name = gb_string_make(permanent_allocator(), LB_STARTUP_RUNTIME_PROC_NAME);
-		name = gb_string_append_fmt(name, "$%td", gen->global_init_procedures.count);
+		String first = lb_get_entity_name(m, var->decl->entity);
+		String name = concatenate_strings(permanent_allocator(), str_lit(LB_STARTUP_RUNTIME_PROC_NAME "$"), first);
 
-		p = lb_create_startup_procedure(m, make_string_c(name));
-		array_init(&p->global_variables, heap_allocator());
-		p->generate_body = lb_global_init_procedure_generate_body;
-
-		string_map_set(&m->gen_procs, p->name, p);
-		mpsc_enqueue(&m->procedures_to_generate, p);
+		if (m->cached) {
+			// Startup still declares and calls this run in its original position.
+			p = permanent_alloc_item<lbProcedure>();
+			p->name   = name;
+			p->module = m;
+			p->type   = alloc_type_proc(nullptr, nullptr, 0, nullptr, 0, false, ProcCC_Odin);
+		} else {
+			p = lb_create_startup_procedure(m, name);
+			array_init(&p->global_variables, heap_allocator());
+			p->generate_body = lb_global_init_procedure_generate_body;
+			string_map_set(&m->gen_procs, p->name, p);
+			mpsc_enqueue(&m->procedures_to_generate, p);
+		}
 		array_add(&gen->global_init_procedures, p);
 	}
-	array_add(&p->global_variables, var);
+	if (!m->cached) {
+		array_add(&p->global_variables, var);
+	}
 }
 
 gb_internal lbProcedure *lb_create_startup_runtime(lbModule *main_module, lbProcedure *objc_names) { // Startup Runtime
@@ -2701,15 +2693,21 @@ gb_internal GB_COMPARE_PROC(llvm_global_entity_cmp) {
 		return cast(i32)(x->kind - y->kind);
 	}
 
-	i32 cmp = 0;
-	cmp = token_pos_cmp(x->token.pos, y->token.pos);
-	if (cmp) {
+	i32 cmp = token_pos_cmp(x->token.pos, y->token.pos);
+	if (cmp != 0) {
 		return cmp;
 	}
-	// NOTE(bill): polymorphic instances share their declaration's token,
-	// so order them by their type, otherwise their order (and every name numbered after them)
-	// follows the checking order
-	return lb_entity_type_cmp(x, y);
+	// Instances share their declaration's token. Nested helpers can also
+	// share a type when only the enclosing specialization differs.
+	cmp = lb_entity_type_cmp(x, y);
+	if (cmp != 0 || x->kind != Entity_Procedure || (x->scope->flags & ScopeFlag_File) != 0) {
+		return cmp;
+	}
+
+	TEMPORARY_ALLOCATOR_GUARD();
+	gbString a_name = string_canonical_entity_name(temporary_allocator(), x);
+	gbString b_name = string_canonical_entity_name(temporary_allocator(), y);
+	return string_compare(make_string_c(a_name), make_string_c(b_name));
 }
 
 gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen);
@@ -2764,9 +2762,12 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 
 		lbModule *m = &gen->default_module;
 		if (USE_SEPARATE_MODULES) {
-			m = lb_module_of_entity(gen, e, m);
+			m = lb_module_of_entity(gen, e);
 		}
 		GB_ASSERT(m != nullptr);
+		if (m->cached) {
+			continue;
+		}
 
 		if (e->kind == Entity_Procedure) {
 			if (e->Procedure.is_foreign && e->Procedure.is_objc_impl_or_import) {
@@ -2783,8 +2784,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 		}
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		array_sort(m->global_types_to_create, llvm_global_entity_cmp);
 		array_sort(m->global_procedures_to_create, llvm_global_entity_cmp);
 		m->estimated_cost = m->global_types_to_create.count + m->global_procedures_to_create.count;
@@ -2796,8 +2796,7 @@ gb_internal void lb_create_global_procedures_and_types(lbGenerator *gen, Checker
 			thread_pool_add_task(lb_generate_procedures_and_types_per_module, m);
 		}
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_generate_procedures_and_types_per_module(m);
 		}
 
@@ -2810,6 +2809,11 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p);
 
 
 gb_internal bool lb_is_module_empty(lbModule *m) {
+	// A timestamp used only in a file-scope when still has a debugger
+	// constant, even if this module has no globals or procedure bodies.
+	if (build_context.ODIN_DEBUG && m == m->gen->volatile_module) {
+		return false;
+	}
 	if (LLVMGetFirstFunction(m->mod) == nullptr &&
 	    LLVMGetFirstGlobal(m->mod) == nullptr) {
 		return true;
@@ -2831,7 +2835,7 @@ gb_internal bool lb_is_module_empty(lbModule *m) {
 // NOTE(bill): The C API writes bitcode without a module summary and a linker treats a module without one as regular LTO.
 //
 // The `embed-bitcode` pass writes the module with a ThinLTO summary into `@llvm.embedded.object`; its bytes are the file.
-// 
+//
 // LLVM takes the pass for ELF from LLVM 17 and for COFF from LLVM 22, and stops with a fatal error for anything else.
 //
 // Mach-O and wasm keep plain bitcode and link as regular LTO.
@@ -2847,7 +2851,7 @@ gb_internal bool lb_lto_bitcode_has_summary(void) {
 
 // NOTE(bill): A linker compiles LTO bitcode for its own default CPU, plain `x86-64` on amd64 unless a procedure names one.
 //
-// Without these, `-lto` would ignore `-microarch` and `-target-features`, 
+// Without these, `-lto` would ignore `-microarch` and `-target-features`,
 // and LLVM cannot select code built for them, such as an SSSE3 shuffle inlined into a procedure that relies on the default `x86-64-v2`.
 gb_internal void lb_add_lto_target_attributes(lbModule *m) {
 	String cpu      = m->gen->target_cpu;
@@ -2866,8 +2870,8 @@ gb_internal void lb_add_lto_target_attributes(lbModule *m) {
 	}
 }
 
-gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_machine, String filepath) {
-	char const *path = cast(char const *)filepath.text;
+gb_internal bool lb_write_lto_bitcode(lbModule *m) {
+	char const *path = cast(char const *)m->object_path.text;
 	lb_add_lto_target_attributes(m);
 	if (!lb_lto_bitcode_has_summary()) {
 		return LLVMWriteBitcodeToFile(m->mod, path) == 0;
@@ -2875,7 +2879,7 @@ gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_m
 
 	LLVMPassBuilderOptionsRef pb_options = LLVMCreatePassBuilderOptions();
 	defer (LLVMDisposePassBuilderOptions(pb_options));
-	LLVMErrorRef llvm_err = LLVMRunPasses(m->mod, "embed-bitcode<thinlto;emit-summary>", target_machine, pb_options);
+	LLVMErrorRef llvm_err = LLVMRunPasses(m->mod, "embed-bitcode<thinlto;emit-summary>", m->target_machine, pb_options);
 	if (llvm_err != nullptr) {
 		char *llvm_error = LLVMGetErrorMessage(llvm_err);
 		gb_printf_err("LLVM Error: %s\n", llvm_error);
@@ -2896,32 +2900,50 @@ gb_internal bool lb_write_lto_bitcode(lbModule *m, LLVMTargetMachineRef target_m
 	return gb_file_write(&f, data, cast(isize)size);
 }
 
-struct lbLLVMEmitWorker {
-	LLVMTargetMachineRef target_machine;
-	LLVMCodeGenFileType code_gen_file_type;
-	String filepath_obj;
-	lbModule *m;
-};
+gb_internal bool lb_emit_llvm_file(lbModule *m) {
+	LLVMCodeGenFileType kind = build_context.build_mode == BuildMode_Assembly ? LLVMAssemblyFile : LLVMObjectFile;
+
+	char *error = nullptr;
+	if (LLVMTargetMachineEmitToFile(m->target_machine, m->mod, cast(char *)m->object_path.text, kind, &error)) {
+		gb_printf_err("LLVM Error: %s\n", error);
+		LLVMDisposeMessage(error);
+		return false;
+	}
+
+	return true;
+}
+
+gb_internal bool lb_emit_to_file(lbModule *m) {
+	bool ok = false;
+	if (build_context.lto_kind != LTO_None) {
+		ok = lb_write_lto_bitcode(m);
+		if (!ok) {
+			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(m->object_path));
+		}
+	} else if (m->gen->cache != nullptr) {
+		ok = lb_emit_cached_object(m);
+	} else if (build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+		ok = lb_emit_diagnostic_object(m);
+	} else {
+		ok = lb_emit_llvm_file(m);
+	}
+
+	if (ok) {
+		debugf("Generated File: %.*s\n", LIT(m->object_path));
+	}
+
+	return ok;
+}
 
 gb_internal WORKER_TASK_PROC(lb_llvm_emit_worker_proc) {
 	GB_ASSERT(MULTITHREAD_OBJECT_GENERATION);
 
-	char *llvm_error = nullptr;
-
-	auto wd = cast(lbLLVMEmitWorker *)data;
-
-	if (build_context.lto_kind != LTO_None) {
-		if (!lb_write_lto_bitcode(wd->m, wd->target_machine, wd->filepath_obj)) {
-			gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(wd->filepath_obj));
-			lb_record_worker_failure();
-			return 1;
-		}
-	} else if (LLVMTargetMachineEmitToFile(wd->target_machine, wd->m->mod, cast(char *)wd->filepath_obj.text, wd->code_gen_file_type, &llvm_error)) {
-		gb_printf_err("LLVM Error: %s\n", llvm_error);
+	lbModule *m = cast(lbModule *)data;
+	if (!lb_emit_to_file(m)) {
 		lb_record_worker_failure();
 		return 1;
 	}
-	debugf("Generated File: %.*s\n", LIT(wd->filepath_obj));
+
 	return 0;
 }
 
@@ -2999,8 +3021,7 @@ gb_internal WORKER_TASK_PROC(lb_llvm_function_pass_per_module) {
 
 
 void lb_remove_unused_functions_and_globals(lbGenerator *gen) {
-	for (auto &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		lb_run_remove_unused_function_pass(m);
 		lb_run_remove_unused_globals_pass(m);
 	}
@@ -3199,62 +3220,52 @@ gb_internal i32 lb_module_kind_order(lbModule *m) {
 	return 3;
 }
 
-// NOTE(bill): a total order of the modules which never looks at timing or an address (the keys of `gen->modules`).
+// NOTE(bill): a total order of the modules which never looks at timing or an address.
 gb_internal int lb_module_cmp(lbModule *x, lbModule *y) {
 	if (x == y) {
 		return 0;
 	}
 	int cmp = gb_strcmp(x->module_name, y->module_name);
+	if (cmp == 0 && x->load_file != nullptr && y->load_file != nullptr) {
+		// Resolve path hash collisions in the same order on every build.
+		return string_compare(x->load_file->path, y->load_file->path);
+	}
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = string_compare(x->pkg ? x->pkg->fullpath : String{}, y->pkg ? y->pkg->fullpath : String{});
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = string_compare(x->file ? x->file->fullpath : String{}, y->file ? y->file->fullpath : String{});
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->split_part, y->split_part);
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->polymorphic_module == x, y->polymorphic_module == y);
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(x->is_debug_types_module, y->is_debug_types_module);
 	if (cmp) {
 		return cmp;
 	}
-	
+
 	cmp = i32_cmp(lb_module_kind_order(x), lb_module_kind_order(y));
 	GB_ASSERT_MSG(cmp != 0, "Two modules cannot be told apart: %s", x->module_name);
 	return cmp;
 }
 
-gb_internal Array<lbModule *> lb_modules_in_order(lbGenerator *gen, gbAllocator allocator) {
-	auto modules = array_make<lbModule *>(allocator, 0, gen->modules.count);
-	for (auto const &entry : gen->modules) {
-		array_add(&modules, entry.value);
-	}
-	array_sort(modules, [](void const *a, void const *b) -> int {
-		return lb_module_cmp(*cast(lbModule **)a, *cast(lbModule **)b);
-	});
-	return modules;
-}
-
 gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
-	auto modules = array_make<lbModule *>(temporary_allocator(), 0, gen->modules.count);
-	for (auto const &entry : gen->modules) {
-		array_add(&modules, entry.value);
-	}
+	auto modules = array_clone(temporary_allocator(), gen->active_modules);
 	array_sort(modules, [](void const *a, void const *b) -> int {
 		lbModule *x = *cast(lbModule **)a;
 		lbModule *y = *cast(lbModule **)b;
@@ -3267,6 +3278,9 @@ gb_internal Array<lbModule *> lb_modules_by_cost(lbGenerator *gen) {
 }
 
 gb_internal i64 lb_module_cost(lbModule *m) {
+	if (m->load_file != nullptr) {
+		return m->load_file->data.len;
+	}
 	i64 cost = 0;
 	for (LLVMValueRef f = LLVMGetFirstFunction(m->mod); f != nullptr; f = LLVMGetNextFunction(f)) {
 		for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b != nullptr; b = LLVMGetNextBasicBlock(b)) {
@@ -3283,6 +3297,8 @@ gb_internal i64 lb_module_cost(lbModule *m) {
 
 gb_internal WORKER_TASK_PROC(lb_generate_procedures_worker_proc) {
 	lbModule *m = cast(lbModule *)data;
+	type_observer = m->type_observer;
+	defer (type_observer = nullptr);
 	for (lbGlobalVariable *var : m->global_variables) {
 		lb_create_global_variable(m, var);
 	}
@@ -3297,8 +3313,7 @@ gb_internal WORKER_TASK_PROC(lb_generate_procedures_worker_proc) {
 
 gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 	if (do_threading) {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			m->estimated_cost = m->procedures_to_generate.count.load(std::memory_order_relaxed) + m->global_variables.count;
 		}
 		gen->default_module.estimated_cost = I64_MAX;
@@ -3311,8 +3326,7 @@ gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_generate_procedures_worker_proc(m);
 		}
 	}
@@ -3322,15 +3336,22 @@ gb_internal void lb_generate_procedures(lbGenerator *gen, bool do_threading) {
 
 gb_internal WORKER_TASK_PROC(lb_generate_queued_procedures_worker_proc) {
 	lbModule *m = cast(lbModule *)data;
-	for (lbProcedure *p = nullptr; mpsc_dequeue(&m->procedures_to_generate, &p); /**/) {
-		lb_generate_procedure(m, p);
+	type_observer = m->type_observer;
+	defer (type_observer = nullptr);
+	for (;;) {
+		for (lbProcedure *p = nullptr; mpsc_dequeue(&m->procedures_to_generate, &p); /**/) {
+			lb_generate_procedure(m, p);
+		}
+		if (m->loop_imports.count == 0) {
+			break;
+		}
+		lb_import_loop_bodies(m);
 	}
 	return 0;
 }
 
 gb_internal void lb_generate_queued_procedures(lbGenerator *gen, bool do_threading) {
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : gen->active_modules) {
 		if (do_threading) {
 			thread_pool_add_task(lb_generate_queued_procedures_worker_proc, m);
 		} else {
@@ -3339,8 +3360,8 @@ gb_internal void lb_generate_queued_procedures(lbGenerator *gen, bool do_threadi
 	}
 	thread_pool_wait();
 
-	for (auto const &entry : gen->modules) {
-		GB_ASSERT(entry.value->procedures_to_generate.count == 0);
+	for (lbModule *m : gen->active_modules) {
+		GB_ASSERT(m->procedures_to_generate.count == 0);
 	}
 }
 
@@ -3370,8 +3391,7 @@ gb_internal void lb_llvm_function_passes(lbGenerator *gen, bool do_threading) {
 		}
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			lb_llvm_function_pass_per_module(m);
 		}
 	}
@@ -3392,8 +3412,7 @@ gb_internal void lb_llvm_module_passes_and_verification(lbGenerator *gen, bool d
 		}
 		thread_pool_wait();
 	} else {
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			auto wd = permanent_alloc_item<lbLLVMModulePassWorkerData>();
 			wd->m = m;
 			wd->target_machine = m->target_machine;
@@ -3469,7 +3488,7 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 		}
 		path = gb_string_append_length(path, name.text, name.len);
 	}
-	
+
 	String ext = {};
 
 	if (build_context.lto_kind != LTO_None) {
@@ -3499,14 +3518,21 @@ gb_internal String lb_filepath_obj_for_module(lbModule *m) {
 }
 
 gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
-		for (Entity *e : m->info->required_foreign_imports_through_force) {
-			lb_add_foreign_library_path(m, e);
-		}
-
-		if (lb_is_module_empty(m)) {
+	lbModule *m = &gen->default_module;
+	for (Entity *e : gen->info->required_foreign_imports_through_force) {
+		lb_add_foreign_library_path(m, e);
+	}
+	if (gen->active_modules.count == gen->all_modules.count) {
+		return;
+	}
+	for (Entity *e : gen->info->entities) {
+		if (e->min_dep_count.load(std::memory_order_relaxed) == 0) {
 			continue;
+		}
+		if (e->kind == Entity_Procedure && e->Procedure.is_foreign) {
+			lb_add_foreign_library_path(m, e->Procedure.foreign_library);
+		} else if (e->kind == Entity_Variable && e->Variable.is_foreign) {
+			lb_add_foreign_library_path(m, e->Variable.foreign_library);
 		}
 	}
 }
@@ -3527,42 +3553,45 @@ gb_internal void lb_add_foreign_library_paths(lbGenerator *gen) {
 gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 	u32 floor = build_context.minimum_glibc_version;
 
-	auto value_name = [](LLVMValueRef v) -> String {
-		size_t len = 0;
-		char const *text = LLVMGetValueName2(v, &len);
-		return make_string(cast(u8 const *)text, cast(isize)len);
-	};
-
 	// The glibc names the program defines itself, or binds to another library
 	StringSet not_glibc = {};
 	string_set_init(&not_glibc, 64);
 	defer (string_set_destroy(&not_glibc));
-	auto exclude = [&](String name) {
-		if (glibc_symbol_versions(name).count != 0) {
-			string_set_add(&not_glibc, name);
-		}
-	};
-
-	for (Entity *e : gen->info->entities) {
-		String name = {};
-		if (glibc_binding_of(e, &name) == GlibcBinding_Other) {
-			exclude(name);
-		}
+	for (u64 index : gen->glibc_other_bindings) {
+		string_set_add(&not_glibc, glibc_symbols[cast(isize)index].name);
 	}
-	for (auto const &entry : gen->modules) {
-		LLVMModuleRef mod = entry.value->mod;
+	for (lbModule *m : gen->all_modules) {
+		if (m->cached) {
+			for (u64 index : m->fingerprint->current.deps[lbCache_GlibcDefinitions]) {
+				string_set_add(&not_glibc, glibc_symbols[cast(isize)index].name);
+			}
+			continue;
+		}
+
+		auto exclude = [&](LLVMValueRef v) {
+			String name = lb_value_name(v);
+			auto versions = glibc_symbol_versions(name);
+			if (versions.count != 0) {
+				string_set_add(&not_glibc, name);
+				if (gen->cache != nullptr) {
+					auto &defs = m->fingerprint->current.deps[lbCache_GlibcDefinitions];
+					array_add(&defs, cast(u64)(versions.data - glibc_symbols.data));
+				}
+			}
+		};
+		LLVMModuleRef mod = m->mod;
 		for (LLVMValueRef v = LLVMGetFirstFunction(mod); v != nullptr; v = LLVMGetNextFunction(v)) {
 			if (!LLVMIsDeclaration(v)) {
-				exclude(value_name(v));
+				exclude(v);
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobal(mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
 			if (!LLVMIsDeclaration(v)) {
-				exclude(value_name(v));
+				exclude(v);
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobalAlias(mod); v != nullptr; v = LLVMGetNextGlobalAlias(v)) {
-			exclude(value_name(v));
+			exclude(v);
 		}
 		for (char const *name : glibc_stat_wrappers) {
 			LLVMValueRef v = LLVMGetNamedFunction(mod, name);
@@ -3572,8 +3601,18 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	// A changed definition can affect even an implicit libcall in an otherwise
+	// unchanged module. Retry before emitting any objects.
+	if (gen->cache != nullptr && lb_cache_union_changed(gen, lbCache_GlibcDefinitions)) {
+		for (lbModule *m : gen->all_modules) {
+			lb_cache_invalidate(m);
+		}
+		if (gen->retry) {
+			return;
+		}
+	}
+
+	for (lbModule *m : gen->active_modules) {
 		if (lb_is_module_empty(m)) {
 			continue;
 		}
@@ -3601,12 +3640,12 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 		}
 		for (LLVMValueRef v = LLVMGetFirstFunction(m->mod); v != nullptr; v = LLVMGetNextFunction(v)) {
 			if (LLVMIsDeclaration(v) && LLVMGetIntrinsicID(v) == 0) {
-				pin(value_name(v));
+				pin(lb_value_name(v));
 			}
 		}
 		for (LLVMValueRef v = LLVMGetFirstGlobal(m->mod); v != nullptr; v = LLVMGetNextGlobal(v)) {
 			if (LLVMIsDeclaration(v)) {
-				pin(value_name(v));
+				pin(lb_value_name(v));
 			}
 		}
 		for (char const *name : glibc_libcalls) {
@@ -3620,72 +3659,74 @@ gb_internal void lb_add_glibc_symbol_versions(lbGenerator *gen) {
 }
 
 gb_internal bool lb_llvm_object_generation(lbGenerator *gen, bool do_threading) {
-	LLVMCodeGenFileType code_gen_file_type = LLVMObjectFile;
-	if (build_context.build_mode == BuildMode_Assembly) {
-		code_gen_file_type = LLVMAssemblyFile;
+	isize count = 0;
+	TEMPORARY_ALLOCATOR_GUARD();
+
+	auto const &modules = gen->active_modules;
+	for (lbModule *m : modules) {
+		if (!lb_is_module_empty(m)) {
+			m->object_path = lb_filepath_obj_for_module(m);
+			count++;
+		}
 	}
 
-	char *llvm_error = nullptr;
-	defer (LLVMDisposeMessage(llvm_error));
-
-	// NOTE(bill): the linker takes the objects in this order, and it decides the layout of the executable,
-	// so it is a total order of the modules and never the order of `gen->modules` (whose keys are addresses)
-	auto modules = lb_modules_in_order(gen, heap_allocator());
-	defer (array_free(&modules));
+	gbString label = gb_string_make(permanent_allocator(), "LLVM Object Generation");
+	if (count > 1) {
+		label = gb_string_append_fmt(label, " (%td used modules)", count);
+	}
+	TIME_SECTION_WITH_LEN(label, gb_string_length(label));
 
 	if (do_threading) {
-		for (lbModule *m : modules) {
-			if (lb_is_module_empty(m)) {
-				continue;
-			}
-			array_add(&gen->output_object_paths, lb_filepath_obj_for_module(m));
-		}
 		for (lbModule *m : lb_modules_by_cost(gen)) {
-			if (lb_is_module_empty(m)) {
-				continue;
+			if (m->object_path.len != 0) {
+				thread_pool_add_task(lb_llvm_emit_worker_proc, m);
 			}
-			auto *wd = permanent_alloc_item<lbLLVMEmitWorker>();
-			wd->target_machine = m->target_machine;
-			wd->code_gen_file_type = code_gen_file_type;
-			wd->filepath_obj = lb_filepath_obj_for_module(m);
-			wd->m = m;
-			thread_pool_add_task(lb_llvm_emit_worker_proc, wd);
 		}
 
 		thread_pool_wait(&global_thread_pool);
 		lb_exit_if_worker_failed();
 	} else {
 		for (lbModule *m : modules) {
-			if (lb_is_module_empty(m)) {
+			if (m->object_path.len == 0) {
 				continue;
 			}
 
-			String filepath_obj = lb_filepath_obj_for_module(m);
-			array_add(&gen->output_object_paths, filepath_obj);
-
-			String short_name = remove_directory_from_path(filepath_obj);
+			String   short_name   = remove_directory_from_path(m->object_path);
 			gbString section_name = gb_string_make(permanent_allocator(), "LLVM Generate Object: ");
 			section_name = gb_string_append_length(section_name, short_name.text, short_name.len);
-
 			TIME_SECTION_WITH_LEN(section_name, gb_string_length(section_name));
 
-			if (build_context.lto_kind != LTO_None) {
-				if (!lb_write_lto_bitcode(m, m->target_machine, filepath_obj)) {
-					gb_printf_err("Failed to write bitcode file: %.*s\n", LIT(filepath_obj));
-					exit_with_errors();
-					return false;
-				}
-			} else if (LLVMTargetMachineEmitToFile(m->target_machine, m->mod, cast(char *)filepath_obj.text, code_gen_file_type, &llvm_error)) {
-				gb_printf_err("LLVM Error: %s\n", llvm_error);
+			if (!lb_emit_to_file(m)) {
 				exit_with_errors();
 				return false;
 			}
-			debugf("Generated File: %.*s\n", LIT(filepath_obj));
 		}
+	}
+
+	// Link directly from the cache unless the user requested object output.
+	for (lbModule *m : gen->all_modules) {
+		if (m->object_path.len == 0) {
+			continue;
+		}
+		if (m->cached && !lb_object_is_intermediate()) {
+			TEMPORARY_ALLOCATOR_GUARD();
+			String object = cache_read_file(m->object_path);
+			m->object_path = lb_filepath_obj_for_module(m);
+			if (object.len == 0 || !file_write_parts(cast(char const *)m->object_path.text, &object, 1)) {
+				gb_printf_err("Cannot restore object '%.*s'\n", LIT(m->object_path));
+				return false;
+			}
+		}
+		if (build_context.overlay_mode == OverlayMode_Reuse) {
+			String patch = m->fingerprint->profile->overlay.patch_path;
+			if (patch.len != 0) {
+				array_add(&gen->output_object_paths, patch);
+			}
+		}
+		array_add(&gen->output_object_paths, m->object_path);
 	}
 	return true;
 }
-
 
 
 gb_internal lbProcedure *lb_create_main_procedure(lbModule *m, lbProcedure *startup_runtime, lbProcedure *cleanup_runtime) {
@@ -3968,7 +4009,7 @@ gb_internal unsigned lb_no_alias_split_count(lbProcedure *p) {
 	return count;
 }
 
-gb_internal void lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigned data_count) {
+gb_internal lbProcedure *lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigned data_count) {
 	auto const &params = p->type->Proc.params->Tuple.variables;
 
 	// NOTE(bill): The data pointers go before `context`: it must stay last
@@ -4062,6 +4103,7 @@ gb_internal void lb_generate_no_alias_split(lbModule *m, lbProcedure *p, unsigne
 
 	MUTEX_GUARD(&m->generated_procedures_mutex);
 	array_add(&m->generated_procedures, h);
+	return h;
 }
 
 gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
@@ -4073,13 +4115,39 @@ gb_internal void lb_generate_procedure(lbModule *m, lbProcedure *p) {
 
 	if (p->body != nullptr) { // Build Procedure
 		m->curr_procedure = p;
+		// Each copy of a $ argument's body depends on its resolved bindings
+		// and source positions, even in a different specialization's module.
+		if (build_uses_object_cache() && p->entity != nullptr && p->entity->Procedure.is_anonymous) {
+			DeclFingerprint *fp = p->entity->decl_info->fingerprint;
+			if (fp != nullptr && (fp->flags & DeclFingerprint_ConstantProcLiteral) != 0) {
+				lb_cache_input(m, fp->locations);
+			}
+		}
+
+		lbProcedureProfile *profile = collect_procedure_profiles() ? m->fingerprint->profile : nullptr;
+
+		isize first = profile != nullptr ? profile->rtti.count : 0;
+		u64 start = profile != nullptr ? time_stamp_time_now() : 0;
+
+		LLVMValueRef last = use_overlay_cache() ? LLVMGetLastGlobal(m->mod) : nullptr;
+		lbProcedure *helper = nullptr;
 		unsigned data_count = lb_no_alias_split_count(p);
 		if (data_count != 0) {
-			lb_generate_no_alias_split(m, p, data_count);
+			helper = lb_generate_no_alias_split(m, p, data_count);
 		} else {
 			lb_begin_procedure_body(p);
 			lb_build_stmt(p, p->body);
 			lb_end_procedure_body(p);
+		}
+
+		if (profile != nullptr) {
+			lbProcedureSample sample = {p, helper, time_stamp_time_now()-start, first, profile->rtti.count};
+			array_add(&profile->bodies, sample);
+			#if defined(GB_SYSTEM_WINDOWS)
+				if (use_overlay_cache()) {
+					lb_overlay_record_storage(m, p, last);
+				}
+			#endif
 		}
 		p->is_done.store(true, std::memory_order_relaxed);
 		m->curr_procedure = nullptr;
@@ -4127,31 +4195,39 @@ gb_internal void lb_verify_generated_procedures(lbGenerator *gen, bool do_thread
 }
 
 
-gb_internal bool lb_generate_code(lbGenerator *gen) {
-	TIME_SECTION("LLVM Initializtion");
+gb_internal WORKER_TASK_PROC(lb_generate_overlay_procedures) {
+	lbModule *m = cast(lbModule *)data;
+	auto &plan = m->overlay_source->fingerprint->profile->overlay;
 
-	isize thread_count = gb_max(build_context.thread_count, 1);
-	isize worker_count = thread_count-1;
-
-	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
-
-	lbModule *default_module = &gen->default_module;
-	CheckerInfo *info = gen->info;
-
-#if LLVM_VERSION_MAJOR >= 22
-	if (build_context.ODIN_DEBUG) {
-		// NOTE(bill): the files are hashed for their debug info on the thread pool, while the stages below are mostly on one thread.
-		// Nothing waits for them: a file not hashed yet when its debug info is made is hashed then.
-		for (auto const &entry : info->packages) {
-			for (AstFile *f : entry.value->files) {
-				thread_pool_add_task(lb_debug_file_checksum_worker_proc, f);
-			}
+	for (auto const &entry : plan.procedures) {
+		auto const &p = entry.value;
+		if (p.owner == 0 && p.decision != lbOverlay_Keep) {
+			array_add(&m->global_procedures_to_create, p.entity);
 		}
 	}
-#endif
+	array_sort(m->global_procedures_to_create, llvm_global_entity_cmp);
+	for (Entity *e : m->global_procedures_to_create) {
+		mpsc_enqueue(&m->procedures_to_generate, lb_create_procedure(m, e));
+	}
+	return lb_generate_queued_procedures_worker_proc(m);
+}
+
+gb_internal void lb_init_ir_modules(lbGenerator *gen, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	auto const &modules = gen->active_modules;
+	for (lbModule *m : modules) {
+		if (do_threading) {
+			thread_pool_add_task(lb_init_module_context, m);
+		} else {
+			lb_init_module_context(m);
+		}
+	}
+	thread_pool_wait();
+	for (lbModule *m : modules) {
+		map_set(&gen->modules_through_ctx, m->ctx, m);
+	}
 
 	switch (build_context.metrics.arch) {
-	case TargetArch_amd64: 
+	case TargetArch_amd64:
 	case TargetArch_i386:
 		LLVMInitializeX86TargetInfo();
 		LLVMInitializeX86Target();
@@ -4198,14 +4274,14 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		break;
 	}
 
-	
+
 	if (build_context.microarch == "native") {
 		LLVMInitializeNativeTarget();
 	}
 
 	char const *target_triple = alloc_cstring(permanent_allocator(), build_context.metrics.target_triplet);
-	for (auto const &entry : gen->modules) {
-		LLVMSetTarget(entry.value->mod, target_triple);
+	for (lbModule *m : modules) {
+		LLVMSetTarget(m->mod, target_triple);
 	}
 
 	LLVMTargetRef target = {};
@@ -4230,33 +4306,6 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		debugf("LLVM code mode: LLVMCodeModelDefault\n");
 	}
 
-	String llvm_cpu = get_final_microarchitecture();
-	gen->target_cpu = copy_string(permanent_allocator(), llvm_cpu);
-	gen->tune_cpu = get_tune_microarchitecture();
-
-	gbString llvm_features = gb_string_make(temporary_allocator(), "");
-	String_Iterator it = {build_context.target_features_string, 0};
-	String str = {};
-	bool first = true;
-	while (string_split_iterator_next(&it, ',', &str)) {
-		if (!first) {
-			llvm_features = gb_string_appendc(llvm_features, ",");
-		}
-		first = false;
-
-		if (*str.text != '+' && *str.text != '-') {
-			llvm_features = gb_string_appendc(llvm_features, "+");
-		}
-
-		llvm_features = gb_string_append_length(llvm_features, str.text, str.len);
-	}
-	if (lb_x86_features_need_evex512(build_context.target_features_string)) {
-		llvm_features = gb_string_appendc(llvm_features, first ? "+evex512" : ",+evex512");
-	}
-	gen->target_features = copy_string(permanent_allocator(), make_string_c(llvm_features));
-
-	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
-
 	// GB_ASSERT_MSG(LLVMTargetHasAsmBackend(target));
 
 	LLVMCodeGenOptLevel code_gen_level = LLVMCodeGenLevelNone;
@@ -4270,16 +4319,13 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	// NOTE(bill): Target Machine Creation
 	// NOTE(bill, 2021-05-04): Target machines must be unique to each module because they are not thread safe
-	auto target_machines = array_make<LLVMTargetMachineRef>(permanent_allocator(), 0, gen->modules.count);
-
-	for (auto const &entry : gen->modules) {
+	for (lbModule *m : modules) {
 		LLVMTargetMachineRef target_machine = LLVMCreateTargetMachine(
 			target, target_triple, (const char *)llvm_cpu.text,
 			llvm_features,
 			code_gen_level,
 			get_reloc_mode(),
 			code_mode);
-		lbModule *m = entry.value;
 		m->target_machine = target_machine;
 		LLVMTargetDataRef data_layout = LLVMCreateTargetDataLayout(target_machine);
 		char *layout_string = LLVMCopyStringRepOfTargetData(data_layout);
@@ -4302,12 +4348,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			LLVMSetTargetMachineFastISel(m->target_machine, true);
 		}
 	#endif
-
-		array_add(&target_machines, target_machine);
 	}
 
-	for (auto const &entry : gen->modules) {
-		lbModule *m = entry.value;
+	for (lbModule *m : modules) {
 		if (m->debug_builder) { // Debug Info
 			TEMPORARY_ALLOCATOR_GUARD();
 
@@ -4323,25 +4366,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			gbString split_name = gb_string_make(temporary_allocator(), "");
 
 			LLVMBool is_optimized = build_context.optimization_level > 0;
-			AstFile *init_file = nullptr;
-			if (m->info->init_package->files.count > 0) {
-				init_file = m->info->init_package->files[0];
-			}
-
-			if (Entity *entry_point = m->info->entry_point) {
-				if (Ast *ident = entry_point->identifier.load()) {
-					if (ident->file_id) {
-						init_file = ident->file();
-					}
-				}
-			}
-
-			if (init_file == nullptr && m->info->runtime_package != nullptr && m->info->runtime_package->files.count > 0) {
-				// every file of the initial package was excluded by its build tags, as can be done for `odin test`;
-				// a real file keeps the line table's checksums
-				init_file = m->info->runtime_package->files[0];
-			}
-			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, init_file);
+			LLVMMetadataRef init_file_metadata = lb_get_file_metadata(m, lb_debug_compile_unit_file(m), true);
 
 			LLVMBool split_debug_inlining = build_context.build_mode == BuildMode_Assembly;
 			LLVMBool debug_info_for_profiling = false;
@@ -4360,38 +4385,125 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			GB_ASSERT(m->debug_compile_unit != nullptr);
 		}
 	}
+}
 
+gb_internal void lb_run_ir_passes(lbGenerator *gen, bool do_threading) {
+	TIME_SECTION("LLVM Verify Procedures");
+	lb_verify_generated_procedures(gen, do_threading);
+
+	TIME_SECTION("LLVM Function Pass");
+	lb_llvm_function_passes(gen, do_threading);
+
+	TIME_SECTION("LLVM Remove Unused Functions and Globals");
+	lb_remove_unused_functions_and_globals(gen);
+
+	TIME_SECTION("LLVM Module Pass and Verification");
+	lb_llvm_module_passes_and_verification(gen, do_threading);
+}
+
+#if defined(GB_SYSTEM_WINDOWS)
+gb_internal void lb_generate_independent_overlays(lbGenerator *gen, Array<lbModule *> patches, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	auto active = gen->active_modules;
+	gen->active_modules = patches;
+	defer (gen->active_modules = active);
+	lb_init_ir_modules(gen, do_threading, llvm_cpu, llvm_features);
+	for (lbModule *patch : patches) {
+		thread_pool_add_task(lb_generate_overlay_procedures, patch);
+	}
+	thread_pool_wait();
+	lb_exit_if_worker_failed();
+
+	{
+		TEMPORARY_ALLOCATOR_GUARD();
+		lbReadOnlyCalls r = {};
+		r.gen = gen;
+		r.overlay = true;
+		defer (map_destroy(&r.calls));
+		lb_cache_analyze_calls(&r);
+		lb_apply_read_only_calls(gen, r);
+	}
+	lb_share_copy_slots(gen);
+	if (build_context.ODIN_DEBUG) {
+		lb_debug_info_complete_types_and_finalize(gen, do_threading);
+	}
+	lb_run_ir_passes(gen, do_threading);
+	for (lbModule *patch : patches) {
+		thread_pool_add_task(lb_overlay_emit_patch, patch);
+	}
+	thread_pool_wait();
+	lb_exit_if_worker_failed();
+	for (lbModule *patch : patches) {
+		map_destroy(&patch->fingerprint->read_only_decisions);
+		map_remove(&gen->modules_through_ctx, patch->ctx);
+		if (patch->debug_builder != nullptr) {
+			LLVMDisposeDIBuilder(patch->debug_builder);
+		}
+		LLVMDisposeBuilder(patch->const_dummy_builder);
+		LLVMDisposeModule(patch->mod);
+		LLVMDisposeTargetMachine(patch->target_machine);
+		patch->mod = nullptr;
+	}
+}
+#endif
+
+gb_internal bool lb_finish_shared_modules(lbGenerator *gen) {
+	lb_define_loads(gen);
+	if (build_uses_object_cache()) {
+		lb_cache_check_shared(gen);
+	}
+	return !gen->retry;
+}
+
+gb_internal bool lb_generate_ir(lbGenerator *gen, Array<lbModule *> patches, bool do_threading, String llvm_cpu, gbString llvm_features) {
+	lbModule *default_module = &gen->default_module;
+	CheckerInfo *info = gen->info;
+	if (!build_context.no_rtti) {
+		Type *t = alloc_type_array(t_type_info_ptr, info->type_info_types_hash_map.count);
+		lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
+	}
+
+#if defined(GB_SYSTEM_WINDOWS)
+	if (build_context.overlay_mode > OverlayMode_Shadow) {
+		// Finish the patches before any reference module has an LLVM context.
+		TIME_SECTION("LLVM Selective Procedure Generation");
+		if (patches.count != 0) {
+			lb_generate_independent_overlays(gen, patches, do_threading, llvm_cpu, llvm_features);
+		}
+		if (!lb_cache_check_fingerprints(gen)) {
+			return false;
+		}
+		if (build_context.overlay_mode == OverlayMode_Reuse) {
+			lb_overlay_reuse(gen);
+			if (gen->active_modules.count == 0) {
+				return true;
+			}
+		}
+	}
+#endif
+	lb_init_ir_modules(gen, do_threading, llvm_cpu, llvm_features);
 	TIME_SECTION("LLVM Global Variables");
 
 	if (!build_context.no_rtti) {
 		lbModule *m = default_module;
 
 		{ // Add type info data
-			// GB_ASSERT_MSG(info->minimum_dependency_type_info_index_map.count == info->type_info_types.count, "%tu vs %tu", info->minimum_dependency_type_info_index_map.count, info->type_info_types.count);
+			Type *t = lb_global_type_info_data_entity->type;
+			if (!m->cached) {
+				LLVMTypeRef internal_llvm_type = lb_type(m, t);
 
-			// isize max_type_info_count = info->minimum_dependency_type_info_index_map.count+1;
-			isize max_type_info_count = info->type_info_types_hash_map.count;
-			Type *t = alloc_type_array(t_type_info_ptr, max_type_info_count);
+				LLVMValueRef g = LLVMAddGlobal(m->mod, internal_llvm_type, LB_TYPE_INFO_DATA_NAME);
+				LLVMSetInitializer(g, LLVMConstNull(internal_llvm_type));
+				LLVMSetLinkage(g, USE_SEPARATE_MODULES ? LLVMExternalLinkage : LLVMInternalLinkage);
+				LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
+				LLVMSetGlobalConstant(g, true);
 
-			// IMPORTANT NOTE(bill): As LLVM does not have a union type, an array of unions cannot be initialized
-			// at compile time without cheating in some way. This means to emulate an array of unions is to use
-			// a giant packed struct of "corrected" data types.
+				lbValue value = {};
+				value.value = g;
+				value.type = alloc_type_pointer(t);
 
-			LLVMTypeRef internal_llvm_type = lb_type(m, t);
-
-			LLVMValueRef g = LLVMAddGlobal(m->mod, internal_llvm_type, LB_TYPE_INFO_DATA_NAME);
-			LLVMSetInitializer(g, LLVMConstNull(internal_llvm_type));
-			LLVMSetLinkage(g, USE_SEPARATE_MODULES ? LLVMExternalLinkage : LLVMInternalLinkage);
-			LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
-			LLVMSetGlobalConstant(g, true);
-
-			lbValue value = {};
-			value.value = g;
-			value.type = alloc_type_pointer(t);
-
-			lb_global_type_info_data_entity = alloc_entity_variable(nullptr, make_token_ident(LB_TYPE_INFO_DATA_NAME), t, EntityState_Resolved);
-			lb_set_separate_modules_visibility(g, lb_global_type_info_data_entity);
-			lb_add_entity(m, lb_global_type_info_data_entity, value);
+				lb_set_separate_modules_visibility(g, lb_global_type_info_data_entity);
+				lb_add_entity(m, lb_global_type_info_data_entity, value);
+			}
 
 		}
 		{ // Type info member buffer
@@ -4479,6 +4591,9 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 			};
 
 			for (lbModule *tm : gen->type_info_modules) {
+				if (tm->cached) {
+					continue;
+				}
 				MemberCounts const &c = counts[tm->type_info_part];
 				lbTypeInfoMembers *members = permanent_alloc_item<lbTypeInfoMembers>();
 				members->types       = global_type_info_make(tm, LB_TYPE_INFO_TYPES_NAME,       t_type_info_ptr, c.types);
@@ -4558,7 +4673,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 		GB_ASSERT(e->kind == Entity_Variable);
 
-		lbModule *m = lb_module_of_entity(gen, e, default_module);
+		lbModule *m = lb_module_of_entity(gen, e);
 		if (e == type_table) {
 			m = default_module;
 		}
@@ -4566,33 +4681,33 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 		lbGlobalVariable *var = permanent_alloc_item<lbGlobalVariable>();
 		var->decl = decl;
-		array_add(&m->global_variables, var);
+		if (!m->cached) {
+			array_add(&m->global_variables, var);
+		}
 
 		if (decl->init_expr != nullptr && !lb_global_variable_has_constant_init(e, decl)) {
 			lb_add_global_variable_to_initialize(m, var);
 		}
 	}
 
-	if (glibc_has_own_start()) {
-		gbString start = build_context.chain_loader ? chain_loader_start_asm() : glibc_start_asm();
-		LLVMAppendModuleInlineAsm(default_module->mod, start, gb_string_length(start));
-		gb_string_free(start);
-	}
+	if (!default_module->cached) {
+		if (glibc_has_own_start()) {
+			gbString start = build_context.chain_loader ? chain_loader_start_asm() : glibc_start_asm();
+			LLVMAppendModuleInlineAsm(default_module->mod, start, gb_string_length(start));
+			gb_string_free(start);
+		}
 
-	if (build_context.ODIN_DEBUG) {
-		// NOTE(bill): gdb runs the pretty printers of `base/runtime/odin_debugger.py` from the `.debug_gdb_scripts` section of an ELF binary,
-		// once the user trusts its directory; lldb reads no such section.
-		// The section is written in assembly, as a global cannot be made a section that is never loaded into memory,
-		// which is what keeps the linker from dropping it, and lets it merge the copies of several objects.
-		if (!string_contains_string(build_context.metrics.target_triplet, str_lit("-windows")) && build_context.metrics.os != TargetOs_darwin && !is_arch_wasm()) {
-			String path = concatenate_strings(temporary_allocator(), odin_root_dir(), str_lit("base/runtime/odin_debugger.py"));
-			gbFileContents fc = gb_file_read_contents(heap_allocator(), false, alloc_cstring(temporary_allocator(), path));
-			if (fc.data != nullptr) {
+		if (build_context.ODIN_DEBUG) {
+			// NOTE(bill): gdb runs the pretty printers of `base/runtime/odin_debugger.py` from the `.debug_gdb_scripts` section of an ELF binary,
+			// once the user trusts its directory; lldb reads no such section.
+			// The section is written in assembly, as a global cannot be made a section that is never loaded into memory,
+			// which is what keeps the linker from dropping it, and lets it merge the copies of several objects.
+			if (gen->gdb_script.len != 0) {
 				// an entry of kind 4 is the script's name, a newline, then its text
 				gbString s = gb_string_make(heap_allocator(), ".pushsection \".debug_gdb_scripts\", \"MS\", %progbits, 1\n.byte 4\n.ascii \"odin_debugger.py\\n\"\n.ascii \"");
 				defer (gb_string_free(s));
-				for (isize i = 0; i < fc.size; i++) {
-					u8 c = (cast(u8 *)fc.data)[i];
+				for (isize i = 0; i < gen->gdb_script.len; i++) {
+					u8 c = gen->gdb_script.text[i];
 					switch (c) {
 					case '\r': break;
 					case '\n': s = gb_string_appendc(s, "\\n\"\n.ascii \""); break;
@@ -4609,41 +4724,44 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 					}
 				}
 				s = gb_string_appendc(s, "\"\n.byte 0\n.popsection\n");
-				gb_file_free_contents(&fc);
 				LLVMAppendModuleInlineAsm(default_module->mod, s, gb_string_length(s));
 			}
+
+			// Custom `.raddbg` section for its debugger
+			if (build_context.metrics.os == TargetOs_windows) {
+				lbModule *m = default_module;
+				LLVMModuleRef mod = m->mod;
+				LLVMContextRef ctx = m->ctx;
+
+				{
+					LLVMTypeRef type = LLVMArrayType(LLVMInt8TypeInContext(ctx), 1);
+					LLVMValueRef global = LLVMAddGlobal(mod, type, "raddbg_is_attached_byte_marker");
+					LLVMSetInitializer(global, LLVMConstNull(type));
+					LLVMSetSection(global, ".raddbg");
+				}
+
+				if (gen->info->entry_point) {
+					String mangled_name = lb_get_entity_name(m, gen->info->entry_point);
+					char const *str = alloc_cstring(temporary_allocator(), mangled_name);
+					lb_add_raddbg_string(m, "entry_point: \"", str, "\"");
+				}
+			}
 		}
 
-		// Custom `.raddbg` section for its debugger
-		if (build_context.metrics.os == TargetOs_windows) {
-			lbModule *m = default_module;
-			LLVMModuleRef mod = m->mod;
-			LLVMContextRef ctx = m->ctx;
+		type_observer = default_module->type_observer;
+		defer (type_observer = nullptr);
 
-			{
-				LLVMTypeRef type = LLVMArrayType(LLVMInt8TypeInContext(ctx), 1);
-				LLVMValueRef global = LLVMAddGlobal(mod, type, "raddbg_is_attached_byte_marker");
-				LLVMSetInitializer(global, LLVMConstNull(type));
-				LLVMSetSection(global, ".raddbg");
-			}
+		TIME_SECTION("LLVM Runtime Objective-C Names Creation");
+		gen->objc_names = lb_create_objc_names(default_module);
 
-			if (gen->info->entry_point) {
-				String mangled_name = lb_get_entity_name(m, gen->info->entry_point);
-				char const *str = alloc_cstring(temporary_allocator(), mangled_name);
-				lb_add_raddbg_string(m, "entry_point: \"", str, "\"");
-			}
-		}
+		TIME_SECTION("LLVM Runtime Startup Creation (Global Variables & @(init))");
+		gen->startup_runtime = lb_create_startup_runtime(default_module, gen->objc_names);
+
+		TIME_SECTION("LLVM Runtime Cleanup Creation & @(fini)");
+		gen->cleanup_runtime = lb_create_cleanup_runtime(default_module);
+
+
 	}
-
-	TIME_SECTION("LLVM Runtime Objective-C Names Creation");
-	gen->objc_names = lb_create_objc_names(default_module);
-
-	TIME_SECTION("LLVM Runtime Startup Creation (Global Variables & @(init))");
-	gen->startup_runtime = lb_create_startup_runtime(default_module, gen->objc_names);
-
-	TIME_SECTION("LLVM Runtime Cleanup Creation & @(fini)");
-	gen->cleanup_runtime = lb_create_cleanup_runtime(default_module);
-
 
 	if (build_context.ODIN_DEBUG) {
 		for (auto const &entry : builtin_pkg->scope->elements) {
@@ -4655,7 +4773,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
-	if (gen->modules.count <= 1) {
+	if (gen->active_modules.count <= 1) {
 		do_threading = false;
 	}
 
@@ -4665,8 +4783,10 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Procedure Generation");
 	lb_generate_procedures(gen, do_threading);
 
-	if (build_context.command_kind == Command_test && !already_has_entry_point) {
+	if (!default_module->cached && build_context.command_kind == Command_test && !already_has_entry_point) {
 		TIME_SECTION("LLVM main");
+		type_observer = default_module->type_observer;
+		defer (type_observer = nullptr);
 		lb_create_main_procedure(default_module, gen->startup_runtime, gen->cleanup_runtime);
 	}
 
@@ -4680,8 +4800,13 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	TIME_SECTION("LLVM Share Copy Slots");
 	lb_share_copy_slots(gen);
 
-	if (gen->objc_names) {
+	if (build_context.metrics.os == TargetOs_darwin) {
 		TIME_SECTION("Finalize objc names");
+		if (gen->cache != nullptr || build_context.fingerprint_mode == Fingerprint_Diagnostics) {
+			if (info->uses_objc.load(std::memory_order_relaxed) && !lb_cache_objc_startup(gen)) {
+				return false;
+			}
+		}
 		lb_finalize_objc_names(gen, gen->objc_names);
 	}
 
@@ -4695,7 +4820,7 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		lb_debug_info_complete_types_and_finalize(gen, do_threading);
 
 		// Custom `.raddbg` section for its debugger
-		if (build_context.metrics.os == TargetOs_windows) {
+		if (!default_module->cached && build_context.metrics.os == TargetOs_windows) {
 			lbModule *m = default_module;
 			LLVMModuleRef mod = m->mod;
 			LLVMContextRef ctx = m->ctx;
@@ -4808,10 +4933,13 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
+	if (build_context.fingerprint_mode != Fingerprint_Disabled && !lb_finish_shared_modules(gen)) {
+		return false;
+	}
+
 	if (do_threading) {
 		isize non_empty_module_count = 0;
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			if (!lb_is_module_empty(m)) {
 				non_empty_module_count += 1;
 			}
@@ -4821,20 +4949,15 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 		}
 	}
 
-	TIME_SECTION("LLVM Add Foreign Library Paths");
-	lb_add_foreign_library_paths(gen);
+	if (collect_procedure_profiles()) {
+		TIME_SECTION("Profile emitted procedures");
+		for (lbModule *m : gen->active_modules) {
+			thread_pool_add_task(lb_profile_module, m);
+		}
+		thread_pool_wait();
+	}
 
-	TIME_SECTION("LLVM Verify Procedures");
-	lb_verify_generated_procedures(gen, do_threading);
-
-	TIME_SECTION("LLVM Function Pass");
-	lb_llvm_function_passes(gen, do_threading);
-
-	TIME_SECTION("LLVM Remove Unused Functions and Globals");
-	lb_remove_unused_functions_and_globals(gen);
-
-	TIME_SECTION("LLVM Module Pass and Verification");
-	lb_llvm_module_passes_and_verification(gen, do_threading);
+	lb_run_ir_passes(gen, do_threading);
 
 	TIME_SECTION("LLVM Correct Entity Linkage");
 	lb_correct_entity_linkage(gen);
@@ -4842,21 +4965,23 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	if (glibc_version_is_given()) {
 		TIME_SECTION("LLVM glibc Symbol Versions");
 		lb_add_glibc_symbol_versions(gen);
+		if (gen->retry) {
+			return false;
+		}
 	}
 
 	if (build_context.build_diagnostics) {
 		lb_do_build_diagnostics(gen);
 	}
 
-	llvm_error = nullptr;
+	char *llvm_error = nullptr;
 	defer (LLVMDisposeMessage(llvm_error));
 
 	if (build_context.keep_temp_files ||
 	    build_context.build_mode == BuildMode_LLVM_IR) {
 		TIME_SECTION("LLVM Print Module to File");
 
-		for (auto const &entry : gen->modules) {
-			lbModule *m = entry.value;
+		for (lbModule *m : gen->active_modules) {
 			if (lb_is_module_empty(m)) {
 				continue;
 			}
@@ -4873,25 +4998,122 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 	}
 
 
-	////////////////////////////////////////////
-	for (auto const &entry: gen->modules) {
-		lbModule *m = entry.value;
-		if (!lb_is_module_empty(m)) {
-			gen->used_module_count += 1;
+	return true;
+}
+
+gb_internal bool lb_generate_code(lbGenerator *gen) {
+	TIME_SECTION("LLVM Initializtion");
+
+	defer (if (collect_procedure_profiles()) {
+		for (lbModule *m : gen->all_modules) {
+			auto *profile = m->fingerprint->profile;
+			// lb_aggregate_layouts keys types by address on each worker.
+			// Keep those addresses live until all reference code is generated.
+			if (lbModule *patch = profile->overlay.patch) {
+				if (!gen->retry) {
+					LLVMContextDispose(patch->ctx);
+				}
+			}
+			map_destroy(&profile->overlay.procedures);
+			gb_string_free(profile->records);
+		}
+	});
+
+	isize thread_count = gb_max(build_context.thread_count, 1);
+	isize worker_count = thread_count-1;
+
+	bool do_threading = !!(LLVMIsMultithreaded() && USE_SEPARATE_MODULES && MULTITHREAD_OBJECT_GENERATION && worker_count > 0);
+
+	String llvm_cpu = get_final_microarchitecture();
+	gen->target_cpu = copy_string(permanent_allocator(), llvm_cpu);
+	gen->tune_cpu = get_tune_microarchitecture();
+
+	gbString llvm_features = gb_string_make(temporary_allocator(), "");
+	String_Iterator it = {build_context.target_features_string, 0};
+	String str = {};
+	bool first = true;
+	while (string_split_iterator_next(&it, ',', &str)) {
+		if (!first) {
+			llvm_features = gb_string_appendc(llvm_features, ",");
+		}
+		first = false;
+
+		if (*str.text != '+' && *str.text != '-') {
+			llvm_features = gb_string_appendc(llvm_features, "+");
+		}
+
+		llvm_features = gb_string_append_length(llvm_features, str.text, str.len);
+	}
+	if (lb_x86_features_need_evex512(build_context.target_features_string)) {
+		llvm_features = gb_string_appendc(llvm_features, first ? "+evex512" : ",+evex512");
+	}
+	gen->target_features = copy_string(permanent_allocator(), make_string_c(llvm_features));
+
+	debugf("CPU: %.*s, Tune: %.*s, Features: %s\n", LIT(llvm_cpu), LIT(gen->tune_cpu), llvm_features);
+
+	Array<lbModule *> patches = {};
+	if (build_uses_object_cache()) {
+		TIME_SECTION("Object Cache Lookup");
+		lb_cache_plan(gen);
+		if (build_context.overlay_mode != OverlayMode_Disabled) {
+			TIME_SECTION("Plan procedure overlays");
+			if (!lb_overlay_plan(gen, &patches)) {
+				return false;
+			}
 		}
 	}
-
-	gbString label_object_generation = gb_string_make(heap_allocator(), "LLVM Object Generation");
-	if (gen->used_module_count > 1) {
-		label_object_generation = gb_string_append_fmt(label_object_generation, " (%td used modules)", gen->used_module_count);
+	if (gen->active_modules.count != 0 && !lb_generate_ir(gen, patches, do_threading, llvm_cpu, llvm_features)) {
+		return false;
 	}
-	TIME_SECTION_WITH_LEN(label_object_generation, gb_string_length(label_object_generation));
-	
+	// Removing the last consumer can change shared outputs even when every
+	// surviving module was restored from the cache or an overlay.
+	if (gen->removed_modules && gen->active_modules.count == 0) {
+		if (gen->removed_objc_requests.count != 0 && !lb_cache_objc_startup(gen)) {
+			return false;
+		}
+		if (!lb_finish_shared_modules(gen)) {
+			return false;
+		}
+	}
+	if (!lb_cache_check_fingerprints(gen)) {
+		return false;
+	}
+	if (lb_show_object_cache_stats()) {
+		gb_printf_err("LLVM modules: %td skipped, %td generated\n", gen->all_modules.count-gen->active_modules.count, cast(isize)gen->active_modules.count);
+	}
+	if (build_context.build_mode == BuildMode_LLVM_IR) {
+		return true;
+	}
+	TIME_SECTION("LLVM Add Foreign Library Paths");
+	lb_add_foreign_library_paths(gen);
+
+	////////////////////////////////////////////
 	if (build_context.ignore_llvm_build) {
 		gb_printf_err("LLVM object generation has been ignored!\n");
 		return false;
 	}
+	if (build_context.overlay_mode > OverlayMode_Shadow) {
+		TIME_SECTION("Prepare procedure overlays");
+		if (!lb_overlay_prepare(gen, do_threading)) {
+			return false;
+		}
+	}
+
 	if (!lb_llvm_object_generation(gen, do_threading)) {
+		return false;
+	}
+
+	if (build_context.overlay_mode == OverlayMode_Shadow || build_context.overlay_mode >= OverlayMode_VerifyObjects) {
+		if (!lb_overlay_verify(gen)) {
+			return false;
+		}
+	}
+	if (build_context.internal_profile_procedures && gen->cache != nullptr) {
+		TIME_SECTION("Write procedure profile");
+		lb_write_procedure_profile(gen);
+	}
+
+	if ((gen->cache != nullptr || build_context.fingerprint_mode == Fingerprint_Diagnostics) && !lb_report_fingerprints(gen)) {
 		return false;
 	}
 
@@ -4944,5 +5166,98 @@ gb_internal bool lb_generate_code(lbGenerator *gen) {
 
 	array_sort(gen->foreign_libraries, foreign_library_cmp);
 
+#if defined(GB_SYSTEM_WINDOWS)
+	if (build_context.overlay_mode >= OverlayMode_VerifyLinks) {
+		// Verification generates every module. Publish only after both links agree.
+		return lb_overlay_link(gen) && lb_cache_finish(gen, 0);
+	}
+#endif
+	return true;
+}
+
+struct lbBuild {
+	lbProjectCache *cache;
+	LinkerData *    linker_data;
+};
+
+gb_internal void lb_build_close(lbBuild *build) {
+	// The linker reads cached objects directly. A fallback can clear gen->cache,
+	// so the build owns the lock until the linker has finished.
+	if (build->cache != nullptr) {
+		gb_file_close(&build->cache->lock);
+	}
+}
+
+gb_internal lbGenerator *lb_prepare_generator(Checker *checker, Fingerprint args_fingerprint, lbGenerator *previous = nullptr) {
+	lbGenerator *gen = permanent_alloc_item<lbGenerator>();
+	if (previous != nullptr) {
+		gen->previous = previous;
+		gen->cache    = previous->cache;
+		for (Entity *e : previous->info->entities) {
+			e->code_gen_module = nullptr;
+		}
+	}
+
+	if (!lb_init_generator(gen, checker)) {
+		return nullptr;
+	}
+	if (build_context.fingerprint_mode != Fingerprint_Disabled) {
+		if (previous == nullptr) {
+			MAIN_TIME_SECTION("Fingerprint modules");
+		}
+		if (!lb_fingerprint_modules(gen, args_fingerprint)) {
+			return nullptr;
+		}
+	}
+	return gen;
+}
+
+gb_internal bool lb_build(lbBuild *build, Checker *checker, Fingerprint args_fingerprint) {
+	lbGenerator *gen = lb_prepare_generator(checker, args_fingerprint);
+	if (gen == nullptr) {
+		return false;
+	}
+
+	if (build_uses_object_cache() && !fp_incomplete.load()) {
+		auto *cache = permanent_alloc_item<lbProjectCache>();
+		if (!lb_cache_open(cache, checker)) {
+			return false;
+		}
+		build->cache = cache;
+		gen->cache   = cache;
+	}
+
+	gbString label = gb_string_make(permanent_allocator(), "LLVM API Code Gen");
+	if (gen->all_modules.count > 1) {
+		label = gb_string_append_fmt(label, " ( %4td modules )", gen->all_modules.count);
+	}
+	MAIN_TIME_SECTION_WITH_LEN(label, gb_string_length(label));
+
+	bool generated = lb_generate_code(gen);
+	if (gen->retry) {
+		if (gen->cache == nullptr || build_context.fingerprint_mode != Fingerprint_ReuseObjects) {
+			return false;
+		}
+		gen = lb_prepare_generator(checker, args_fingerprint, gen);
+		if (gen == nullptr) {
+			return false;
+		}
+		generated = lb_generate_code(gen);
+		if (gen->retry) {
+			return false;
+		}
+	}
+
+	// A normal build can intentionally stop before emitting objects.
+	if (!generated) {
+		return build_context.fingerprint_mode == Fingerprint_Disabled;
+	}
+	switch (build_context.build_mode) {
+	case BuildMode_Executable:
+	case BuildMode_StaticLibrary:
+	case BuildMode_DynamicLibrary:
+		build->linker_data = gen;
+		break;
+	}
 	return true;
 }

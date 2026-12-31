@@ -1889,27 +1889,29 @@ card :: proc "contextless" (s: $S/bit_set[$E; $U]) -> int {
 
 
 
+@(private="file", cold)
+assertion_failure :: #force_no_inline proc(prefix, message: string, loc: Source_Code_Location) -> ! {
+	p := context.assertion_failure_proc
+	if p == nil {
+		p = default_assertion_failure_proc
+	}
+	p(prefix, message, loc)
+}
+
+@(private="file", cold)
+assertion_failure_contextless :: #force_no_inline proc "contextless" (prefix, message: string, loc: Source_Code_Location) -> ! {
+	default_assertion_contextless_failure_proc(prefix, message, loc)
+}
+
 // Evaluates the condition and panics the program if and only if (⟺) the condition is false.
 // This uses the `context.assertion_failure_procedure` to assert.
 //
 // This routine will be ignored when `ODIN_DISABLE_ASSERT` is true.
 @builtin
 @(disabled=ODIN_DISABLE_ASSERT)
-assert :: proc(condition: bool, message := #caller_expression(condition), loc := #caller_location) {
+assert :: #force_inline proc(condition: bool, message := #caller_expression(condition), loc := #caller_location) {
 	if !condition {
-		// NOTE(bill): This is wrapped in a procedure call
-		// to improve performance to make the CPU not
-		// execute speculatively, making it about an order of
-		// magnitude faster
-		@(cold)
-		internal :: proc(message: string, loc: Source_Code_Location) {
-			p := context.assertion_failure_proc
-			if p == nil {
-				p = default_assertion_failure_proc
-			}
-			p("runtime assertion", message, loc)
-		}
-		internal(message, loc)
+		assertion_failure("runtime assertion", message, loc)
 	}
 }
 
@@ -1917,17 +1919,9 @@ assert :: proc(condition: bool, message := #caller_expression(condition), loc :=
 // This uses the `context.assertion_failure_procedure` to assert.
 // This routine ignores `ODIN_DISABLE_ASSERT`, and will always execute.
 @builtin
-ensure :: proc(condition: bool, message := #caller_expression(condition), loc := #caller_location) {
+ensure :: #force_inline proc(condition: bool, message := #caller_expression(condition), loc := #caller_location) {
 	if !condition {
-		@(cold)
-		internal :: proc(message: string, loc: Source_Code_Location) {
-			p := context.assertion_failure_proc
-			if p == nil {
-				p = default_assertion_failure_proc
-			}
-			p("unsatisfied ensure", message, loc)
-		}
-		internal(message, loc)
+		assertion_failure("unsatisfied ensure", message, loc)
 	}
 }
 
@@ -1959,30 +1953,18 @@ unimplemented :: proc(message := "", loc := #caller_location) -> ! {
 // This routine will be ignored when `ODIN_DISABLE_ASSERT` is true.
 @builtin
 @(disabled=ODIN_DISABLE_ASSERT)
-assert_contextless :: proc "contextless" (condition: bool, message := #caller_expression(condition), loc := #caller_location) {
+assert_contextless :: #force_inline proc "contextless" (condition: bool, message := #caller_expression(condition), loc := #caller_location) {
 	if !condition {
-		// NOTE(bill): This is wrapped in a procedure call
-		// to improve performance to make the CPU not
-		// execute speculatively, making it about an order of
-		// magnitude faster
-		@(cold)
-		internal :: proc "contextless" (message: string, loc: Source_Code_Location) {
-			default_assertion_contextless_failure_proc("runtime assertion", message, loc)
-		}
-		internal(message, loc)
+		assertion_failure_contextless("runtime assertion", message, loc)
 	}
 }
 
 // Evaluates the condition and panics the program if and only if (⟺) the condition is false.
 // This uses the `default_assertion_contextless_failure_proc` to assert.
 @builtin
-ensure_contextless :: proc "contextless" (condition: bool, message := #caller_expression(condition), loc := #caller_location) {
+ensure_contextless :: #force_inline proc "contextless" (condition: bool, message := #caller_expression(condition), loc := #caller_location) {
 	if !condition {
-		@(cold)
-		internal :: proc "contextless" (message: string, loc: Source_Code_Location) {
-			default_assertion_contextless_failure_proc("unsatisfied ensure", message, loc)
-		}
-		internal(message, loc)
+		assertion_failure_contextless("unsatisfied ensure", message, loc)
 	}
 }
 
