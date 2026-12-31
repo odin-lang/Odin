@@ -2,6 +2,7 @@
 
 package rexcode_mips
 
+import "base:runtime"
 import "core:strings"
 import "core:reflect"
 import "core:os"
@@ -67,6 +68,7 @@ register_name :: proc(r: Register, lowercase: bool = true, allocator := context.
 // Core: sbprint (everything else is a sink wrapper)
 // =============================================================================
 
+// A failed allocation (builder growth, labels) is returned as err; the text is then incomplete.
 sbprint :: proc(
 	sb:           ^strings.Builder,
 	instructions: []Instruction,
@@ -75,7 +77,11 @@ sbprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
+) -> (err: runtime.Allocator_Error) {
+	check: isa.Print_Check
+	isa.print_check_begin(&check, sb, nil)
+	defer isa.print_check_end(&check)
+
 	opts := options
 	if opts == nil {
 		// Local copy so we can take address.
@@ -86,8 +92,8 @@ sbprint :: proc(
 	// Display-side label naming: numbers in ADDRESS order (independent of the internal ids'
 	// allocation order), caller names keyed by byte offset (isa.Label_Display).
 	display: isa.Label_Display
-	isa.label_display_init(&display, label_defs, label_names)
 	defer isa.label_display_destroy(&display)
+	isa.label_display_init(&display, label_defs, label_names) or_return
 
 	for i in 0..<len(instructions) {
 		inst := &instructions[i]
@@ -125,6 +131,7 @@ sbprint :: proc(
 		}
 		strings.write_string(sb, opts.separator)
 	}
+	return .Out_Of_Memory if check.failed else nil
 }
 
 sbprintln :: proc(
@@ -135,9 +142,10 @@ sbprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sbprint(sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	strings.write_byte(sb, '\n')
+) -> (err: runtime.Allocator_Error) {
+	sbprint(sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
+	strings.write_byte(sb, '\n') or_return
+	return
 }
 
 // =============================================================================
@@ -151,10 +159,11 @@ print :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	os.write_string(os.stdout, strings.to_string(sb))
+	return
 }
 
 println :: proc(
@@ -164,10 +173,11 @@ println :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	os.write_string(os.stdout, strings.to_string(sb))
+	return
 }
 
 aprint :: proc(
@@ -178,10 +188,9 @@ aprint :: proc(
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
 	allocator := context.allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 aprintln :: proc(
@@ -192,10 +201,9 @@ aprintln :: proc(
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
 	allocator := context.allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 tprint :: proc(
@@ -205,10 +213,9 @@ tprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) -> string {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	return isa.print_result(&sb, sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 tprintln :: proc(
@@ -218,10 +225,9 @@ tprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) -> string {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	return isa.print_result(&sb, sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 bprint :: proc(
@@ -232,10 +238,10 @@ bprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) -> string {
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	sb := strings.builder_from_bytes(buf)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+	err = sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+	return strings.to_string(sb), err
 }
 
 bprintln :: proc(
@@ -246,10 +252,10 @@ bprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) -> string {
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	sb := strings.builder_from_bytes(buf)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	return strings.to_string(sb)
+	err = sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+	return strings.to_string(sb), err
 }
 
 fprint :: proc(
@@ -260,10 +266,11 @@ fprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	os.write_string(fd, strings.to_string(sb))
+	return
 }
 
 fprintln :: proc(
@@ -274,10 +281,11 @@ fprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	os.write_string(fd, strings.to_string(sb))
+	return
 }
 
 wprint :: proc(
@@ -288,10 +296,11 @@ wprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	io.write_string(w, strings.to_string(sb))
+	return
 }
 
 wprintln :: proc(
@@ -302,10 +311,11 @@ wprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^isa.Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	io.write_string(w, strings.to_string(sb))
+	return
 }
 
 // =============================================================================

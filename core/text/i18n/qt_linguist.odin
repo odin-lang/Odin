@@ -37,7 +37,10 @@ parse_qt_linguist :: proc(data: []byte, may_modify: bool, options: Parse_Options
 		v, ok := val.(string)
 		if ok {
 			if intern != nil {
-				v, _ = strings.intern_get(intern, v)
+				alloc_err: runtime.Allocator_Error
+				if v, alloc_err = strings.intern_get(intern, v); alloc_err != nil {
+					return "", .Allocation_Failed
+				}
 			}
 			return v, .None
 		}
@@ -59,12 +62,18 @@ parse_qt_linguist :: proc(data: []byte, may_modify: bool, options: Parse_Options
 	ts, xml_err := xml.parse(data, xml_options)
 	defer xml.destroy(ts)
 
+	if xml_err == .Allocation_Failed {
+		return nil, .Allocation_Failed
+	}
 	if xml_err != .None || ts.element_count < 1 || ts.elements[0].ident != "TS" || len(ts.elements[0].value) == 0 {
 		return nil, .TS_File_Parse_Error
 	}
 
 	// Initalize Translation, interner and optional pluralizer.
 	translation = new(Translation)
+	if translation == nil {
+		return nil, .Allocation_Failed
+	}
 	translation.pluralize = pluralizer
 	strings.intern_init(&translation.intern, allocator, allocator)
 
@@ -93,7 +102,9 @@ parse_qt_linguist :: proc(data: []byte, may_modify: bool, options: Parse_Options
 		}
 
 		if section_name not_in translation.k_v {
-			translation.k_v[section_name] = {}
+			if _, insert_err := map_insert(&translation.k_v, section_name, Section{}); insert_err != nil {
+				return translation, .Allocation_Failed
+			}
 		}
 		section = &translation.k_v[section_name]
 
@@ -142,7 +153,14 @@ parse_qt_linguist :: proc(data: []byte, may_modify: bool, options: Parse_Options
 				if num_plurals < 2 {
 					return translation, .TS_File_Expected_NumerusForm
 				}
-				section[source] = make([]string, num_plurals)
+				forms, forms_err := make([]string, num_plurals)
+				if forms_err != nil {
+					return translation, .Allocation_Failed
+				}
+				if _, insert_err := map_insert(section, source, forms); insert_err != nil {
+					delete(forms)
+					return translation, .Allocation_Failed
+				}
 
 				num_plurals = 0
 				for {
@@ -154,7 +172,14 @@ parse_qt_linguist :: proc(data: []byte, may_modify: bool, options: Parse_Options
 				}
 			} else {
 				// Single translation
-				section[source] = make([]string, 1)
+				forms, forms_err := make([]string, 1)
+				if forms_err != nil {
+					return translation, .Allocation_Failed
+				}
+				if _, insert_err := map_insert(section, source, forms); insert_err != nil {
+					delete(forms)
+					return translation, .Allocation_Failed
+				}
 				section[source][0] = xlat
 			}
 

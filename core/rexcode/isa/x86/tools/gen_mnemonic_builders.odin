@@ -269,6 +269,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 // This file provides typed mnemonic builder procedures with overloading.
 // Each mnemonic has multiple overloaded variants for different operand types.
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 `)
 }
 
@@ -1469,7 +1472,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, max_name_pad
 	strings.write_string(sb, params)
 	// Reuse the (class-correct, hint-baked) inst_ builder rather than re-emitting
 	// the operands -- keeps emit_ in lockstep with inst_ and inherits the hint.
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_string(sb, "(")
 	for i in 0..<sig.count {

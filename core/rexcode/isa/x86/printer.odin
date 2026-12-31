@@ -24,6 +24,7 @@ package rexcode_x86
 //   add.d eax, 42
 //   vmovaps ymm0, ymm1
 
+import "base:runtime"
 import "core:strings"
 import "core:reflect"
 import "core:io"
@@ -274,6 +275,8 @@ print_decimal    :: isa.print_decimal
 // -----------------------------------------------------------------------------
 // 9.8 Batch Disassembly Printer
 // -----------------------------------------------------------------------------
+// A failed allocation (builder growth, tokens, labels, scratch) is returned as
+// err; the text and tokens are then incomplete.
 sbprint :: proc(
 	sb:           ^strings.Builder,
 	instructions: []Instruction,
@@ -282,8 +285,15 @@ sbprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options  = nil,
 	label_names:  ^Label_Names = nil,  // Optional: for named label output (id → name)
-) {
+) -> (err: runtime.Allocator_Error) {
 	options := options != nil ? options^ : DEFAULT_PRINT_OPTIONS
+
+	check: isa.Print_Check
+	isa.print_check_begin(&check, sb, tokens)
+	defer isa.print_check_end(&check)
+	// Lowercase mnemonic and register names are scratch on the temp allocator.
+	temp: isa.Checked_Allocator
+	context.temp_allocator = isa.checked_allocator(&temp, context.temp_allocator, &check.failed)
 
 	emit_token :: proc(tokens: ^[dynamic]Token, sb: ^strings.Builder, kind: Token_Kind, instruction_index: u16, start: int) {
 		if tokens != nil {
@@ -302,8 +312,8 @@ sbprint :: proc(
 	// Display-side label naming: numbers in ADDRESS order (independent of the internal ids'
 	// allocation order), caller names keyed by byte offset (isa.Label_Display).
 	display: isa.Label_Display
-	isa.label_display_init(&display, label_defs, label_names)
 	defer isa.label_display_destroy(&display)
+	isa.label_display_init(&display, label_defs, label_names) or_return
 
 	for &inst, instruction_index in instructions {
 		info := &inst_info[instruction_index]
@@ -401,6 +411,7 @@ sbprint :: proc(
 			emit_token(tokens, sb, .NEWLINE, u16(instruction_index), start)
 		}
 	}
+	return .Out_Of_Memory if check.failed else nil
 }
 
 // write_memory_with_tokens: Print memory operand with token metadata
@@ -535,9 +546,10 @@ sbprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	#force_inline sbprint(sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	strings.write_byte(sb, '\n')
+) -> (err: runtime.Allocator_Error) {
+	#force_inline sbprint(sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
+	strings.write_byte(sb, '\n') or_return
+	return
 }
 
 // print: Print instructions to stdout
@@ -548,11 +560,12 @@ print :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	os.write_string(os.stdout, result)
+	return
 }
 
 // println: Print instructions to stdout with trailing newline
@@ -563,14 +576,15 @@ println :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	os.write_string(os.stdout, result)
+	return
 }
 
-// aprint: Print instructions to an allocated string
+// aprint: Print instructions to an allocated string ("" and the error if an allocation failed)
 aprint :: proc(
 	instructions: []Instruction,
 	inst_info:    []Instruction_Info,
@@ -579,11 +593,9 @@ aprint :: proc(
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
 	allocator := context.allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, #force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 // aprintln: Print instructions to an allocated string with trailing newline
@@ -595,14 +607,12 @@ aprintln :: proc(
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
 	allocator := context.allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, #force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
-// tprint: Print instructions to a string using the temp allocator
+// tprint: Print instructions to a string using the temp allocator ("" and the error if an allocation failed)
 tprint :: proc(
 	instructions: []Instruction,
 	inst_info:    []Instruction_Info,
@@ -611,11 +621,9 @@ tprint :: proc(
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
 	allocator := context.temp_allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, #force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
 // tprintln: Print instructions to a string using the temp allocator with temp allocator
@@ -627,14 +635,12 @@ tprintln :: proc(
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
 	allocator := context.temp_allocator,
-) -> string {
-	sb := strings.builder_make(allocator)
-	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	sb := strings.builder_make(allocator) or_return
+	return isa.print_result(&sb, #force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names))
 }
 
-// bprint: Print instructions to a byte buffer
+// bprint: Print instructions to a byte buffer (.Out_Of_Memory also when buf is too small; the text is cut)
 bprint :: #force_inline proc(
 	buf:          []u8,
 	instructions: []Instruction,
@@ -643,11 +649,10 @@ bprint :: #force_inline proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) -> string {
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	sb := strings.builder_from_slice(buf)
-	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+	err = #force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+	return strings.to_string(sb), err
 }
 
 // bprintln: Print instructions to a byte buffer with trailing newline
@@ -659,11 +664,10 @@ bprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) -> string {
+) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	sb := strings.builder_from_slice(buf)
-	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
-	result := strings.to_string(sb)
-	return result
+	err = #force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+	return strings.to_string(sb), err
 }
 
 // fprint: Print instructions to a file handle
@@ -675,11 +679,12 @@ fprint :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	#force_inline sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	os.write_string(fd, result)
+	return
 }
 
 // fprintln: Print instructions to a file handle with trailing newline
@@ -691,11 +696,12 @@ fprintln :: proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	#force_inline sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	os.write_string(fd, result)
+	return
 }
 
 // wprint: Print instructions to an io.Writer
@@ -707,11 +713,12 @@ wprint :: #force_inline proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprint(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	io.write_string(w, result)
+	return
 }
 
 // wprintln: Print instructions to an io.Writer with trailing newline
@@ -723,9 +730,10 @@ wprintln :: #force_inline proc(
 	tokens:       ^[dynamic]Token = nil,
 	options:      ^Print_Options = nil,
 	label_names:  ^Label_Names = nil,
-) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names)
+) -> (err: runtime.Allocator_Error) {
+	sb := strings.builder_make(context.temp_allocator) or_return
+	sbprintln(&sb, instructions, inst_info, label_defs, tokens, options, label_names) or_return
 	result := strings.to_string(sb)
 	io.write_string(w, result)
+	return
 }

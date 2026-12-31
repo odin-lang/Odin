@@ -13,35 +13,6 @@ import "core:testing"
 import "core:time"
 
 @(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		fa.count += 1
-		if fa.count - 1 == fa.fail_at {
-			return nil, .Out_Of_Memory
-		}
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
-
-@(private="file")
 track_init :: proc(track: ^mem.Tracking_Allocator) {
 	mem.tracking_allocator_init(track, context.allocator)
 	track.bad_free_callback = mem.tracking_allocator_bad_free_callback_add_to_array
@@ -839,9 +810,9 @@ test_fix_decode_error_leaks :: proc(t: ^testing.T) {
 
 	INPUT :: "\xa2\x61a\x82\x61b\x61c\x61d\xa1\x61e\xc6\x61f"
 	for fail_at in 0..<64 {
-		fa := Failing_Allocator{backing = allocator, fail_at = fail_at}
-		v, err := cbor.decode(INPUT, allocator = failing_allocator(&fa))
-		cbor.destroy(v, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = allocator, fail_at = fail_at}
+		v, err := cbor.decode(INPUT, allocator = mem.failing_allocator(&fa))
+		cbor.destroy(v, mem.failing_allocator(&fa))
 		expect_clean(t, &track, "allocation failure")
 		if err == nil {
 			break
@@ -929,9 +900,9 @@ test_fix_map_allocation_failure :: proc(t: ^testing.T) {
 	input := strings.to_string(b)
 
 	for fail_at in 0..<64 {
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = fail_at}
 		m: map[int]int
-		err := cbor.unmarshal(input, &m, allocator = failing_allocator(&fa))
+		err := cbor.unmarshal(input, &m, allocator = mem.failing_allocator(&fa))
 		n := len(m)
 		delete(m)
 		expect_clean(t, &track, "map[int]int")

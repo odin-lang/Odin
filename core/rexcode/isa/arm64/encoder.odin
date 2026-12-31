@@ -2,6 +2,9 @@
 
 package rexcode_arm64
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 // =============================================================================
 // AArch64 ENCODER
 // =============================================================================
@@ -41,16 +44,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 encode :: proc(
@@ -69,7 +73,7 @@ encode :: proc(
 		return
 	}
 
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
 	// ---- PASS 1 -----------------------------------------------------------
@@ -88,7 +92,6 @@ encode :: proc(
 	}
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -97,15 +100,13 @@ encode :: proc(
 	write_idx := pending_start
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, endianness, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, endianness, base_address, errors, &ok) {
 			continue
 		}
 		if write_idx != read_idx { relocs[write_idx] = r }
 		write_idx += 1
 	}
 	if write_idx != n_relocs { resize(relocs, int(write_idx)) }
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -141,12 +142,13 @@ encode_one_inline :: #force_inline proc(
 	}
 
 	word = form.bits
-	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], form, pc, inst_idx, relocs, inst) }
-	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], form, pc, inst_idx, relocs, inst) }
-	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], form, pc, inst_idx, relocs, inst) }
-	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], form, pc, inst_idx, relocs, inst) }
-	if form.enc[4] != .NONE { word |= pack_operand_inline(&inst.ops[4], form.enc[4], form, pc, inst_idx, relocs, inst) }
-	return word, true
+	ok = true
+	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], form, pc, inst_idx, relocs, inst, errors, &ok) }
+	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], form, pc, inst_idx, relocs, inst, errors, &ok) }
+	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], form, pc, inst_idx, relocs, inst, errors, &ok) }
+	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], form, pc, inst_idx, relocs, inst, errors, &ok) }
+	if form.enc[4] != .NONE { word |= pack_operand_inline(&inst.ops[4], form.enc[4], form, pc, inst_idx, relocs, inst, errors, &ok) }
+	return
 }
 
 @(private="file")
@@ -393,6 +395,13 @@ vidx_markerbit :: #force_inline proc "contextless" (form: ^Encoding) -> u32 {
 	return 0
 }
 
+@(private="file")
+add_relocation :: #force_inline proc(relocs: ^[dynamic]Relocation, relocation: Relocation, errors: ^[dynamic]Error, ok: ^bool) {
+	if _, err := append(relocs, relocation); err != nil && ok != nil {
+		isa.report_error(errors, u32(relocation.inst_idx), .OUT_OF_MEMORY, ok)
+	}
+}
+
 pack_operand_inline :: #force_inline proc(
 	op:       ^Operand,
 	enc:      Operand_Encoding,
@@ -404,6 +413,9 @@ pack_operand_inline :: #force_inline proc(
 	// it holds an element size and a shift together, and the size belongs to a
 	// different operand than the shift.
 	inst:     ^Instruction,
+	// A failed relocation append is reported here (defaults keep old callers compiling).
+	errors:   ^[dynamic]Error = nil,
+	ok:       ^bool = nil,
 ) -> u32 {
 	switch enc {
 	case .NONE, .IMPL:
@@ -530,34 +542,34 @@ pack_operand_inline :: #force_inline proc(
 
 	// ---- PC-relative branches ---------------------------------------------
 	case .BRANCH_26:
-		append(relocs, Relocation{
+		add_relocation(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .B26, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, ok)
 		return 0
 	case .BRANCH_19:
 		// Could be B.cond, CBZ/CBNZ, or LDR literal -- the relocation
 		// type for all three is the same B_COND19 (19-bit signed PC-rel
 		// scaled by 4) since the encoding field is identical.
-		append(relocs, Relocation{
+		add_relocation(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .B_COND19, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, ok)
 		return 0
 	case .BRANCH_14:
-		append(relocs, Relocation{
+		add_relocation(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .TBZ14, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, ok)
 		return 0
 	case .BRANCH_PG21:
 		// ADR / ADRP -- choose reloc type by the form's bits[31] (op flag).
 		ty: Relocation_Type = .ADR_PCREL21
 		if (form.bits >> 31) & 1 != 0 { ty = .ADRP_PCREL21 }
-		append(relocs, Relocation{
+		add_relocation(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = ty, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, ok)
 		return 0
 
 	// ---- TBZ / TBNZ bit position split (b5 at bit 31, b40 at 23-19) -----
@@ -907,6 +919,7 @@ resolve_relocation_inline :: #force_inline proc(
 	endianness:   Endianness,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(relocation.label_id) >= len(label_defs) { return false }
 	ld := label_defs[relocation.label_id]
@@ -919,12 +932,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .B26:
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		words := rel >> 2
 		if words < -(1<<25) || words > (1<<25)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word |= u32(words) & 0x03FFFFFF
@@ -932,12 +945,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .B_COND19, .LDR_LITERAL19:
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		words := rel >> 2
 		if words < -(1<<18) || words > (1<<18)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word |= (u32(words) & 0x7FFFF) << 5
@@ -945,12 +958,12 @@ resolve_relocation_inline :: #force_inline proc(
 	case .TBZ14:
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel & 3 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		words := rel >> 2
 		if words < -(1<<13) || words > (1<<13)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word |= (u32(words) & 0x3FFF) << 5
@@ -959,7 +972,7 @@ resolve_relocation_inline :: #force_inline proc(
 		// ADR: signed 21-bit byte offset (no scaling).
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel < -(1<<20) || rel > (1<<20)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		v := u32(rel) & 0x1FFFFF
@@ -975,12 +988,12 @@ resolve_relocation_inline :: #force_inline proc(
 		tg_page  := target_page
 		diff     := i64(tg_page) - i64(pc_page) + i64(relocation.addend)
 		if diff & 0xFFF != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		pages := diff >> 12
 		if pages < -(1<<20) || pages > (1<<20)-1 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		v := u32(pages) & 0x1FFFFF

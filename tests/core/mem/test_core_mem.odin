@@ -446,3 +446,22 @@ test_rollback :: proc(t: ^testing.T) {
 	basic_sanity_test(t, mem.rollback_stack_allocator(&rb), N / 8)
 	basic_sanity_test(t, mem.rollback_stack_allocator(&rb), N / 8)
 }
+
+@(test)
+test_failing_allocator :: proc(t: ^testing.T) {
+	fa: mem.Failing_Allocator
+	mem.failing_allocator_init(&fa, context.allocator, fail_at = 1)
+	allocator := mem.failing_allocator(&fa)
+
+	a, a_err := mem.alloc_bytes(8, allocator = allocator)
+	testing.expect_value(t, a_err, nil)
+	b, b_err := mem.alloc_bytes(8, allocator = allocator)
+	testing.expect_value(t, b_err, mem.Allocator_Error.Out_Of_Memory)
+	testing.expect_value(t, len(b), 0)
+	c, c_err := mem.alloc_bytes(8, allocator = allocator)
+	testing.expect_value(t, c_err, nil)
+
+	mem.free_bytes(a, allocator)
+	mem.free_bytes(c, allocator)
+	testing.expect_value(t, fa.count, 3)
+}

@@ -2,6 +2,9 @@
 
 package rexcode_riscv
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 // =============================================================================
 // RISC-V ENCODER
 // =============================================================================
@@ -36,16 +39,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 encode :: proc(
@@ -64,13 +68,17 @@ encode :: proc(
 		return
 	}
 
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
 	// Per-instruction byte offsets so label_defs (instruction-indexed)
 	// can be rewritten to byte-offset after pass 1 in the presence of
 	// mixed 2/4-byte (RVC) instructions.
-	inst_pc := make([]u32, n_inst, context.temp_allocator)
+	inst_pc, err := make([]u32, n_inst, context.temp_allocator)
+	if err != nil {
+		isa.report_error(errors, 0, .OUT_OF_MEMORY, &ok)
+		return
+	}
 
 	// ---- PASS 1 -----------------------------------------------------------
 	for i in 0..<n_inst {
@@ -98,7 +106,6 @@ encode :: proc(
 	}
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -107,15 +114,13 @@ encode :: proc(
 	write_idx := pending_start
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, base_address, errors, &ok) {
 			continue
 		}
 		if write_idx != read_idx { relocs[write_idx] = r }
 		write_idx += 1
 	}
 	if write_idx != n_relocs { resize(relocs, int(write_idx)) }
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -159,11 +164,12 @@ encode_one_inline :: #force_inline proc(
 	}
 
 	word = form.bits
-	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs) }
-	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs) }
-	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs) }
-	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs) }
-	return word, inst_size_from_bits(form.bits), true
+	ok = true
+	if form.enc[0] != .NONE { word |= pack_operand_inline(&inst.ops[0], form.enc[0], pc, inst_idx, relocs, errors, &ok) }
+	if form.enc[1] != .NONE { word |= pack_operand_inline(&inst.ops[1], form.enc[1], pc, inst_idx, relocs, errors, &ok) }
+	if form.enc[2] != .NONE { word |= pack_operand_inline(&inst.ops[2], form.enc[2], pc, inst_idx, relocs, errors, &ok) }
+	if form.enc[3] != .NONE { word |= pack_operand_inline(&inst.ops[3], form.enc[3], pc, inst_idx, relocs, errors, &ok) }
+	return word, inst_size_from_bits(form.bits), ok
 }
 
 @(private="file")
@@ -221,6 +227,8 @@ pack_operand_inline :: #force_inline proc(
 	pc:       u32,
 	inst_idx: u16,
 	relocs:   ^[dynamic]Relocation,
+	errors:   ^[dynamic]Error,
+	ok:       ^bool,
 ) -> u32 {
 	switch enc {
 	case .NONE:
@@ -247,17 +255,17 @@ pack_operand_inline :: #force_inline proc(
 	case .IMM_B:
 		// B-type PC-rel branch. Always paired with a RELATIVE operand
 		// (label or raw offset).
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .BRANCH, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .IMM_J:
 		// J-type PC-rel JAL.
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .JAL, size = 4, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 
 	// ---- Memory operand variants ------------------------------------------
@@ -364,16 +372,16 @@ pack_operand_inline :: #force_inline proc(
 
 	// ---- C extension PC-relative branches/jumps ---------------------------
 	case .C_BRANCH9:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .C_BRANCH, size = 2, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	case .C_BRANCH12:
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc, label_id = u32(op.relative),
 			type = .C_JUMP, size = 2, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		return 0
 	}
 	return 0
@@ -390,6 +398,7 @@ resolve_relocation_inline :: #force_inline proc(
 	relocation:   ^Relocation,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(relocation.label_id) >= len(label_defs) { return false }
 	ld := label_defs[relocation.label_id]
@@ -403,14 +412,14 @@ resolve_relocation_inline :: #force_inline proc(
 		case .C_BRANCH:
 			rel := i32(target) - i32(relocation.offset) + relocation.addend
 			if rel & 1 != 0 || rel < -256 || rel > 254 {
-				append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+				isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 				return true
 			}
 			hword |= u16(scatter_c_branch(u32(rel)))
 		case .C_JUMP:
 			rel := i32(target) - i32(relocation.offset) + relocation.addend
 			if rel & 1 != 0 || rel < -2048 || rel > 2046 {
-				append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+				isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 				return true
 			}
 			hword |= u16(scatter_c_jump(u32(rel)))
@@ -428,11 +437,11 @@ resolve_relocation_inline :: #force_inline proc(
 	case .BRANCH:
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel & 1 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		if rel < -4096 || rel > 4094 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word |= scatter_b(u32(rel))
@@ -440,11 +449,11 @@ resolve_relocation_inline :: #force_inline proc(
 	case .JAL:
 		rel := i32(target) - i32(relocation.offset) + relocation.addend
 		if rel & 1 != 0 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		if rel < -(1 << 20) || rel > (1 << 20) - 2 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			return true
 		}
 		word |= scatter_j(u32(rel))

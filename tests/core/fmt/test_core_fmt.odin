@@ -658,3 +658,34 @@ test_complex_quaternion_hex_nan :: proc(t: ^testing.T) {
 	testing.expect_value(t, fmt.tprintf("%H", complex(1, nan)), "0h3FF0000000000000+0h7FF8000000000001i")
 	testing.expect_value(t, fmt.tprintf("%h", quaternion(real = 1, imag = 0, jmag = nan, kmag = -1)), "0h3ff0000000000000+0h0000000000000000i+0h7ff8000000000001j+0hbff0000000000000k")
 }
+
+// A failed allocation is reported, instead of a string with pieces missing.
+@(test)
+test_aprintf_allocation_failures :: proc(t: ^testing.T) {
+	values := []int{1, 22, 333, 4444, 55555}
+	want := "values: [1, 22, 333, 4444, 55555], text: a longer piece of text"
+	for fail_at := 0; ; fail_at += 1 {
+		fa: mem.Failing_Allocator
+		mem.failing_allocator_init(&fa, context.allocator, fail_at)
+		s, err := fmt.aprintf("values: %v, text: %s", values, "a longer piece of text", allocator = mem.failing_allocator(&fa))
+		defer delete(s)
+		if fa.count <= fail_at {
+			testing.expect_value(t, err, nil)
+			testing.expect_value(t, s, want)
+			break
+		}
+		testing.expectf(t, err == .Out_Of_Memory && s == "", "allocation %d failed, got %q, %v", fail_at, s, err)
+	}
+	for fail_at := 0; ; fail_at += 1 {
+		fa: mem.Failing_Allocator
+		mem.failing_allocator_init(&fa, context.allocator, fail_at)
+		cs, err := fmt.caprintf("values: %v, text: %s", values, "a longer piece of text", allocator = mem.failing_allocator(&fa))
+		defer delete(cs)
+		if fa.count <= fail_at {
+			testing.expect_value(t, err, nil)
+			testing.expect_value(t, string(cs), want)
+			break
+		}
+		testing.expectf(t, err == .Out_Of_Memory && cs == nil, "allocation %d failed, got %q, %v", fail_at, cs, err)
+	}
+}

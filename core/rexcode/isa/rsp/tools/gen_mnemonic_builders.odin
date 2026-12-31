@@ -408,7 +408,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, pad: int) {
 			strings.write_string(sb, " = 0")
 		}
 	}
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_string(sb, "(")
 	for p, i in params {
@@ -478,6 +478,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 // Each mnemonic has an inst_<mnem> constructor (returns an Instruction) and an
 // emit_<mnem> helper (appends to a ^[dynamic]Instruction). Vector operands with
 // an element selector (.VR_ELEM) take a trailing 'element: u8 = 0' parameter.
+
+import "base:runtime"
+import "core:rexcode/isa"
 
 `)
 }

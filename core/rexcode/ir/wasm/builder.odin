@@ -83,78 +83,80 @@ take_block :: proc(b: ^Builder, label: Id = ID_NONE) -> Block {
 
 // Stable per-operation operand backing.
 @(require_results)
-opbuf :: proc(b: ^Builder, ops: ..Operand) -> []Operand {
+opbuf :: proc(b: ^Builder, ops: ..Operand) -> (buf: []Operand, err: runtime.Allocator_Error) #optional_allocator_error {
 	if len(ops) == 0 {
-		return nil
+		return nil, nil
 	}
-	buf := make([]Operand, len(ops), b.alloc)
+	buf = make([]Operand, len(ops), b.alloc) or_return
 	copy(buf, ops)
-	return buf
+	return buf, nil
 }
 
 // Append an operation with the given operands, allocating their backing.
-emit :: proc(b: ^Builder, opcode: Opcode, operands: ..Operand) {
-	buf := opbuf(b, ..operands)
-	if _, err := append(&b.ops, operation(opcode, buf)); err != nil {
+emit :: proc(b: ^Builder, opcode: Opcode, operands: ..Operand) -> (err: runtime.Allocator_Error) {
+	buf := opbuf(b, ..operands) or_return
+	if _, err = append(&b.ops, operation(opcode, buf)); err != nil {
 		delete(buf, b.alloc)
 	}
+	return
 }
 
 // -----------------------------------------------------------------------------
 // Convenience emitters (a representative set; `emit` covers the rest)
 // -----------------------------------------------------------------------------
 
-emit_none  :: proc(b: ^Builder, opcode: Opcode) { emit(b, opcode) }
+emit_none  :: proc(b: ^Builder, opcode: Opcode) -> runtime.Allocator_Error { return emit(b, opcode) }
 
-emit_i32   :: proc(b: ^Builder, v: i32) { emit(b, .I32_CONST, op_i32(v)) }
-emit_i64   :: proc(b: ^Builder, v: i64) { emit(b, .I64_CONST, op_i64(v)) }
-emit_f32   :: proc(b: ^Builder, v: f32) { emit(b, .F32_CONST, op_f32(v)) }
-emit_f64   :: proc(b: ^Builder, v: f64) { emit(b, .F64_CONST, op_f64(v)) }
+emit_i32   :: proc(b: ^Builder, v: i32) -> runtime.Allocator_Error { return emit(b, .I32_CONST, op_i32(v)) }
+emit_i64   :: proc(b: ^Builder, v: i64) -> runtime.Allocator_Error { return emit(b, .I64_CONST, op_i64(v)) }
+emit_f32   :: proc(b: ^Builder, v: f32) -> runtime.Allocator_Error { return emit(b, .F32_CONST, op_f32(v)) }
+emit_f64   :: proc(b: ^Builder, v: f64) -> runtime.Allocator_Error { return emit(b, .F64_CONST, op_f64(v)) }
 
-emit_local_get  :: proc(b: ^Builder, n: u32) { emit(b, .LOCAL_GET,  op_local(n)) }
-emit_local_set  :: proc(b: ^Builder, n: u32) { emit(b, .LOCAL_SET,  op_local(n)) }
-emit_local_tee  :: proc(b: ^Builder, n: u32) { emit(b, .LOCAL_TEE,  op_local(n)) }
-emit_global_get :: proc(b: ^Builder, n: u32) { emit(b, .GLOBAL_GET, op_global(n)) }
-emit_global_set :: proc(b: ^Builder, n: u32) { emit(b, .GLOBAL_SET, op_global(n)) }
+emit_local_get  :: proc(b: ^Builder, n: u32) -> runtime.Allocator_Error { return emit(b, .LOCAL_GET,  op_local(n)) }
+emit_local_set  :: proc(b: ^Builder, n: u32) -> runtime.Allocator_Error { return emit(b, .LOCAL_SET,  op_local(n)) }
+emit_local_tee  :: proc(b: ^Builder, n: u32) -> runtime.Allocator_Error { return emit(b, .LOCAL_TEE,  op_local(n)) }
+emit_global_get :: proc(b: ^Builder, n: u32) -> runtime.Allocator_Error { return emit(b, .GLOBAL_GET, op_global(n)) }
+emit_global_set :: proc(b: ^Builder, n: u32) -> runtime.Allocator_Error { return emit(b, .GLOBAL_SET, op_global(n)) }
 
-emit_call :: proc(b: ^Builder, funcidx: u32) { emit(b, .CALL, op_func(funcidx)) }
-emit_call_indirect :: proc(b: ^Builder, typeidx: u32, tableidx: u32 = 0) {
-	emit(b, .CALL_INDIRECT, op_typeidx(typeidx), op_table(tableidx))
+emit_call :: proc(b: ^Builder, funcidx: u32) -> runtime.Allocator_Error { return emit(b, .CALL, op_func(funcidx)) }
+emit_call_indirect :: proc(b: ^Builder, typeidx: u32, tableidx: u32 = 0) -> runtime.Allocator_Error {
+	return emit(b, .CALL_INDIRECT, op_typeidx(typeidx), op_table(tableidx))
 }
 
-emit_block :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .BLOCK, op_blocktype(bt)) }
-emit_loop  :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .LOOP,  op_blocktype(bt)) }
-emit_if    :: proc(b: ^Builder, bt: Block_Type = nil) { emit(b, .IF,    op_blocktype(bt)) }
-emit_else  :: proc(b: ^Builder) { emit(b, .ELSE) }
-emit_end   :: proc(b: ^Builder) { emit(b, .END) }
+emit_block :: proc(b: ^Builder, bt: Block_Type = nil) -> runtime.Allocator_Error { return emit(b, .BLOCK, op_blocktype(bt)) }
+emit_loop  :: proc(b: ^Builder, bt: Block_Type = nil) -> runtime.Allocator_Error { return emit(b, .LOOP,  op_blocktype(bt)) }
+emit_if    :: proc(b: ^Builder, bt: Block_Type = nil) -> runtime.Allocator_Error { return emit(b, .IF,    op_blocktype(bt)) }
+emit_else  :: proc(b: ^Builder) -> runtime.Allocator_Error { return emit(b, .ELSE) }
+emit_end   :: proc(b: ^Builder) -> runtime.Allocator_Error { return emit(b, .END) }
 
-emit_br    :: proc(b: ^Builder, depth: u32) { emit(b, .BR,    op_labelidx(depth)) }
-emit_br_if :: proc(b: ^Builder, depth: u32) { emit(b, .BR_IF, op_labelidx(depth)) }
+emit_br    :: proc(b: ^Builder, depth: u32) -> runtime.Allocator_Error { return emit(b, .BR,    op_labelidx(depth)) }
+emit_br_if :: proc(b: ^Builder, depth: u32) -> runtime.Allocator_Error { return emit(b, .BR_IF, op_labelidx(depth)) }
 
 // br_table: operands are [default, case0, case1, ...], every entry a label depth.
-emit_br_table :: proc(b: ^Builder, targets: []u32, default_depth: u32) {
-	buf := make([]Operand, len(targets)+1, b.alloc)
+emit_br_table :: proc(b: ^Builder, targets: []u32, default_depth: u32) -> (err: runtime.Allocator_Error) {
+	buf := make([]Operand, len(targets)+1, b.alloc) or_return
 	buf[0] = op_labelidx(default_depth)
 	for t, i in targets {
 		buf[i+1] = op_labelidx(t)
 	}
-	if _, err := append(&b.ops, operation(.BR_TABLE, buf)); err != nil {
+	if _, err = append(&b.ops, operation(.BR_TABLE, buf)); err != nil {
 		delete(buf, b.alloc)
 	}
+	return
 }
 
-emit_return      :: proc(b: ^Builder) { emit(b, .RETURN) }
-emit_unreachable :: proc(b: ^Builder) { emit(b, .UNREACHABLE) }
+emit_return      :: proc(b: ^Builder) -> runtime.Allocator_Error { return emit(b, .RETURN) }
+emit_unreachable :: proc(b: ^Builder) -> runtime.Allocator_Error { return emit(b, .UNREACHABLE) }
 
-emit_load  :: proc(b: ^Builder, opcode: Opcode, ma: Memarg) { emit(b, opcode, op_memarg(ma)) }
-emit_store :: proc(b: ^Builder, opcode: Opcode, ma: Memarg) { emit(b, opcode, op_memarg(ma)) }
+emit_load  :: proc(b: ^Builder, opcode: Opcode, ma: Memarg) -> runtime.Allocator_Error { return emit(b, opcode, op_memarg(ma)) }
+emit_store :: proc(b: ^Builder, opcode: Opcode, ma: Memarg) -> runtime.Allocator_Error { return emit(b, opcode, op_memarg(ma)) }
 
 // v128.const / i8x16.shuffle: the 16-byte immediate as two ATTRIBUTE halves.
-emit_v128_const :: proc(b: ^Builder, value: [16]u8) {
+emit_v128_const :: proc(b: ^Builder, value: [16]u8) -> runtime.Allocator_Error {
 	lo, hi := op_v128(value)
-	emit(b, .V128_CONST, lo, hi)
+	return emit(b, .V128_CONST, lo, hi)
 }
-emit_shuffle :: proc(b: ^Builder, lanes: [16]u8) {
+emit_shuffle :: proc(b: ^Builder, lanes: [16]u8) -> runtime.Allocator_Error {
 	lo, hi := op_v128(lanes)
-	emit(b, .I8X16_SHUFFLE, lo, hi)
+	return emit(b, .I8X16_SHUFFLE, lo, hi)
 }

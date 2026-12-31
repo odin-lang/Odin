@@ -2,6 +2,7 @@
 
 package rexcode_mos6502
 
+import "base:runtime"
 import "core:rexcode/isa"
 
 // =============================================================================
@@ -42,16 +43,17 @@ encode_max_relocation_count :: #force_inline proc "contextless" (instructions: [
 // Pre-size the caller's encode outputs (code grown by length so code[:] is a
 // valid emit target; relocs reserved by capacity) so the encode hot path never
 // reallocates. Allocates no new buffers; pass nil to skip either array.
-encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) {
+encode_reserve :: proc(code: ^[dynamic]u8, relocs: ^[dynamic]Relocation, instructions: []Instruction) -> (err: runtime.Allocator_Error) {
 	if code != nil {
 		size := encode_max_code_size(instructions)
 		if len(code) < size {
-			resize(code, size)
+			resize(code, size) or_return
 		}
 	}
 	if relocs != nil {
-		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions))
+		reserve(relocs, len(relocs) + encode_max_relocation_count(instructions)) or_return
 	}
+	return
 }
 
 encode :: proc(
@@ -64,10 +66,14 @@ encode :: proc(
 	base_address: u64  = 0,
 ) -> (byte_count: u32, ok: bool) {
 	n_inst := u32(len(instructions))
-	errors_start  := u32(len(errors))
+	ok = true
 	pending_start := u32(len(relocs))
 
-	inst_offsets := make([]u32, n_inst, context.temp_allocator)
+	inst_offsets, err := make([]u32, n_inst, context.temp_allocator)
+	if err != nil {
+		isa.report_error(errors, 0, .OUT_OF_MEMORY, &ok)
+		return
+	}
 
 	// ---- PASS 1 -----------------------------------------------------------
 	for i in 0..<n_inst {
@@ -77,7 +83,7 @@ encode :: proc(
 		form := find_form_inline(inst, u16(i), errors) or_return
 
 		if byte_count + u32(form.length) > u32(len(code)) {
-			append(errors, Error{inst_idx = i, code = .BUFFER_OVERFLOW})
+			isa.report_error(errors, i, .BUFFER_OVERFLOW, &ok)
 			return
 		}
 
@@ -85,9 +91,12 @@ encode :: proc(
 		code[byte_count] = form.opcode
 
 		// Operand bytes
-		if form.enc[0] != .NONE { pack_operand_inline(&inst.ops[0], form.enc[0], byte_count, u16(i), code, relocs) }
-		if form.enc[1] != .NONE { pack_operand_inline(&inst.ops[1], form.enc[1], byte_count, u16(i), code, relocs) }
-		if form.enc[2] != .NONE { pack_operand_inline(&inst.ops[2], form.enc[2], byte_count, u16(i), code, relocs) }
+		if form.enc[0] != .NONE { pack_operand_inline(&inst.ops[0], form.enc[0], byte_count, u16(i), code, relocs, errors, &ok) }
+		if form.enc[1] != .NONE { pack_operand_inline(&inst.ops[1], form.enc[1], byte_count, u16(i), code, relocs, errors, &ok) }
+		if form.enc[2] != .NONE { pack_operand_inline(&inst.ops[2], form.enc[2], byte_count, u16(i), code, relocs, errors, &ok) }
+		if !ok {
+			return
+		}
 
 		inst.length = form.length
 		byte_count += u32(form.length)
@@ -97,7 +106,6 @@ encode :: proc(
 	isa.rewrite_label_defs_to_offsets(label_defs, inst_offsets)
 
 	if !resolve {
-		ok = u32(len(errors)) == errors_start
 		return
 	}
 
@@ -106,7 +114,7 @@ encode :: proc(
 	write_idx := pending_start
 	for read_idx in pending_start..<n_relocs {
 		r := relocs[read_idx]
-		if resolve_relocation_inline(code, label_defs, &r, base_address, errors) {
+		if resolve_relocation_inline(code, label_defs, &r, base_address, errors, &ok) {
 			continue
 		}
 		if write_idx != read_idx {
@@ -117,8 +125,6 @@ encode :: proc(
 	if write_idx != n_relocs {
 		resize(relocs, int(write_idx))
 	}
-
-	ok = u32(len(errors)) == errors_start
 	return
 }
 
@@ -192,6 +198,8 @@ pack_operand_inline :: #force_inline proc(
 	inst_idx: u16,
 	code:     []u8,
 	relocs:   ^[dynamic]Relocation,
+	errors:   ^[dynamic]Error,
+	ok:       ^bool,
 ) {
 	switch enc {
 	case .NONE, .IMPL:
@@ -205,19 +213,19 @@ pack_operand_inline :: #force_inline proc(
 
 	case .BYTE_1_REL:
 		// PC-relative branch -- emit reloc; pass 2 fills the byte.
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc + 1, label_id = u32(op.relative),
 			type = .REL8, size = 1, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		code[pc+1] = 0
 
 	case .WORD_1_ADDR:
 		// Either a literal 16-bit address or a label resolving to one.
 		if op.kind == .RELATIVE {
-			append(relocs, Relocation{
+			isa.append_or_report(relocs, Relocation{
 				offset = pc + 1, label_id = u32(op.relative),
 				type = .ABS16, size = 2, inst_idx = inst_idx,
-			})
+			}, errors, u32(inst_idx), ok)
 			code[pc+1] = 0
 			code[pc+2] = 0
 		} else {
@@ -228,10 +236,10 @@ pack_operand_inline :: #force_inline proc(
 
 	case .BYTE_2_REL:
 		// BBR/BBS: rel byte at offset 2 (zp byte at offset 1 was already packed).
-		append(relocs, Relocation{
+		isa.append_or_report(relocs, Relocation{
 			offset = pc + 2, label_id = u32(op.relative),
 			type = .REL8, size = 1, inst_idx = inst_idx,
-		})
+		}, errors, u32(inst_idx), ok)
 		code[pc+2] = 0
 
 	case .WORD_1:
@@ -267,6 +275,7 @@ resolve_relocation_inline :: #force_inline proc(
 	relocation:   ^Relocation,
 	base_address: u64,
 	errors:       ^[dynamic]Error,
+	ok:           ^bool,
 ) -> bool {
 	if int(relocation.label_id) >= len(label_defs) {
 		return false
@@ -284,7 +293,7 @@ resolve_relocation_inline :: #force_inline proc(
 		next_pc := relocation.offset + 1
 		rel := i32(target) - i32(next_pc) + relocation.addend
 		if rel < -128 || rel > 127 {
-			append(errors, Error{inst_idx = u32(relocation.inst_idx), code = .LABEL_OUT_OF_RANGE})
+			isa.report_error(errors, u32(relocation.inst_idx), .LABEL_OUT_OF_RANGE, ok)
 			code[relocation.offset] = u8(i8(rel))   // truncate so it's at least visible
 			return true
 		}

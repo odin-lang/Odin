@@ -1,8 +1,10 @@
 package rexcode_wasm
 
+import "base:runtime"
 import "core:fmt"
 import "core:io"
 import "core:os"
+import "core:rexcode/ir"
 import "core:strings"
 
 // =============================================================================
@@ -60,34 +62,44 @@ DEFAULT_WAT_OPTIONS :: WAT_Options{
 	indent_unit = "  ",
 }
 
-print_wat :: proc(m: Module, file: ^os.File, opts := DEFAULT_WAT_OPTIONS) {
-	sb := strings.builder_make(context.allocator)
-	defer strings.builder_destroy(&sb)
-	sbprint_wat(&sb, m, opts)
-	os.write_string(file, strings.to_string(sb))
+// Writes nothing if an allocation failed.
+print_wat :: proc(m: Module, file: ^os.File, opts := DEFAULT_WAT_OPTIONS) -> (err: runtime.Allocator_Error) {
+	text := aprint_wat(m, opts, context.allocator) or_return
+	defer delete(text)
+	os.write_string(file, text)
+	return
 }
 
-fprint_wat :: proc(w: io.Writer, m: Module, opts := DEFAULT_WAT_OPTIONS) {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint_wat(&sb, m, opts)
-	io.write_string(w, strings.to_string(sb))
+// Writes nothing if an allocation failed.
+fprint_wat :: proc(w: io.Writer, m: Module, opts := DEFAULT_WAT_OPTIONS) -> (err: runtime.Allocator_Error) {
+	io.write_string(w, tprint_wat(m, opts) or_return)
+	return
 }
 
 // Allocates the result with `allocator` (caller owns it).
-aprint_wat :: proc(m: Module, opts := DEFAULT_WAT_OPTIONS, allocator := context.allocator) -> string {
-	sb := strings.builder_make(allocator)
-	sbprint_wat(&sb, m, opts)
-	return strings.to_string(sb)
+// "" and .Out_Of_Memory if an allocation failed.
+aprint_wat :: proc(m: Module, opts := DEFAULT_WAT_OPTIONS, allocator := context.allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	checked: ir.Checked_Allocator
+	sb := strings.builder_make(ir.checked_allocator(&checked, allocator))
+	if sbprint_wat(&sb, m, opts) != nil || checked.failed {
+		strings.builder_destroy(&sb)
+		return "", .Out_Of_Memory
+	}
+	return strings.to_string(sb), nil
 }
 
 // Result lives in the temp allocator.
-tprint_wat :: proc(m: Module, opts := DEFAULT_WAT_OPTIONS) -> string {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint_wat(&sb, m, opts)
-	return strings.to_string(sb)
+// "" and .Out_Of_Memory if an allocation failed.
+tprint_wat :: proc(m: Module, opts := DEFAULT_WAT_OPTIONS) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	return aprint_wat(m, opts, context.temp_allocator)
 }
 
-sbprint_wat :: proc(sb: ^strings.Builder, m: Module, opts := DEFAULT_WAT_OPTIONS) {
+// .Out_Of_Memory if its scratch on the temp allocator (constant expressions) failed.
+// Like fmt.sbprint, a failed write to `sb` itself is not reported.
+sbprint_wat :: proc(sb: ^strings.Builder, m: Module, opts := DEFAULT_WAT_OPTIONS) -> (err: runtime.Allocator_Error) {
+	scratch: ir.Checked_Allocator
+	context.temp_allocator = ir.checked_allocator(&scratch, context.temp_allocator)
+
 	unit := opts.indent_unit
 	if unit == "" {
 		unit = "  "
@@ -156,6 +168,11 @@ sbprint_wat :: proc(sb: ^strings.Builder, m: Module, opts := DEFAULT_WAT_OPTIONS
 
 	wat_write_elements(sb, m, unit)
 	wat_write_data    (sb, m, unit)
+
+	if scratch.failed {
+		return .Out_Of_Memory
+	}
+	return
 }
 
 wat_write_sub_type :: proc(sb: ^strings.Builder, t: Sub_Type) {

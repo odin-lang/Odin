@@ -237,6 +237,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 //   REL16/21/26, REL_J26  -> u32 label id (op_label)
 //   MEM                   -> Memory       (op_mem)
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 `)
 }
 
@@ -506,7 +509,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, pad: int) {
 	for n := pad - len(entry.proc_name); n > 0; n -= 1 { strings.write_byte(sb, ' ') }
 	strings.write_string(sb, " :: #force_inline proc(")
 	strings.write_string(sb, params)
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_string(sb, "(")
 	for i in 0..<sig.count {

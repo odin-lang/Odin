@@ -3790,6 +3790,9 @@ main :: proc() {
 	log_header("LABEL_MAP TESTS")
 	run_label_map_tests()
 
+	log_header("ALLOCATION FAILURES")
+	run_oom_tests()
+
 	log_header("TYPED BUILDER CONSISTENCY")
 	run_typed_builder_tests()
 

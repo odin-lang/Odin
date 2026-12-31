@@ -305,7 +305,7 @@ write_emit_body :: proc(sb: ^strings.Builder, entry: Proc_Entry) {
 	sig   := entry.sig
 	names := param_names(sig)
 
-	strings.write_string(sb, "append_elem(instructions, ")
+	strings.write_string(sb, "isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_byte(sb, '(')
 	for i in 0..<sig.count {
@@ -353,7 +353,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, pad: int) {
 		names2 := names
 		write_params(sb, entry.sig, names2)
 	}
-	strings.write_string(sb, ") { ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return ")
 	write_emit_body(sb, entry)
 	strings.write_string(sb, " }\n")
 }
@@ -546,6 +546,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 //
 // Register operands take the typed GPR / FPR enums (registers.odin); immediates
 // take i64; PC-relative targets take a u32 label id; memory takes Memory.
+
+import "base:runtime"
+import "core:rexcode/isa"
 
 `)
 }

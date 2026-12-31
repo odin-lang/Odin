@@ -5,41 +5,10 @@ package test_core_xml
 // makes must yield Allocation_Failed, and `destroy` must free everything the
 // parse allocated before it failed.
 
-import "base:runtime"
 import "core:encoding/xml"
 import "core:mem"
 import "core:strings"
 import "core:testing"
-
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
 
 // Puts every kind of allocation on the sweep: the copy of the input, the
 // prologue's attributes, a comment before the root and one inside it, an
@@ -85,8 +54,8 @@ sweep_parse :: proc(t: ^testing.T, data: string, options: xml.Options, elements 
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
-		doc, err := oom_parse(data, path, options, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+		doc, err := oom_parse(data, path, options, mem.failing_allocator(&fa))
 		total = fa.count
 		testing.expect_value(t, err, xml.Error.None, loc)
 		if elements >= 0 {
@@ -103,8 +72,8 @@ sweep_parse :: proc(t: ^testing.T, data: string, options: xml.Options, elements 
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		doc, err := oom_parse(data, path, options, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		doc, err := oom_parse(data, path, options, mem.failing_allocator(&fa))
 		testing.expectf(t, err == .Allocation_Failed, "k=%d of %d: got %v", k, total, err, loc = loc)
 		xml.destroy(doc)
 		testing.expectf(t, len(track.allocation_map) == 0, "k=%d of %d: %d leaked", k, total, len(track.allocation_map), loc = loc)

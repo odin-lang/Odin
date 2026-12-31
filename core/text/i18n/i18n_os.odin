@@ -14,6 +14,9 @@ import "core:os"
 @(private)
 read_file :: proc(filename: string, allocator: runtime.Allocator) -> (data: []u8, err: Error) {
 	file_data, file_err := os.read_entire_file(filename, allocator)
+	if _, is_alloc_err := file_err.(runtime.Allocator_Error); is_alloc_err {
+		return {}, .Allocation_Failed
+	}
 	if file_err != nil {
 		return {}, .File_Error
 	}

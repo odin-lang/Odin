@@ -260,4 +260,5 @@ main :: proc() {
 	run_encoder_tests()
 	run_decoder_tests()
 	run_printer_tests()
+	run_oom_tests()
 }

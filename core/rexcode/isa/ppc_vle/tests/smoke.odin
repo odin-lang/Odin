@@ -62,4 +62,5 @@ main :: proc() {
 	run_roundtrip()
 	run_smoke()
 	run_branch_test()
+	run_oom_tests()
 }

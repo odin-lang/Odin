@@ -2,6 +2,7 @@
 
 package rexcode_x86
 
+import "base:runtime"
 import "core:fmt"
 import "core:rexcode/isa"
 
@@ -1279,11 +1280,12 @@ decode_reserve :: proc(
 	label_defs:   ^[dynamic]Label_Definition,
 	data:         []u8,
 	exact:        bool = false,
-) {
+) -> (err: runtime.Allocator_Error) {
 	n := exact ? decode_max_instruction_count(data) : decode_estimate_instruction_count(data)
-	if instructions != nil { reserve(instructions, len(instructions) + n) }
-	if inst_info    != nil { reserve(inst_info,    len(inst_info)    + n) }
-	if label_defs   != nil { reserve(label_defs,   len(label_defs)   + n) }
+	if instructions != nil { reserve(instructions, len(instructions) + n) or_return }
+	if inst_info    != nil { reserve(inst_info,    len(inst_info)    + n) or_return }
+	if label_defs   != nil { reserve(label_defs,   len(label_defs)   + n) or_return }
+	return
 }
 
 // =============================================================================
@@ -1315,6 +1317,9 @@ decode_reserve :: proc(
 // to give labels proper names. If empty or missing info, labels get placeholder
 // names based on offset when printed.
 //
+// A failed allocation (an output array, or scratch on context.allocator) stops
+// decoding and is reported as OUT_OF_MEMORY with ok = false.
+//
 decode :: proc(
 	data:         []u8,
 	relocs:       []Relocation,
@@ -1339,7 +1344,8 @@ decode :: proc(
 	data_length := u32(len(data))
 
 	// (Callers that want the hot path to never reallocate the output arrays
-	// pre-size them with decode_reserve(); decode() itself does not allocate.)
+	// pre-size them with decode_reserve(); decode() itself only allocates its
+	// branch-target and label-inference scratch on context.allocator.)
 
 	// Track branch targets for label inference (resolved in pass 2 by isa).
 	pending_branches: [dynamic]isa.Branch_Target
@@ -1349,7 +1355,7 @@ decode :: proc(
 	// PASS 1: Decode all instructions, collect branch targets
 	// =========================================================================
 
-	for byte_count < data_length {
+	decode_loop: for byte_count < data_length {
 		inst: Instruction
 		info: Instruction_Info
 
@@ -1377,8 +1383,9 @@ decode :: proc(
 			inst.length        = u8(state.position)
 			info.rep           = .NONE
 			info.has_lock      = true
-			append(instructions, inst)
-			append(inst_info, info)
+			if !isa.append_decoded(instructions, inst_info, inst, info, errors, u32(len(instructions)), &ok) {
+				break
+			}
 			byte_count += u32(state.position)
 			continue
 		}
@@ -1416,8 +1423,9 @@ decode :: proc(
 				info.rep      = inst.flags.rep
 				info.segment  = state.segment
 
-				append(instructions, inst)
-				append(inst_info, info)
+				if !isa.append_decoded(instructions, inst_info, inst, info, errors, u32(len(instructions)), &ok) {
+					break
+				}
 				byte_count += u32(state.position)
 				continue
 			}
@@ -1505,17 +1513,21 @@ decode :: proc(
 				// Compute absolute target address
 				target := i64(inst_end) + op.relative
 				if target >= 0 {
-					append(&pending_branches, isa.Branch_Target{
+					branch := isa.Branch_Target{
 						inst_idx = u32(len(instructions)),
 						op_idx   = op_idx,
 						target   = u32(target),
-					})
+					}
+					if !isa.append_or_report(&pending_branches, branch, errors, u32(len(instructions)), &ok) {
+						break decode_loop
+					}
 				}
 			}
 		}
 
-		append(instructions, inst)
-		append(inst_info, info)
+		if !isa.append_decoded(instructions, inst_info, inst, info, errors, u32(len(instructions)), &ok) {
+			break
+		}
 
 		byte_count += u32(state.position)
 	}
@@ -1524,7 +1536,9 @@ decode :: proc(
 	// PASS 2: Infer labels from branch targets within the decoded region
 	// =========================================================================
 
-	isa.infer_labels_from_branches(pending_branches[:], byte_count, label_defs, relocs)
+	if isa.infer_labels_from_branches(pending_branches[:], byte_count, label_defs, relocs) != nil {
+		isa.report_error(errors, u32(len(instructions)), .OUT_OF_MEMORY, &ok)
+	}
 
 	return
 }

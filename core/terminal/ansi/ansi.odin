@@ -1,5 +1,6 @@
 package ansi
 
+import "base:runtime"
 import "core:fmt"
 
 BEL     :: "\a" // Bell
@@ -145,7 +146,7 @@ CLIPBOARD    :: "52" // Followed by ";c;<Base64-encoded string>" ST.
 // lengths of their string arguments and have no fixed maximum buffer size.
 CURSOR_SEQUENCE_BUF_MAX :: 4 + 6 * size_of(int)
 
-sgr_alloc :: proc(code: string, allocator := context.temp_allocator) -> string {
+sgr_alloc :: proc(code: string, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%s%s", CSI, code, SGR, allocator = allocator)
 }
 
@@ -160,7 +161,7 @@ sgr :: proc {
 	sgr_buf,
 }
 
-color_alloc :: proc(text: any, codes: string, allocator := context.temp_allocator) -> string {
+color_alloc :: proc(text: any, codes: string, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%s%s%v%s%s", CSI, codes, SGR, text, CSI, RESET + SGR, allocator = allocator)
 }
 
@@ -216,7 +217,7 @@ exit_alt_screen :: proc() -> string {
 	return CSI + DECASB_EXIT
 }
 
-move_cursor_alloc :: proc(row, column: int, allocator := context.temp_allocator) -> string {
+move_cursor_alloc :: proc(row, column: int, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i;%i%s", CSI, row, column, CUP, allocator = allocator)
 }
 
@@ -229,7 +230,7 @@ move_cursor :: proc {
 	move_cursor_buf,
 }
 
-move_cursor_up_alloc :: proc(count := 1, allocator := context.temp_allocator) -> string {
+move_cursor_up_alloc :: proc(count := 1, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i%s", CSI, count, CUU, allocator = allocator)
 }
 
@@ -242,7 +243,7 @@ move_cursor_up :: proc {
 	move_cursor_up_buf,
 }
 
-move_cursor_down_alloc :: proc(count := 1, allocator := context.temp_allocator) -> string {
+move_cursor_down_alloc :: proc(count := 1, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i%s", CSI, count, CUD, allocator = allocator)
 }
 
@@ -255,7 +256,7 @@ move_cursor_down :: proc {
 	move_cursor_down_buf,
 }
 
-move_cursor_forward_alloc :: proc(count := 1, allocator := context.temp_allocator) -> string {
+move_cursor_forward_alloc :: proc(count := 1, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i%s", CSI, count, CUF, allocator = allocator)
 }
 
@@ -268,7 +269,7 @@ move_cursor_forward :: proc {
 	move_cursor_forward_buf,
 }
 
-move_cursor_backward_alloc :: proc(count := 1, allocator := context.temp_allocator) -> string {
+move_cursor_backward_alloc :: proc(count := 1, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i%s", CSI, count, CUB, allocator = allocator)
 }
 
@@ -281,7 +282,7 @@ move_cursor_backward :: proc {
 	move_cursor_backward_buf,
 }
 
-move_cursor_previous_line_alloc :: proc(count := 1, allocator := context.temp_allocator) -> string {
+move_cursor_previous_line_alloc :: proc(count := 1, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
 	return fmt.aprintf("%s%i%s", CSI, count, CPL, allocator = allocator)
 }
 

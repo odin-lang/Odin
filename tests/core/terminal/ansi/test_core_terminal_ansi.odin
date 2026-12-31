@@ -1,5 +1,6 @@
 package test_core_terminal_ansi
 
+import "core:mem"
 import "core:terminal/ansi"
 import "core:testing"
 
@@ -31,4 +32,21 @@ test_cursor_movement_buffer_overloads :: proc(t: ^testing.T) {
 	testing.expect_value(t, ansi.move_cursor_forward(buf[:], 5), "\x1b[5C")
 	testing.expect_value(t, ansi.move_cursor_backward(buf[:], 2), "\x1b[2D")
 	testing.expect_value(t, ansi.move_cursor_previous_line(buf[:], 4), "\x1b[4F")
+}
+
+// A failed allocation is reported, instead of an escape sequence with pieces missing.
+@(test)
+test_alloc_allocation_failures :: proc(t: ^testing.T) {
+	for fail_at := 0; ; fail_at += 1 {
+		fa: mem.Failing_Allocator
+		mem.failing_allocator_init(&fa, context.allocator, fail_at)
+		s, err := ansi.color_alloc("hello, coloured world", "1;31", mem.failing_allocator(&fa))
+		defer delete(s)
+		if fa.count <= fail_at {
+			testing.expect_value(t, err, nil)
+			testing.expect_value(t, s, "\x1b[1;31mhello, coloured world\x1b[0m")
+			break
+		}
+		testing.expectf(t, err == .Out_Of_Memory && s == "", "allocation %d failed, got %q, %v", fail_at, s, err)
+	}
 }

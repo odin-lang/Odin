@@ -590,4 +590,5 @@ main :: proc() {
 	run_pipeline_tests()
 	run_smoke()
 	run_sweep_tests()
+	run_oom_tests()
 }

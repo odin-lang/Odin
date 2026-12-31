@@ -6,45 +6,14 @@ package test_core_x509
 // fail point across every allocation site (and verifying zero leaked
 // blocks after each) exercises every OOM path and its unwind.
 
-import "base:runtime"
 import "core:mem"
 import "core:crypto/x509"
 import "core:testing"
 import "core:time"
 
-// Failing_Allocator passes through to a backing allocator but returns
+// mem.Failing_Allocator passes through to a backing allocator but returns
 // Out_Of_Memory on the (fail_at)-th allocation request, counting only
 // the allocating modes.
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int, // -1 = never fail
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
-
 @(test)
 test_oom_parse_sweep :: proc(t: ^testing.T) {
 	// A cert that drives all three table allocations (extensions, DNS
@@ -57,10 +26,10 @@ test_oom_parse_sweep :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
-		cert, err := x509.parse(der, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+		cert, err := x509.parse(der, mem.failing_allocator(&fa))
 		testing.expect_value(t, err, x509.Error.None)
-		x509.destroy(&cert, failing_allocator(&fa))
+		x509.destroy(&cert, mem.failing_allocator(&fa))
 		total = fa.count
 		testing.expect(t, total >= 3, "expected at least 3 allocation sites")
 		testing.expect_value(t, len(track.allocation_map), 0)
@@ -73,13 +42,13 @@ test_oom_parse_sweep :: proc(t: ^testing.T) {
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
 
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		cert, err := x509.parse(der, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		cert, err := x509.parse(der, mem.failing_allocator(&fa))
 
 		if err == .None {
 			// This allocation site wasn't on the parse path for this
 			// input; clean up and move on.
-			x509.destroy(&cert, failing_allocator(&fa))
+			x509.destroy(&cert, mem.failing_allocator(&fa))
 		} else {
 			testing.expectf(t, err == .Allocation_Failed,
 				"fail_at=%d: expected Allocation_Failed, got %v", k, err)
@@ -111,10 +80,10 @@ test_oom_verify_chain :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
-		chain, err := x509.verify_chain(&leaf, opts, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+		chain, err := x509.verify_chain(&leaf, opts, mem.failing_allocator(&fa))
 		testing.expect_value(t, err, x509.Error.None)
-		delete(chain, failing_allocator(&fa))
+		delete(chain, mem.failing_allocator(&fa))
 		total = fa.count
 		testing.expect(t, total >= 1, "verify_chain should allocate at least once")
 		testing.expect_value(t, len(track.allocation_map), 0)
@@ -124,10 +93,10 @@ test_oom_verify_chain :: proc(t: ^testing.T) {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
 		defer mem.tracking_allocator_destroy(&track)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
-		chain, err := x509.verify_chain(&leaf, opts, failing_allocator(&fa))
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = k}
+		chain, err := x509.verify_chain(&leaf, opts, mem.failing_allocator(&fa))
 		if err == .None {
-			delete(chain, failing_allocator(&fa))
+			delete(chain, mem.failing_allocator(&fa))
 		} else {
 			testing.expectf(t, err == .Allocation_Failed,
 				"fail_at=%d: expected Allocation_Failed, got %v", k, err)

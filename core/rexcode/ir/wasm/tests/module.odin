@@ -316,7 +316,7 @@ test_errors_name_their_offset :: proc(t: ^testing.T) {
 	testing.expectf(t, !ok && len(errors) > 0 && errors[0].location == 23 && errors[0].code == .INVALID_OPCODE, "body error: %v", errors[:])
 }
 
-@(private="file")
+@(private)
 sample_module :: proc() -> []u8 {
 	return module_bytes(
 		section(.TYPE, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f),

@@ -30,12 +30,18 @@ decode_expr :: proc(
 	errors:    ^[dynamic]Error,
 	allocator := context.allocator,
 ) -> (byte_count: u32, ok: bool) {
+	blocks, berr := make([]Block, 1, allocator)
+	funcs, ferr := make([]Function, 1, allocator)
+	if berr != nil || ferr != nil {
+		delete(blocks, allocator)
+		delete(funcs, allocator)
+		append(errors, Error{location = 0, code = .OUT_OF_MEMORY})
+		return 0, false
+	}
 	ops: []Operation
 	ops, byte_count, ok = decode_ops(data, nil, errors, allocator)
 
-	blocks := make([]Block, 1, allocator)
 	blocks[0] = Block{id = ID_NONE, ops = ops}
-	funcs := make([]Function, 1, allocator)
 	funcs[0] = Function{blocks = blocks, signature = TYPE_NONE}
 
 	m.base.dataflow  = .STACK
@@ -53,31 +59,51 @@ decode_ops :: proc(
 	errors:    ^[dynamic]Error,
 	allocator := context.allocator,
 ) -> (ops: []Operation, byte_count: u32, ok: bool) {
-	errors_start := u32(len(errors))
+	err: runtime.Allocator_Error
+	ops, byte_count, ok, err = _decode_ops(data, relocs, errors, allocator)
+	if err != nil {
+		append(errors, Error{location = byte_count, code = .OUT_OF_MEMORY})
+	}
+	return
+}
+
+// decode_ops, returning an allocation failure instead of reporting it (the
+// stream stops there), so the container decode can report it once and stop.
+@(private)
+_decode_ops :: proc(
+	data:      []u8,
+	relocs:    []Relocation,
+	errors:    ^[dynamic]Error,
+	allocator: runtime.Allocator,
+) -> (ops: []Operation, byte_count: u32, ok: bool, err: runtime.Allocator_Error) {
+	ok = true
 	acc := make([dynamic]Operation, allocator)
 	n := u32(len(data))
 
 	for byte_count < n {
-		op, next, dok := decode_one(data, relocs, byte_count, allocator)
+		op, next, oerr, dok := _decode_one(data, relocs, byte_count, allocator)
+		if oerr != nil {
+			err = oerr
+			break
+		}
 		if !dok {
+			ok = false
 			append(errors, Error{location = byte_count, code = .INVALID_OPCODE})
-			if _, err := append(&acc, operation(.INVALID)); err != nil {
-				append(errors, Error{location = byte_count, code = .MALFORMED_MODULE})
+			if _, err = append(&acc, operation(.INVALID)); err != nil {
 				break
 			}
 			byte_count += 1
 			continue
 		}
-		if _, err := append(&acc, op); err != nil {
+		if _, err = append(&acc, op); err != nil {
 			delete(op.operands, allocator)
-			append(errors, Error{location = byte_count, code = .MALFORMED_MODULE})
 			break
 		}
 		byte_count = next
 	}
 
 	ops = acc[:]
-	ok = u32(len(errors)) == errors_start
+	ok = ok && err == nil
 	return
 }
 
@@ -88,6 +114,18 @@ decode_one :: proc(
 	pc:        u32,
 	allocator: runtime.Allocator,
 ) -> (op: Operation, next: u32, ok: bool) {
+	op, next, _, ok = _decode_one(data, relocs, pc, allocator)
+	return
+}
+
+// decode_one, also telling a failed allocation apart from invalid input.
+@(private, require_results)
+_decode_one :: proc(
+	data:      []u8,
+	relocs:    []Relocation,
+	pc:        u32,
+	allocator: runtime.Allocator,
+) -> (op: Operation, next: u32, err: runtime.Allocator_Error, ok: bool) {
 	off := pc
 	if off >= u32(len(data)) {
 		next = pc
@@ -124,7 +162,7 @@ decode_one :: proc(
 	defer if !ok {
 		delete(operands)
 	}
-	if reserve(&operands, imm_operand_count(form)) != nil {
+	if err = reserve(&operands, imm_operand_count(form)); err != nil {
 		next = pc
 		return
 	}
@@ -195,6 +233,11 @@ decode_one :: proc(
 				next = pc
 				return
 			}
+			// imm_operand_count does not count the clauses: up to 3 operands each
+			if err = reserve(&operands, len(operands) + 3 * int(count)); err != nil {
+				next = pc
+				return
+			}
 			for _ in 0..<count {
 				if off >= u32(len(data)) || data[off] > u8(max(Catch_Kind)) {
 					next = pc
@@ -232,7 +275,7 @@ decode_one :: proc(
 				return
 			}
 			default_index := len(operands)
-			if reserve(&operands, len(operands) + int(count) + 1) != nil {
+			if err = reserve(&operands, len(operands) + int(count) + 1); err != nil {
 				next = pc
 				return
 			}
@@ -278,7 +321,7 @@ decode_one :: proc(
 				next = pc
 				return
 			}
-			if reserve(&operands, len(operands) + int(count)) != nil {
+			if err = reserve(&operands, len(operands) + int(count)); err != nil {
 				next = pc
 				return
 			}

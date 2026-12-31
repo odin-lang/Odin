@@ -686,7 +686,7 @@ write_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, pad: int) {
 	for n := pad - len(entry.proc_name); n > 0; n -= 1 { strings.write_byte(sb, ' ') }
 	strings.write_string(sb, " :: #force_inline proc(")
 	strings.write_string(sb, strings.to_string(pstr))
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_byte(sb, '(')
 	strings.write_string(sb, strings.to_string(astr))
@@ -902,6 +902,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 // variants, or NEON arrangement / SVE element-size variants which are all
 // passed as a Register/u8) collapse to one builder; the encoder's matcher
 // disambiguates by register class / size at encode time.
+
+import "base:runtime"
+import "core:rexcode/isa"
 
 `)
 }

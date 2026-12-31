@@ -2,6 +2,7 @@
 
 package rexcode_ppc_vle
 
+import "base:runtime"
 import "core:rexcode/isa"
 
 // =============================================================================
@@ -27,12 +28,12 @@ decode :: proc(
 	errors:       ^[dynamic]Error,
 ) -> (byte_count: u32, ok: bool) {
 	n_bytes := u32(len(data)) & ~u32(1)
-	errors_start := u32(len(errors))
+	ok = true
 
 	pending_branches: [dynamic]isa.Branch_Target
 	defer delete(pending_branches)
 
-	for byte_count < n_bytes {
+	decode_loop: for byte_count < n_bytes {
 		if byte_count + 2 > n_bytes { break }
 		hw := u32(read_u16_be(data, byte_count))
 
@@ -45,7 +46,7 @@ decode :: proc(
 
 		if !matched {
 			if byte_count + 4 > n_bytes {
-				append(errors, Error{inst_idx = byte_count, code = .BUFFER_TOO_SHORT})
+				isa.report_error(errors, byte_count, .BUFFER_TOO_SHORT, &ok)
 				break
 			}
 			word := (hw << 16) | u32(read_u16_be(data, byte_count + 2))
@@ -54,7 +55,7 @@ decode :: proc(
 		}
 
 		if !matched {
-			append(errors, Error{inst_idx = byte_count, code = .INVALID_OPCODE})
+			isa.report_error(errors, byte_count, .INVALID_OPCODE, &ok)
 			inst = Instruction{mnemonic = .INVALID, length = 2, mode = .PPC32_VLE}
 			ilen = 2
 		} else {
@@ -66,22 +67,27 @@ decode :: proc(
 			for slot in 0..<inst.operand_count {
 				op := &inst.ops[slot]
 				if op.kind == .RELATIVE && op.relative >= 0 {
-					append(&pending_branches, isa.Branch_Target{
+					branch := isa.Branch_Target{
 						inst_idx = inst_idx,
 						op_idx   = slot,
 						target   = u32(i32(byte_count) + i32(op.relative)),
-					})
+					}
+					if !isa.append_or_report(&pending_branches, branch, errors, byte_count, &ok) {
+						break decode_loop
+					}
 				}
 			}
 		}
 
-		append(instructions, inst)
-		append(inst_info,    info)
+		if !isa.append_decoded(instructions, inst_info, inst, info, errors, byte_count, &ok) {
+			break
+		}
 		byte_count += ilen
 	}
 
-	isa.infer_labels_from_branches(pending_branches[:], byte_count, label_defs, relocs)
-	ok = u32(len(errors)) == errors_start
+	if isa.infer_labels_from_branches(pending_branches[:], byte_count, label_defs, relocs) != nil {
+		isa.report_error(errors, byte_count, .OUT_OF_MEMORY, &ok)
+	}
 	return
 }
 
@@ -221,9 +227,10 @@ decode_estimate_instruction_count :: #force_inline proc "contextless" (data: []u
 
 // Pre-size the caller's decode output arrays for `data` (reserves on top of any
 // existing elements; nil to skip; exact=true for the ceiling, else the estimate).
-decode_reserve :: proc(instructions: ^[dynamic]Instruction, inst_info: ^[dynamic]Instruction_Info, label_defs: ^[dynamic]Label_Definition, data: []u8, exact: bool = false) {
+decode_reserve :: proc(instructions: ^[dynamic]Instruction, inst_info: ^[dynamic]Instruction_Info, label_defs: ^[dynamic]Label_Definition, data: []u8, exact: bool = false) -> (err: runtime.Allocator_Error) {
 	n := exact ? decode_max_instruction_count(data) : decode_estimate_instruction_count(data)
-	if instructions != nil { reserve(instructions, len(instructions) + n) }
-	if inst_info    != nil { reserve(inst_info,    len(inst_info)    + n) }
-	if label_defs   != nil { reserve(label_defs,   len(label_defs)   + n) }
+	if instructions != nil { reserve(instructions, len(instructions) + n) or_return }
+	if inst_info    != nil { reserve(inst_info,    len(inst_info)    + n) or_return }
+	if label_defs   != nil { reserve(label_defs,   len(label_defs)   + n) or_return }
+	return
 }

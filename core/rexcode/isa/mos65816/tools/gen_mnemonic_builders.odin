@@ -335,7 +335,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, mnemonic_str
 		strings.write_string(sb, ", ")
 		strings.write_string(sb, params)
 	}
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_string(sb, "(")
 	strings.write_string(sb, kind_args(entry.kind))
@@ -400,6 +400,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 //   * _mem       memory; mode rides in the  inst_lda_mem(mem_abs_x(0x1234))
 //                Memory value (use mem_*)
 //   * _banks     block move (src,dst: u8)   inst_mvn_banks(0x00, 0x7e)
+
+import "base:runtime"
+import "core:rexcode/isa"
 
 `)
 }

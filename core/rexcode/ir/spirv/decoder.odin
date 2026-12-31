@@ -230,6 +230,21 @@ finish_function :: proc(d: ^Decoder) -> runtime.Allocator_Error {
 	return nil
 }
 
+// Frees a function decode stopped inside (an error, or no OpFunctionEnd): it is not in the Module.
+@(private="file")
+drop_function :: proc(d: ^Decoder) {
+	for b in d.fn_blocks {
+		for op in b.ops { delete(op.operands) }
+		delete(b.ops)
+		delete(b.params)
+	}
+	delete(d.fn_blocks)
+	delete(d.fn_params)
+	for op in d.blk_ops { delete(op.operands) }
+	delete(d.blk_ops)
+	delete(d.blk_params)
+}
+
 @(private="file")
 lower :: proc(d: ^Decoder, opcode: Opcode, w: []u32) -> Lower_Error {
 	if len(w) < required_words(opcode) {
@@ -387,6 +402,13 @@ decode :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocator := con
 	m.generator = rd(&d, 2)
 	m.bound     = rd(&d, 3)
 
+	// What was decoded goes to `m` on an error too, so the caller frees it as usual.
+	defer {
+		drop_function(&d)
+		delete(d.id_to_type)
+		set_module(m, &d)
+	}
+
 	wi := HEADER_WORDS
 	nwords := len(data) / 4
 	for wi < nwords {
@@ -397,12 +419,23 @@ decode :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocator := con
 			if errors != nil { append(errors, Error{location = u32(wi * 4), code = .BUFFER_TOO_SHORT}) }
 			return 0, false
 		}
-		clear(&d.scratch)
-		for j in 0 ..< count - 1 { append(&d.scratch, rd(&d, wi + 1 + j)) }
-		lower(&d, opcode, d.scratch[:])
+		err: Lower_Error = resize(&d.scratch, count - 1)
+		if err == nil {
+			for j in 0 ..< count - 1 { d.scratch[j] = rd(&d, wi + 1 + j) }
+			err = lower(&d, opcode, d.scratch[:])
+		}
+		if err != nil {
+			code, is_code := err.(Error_Code)
+			if errors != nil { append(errors, Error{location = u32(wi * 4), code = code if is_code else .OUT_OF_MEMORY}) }
+			return 0, false
+		}
 		wi += count
 	}
+	return u32(nwords * 4), true
+}
 
+@(private="file")
+set_module :: proc(m: ^Module, d: ^Decoder) {
 	m.capabilities  = d.caps[:]
 	m.extensions    = d.exts[:]
 	m.ext_imports   = d.ext_imports[:]
@@ -427,6 +460,4 @@ decode :: proc(data: []u8, m: ^Module, errors: ^[dynamic]Error, allocator := con
 	m.function_ids  = d.function_ids[:]
 	m.defs          = d.defs[:]
 	m.opaque_info   = d.opaque_info[:]
-
-	return u32(nwords * 4), true
 }

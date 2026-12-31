@@ -183,4 +183,5 @@ main :: proc() {
 	if failures > 0 { os.exit(1) }
 
 	run_pipeline_tests()
+	run_oom_tests()
 }

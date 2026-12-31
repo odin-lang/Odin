@@ -3,6 +3,8 @@
 
 package rexcode_wasm
 
+import "base:runtime"
+
 // LEB128 + little-endian primitives (shared by encoder and decoder)
 // =============================================================================
 
@@ -187,7 +189,7 @@ read_u64_block :: #force_inline proc "contextless" (data: []u8, offset: ^u32) ->
 
 
 // Unsigned LEB128, appended to a [dynamic]u8
-append_uleb :: proc(b: ^[dynamic]u8, value: u64) {
+append_uleb :: proc(b: ^[dynamic]u8, value: u64) -> (err: runtime.Allocator_Error) {
 	v := value
 	for {
 		bb := u8(v & 0x7F)
@@ -195,15 +197,17 @@ append_uleb :: proc(b: ^[dynamic]u8, value: u64) {
 		if v != 0 {
 			bb |= 0x80
 		}
-		append(b, bb)
+		append(b, bb) or_return
 		if v == 0 {
 			break
 		}
 	}
+	return
 }
 
 
-append_uleb_name :: proc(b: ^[dynamic]u8, s: string) {
-	append_uleb(b, u64(len(s)))
-	append(b, s)
+append_uleb_name :: proc(b: ^[dynamic]u8, s: string) -> (err: runtime.Allocator_Error) {
+	append_uleb(b, u64(len(s))) or_return
+	_, err = append(b, s)
+	return
 }

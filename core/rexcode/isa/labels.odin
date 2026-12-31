@@ -2,6 +2,8 @@
 
 package rexcode_isa
 
+import "base:runtime"
+
 // =============================================================================
 // LABELS (architecture-independent bookkeeping)
 // =============================================================================
@@ -26,18 +28,18 @@ LABEL_UNDEFINED :: Label_Definition(0xFFFFFFFF)
 // Define a label at the current instruction position. Parametric on $T so
 // any arch's Instruction type works.
 @(require_results)
-label :: #force_inline proc(labels: ^[dynamic]Label_Definition, instructions: ^[dynamic]$T) -> u32 {
-	id := u32(len(labels))
-	append(labels, Label_Definition(len(instructions)))
-	return id
+label :: #force_inline proc(labels: ^[dynamic]Label_Definition, instructions: ^[dynamic]$T) -> (id: u32, err: runtime.Allocator_Error) #optional_allocator_error {
+	id = u32(len(labels))
+	_, err = append(labels, Label_Definition(len(instructions)))
+	return
 }
 
 // Reserve a label slot for forward references.
 @(require_results)
-label_forward :: #force_inline proc(labels: ^[dynamic]Label_Definition) -> u32 {
-	id := u32(len(labels))
-	append(labels, LABEL_UNDEFINED)
-	return id
+label_forward :: #force_inline proc(labels: ^[dynamic]Label_Definition) -> (id: u32, err: runtime.Allocator_Error) #optional_allocator_error {
+	id = u32(len(labels))
+	_, err = append(labels, LABEL_UNDEFINED)
+	return
 }
 
 // Define a previously reserved (anonymous) label's position. Pairs with
@@ -69,25 +71,33 @@ label_map_destroy :: #force_inline proc(lm: ^Label_Map) {
 
 // Define a named label at the current instruction position.
 @(require_results)
-label_named :: #force_inline proc(lm: ^Label_Map, name: string, instructions: ^[dynamic]$T) -> u32 {
-	id := u32(len(lm.labels))
-	append(&lm.labels, Label_Definition(len(instructions)))
-	lm.names[name] = id
-	return id
+label_named :: #force_inline proc(lm: ^Label_Map, name: string, instructions: ^[dynamic]$T) -> (id: u32, err: runtime.Allocator_Error) #optional_allocator_error {
+	id = u32(len(lm.labels))
+	append(&lm.labels, Label_Definition(len(instructions))) or_return
+	if _, err = map_insert(&lm.names, name, id); err != nil {
+		pop(&lm.labels) // keep labels and names in step
+	}
+	return
 }
 
 // Reserve a named label for forward reference.
 @(require_results)
-label_reserve :: #force_inline proc(lm: ^Label_Map, name: string) -> u32 {
-	id := u32(len(lm.labels))
-	append(&lm.labels, LABEL_UNDEFINED)
-	lm.names[name] = id
-	return id
+label_reserve :: #force_inline proc(lm: ^Label_Map, name: string) -> (id: u32, err: runtime.Allocator_Error) #optional_allocator_error {
+	id = u32(len(lm.labels))
+	append(&lm.labels, LABEL_UNDEFINED) or_return
+	if _, err = map_insert(&lm.names, name, id); err != nil {
+		pop(&lm.labels) // keep labels and names in step
+	}
+	return
 }
 
-// Define a previously reserved named label's position.
-label_set :: #force_inline proc(lm: ^Label_Map, name: string, instructions: ^[dynamic]$T) {
-	lm.labels[lm.names[name]] = Label_Definition(len(instructions))
+// Define a previously reserved named label's position. false if `name` was never reserved (e.g. its label_reserve failed).
+label_set :: #force_inline proc(lm: ^Label_Map, name: string, instructions: ^[dynamic]$T) -> (ok: bool) {
+	id: u32
+	if id, ok = lm.names[name]; ok {
+		lm.labels[id] = Label_Definition(len(instructions))
+	}
+	return
 }
 
 // -----------------------------------------------------------------------------

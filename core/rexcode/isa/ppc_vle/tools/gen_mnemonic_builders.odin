@@ -241,6 +241,9 @@ generate_header :: proc(sb: ^strings.Builder) {
 // generic Register type, so all register operands take Register; immediates
 // take i64, memory takes Memory, and branch targets take a u32 label id.
 
+import "base:runtime"
+import "core:rexcode/isa"
+
 `)
 }
 
@@ -420,7 +423,7 @@ generate_emit_proc :: proc(sb: ^strings.Builder, entry: Proc_Entry, max_name_pad
 		strings.write_string(sb, ": ")
 		strings.write_string(sb, operand_odin_type(entry.sig.types[i]))
 	}
-	strings.write_string(sb, ") { append_elem(instructions, ")
+	strings.write_string(sb, ") -> runtime.Allocator_Error { return isa.emit(instructions, ")
 	strings.write_string(sb, entry.proc_name)
 	strings.write_string(sb, "(")
 	for i in 0..<entry.sig.count {

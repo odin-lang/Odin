@@ -1,6 +1,7 @@
 package test_core_entity
 
 import "core:encoding/entity"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 
@@ -450,4 +451,22 @@ test_decode_xml_sb :: proc(t: ^testing.T) {
 
 	_, bad_err := entity.decode_xml_sb(&builder, "x&bad;")
 	testing.expect_value(t, bad_err, entity.Error.Unknown_Entity)
+}
+
+@(test)
+test_decode_xml_allocation_failures :: proc(t: ^testing.T) {
+	// Long enough to grow the builder several times.
+	input := "x &amp; y &lt;tag&gt; &#x41;&#66; <![CDATA[raw &amp; data]]> <!-- c --> and a tail long enough to grow the builder"
+	for fail_at := 0; ; fail_at += 1 {
+		fa: mem.Failing_Allocator
+		mem.failing_allocator_init(&fa, context.allocator, fail_at)
+		decoded, err := entity.decode_xml(input, {}, mem.failing_allocator(&fa))
+		defer delete(decoded)
+		if fa.count <= fail_at {
+			testing.expect_value(t, err, entity.Error.None)
+			testing.expect_value(t, decoded, "x & y <tag> AB raw &amp; data  and a tail long enough to grow the builder")
+			break
+		}
+		testing.expectf(t, err == .Allocation_Failed, "allocation %d failed, got %v", fail_at, err)
+	}
 }

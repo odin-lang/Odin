@@ -3,7 +3,9 @@
 
 package rexcode_wasm
 
+import "base:runtime"
 import "core:fmt"
+import "core:rexcode/ir"
 import "core:strings"
 import "core:strconv"
 
@@ -74,26 +76,36 @@ sbprint :: proc(sb: ^strings.Builder, ops: []Operation, options: ^Print_Options 
 }
 
 // tprint: temp-allocated string of an operation stream (spot-checks / debugging).
+// "" and .Out_Of_Memory if an allocation failed.
 @(require_results)
-tprint :: proc(ops: []Operation, options: ^Print_Options = nil) -> string {
-	sb := strings.builder_make(context.temp_allocator)
-	sbprint(&sb, ops, options)
-	return strings.to_string(sb)
+tprint :: proc(ops: []Operation, options: ^Print_Options = nil) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	return aprint(ops, options, context.temp_allocator)
 }
 
 // aprint: caller-allocated string of an operation stream.
+// "" and .Out_Of_Memory if an allocation failed.
 @(require_results)
-aprint :: proc(ops: []Operation, options: ^Print_Options = nil, allocator := context.allocator) -> string {
-	sb := strings.builder_make(allocator)
+aprint :: proc(ops: []Operation, options: ^Print_Options = nil, allocator := context.allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	checked: ir.Checked_Allocator
+	sb := strings.builder_make(ir.checked_allocator(&checked, allocator))
 	sbprint(&sb, ops, options)
-	return strings.to_string(sb)
+	if checked.failed {
+		strings.builder_destroy(&sb)
+		return "", .Out_Of_Memory
+	}
+	return strings.to_string(sb), nil
 }
 
 @(require_results)
-mnemonic_to_string :: proc(op: Opcode, uppercase := false, allocator := context.temp_allocator) -> string {
-	sb := strings.builder_make(allocator)
+mnemonic_to_string :: proc(op: Opcode, uppercase := false, allocator := context.temp_allocator) -> (res: string, err: runtime.Allocator_Error) #optional_allocator_error {
+	checked: ir.Checked_Allocator
+	sb := strings.builder_make(ir.checked_allocator(&checked, allocator))
 	write_mnemonic(&sb, op, uppercase)
-	return strings.to_string(sb)
+	if checked.failed {
+		strings.builder_destroy(&sb)
+		return "", .Out_Of_Memory
+	}
+	return strings.to_string(sb), nil
 }
 
 // =============================================================================

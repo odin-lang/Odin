@@ -39,12 +39,11 @@ encode_max_relocation_count :: #force_inline proc "contextless" (n: int) -> int 
 
 // encode_ops: the reusable instruction-stream encoder (a WASM `expr`).
 encode_ops :: proc(ops: []Operation, code: []u8, relocs: ^[dynamic]Relocation, errors: ^[dynamic]Error) -> (byte_count: u32, ok: bool) {
-	errors_start := u32(len(errors))
 	for &op, i in ops {
 		n := encode_operation(&op, byte_count, u16(i), code, relocs, errors) or_return
 		byte_count += n
 	}
-	ok = u32(len(errors)) == errors_start
+	ok = true
 	return
 }
 
@@ -148,10 +147,13 @@ encode_operation :: proc(
 		case .IDX:
 			o := op.operands[opi]
 			if operand_symbolic(o) {
-				append(relocs, Relocation{
+				if _, err := append(relocs, Relocation{
 					offset = off, label_id = operand_index(o), addend = 0,
 					type = reloc_type_for(operand_index_kind(o)), size = 5, inst_idx = op_index,
-				})
+				}); err != nil {
+					append(errors, Error{location = u32(op_index), code = .OUT_OF_MEMORY})
+					return
+				}
 				write_uleb_padded5(code, &off, u64(operand_index(o)))
 			} else {
 				write_uleb(code, &off, u64(operand_index(o)))

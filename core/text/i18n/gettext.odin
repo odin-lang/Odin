@@ -15,6 +15,7 @@ package i18n
 		Jeroen van Rijn: Initial implementation.
 		Damien Petrilli: Contextual plurals fix.
 */
+import "base:runtime"
 import "core:strings"
 import "core:bytes"
 
@@ -50,6 +51,9 @@ parse_mo_from_bytes :: proc(data: []byte, options := DEFAULT_PARSE_OPTIONS, plur
 
 	// Initalize Translation, interner and optional pluralizer.
 	translation = new(Translation)
+	if translation == nil {
+		return nil, .Allocation_Failed
+	}
 	translation.pluralize = pluralizer
 	strings.intern_init(&translation.intern, allocator, allocator)
 
@@ -75,8 +79,11 @@ parse_mo_from_bytes :: proc(data: []byte, options := DEFAULT_PARSE_OPTIONS, plur
 
 		// Could be a pluralized string.
 		zero := []byte{0}
-		keys := bytes.split(key_data, zero); defer delete(keys)
-		vals := bytes.split(val_data, zero); defer delete(vals)
+		keys, keys_err := bytes.split_safe(key_data, zero); defer delete(keys)
+		vals, vals_err := bytes.split_safe(val_data, zero); defer delete(vals)
+		if keys_err != nil || vals_err != nil {
+			return translation, .Allocation_Failed
+		}
 
 		if (len(keys) != 1 && len(keys) != 2) || len(vals) > MAX_PLURALS {
 			return translation, .MO_File_Incorrect_Plural_Count
@@ -101,27 +108,44 @@ parse_mo_from_bytes :: proc(data: []byte, options := DEFAULT_PARSE_OPTIONS, plur
 				section_name = ""
 			}
 
-			section_name, _ = strings.intern_get(&translation.intern, section_name)
+			alloc_err: runtime.Allocator_Error
+			if section_name, alloc_err = strings.intern_get(&translation.intern, section_name); alloc_err != nil {
+				return translation, .Allocation_Failed
+			}
 			if section_name not_in translation.k_v {
-				translation.k_v[section_name] = {}
+				if _, alloc_err = map_insert(&translation.k_v, section_name, Section{}); alloc_err != nil {
+					return translation, .Allocation_Failed
+				}
 			}
 
-			section         := &translation.k_v[section_name]
-			interned_key, _ := strings.intern_get(&translation.intern, string(key))
+			section := &translation.k_v[section_name]
+			interned_key: string
+			if interned_key, alloc_err = strings.intern_get(&translation.intern, string(key)); alloc_err != nil {
+				return translation, .Allocation_Failed
+			}
 
 			// Duplicate key should not be allowed.
 			if interned_key in section {
 				return translation, .Duplicate_Key
 			}
 
-			interned_vals := make([]string, len(vals))
+			interned_vals: []string
+			if interned_vals, alloc_err = make([]string, len(vals)); alloc_err != nil {
+				return translation, .Allocation_Failed
+			}
 			last_val: string
 
 			for v, i in vals {
-				interned_vals[i], _ = strings.intern_get(&translation.intern, string(v))
+				if interned_vals[i], alloc_err = strings.intern_get(&translation.intern, string(v)); alloc_err != nil {
+					delete(interned_vals)
+					return translation, .Allocation_Failed
+				}
 				last_val = interned_vals[i]
 			}
-			section[interned_key] = interned_vals
+			if _, alloc_err = map_insert(section, interned_key, interned_vals); alloc_err != nil {
+				delete(interned_vals)
+				return translation, .Allocation_Failed
+			}
 		}
 	}
 	return

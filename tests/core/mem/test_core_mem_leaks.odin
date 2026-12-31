@@ -1,39 +1,8 @@
 package test_core_mem
 
-import "base:runtime"
 import "core:mem"
 import "core:mem/virtual"
 import "core:testing"
-
-@(private="file")
-Failing_Allocator :: struct {
-	backing: runtime.Allocator,
-	count:   int,
-	fail_at: int,
-}
-
-@(private="file")
-failing_allocator_proc :: proc(
-	data: rawptr, mode: runtime.Allocator_Mode,
-	size, alignment: int, old_memory: rawptr, old_size: int,
-	loc := #caller_location,
-) -> ([]byte, runtime.Allocator_Error) {
-	fa := (^Failing_Allocator)(data)
-	#partial switch mode {
-	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		if fa.count == fa.fail_at {
-			fa.count += 1
-			return nil, .Out_Of_Memory
-		}
-		fa.count += 1
-	}
-	return fa.backing.procedure(fa.backing.data, mode, size, alignment, old_memory, old_size, loc)
-}
-
-@(private="file")
-failing_allocator :: proc(fa: ^Failing_Allocator) -> runtime.Allocator {
-	return {procedure = failing_allocator_proc, data = fa}
-}
 
 @(private="file")
 HUGE_SIZES :: [?]int{max(int), max(int) - 1, max(int) - 8, max(int) - 40, max(int) - 4096, max(int)/2 + 1}
@@ -138,11 +107,11 @@ test_leak_scratch_lazy_init_oom :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
-	fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = 0}
+	fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = 0}
 
 	s: mem.Scratch
 	{
-		context.allocator = failing_allocator(&fa)
+		context.allocator = mem.failing_allocator(&fa)
 		data, err := mem.scratch_alloc_bytes(&s, 32)
 		testing.expect_value(t, err, mem.Allocator_Error.Out_Of_Memory)
 		testing.expect(t, data == nil)
@@ -163,10 +132,10 @@ test_leak_scratch_backup_append_oom :: proc(t: ^testing.T) {
 	for k in 0..<8 {
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, context.allocator)
-		fa := Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
+		fa := mem.Failing_Allocator{backing = mem.tracking_allocator(&track), fail_at = -1}
 
 		s: mem.Scratch
-		testing.expect_value(t, mem.scratch_init(&s, 64, failing_allocator(&fa)), nil)
+		testing.expect_value(t, mem.scratch_init(&s, 64, mem.failing_allocator(&fa)), nil)
 		fa.fail_at = fa.count + k
 		data, err := mem.scratch_alloc_bytes(&s, 256)
 		if err == nil {
