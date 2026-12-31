@@ -79,7 +79,7 @@ Named_Group :: enum u16 {
 
 	// PQ/T Hybrid Key Agreement (RFC 10024)
 	X25519MLKEM768     = 0x11EC,
-	// SecP256r1MLKEM768(0x11EB),
+	SecP256r1MLKEM768  = 0x11EB,
 	// SecP384r1MLKEM1024(0x11ED),
 
 	// Reserved Code Points
@@ -115,6 +115,7 @@ SIGNATURE_SCHEMES := []Signature_Scheme{
 @(rodata)
 SUPPORTED_GROUPS := []Named_Group {
 	.X25519MLKEM768,
+	.SecP256r1MLKEM768,
 	.X448,
 	.Secp384r1,
 	.X25519,

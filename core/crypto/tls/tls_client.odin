@@ -609,9 +609,9 @@ do_client_hello :: proc(
 	host_name:      string,
 	alpn_protocols: []Alpn_Protocols,
 ) -> (client_random: []byte, session_id: []byte, err: Error) {
-	// Size of a X25519MLKEM768 key is maximum needed for now,
+	// Size of a SecP256RMLKEM768 key is maximum needed for now,
 	// and all values are public so there is no need to sanitize.
-	scratch: [32+1184]byte = ---
+	scratch: [65+1184]byte = ---
 
 	cipher_suites_u16 := slice.reinterpret([]u16, cipher_suites)
 
@@ -724,8 +724,13 @@ do_client_hello :: proc(
 			case .X25519MLKEM768:
 				buffer_write_u16(buf, u16(Named_Group.X25519MLKEM768)) or_return
 				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem768_decaps, scratch[:1184])
-				ecdh.private_key_public_bytes(&ephemeral_keys.x25519_priv, scratch[1184:])
-				buffer_write_opaque_bytes(buf, scratch[:], 2) or_return
+				ecdh.private_key_public_bytes(&ephemeral_keys.x25519_priv, scratch[1184:1184+32])
+				buffer_write_opaque_bytes(buf, scratch[:1184+32], 2) or_return
+			case .SecP256r1MLKEM768:
+				buffer_write_u16(buf, u16(Named_Group.SecP256r1MLKEM768)) or_return
+				ecdh.private_key_public_bytes(&ephemeral_keys.secp256r1_priv, scratch[:65])
+				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem768_decaps, scratch[65:65+1184])
+				buffer_write_opaque_bytes(buf, scratch[:65+1184], 2) or_return
 			case .X25519:
 				buffer_write_u16(buf, u16(Named_Group.X25519)) or_return
 				ecdh.private_key_public_bytes(&ephemeral_keys.x25519_priv, scratch[:32])

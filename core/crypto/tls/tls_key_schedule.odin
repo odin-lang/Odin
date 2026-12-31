@@ -53,11 +53,10 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 		switch group {
 		case .Unallocated_RESERVED:
 		case .Secp256r1:
-			if ecdh.curve(&keys.secp256r1_priv) != .Invalid {
-				return false
-			}
-			if !ecdh.private_key_generate(&keys.secp256r1_priv, .SECP256R1) {
-				return false
+			if ecdh.curve(&keys.secp256r1_priv) == .Invalid {
+				if !ecdh.private_key_generate(&keys.secp256r1_priv, .SECP256R1) {
+					return false
+				}
 			}
 			did_generate = true
 		case .Secp384r1:
@@ -89,8 +88,22 @@ init_ephemeral_keys :: proc(keys: ^Ephemeral_Keys, supported_groups: []Named_Gro
 					return false
 				}
 			}
-			if !mlkem.decapsulation_key_generate(&keys.mlkem768_decaps, .ML_KEM_768) {
-				return false
+			if mlkem.params(&keys.mlkem768_decaps) == .Invalid {
+				if !mlkem.decapsulation_key_generate(&keys.mlkem768_decaps, .ML_KEM_768) {
+					return false
+				}
+			}
+			did_generate = true
+		case .SecP256r1MLKEM768:
+			if ecdh.curve(&keys.secp256r1_priv)	== .Invalid {
+				if !ecdh.private_key_generate(&keys.secp256r1_priv, .SECP256R1) {
+					return false
+				}
+			}
+			if mlkem.params(&keys.mlkem768_decaps) == .Invalid {
+				if !mlkem.decapsulation_key_generate(&keys.mlkem768_decaps, .ML_KEM_768) {
+					return false
+				}
 			}
 			did_generate = true
 		case:
@@ -166,13 +179,30 @@ update_handshake_keys_ephemeral :: proc(
 		}
 
 		shared_secret = shared_secret_buf[:]
+		ecdh_secret_sz := ecdh.SHARED_SECRET_SIZES[.X25519]
 
 		kem_secret := shared_secret[:mlkem.SHARED_SECRET_SIZE]
 		mlkem.decaps(&private_keys.mlkem768_decaps, public_key_bytes[:kem_sz], kem_secret) or_return
 
-		ecdh_secret := shared_secret[mlkem.SHARED_SECRET_SIZE:]
+		ecdh_secret := shared_secret[mlkem.SHARED_SECRET_SIZE:mlkem.SHARED_SECRET_SIZE+ecdh_secret_sz]
 		ecdh.public_key_set_bytes(&public_key, .X25519, public_key_bytes[kem_sz:]) or_return
 		ecdh.ecdh(&private_keys.x25519_priv, &public_key, ecdh_secret) or_return
+	case .SecP256r1MLKEM768:
+		kem_sz := mlkem.CIPHERTEXT_SIZES[.ML_KEM_768]
+		ecdh_sz := ecdh.PUBLIC_KEY_SIZES[.SECP256R1]
+		if len(public_key_bytes) != kem_sz + ecdh_sz {
+			return false
+		}
+
+		shared_secret = shared_secret_buf[:]
+		ecdh_secret_sz := ecdh.SHARED_SECRET_SIZES[.SECP256R1]
+
+		kem_secret := shared_secret[ecdh_secret_sz:ecdh_secret_sz+mlkem.SHARED_SECRET_SIZE]
+		mlkem.decaps(&private_keys.mlkem768_decaps, public_key_bytes[ecdh_sz:ecdh_sz+kem_sz], kem_secret) or_return
+
+		ecdh_secret := shared_secret_buf[:ecdh_secret_sz]
+		ecdh.public_key_set_bytes(&public_key, .SECP256R1, public_key_bytes[:ecdh_sz]) or_return
+		ecdh.ecdh(&private_keys.secp256r1_priv, &public_key, ecdh_secret) or_return
 	case .X25519:
 		ecdh.public_key_set_bytes(&public_key, .X25519, public_key_bytes) or_return
 		shared_secret = shared_secret_buf[:ecdh.SHARED_SECRET_SIZES[.X25519]]
