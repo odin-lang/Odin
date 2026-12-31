@@ -526,43 +526,6 @@ _apply_request_range :: proc(ctx: ^Ctx, size: int, last_modified: Maybe(time.Tim
 	return offset, nbytes, false
 }
 
-@(private="file")
-_respond_handle_with_size :: proc(c: ^Connection, file: nbio.Handle, size: int, last_modified: time.Time, mime: Maybe(Mime_Type) = nil) {
-	assert(size >= 0)
-
-	if !headers_has(c.res.headers, .Last_Modified) {
-		last_modified_buf, err := make([]byte, DATE_LENGTH, transaction_allocator(c))
-		if err != nil {
-			_connection_abort(c)
-			return
-		}
-		date_write(last_modified_buf, last_modified)
-		if set_header(&c.ctx, .Last_Modified, string(last_modified_buf)) != nil {
-			_connection_abort(c)
-			return
-		}
-	}
-
-	if _check_not_modified(&c.ctx, last_modified) {
-		return
-	}
-
-	if m, ok := mime.?; ok {
-		_set_default_content_type(&c.ctx, m)
-	}
-
-	offset, nbytes, responded := _apply_request_range(&c.ctx, size, last_modified)
-	if responded {
-		return
-	}
-
-	set_content_length_header(&c.ctx, nbytes)
-	if nbytes > 0 && _should_send_body(c) {
-		send_file(&c.ctx, file, offset, nbytes)
-	}
-	respond(&c.ctx)
-}
-
 // send_ procs are primitives which can be called multiple times
 // respond_ procs finalize the response, called once per response
 
@@ -1308,20 +1271,24 @@ send_heading :: proc(ctx: ^Ctx, on_sent: Send_Callback = nil) {
 	}
 }
 
-@(private="file")
-_redirect_to_trailing_slash :: proc(c: ^Connection) {
-	allocator := transaction_allocator(c)
-	path_part, qmark, query_part := strings.partition(c.req.line.target, "?")
+/*
+Responds with `307 Temporary Redirect` to the current request target with a trailing `'/'`.
+*/
+respond_redirect_trailing_slash :: proc(ctx: ^Ctx) {
+	if ctx.res._state == .Error { return }
+	c := _connection_of_context(ctx)
+	allocator := transaction_allocator(ctx)
+	path_part, qmark, query_part := strings.partition(ctx.req.line.target, "?")
 	trimmed_lead := strings.trim_left(path_part, "/\\")
 
-	b, berr := strings.builder_make(0, len(c.req.line.target) + 2, allocator)
+	b, berr := strings.builder_make(0, len(ctx.req.line.target) + 2, allocator)
 	if berr != nil {
 		_connection_abort(c)
 		return
 	}
 	strings.write_byte(&b, '/')
 	strings.write_string(&b, trimmed_lead)
-	if len(trimmed_lead) > 0 {
+	if len(trimmed_lead) > 0 && trimmed_lead[len(trimmed_lead)-1] != '/' {
 		strings.write_byte(&b, '/')
 	}
 	if qmark != "" {
@@ -1329,53 +1296,113 @@ _redirect_to_trailing_slash :: proc(c: ^Connection) {
 		strings.write_string(&b, query_part)
 	}
 
-	c.res.status = .Temporary_Redirect
-	if set_header(&c.ctx, .Location, strings.to_string(b)) != nil {
+	ctx.res.status = .Temporary_Redirect
+	if set_header(ctx, .Location, strings.to_string(b)) != nil {
 		_connection_abort(c)
 		return
 	}
-	respond(&c.ctx)
+	respond(ctx)
 }
 
-@(private="file")
-_respond_handle :: proc(c: ^Connection, file: nbio.Handle, redirect_if_dir: bool, mime: Maybe(Mime_Type) = nil) {
-	nbio.stat_poly3(file, c, redirect_if_dir, mime, on_stat)
+/*
+Serves an already-open `nbio.Handle` (or `Dir_File`), supporting conditional GET (`If-None-Match` /
+`If-Modified-Since` -> `304 Not Modified`) and `Range` / `If-Range` requests.
 
-	on_stat :: proc(op: ^nbio.Operation, c: ^Connection, redirect_if_dir: bool, mime: Maybe(Mime_Type)) {
+Pre-set `Content-Type`, `Accept-Ranges: none`, `ETag`, or `Last-Modified` before calling to override
+defaults. Handles must remain open until `response_defer` runs (never close them right after calling
+`respond_handle`).
+*/
+respond_handle :: proc {
+	respond_handle_stat,
+	respond_handle_with_size,
+	respond_dir_file,
+}
+
+/*
+Stats and serves an already-open `nbio.Handle`, responding with `404 Not Found` if stat fails or the
+handle is not a regular file.
+*/
+respond_handle_stat :: proc(ctx: ^Ctx, file: nbio.Handle, mime: Maybe(Mime_Type) = nil) {
+	if ctx.res._state == .Error { return }
+	nbio.stat_poly2(file, _connection_of_context(ctx), mime, on_stat)
+
+	on_stat :: proc(op: ^nbio.Operation, c: ^Connection, mime: Maybe(Mime_Type)) {
 		context.temp_allocator = temp_allocator(c)
 
 		if op.stat.err != nil {
 			log.errorf("http[t=%v][c=%v]: msg=\"failed to stat\", err=%v", _td.id, c.socket, op.stat.err)
-			c.res.status = .Not_Found
-			respond(&c.ctx)
-			return
-		}
-
-		if op.stat.type == .Directory && redirect_if_dir {
-			_redirect_to_trailing_slash(c)
+			handler_404(&c.ctx)
 			return
 		}
 
 		if op.stat.type != .Regular || op.stat.size < 0 || op.stat.size > i64(max(int)) {
-			c.res.status = .Not_Found
-			respond(&c.ctx)
+			handler_404(&c.ctx)
 			return
 		}
 
-		_respond_handle_with_size(c, op.stat.handle, int(op.stat.size), op.stat.last_modified, mime)
+		respond_handle_with_size(&c.ctx, op.stat.handle, int(op.stat.size), op.stat.last_modified, mime)
 	}
 }
 
 /*
-Serves an already-open `nbio.Handle`, supporting conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`)
-and `Range` / `If-Range` requests, responding with `404 Not Found` if stat fails or the handle is not a regular file.
+Serves an already-open regular-file `nbio.Handle` whose `size` and `last_modified` are already known
+(for example, after calling `nbio.stat`), supporting conditional GET (`If-None-Match` /
+`If-Modified-Since` -> `304 Not Modified`) and `Range` / `If-Range` requests.
 
-Pre-set `Content-Type`, `Accept-Ranges: none`, `ETag`, or `Last-Modified` before calling to override defaults.
-The handle must remain open until `response_defer` runs (never close it right after calling `respond_handle`).
+Pre-set `Content-Type`, `Accept-Ranges: none`, `ETag`, or `Last-Modified` before calling to override
+defaults. Pass `last_modified = {}` to omit `Last-Modified`. The handle must remain open until
+`response_defer` runs.
 */
-respond_handle :: proc(ctx: ^Ctx, file: nbio.Handle) {
-	if ctx.res._state == .Error { return }
-	_respond_handle(_connection_of_context(ctx), file, redirect_if_dir = false)
+respond_handle_with_size :: proc(ctx: ^Ctx, file: nbio.Handle, size: int, last_modified: time.Time = {}, mime: Maybe(Mime_Type) = nil) {
+	switch ctx.res._state {
+	case .Error:
+		return
+	case .None, .Handling:
+	case .Sent, .Sending:
+		panic("response has been sent already")
+	case:
+		unreachable()
+	}
+
+	assert(size >= 0)
+	c := _connection_of_context(ctx)
+
+	if last_modified != {} && !headers_has(ctx.res.headers, .Last_Modified) {
+		last_modified_buf, err := make([]byte, DATE_LENGTH, transaction_allocator(ctx))
+		if err != nil {
+			_connection_abort(c)
+			return
+		}
+		date_write(last_modified_buf, last_modified)
+		if set_header(ctx, .Last_Modified, string(last_modified_buf)) != nil {
+			_connection_abort(c)
+			return
+		}
+	}
+
+	if _check_not_modified(ctx, last_modified) {
+		return
+	}
+
+	if m, ok := mime.?; ok {
+		_set_default_content_type(ctx, m)
+	}
+
+	offset, nbytes, responded := _apply_request_range(ctx, size, last_modified)
+	if responded {
+		return
+	}
+
+	set_content_length_header(ctx, nbytes)
+	if nbytes > 0 && _should_send_body(c) {
+		send_file(ctx, file, offset, nbytes)
+	}
+	respond(ctx)
+}
+
+/* Serves a `Dir_File` produced by `open_dir_file` via `respond_handle_with_size`. */
+respond_dir_file :: proc(ctx: ^Ctx, file: Dir_File) {
+	respond_handle_with_size(ctx, file.handle, file.size, file.last_modified, file.mime)
 }
 
 /*
@@ -1390,20 +1417,30 @@ respond_file :: proc(ctx: ^Ctx, file: ^os.File) -> nbio.Association_Error {
 	if ctx.res._state == .Error { return nil }
 	handle := nbio.associate_handle(os.fd(file)) or_return
 	m, has_mime := mime_from_extension(os.name(file))
-	_respond_handle(_connection_of_context(ctx), handle, redirect_if_dir = false, mime = has_mime ? m : nil)
+	respond_handle_stat(ctx, handle, has_mime ? m : nil)
 	return nil
 }
 
-@(private="file")
-_respond_file_path :: proc(c: ^Connection, file: string, dir := nbio.CWD, redirect_if_dir := false) {
-	nbio.open_poly2(file, c, redirect_if_dir, on_open, dir=dir)
+/*
+Asynchronously opens `file` (relative to `dir`), detects `Content-Type` from its extension if unset,
+and serves it with conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`) and
+`Range` / `If-Range` support (closing the opened handle automatically via `response_defer`).
 
-	on_open :: proc(op: ^nbio.Operation, c: ^Connection, redirect_if_dir: bool) {
+Opens `file` as-is without path-traversal checks, do not pass untrusted request paths directly
+(use `respond_dir` to serve files under a root directory).
+
+Responds with `404 Not Found` if opening fails or the target is not a regular file.
+`file` must stay valid until `nbio.open` completes.
+*/
+respond_file_path :: proc(ctx: ^Ctx, file: string, dir := nbio.CWD) {
+	if ctx.res._state == .Error { return }
+	nbio.open_poly(file, _connection_of_context(ctx), on_open, dir=dir)
+
+	on_open :: proc(op: ^nbio.Operation, c: ^Connection) {
 		context.temp_allocator = temp_allocator(c)
 
 		if op.open.err != nil {
-			c.res.status = .Not_Found
-			respond(&c.ctx)
+			handler_404(&c.ctx)
 			return
 		}
 
@@ -1416,25 +1453,8 @@ _respond_file_path :: proc(c: ^Connection, file: string, dir := nbio.CWD, redire
 		}
 
 		m, has_mime := mime_from_extension(op.open.path)
-		_respond_handle(c, op.open.handle, redirect_if_dir, has_mime ? m : nil)
+		respond_handle_stat(&c.ctx, op.open.handle, has_mime ? m : nil)
 	}
-}
-
-/*
-Asynchronously opens `file` (relative to `dir`), detects `Content-Type` from its extension if unset,
-and serves it with conditional GET (`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`) and
-`Range` / `If-Range` support (closing the opened handle automatically via `response_defer`).
-
-Opens `file` as-is without path-traversal checks, do not pass untrusted request paths directly
-(use `respond_dir` to serve files under a root directory).
-
-Responds with `404 Not Found` if opening fails or the target is not a regular file.
-`file` must stay valid until `nbio.open` completes (use a literal, global, `transaction_allocator`,
-or `temp_allocator`).
-*/
-respond_file_path :: proc(ctx: ^Ctx, file: string, dir := nbio.CWD) {
-	if ctx.res._state == .Error { return }
-	_respond_file_path(_connection_of_context(ctx), file, dir = dir, redirect_if_dir = false)
 }
 
 /*
@@ -1461,9 +1481,9 @@ respond_file_content :: proc(ctx: ^Ctx, file: string, content: []byte) {
 	respond_bytes(ctx, content[offset:offset+nbytes])
 }
 
-_resolve_dir_path :: proc(target, path: string, allocator: runtime.Allocator) -> (resolved: string, is_dir_redirect: bool, ok: bool) {
+_resolve_dir_path :: proc(target, path: string, allocator: runtime.Allocator, index := "index.html") -> (resolved: string, is_dir_redirect: bool, ok: bool, err: mem.Allocator_Error) {
 	if path == "" {
-		return "", true, true
+		return "", true, true, nil
 	}
 	if path[0] != '/' {
 		return
@@ -1495,60 +1515,219 @@ _resolve_dir_path :: proc(target, path: string, allocator: runtime.Allocator) ->
 			clean_target = ""
 		}
 	}
-	wants_index := len(rel) == 0 || rel[len(rel)-1] == '/'
+	wants_index := (len(rel) == 0 || rel[len(rel)-1] == '/') && index != ""
 
-	b, berr := strings.builder_make(0, len(clean_target) + 1 + len(rel) + len("index.html"), allocator)
+	b, berr := strings.builder_make(0, len(clean_target) + 1 + len(rel) + len(index), allocator)
 	if berr != nil {
-		return "", false, false
+		return "", false, false, berr
 	}
 	if clean_target != "" {
 		strings.write_string(&b, clean_target)
-		if clean_target != "/" {
+		if clean_target != "/" && (len(rel) > 0 || wants_index) {
 			strings.write_byte(&b, '/')
 		}
 	}
 	strings.write_string(&b, rel)
 	if wants_index {
-		strings.write_string(&b, "index.html")
+		strings.write_string(&b, index)
+	}
+	if strings.builder_len(b) == 0 {
+		strings.write_byte(&b, '.')
 	}
 
-	return strings.to_string(b), false, true
+	return strings.to_string(b), false, true, nil
+}
+
+@(private="file")
+_request_has_encoded_slash :: proc(ctx: ^Ctx) -> bool {
+	raw_part, has_suffix := _route_raw_suffix(ctx)
+	if !has_suffix {
+		raw_part, _, _ = strings.partition(ctx.req.line.target, "?")
+	}
+	// Reject percent-encoded slashes on the raw path segment(s) being served: decoding turns
+	// %2f into a '/' directory separator, whereas browsers still treat %2f as part of a single
+	// path segment (breaking relative URL resolution on directory redirects).
+	return strings.contains(raw_part, "%2f") || strings.contains(raw_part, "%2F")
+}
+
+/*
+Safely resolves a percent-decoded request `path` (such as `route_suffix(ctx)`) under `target`,
+allocating the resolved path on `transaction_allocator(ctx)`.
+
+Appends `index` (default `"index.html"`, pass `""` to disable) for trailing-slash paths, and returns
+`is_dir_redirect = true` when `path == ""` (indicating the caller should redirect to a trailing slash,
+e.g. with `respond_redirect_trailing_slash`).
+*/
+@(require_results)
+resolve_dir_path :: proc(ctx: ^Ctx, target, path: string, index := "index.html") -> (resolved: string, is_dir_redirect: bool, ok: bool) {
+	if path != "" && _request_has_encoded_slash(ctx) {
+		return "", false, false
+	}
+
+	resolved, is_dir_redirect, ok, _ = _resolve_dir_path(target, path, transaction_allocator(ctx), index = index)
+	return
+}
+
+/* A regular file opened and statted by `open_dir_file` (automatically closed via `response_defer`). */
+Dir_File :: struct {
+	handle:        nbio.Handle,
+	size:          int,
+	last_modified: time.Time,
+	mime:          Maybe(Mime_Type),
+}
+
+/* Indicates the requested path is a bare prefix or directory without a trailing slash. */
+Dir_Redirect :: struct {}
+
+/* Reason `open_dir_file` did not yield a servable regular file. */
+Dir_Open_Error :: enum {
+	Invalid_Path,      // Traversal, `%2f`, or disallowed characters during path resolution.
+	Not_Found,         // Target file does not exist.
+	Permission_Denied, // Insufficient permissions to open or stat the target.
+	Not_Regular,       // Target is not a regular file (e.g. directory without redirect, FIFO, or invalid size).
+	IO_Error,          // Other filesystem open/stat error.
+}
+
+Dir_Open_Result :: union #no_nil {
+	Dir_File,
+	Dir_Redirect,
+	Dir_Open_Error,
+}
+
+Dir_Open_Callback :: proc(ctx: ^Ctx, res: Dir_Open_Result)
+
+@(private="file")
+_fs_err_to_dir_open_error :: proc(err: nbio.FS_Error) -> Dir_Open_Error {
+	#partial switch err {
+	case .Not_Found, .Not_A_Directory:
+		return .Not_Found
+	case .Permission_Denied:
+		return .Permission_Denied
+	case:
+		when ODIN_OS == .Windows {
+			// Opening a regular file with a trailing slash (e.g. `index = ""` on `/file/`)
+			// yields ERROR_INVALID_NAME from NtCreateFile.
+			if nbio.Platform_Error(err) == .INVALID_NAME {
+				return .Not_Found
+			}
+		}
+		return .IO_Error
+	}
+}
+
+@(private="file")
+_Dir_Stat_Info :: struct {
+	cb:              Dir_Open_Callback,
+	mime_plus_one:   u8,
+	redirect_if_dir: bool,
+}
+
+/*
+Safely resolves, opens, and stats a static file under `target` (optionally relative to `dir`) for
+the percent-decoded request `path` (such as `route_suffix(ctx)`), then invokes `cb` with the result.
+
+Any opened `nbio.Handle` is automatically closed via `response_defer` when the response completes —
+do not close `Dir_File.handle` manually. `respond_dir` is a thin wrapper around this procedure;
+use `open_dir_file` directly to customize its logic.
+*/
+open_dir_file :: proc(ctx: ^Ctx, target, path: string, cb: Dir_Open_Callback, dir := nbio.CWD, index := "index.html") {
+	assert(cb != nil)
+	if ctx.res._state == .Error { return }
+
+	if path != "" && _request_has_encoded_slash(ctx) {
+		cb(ctx, Dir_Open_Error.Invalid_Path)
+		return
+	}
+
+	resolved, is_dir_redirect, ok, alloc_err := _resolve_dir_path(target, path, transaction_allocator(ctx), index = index)
+	if alloc_err != nil {
+		_connection_abort(_connection_of_context(ctx))
+		return
+	}
+	if !ok {
+		cb(ctx, Dir_Open_Error.Invalid_Path)
+		return
+	}
+	if is_dir_redirect {
+		cb(ctx, Dir_Redirect{})
+		return
+	}
+
+	has_trailing_slash := len(path) > 0 && path[len(path)-1] == '/'
+	nbio.open_poly3(resolved, _connection_of_context(ctx), !has_trailing_slash, cb, on_open, dir=dir)
+
+	on_open :: proc(op: ^nbio.Operation, c: ^Connection, redirect_if_dir: bool, cb: Dir_Open_Callback) {
+		context.temp_allocator = temp_allocator(c)
+
+		if op.open.err != nil {
+			cb(&c.ctx, _fs_err_to_dir_open_error(op.open.err))
+			return
+		}
+
+		if def_err := response_defer(&c.ctx, op.open.handle, proc(_: ^Ctx, handle: nbio.Handle) {
+			nbio.close(handle)
+		}); def_err != nil {
+			nbio.close(op.open.handle)
+			_connection_abort(c)
+			return
+		}
+
+		m, has_mime := mime_from_extension(op.open.path)
+		info := _Dir_Stat_Info{
+			cb              = cb,
+			mime_plus_one   = has_mime ? u8(m) + 1 : 0,
+			redirect_if_dir = redirect_if_dir,
+		}
+		nbio.stat_poly2(op.open.handle, c, info, on_stat)
+	}
+
+	on_stat :: proc(op: ^nbio.Operation, c: ^Connection, info: _Dir_Stat_Info) {
+		context.temp_allocator = temp_allocator(c)
+
+		if op.stat.err != nil {
+			info.cb(&c.ctx, _fs_err_to_dir_open_error(op.stat.err))
+			return
+		}
+
+		if op.stat.type == .Directory && info.redirect_if_dir {
+			info.cb(&c.ctx, Dir_Redirect{})
+			return
+		}
+
+		if op.stat.type != .Regular || op.stat.size < 0 || op.stat.size > i64(max(int)) {
+			info.cb(&c.ctx, Dir_Open_Error.Not_Regular)
+			return
+		}
+
+		mime: Maybe(Mime_Type)
+		if info.mime_plus_one != 0 {
+			mime = Mime_Type(info.mime_plus_one - 1)
+		}
+		info.cb(&c.ctx, Dir_File{
+			handle        = op.stat.handle,
+			size          = int(op.stat.size),
+			last_modified = op.stat.last_modified,
+			mime          = mime,
+		})
+	}
 }
 
 /*
 Serves a static file from `target` (optionally relative to `dir`) for the already percent-decoded request `path`
 (such as `route_suffix(ctx)` from a wildcard route). Redirects bare-prefix (`""`) and directory paths without a
 trailing slash using `307 Temporary Redirect`. Symlinks inside `target` are followed.
+
+For custom behavior like custom 404 handling, use `open_dir_file` directly.
 */
-respond_dir :: proc(ctx: ^Ctx, target, path: string, dir := nbio.CWD) {
-	if ctx.res._state == .Error { return }
-	c := _connection_of_context(ctx)
-	if path != "" {
-		raw_part, has_suffix := _route_raw_suffix(ctx)
-		if !has_suffix {
-			raw_part, _, _ = strings.partition(ctx.req.line.target, "?")
+respond_dir :: proc(ctx: ^Ctx, target, path: string, dir := nbio.CWD, index := "index.html") {
+	open_dir_file(ctx, target, path, proc(ctx: ^Ctx, res: Dir_Open_Result) {
+		switch r in res {
+		case Dir_File:
+			respond_handle(ctx, r)
+		case Dir_Redirect:
+			respond_redirect_trailing_slash(ctx)
+		case Dir_Open_Error:
+			handler_404(ctx)
 		}
-		// Reject percent-encoded slashes on the raw path segment(s) being served: decoding turns
-		// %2f into a '/' directory separator, whereas browsers still treat %2f as part of a single
-		// path segment (breaking relative URL resolution on directory redirects).
-		if strings.contains(raw_part, "%2f") || strings.contains(raw_part, "%2F") {
-			ctx.res.status = .Not_Found
-			respond(ctx)
-			return
-		}
-	}
-
-	resolved, is_dir_redirect, ok := _resolve_dir_path(target, path, transaction_allocator(ctx))
-	if !ok {
-		ctx.res.status = .Not_Found
-		respond(ctx)
-		return
-	}
-	if is_dir_redirect {
-		_redirect_to_trailing_slash(c)
-		return
-	}
-
-	has_trailing_slash := len(path) > 0 && path[len(path)-1] == '/'
-	_respond_file_path(c, resolved, dir = dir, redirect_if_dir = !has_trailing_slash)
+	}, dir = dir, index = index)
 }

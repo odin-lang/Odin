@@ -731,9 +731,9 @@ set_op_errno :: proc(op: ^Operation, errno: linux.Errno) {
 		op.dial.err = net._dial_error(errno)
 		close_dial_socket(op)
 	case .Read:
-		op.read.err = FS_Error(errno)
+		op.read.err = _fs_error(errno)
 	case .Write:
-		op.write.err = FS_Error(errno)
+		op.write.err = _fs_error(errno)
 	case .Recv:
 		switch _ in op.recv.socket {
 		case TCP_Socket: op.recv.err = net._tcp_recv_error(errno)
@@ -940,7 +940,7 @@ sendfile_exec :: proc(op: ^Operation, allow_progress_cb: bool) -> Op_Result {
 	if op.sendfile.nbytes == SEND_ENTIRE_FILE {
 		st: linux.Stat
 		if serr := linux.fstat(op.sendfile.file, &st); serr != nil {
-			op.sendfile.err = FS_Error(serr)
+			op.sendfile.err = _fs_error(serr)
 			return .Done
 		}
 		if !linux.S_ISREG(st.mode) {
@@ -1088,7 +1088,7 @@ stat_exec :: proc(op: ^Operation) {
 
 	st: linux.Stat
 	if err := linux.fstat(op.stat.handle, &st); err != nil {
-		op.stat.err = FS_Error(err)
+		op.stat.err = _fs_error(err)
 		return
 	}
 
@@ -1107,6 +1107,6 @@ close_exec :: proc(op: ^Operation) {
 	}
 
 	if err := close_fd(op.l, fd); err != nil {
-		op.close.err = FS_Error(err)
+		op.close.err = _fs_error(err)
 	}
 }

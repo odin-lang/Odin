@@ -225,7 +225,7 @@ _open_sync :: proc(l: ^Event_Loop, path: string, dir: Handle, mode: File_Flags, 
 	errno: linux.Errno
 	handle, errno = linux.openat(dir, cpath, sys_flags, transmute(linux.Mode)perm)
 	if errno != nil {
-		err = FS_Error(errno)
+		err = _fs_error(errno)
 	}
 
 	return
@@ -304,7 +304,7 @@ _close_no_loop :: proc(op: ^Operation) {
 		return
 	}
 	if err := linux.close(fd); err != nil {
-		op.close.err = FS_Error(err)
+		op.close.err = _fs_error(err)
 	}
 }
 

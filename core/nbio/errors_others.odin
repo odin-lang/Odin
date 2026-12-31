@@ -17,5 +17,6 @@ PLATFORM_ERR_EXISTS            :: 7
 PLATFORM_ERR_PERMISSION_DENIED :: 8
 PLATFORM_ERR_EOF               :: 9
 PLATFORM_ERR_CANCELED          :: 10
+PLATFORM_ERR_NOT_A_DIRECTORY   :: 11
 
 _Platform_Error :: enum i32 {}

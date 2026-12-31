@@ -41,7 +41,8 @@ test_resolve_dir_path_and_respond_file_content :: proc(t: ^testing.T) {
 			{"/",        "/",                "/index.html",            false},
 		}
 		for tc in valid {
-			resolved, redirect, ok := http._resolve_dir_path(tc.target, tc.path, tx_alloc)
+			resolved, redirect, ok, err := http._resolve_dir_path(tc.target, tc.path, tx_alloc)
+			testing.expect_value(t, err, nil)
 			testing.expectf(t, ok, "expected _resolve_dir_path(%q, %q) to succeed", tc.target, tc.path)
 			testing.expect_value(t, redirect, tc.redirect)
 			testing.expect_value(t, resolved, tc.expected)
@@ -64,14 +65,16 @@ test_resolve_dir_path_and_respond_file_content :: proc(t: ^testing.T) {
 			{"public", "no-leading-slash"},
 		}
 		for tc in invalid {
-			resolved, _, ok := http._resolve_dir_path(tc[0], tc[1], tx_alloc)
+			resolved, _, ok, err := http._resolve_dir_path(tc[0], tc[1], tx_alloc)
+			testing.expect_value(t, err, nil)
 			testing.expectf(t, !ok, "expected _resolve_dir_path(%q, %q) to fail, got %q", tc[0], tc[1], resolved)
 		}
 
-		// OOM in _resolve_dir_path fails cleanly rather than returning an empty resolved path.
+		// OOM in _resolve_dir_path reports an allocator error rather than an invalid path or empty string.
 		fa := Test_Fail_Allocator{backing = tx_alloc, fail = true}
-		_, _, oom_ok := http._resolve_dir_path("public", "/index.html", test_fail_allocator(&fa))
+		_, _, oom_ok, oom_err := http._resolve_dir_path("public", "/index.html", test_fail_allocator(&fa))
 		testing.expect(t, !oom_ok, "expected _resolve_dir_path to fail on OOM")
+		testing.expect_value(t, oom_err, mem.Allocator_Error.Out_Of_Memory)
 	}
 
 	// 3. respond_file_content sets Content-Type from extension when unset.
