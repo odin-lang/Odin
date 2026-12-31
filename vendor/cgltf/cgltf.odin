@@ -2,8 +2,12 @@
 package cgltf
 
 @(private)
+ANDROID_ABI :: "arm64-v8a" when ODIN_ARCH == .arm64 else "x86_64" when ODIN_ARCH == .amd64 else "armeabi-v7a" when ODIN_ARCH == .arm32 else "x86"
+
+@(private)
 LIB :: (
-	     "lib/cgltf.lib"      when ODIN_OS == .Windows
+	     "lib/android/" + ANDROID_ABI + "/cgltf.a" when ODIN_PLATFORM_SUBTARGET == .Android
+	else "lib/cgltf.lib"      when ODIN_OS == .Windows
 	else "lib/cgltf.a"        when ODIN_OS == .Linux
 	else "lib/darwin/cgltf.a" when ODIN_OS == .Darwin
 	else "lib/cgltf_wasm.o"   when ODIN_ARCH == .wasm32 || ODIN_ARCH == .wasm64p32
@@ -12,8 +16,12 @@ LIB :: (
 
 when LIB != "" {
 	when !#exists(LIB) {
-		// Windows library is shipped with the compiler, so a Windows specific message should not be needed.
-		#panic("Could not find the compiled cgltf library, it can be compiled by running `\"" + ODIN_ROOT + "vendor/cgltf/src/build_cgltf.sh\"`")
+		when ODIN_PLATFORM_SUBTARGET == .Android {
+			#panic("Could not find the compiled cgltf library for Android, it can be compiled by running `\"" + ODIN_ROOT + "vendor/cgltf/src/build_cgltf_android.sh\"` (or `build_cgltf_android.bat` on Windows) with ODIN_ANDROID_NDK set")
+		} else {
+			// Windows library is shipped with the compiler, so a Windows specific message should not be needed.
+			#panic("Could not find the compiled cgltf library, it can be compiled by running `\"" + ODIN_ROOT + "vendor/cgltf/src/build_cgltf.sh\"`")
+		}
 	}
 }
 
