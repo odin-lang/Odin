@@ -963,6 +963,7 @@ AST_KIND(_TypeBegin, "", bool) \
 		Ast *column_count; \
 		Ast *elem;         \
 		bool is_row_major; \
+		Token storage_format_token; \
 	}) \
 AST_KIND(_TypeEnd,  "", bool)
 
