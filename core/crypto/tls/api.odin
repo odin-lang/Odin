@@ -246,6 +246,12 @@ recv :: proc(socket: ^Socket, buf: []byte) -> (n: int, err: Error) {
 	return resp.n, resp.err
 }
 
+// alpn_protocol_string returns the IANA wire protocol string for `p` (or `""` for `.None`).
+@(require_results)
+alpn_protocol_string :: proc(p: Alpn_Protocols) -> string {
+	return ALPN_STRINGS[p]
+}
+
 // socket_error returns the error status of a Socket.
 @(require_results)
 socket_error :: proc(socket: ^Socket) -> (err: Error) {

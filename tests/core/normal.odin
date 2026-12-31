@@ -39,6 +39,7 @@ package tests_core
 @(require) import "math/rand"
 @(require) import "mem"
 @(require) import "nbio"
+@(require) import nbio_tls "nbio/tls"
 @(require) import "net"
 @(require) import "http/server"
 @(require) import "odin"

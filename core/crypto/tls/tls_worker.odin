@@ -4,6 +4,7 @@ package tls
 import "base:intrinsics"
 import "core:encoding/endian"
 import "core:io"
+import "core:net"
 import "core:sync"
 import "core:sync/chan"
 
@@ -171,6 +172,16 @@ msg_loop:
 					peer_closed = true
 					resp.n = 0
 					resp.err = Protocol_Error.Close_Notify
+					chan.send(resp_ch, resp)
+					continue msg_loop
+				}
+
+				// A receive timeout before any bytes of the next record were
+				// consumed is non-fatal (no ciphertext lost); keep the worker
+				// alive so subsequent `recv` calls can resume cleanly.
+				if (err == net.TCP_Recv_Error.Timeout || err == net.TCP_Recv_Error.Would_Block) && rx_buf.off == 0 {
+					resp.n = 0
+					resp.err = err
 					chan.send(resp_ch, resp)
 					continue msg_loop
 				}
