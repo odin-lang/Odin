@@ -446,11 +446,11 @@ struct TypeObserver {
 };
 gb_global gb_thread_local TypeObserver *type_observer;
 
-gb_internal u64 fp_layout(Type *t);
+gb_internal u64 fp_optional_layout(Type *t);
 
 gb_internal gb_inline void type_observe(Type *t) {
 	if (type_observer != nullptr && t != nullptr && !ptr_set_exists(&type_observer->types, t)) {
-		fp_layout(t);
+		fp_optional_layout(t);
 	}
 }
 
