@@ -1079,7 +1079,7 @@ Returns:
 - err: An allocator error if one occured, `nil` otherwise.
 */
 write_u128 :: proc(b: ^Builder, i: u128, base: int = 10, loc := #caller_location) -> (n: int, err: runtime.Allocator_Error) #optional_allocator_error {
-	buf: [64]byte
+	buf: [128]byte
 	s := strconv.write_bits_128(buf[:], i, base, false, 128, strconv.digits, nil)
 	return write_string(b, s, loc=loc)
 }
@@ -1098,7 +1098,7 @@ Returns:
 - err: An allocator error if one occured, `nil` otherwise.
 */
 write_i128 :: proc(b: ^Builder, i: i128, base: int = 10, loc := #caller_location) -> (n: int, err: runtime.Allocator_Error) #optional_allocator_error {
-	buf: [65]byte
+	buf: [129]byte
 	s := strconv.write_bits_128(buf[:], u128(i), base, true, 128, strconv.digits, nil)
 	return write_string(b, s, loc=loc)
 }
