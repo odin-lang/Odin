@@ -723,13 +723,21 @@ gb_internal bool asm_instruction_is_call(Asm_amd64 *asm_ctx, u16 mnemonic, Asm_a
 	return mnemonic == Asm_amd64::M_CALL;
 }
 gb_internal bool asm_instruction_is_software_interrupt(Asm_amd64 *asm_ctx, u16 mnemonic) {
-	return mnemonic == Asm_amd64::M_INT || mnemonic == Asm_amd64::M_INT3 || mnemonic == Asm_amd64::M_INTO;
+	switch (mnemonic) {
+	case Asm_amd64::M_INT:
+	case Asm_amd64::M_INT3:
+	case Asm_amd64::M_INTO:
+	case Asm_amd64::M_SYSCALL:
+	case Asm_amd64::M_SYSENTER:
+		return true;
+	}
+	return false;
 }
 gb_internal bool asm_instruction_is_software_interrupt(Asm_arm64 *asm_ctx, u16 mnemonic) {
-	return false;
+	return mnemonic == Asm_arm64::M_SVC || mnemonic == Asm_arm64::M_HVC || mnemonic == Asm_arm64::M_SMC;
 }
 gb_internal bool asm_instruction_is_software_interrupt(Asm_riscv *asm_ctx, u16 mnemonic) {
-	return false;
+	return mnemonic == Asm_riscv::M_ECALL;
 }
 gb_internal bool asm_mnemonic_llvm_cannot_assemble(Asm_amd64 *asm_ctx, u16 mnemonic) {
 	return mnemonic == Asm_amd64::M_UD0 || mnemonic == Asm_amd64::M_MCOMMIT;
@@ -762,6 +770,14 @@ gb_internal bool asm_instruction_is_call(Asm_arm64 *asm_ctx, u16 mnemonic, Asm_a
 gb_internal bool asm_instruction_is_call(Asm_riscv *asm_ctx, u16 mnemonic, Asm_riscv::Clobber const &clobber, u16 produced) {
 	// jal and jalr are calls when they link through ra, and jumps when they link through zero
 	return clobber.has_control() && (produced & Asm_riscv::ClobberReg_RA) != 0;
+}
+
+gb_internal void asm_facts_gen_pinned_outputs(Entity *tmpl_entity, AsmInstructionFacts *facts) {
+	for (auto const &ed : tmpl_entity->AsmTemplate.decls) {
+		if (ed.param_group == AsmTemplateEntityDeclParamGroup_Output && ed.pin.len != 0) {
+			array_add(&facts->gen_params, ed.entity);
+		}
+	}
 }
 
 // NOTE(bill): a call returns to the next instruction unless its callee is declared diverging (-> !).
@@ -811,11 +827,7 @@ gb_internal void check_asm_call_facts(AsmCtx *asm_ctx, Entity *tmpl_entity, AsmI
 		}
 	}
 
-	for (auto const &ed : tmpl_entity->AsmTemplate.decls) {
-		if (ed.param_group == AsmTemplateEntityDeclParamGroup_Output && ed.pin.len != 0) {
-			array_add(&facts->gen_params, ed.entity);
-		}
-	}
+	asm_facts_gen_pinned_outputs(tmpl_entity, facts);
 }
 
 template <typename AsmCtx>
@@ -2418,6 +2430,7 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 		facts->is_software_interrupt = is_software_interrupt;
 		if (is_software_interrupt) {
 			facts->gen_flags = cast(u16)~cast(u16)0;
+			asm_facts_gen_pinned_outputs(tmpl_entity, facts);
 		}
 
 		// NOTE(bill): mnemonics such as `xor r, r` / `sub r, r` act as zeroing the destination
@@ -2563,7 +2576,9 @@ gb_internal bool check_mnemonic(AsmCtx *asm_ctx, CheckerContext *ctx, Entity *tm
 			bool conditional = clobber.is_conditional(valid_form);
 
 			facts->is_control  = control;
-			facts->is_terminal = halt || (control && !conditional);
+			// The tables mark a software interrupt or system call as a control transfer,
+			// and on arm64 and riscv as a halt, but its handler returns to the next instruction
+			facts->is_terminal = !is_software_interrupt && (halt || (control && !conditional));
 
 			// NOTE(Jeroen): e.g. ret, or a jump through a register or parameter, rather than to
 			// one of the template's labels; a software interrupt hands its registers to the
