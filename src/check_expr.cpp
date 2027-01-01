@@ -7305,6 +7305,15 @@ gb_internal bool check_identifier_exists(Scope *s, Ast *node, bool nested = fals
 	case_ast_node(se, SelectorExpr, node);
 		Ast *lhs = se->expr;
 		Ast *rhs = se->selector;
+
+		if (lhs->kind == Ast_Ident && rhs->kind == Ast_Ident) {
+			Entity *e = scope_lookup(s, lhs->Ident.interned, lhs->Ident.hash);
+			if (e != nullptr && e->kind == Entity_ImportName && e->ImportName.scope != nullptr) {
+				Entity *found = scope_lookup_current(e->ImportName.scope, rhs->Ident.interned, rhs->Ident.hash);
+				return found != nullptr && is_entity_exported(found, true);
+			}
+		}
+
 		Scope *lhs_scope = nullptr;
 		if (check_identifier_exists(s, lhs, nested, &lhs_scope)) {
 			return check_identifier_exists(lhs_scope, rhs, true);
