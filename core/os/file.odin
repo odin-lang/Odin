@@ -604,6 +604,7 @@ is_tty :: proc "contextless" (f: ^File) -> bool {
 	`copy_file` copies `src_path` to `dst_path`.
 	`dst_vfs` and `src_vfs`, if set, are the directories or VFS roots the paths are resolved in.
 	They may differ, so this can copy between VFSes, or between a VFS and the OS.
+	When streaming, a copy error takes precedence over an error closing the destination.
 */
 copy_file :: proc(dst_path, src_path: string, dst_vfs: ^File = nil, src_vfs: ^File = nil) -> (err: Error) {
 	when #defined(_copy_file_native) {
@@ -621,9 +622,9 @@ copy_file :: proc(dst_path, src_path: string, dst_vfs: ^File = nil, src_vfs: ^Fi
 	}
 
 	dst := open(dst_path, {.Read, .Write, .Create, .Trunc}, info.mode & Permissions_All, dst_vfs) or_return
-	defer if cerr := close(dst); err == nil {
+	_, err = io.copy(to_writer(dst), to_reader(src))
+	if cerr := close(dst); err == nil {
 		err = cerr
 	}
-	_, err = io.copy(to_writer(dst), to_reader(src))
 	return
 }
