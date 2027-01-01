@@ -3629,7 +3629,7 @@ Inputs:
 
 Returns:
 - sub: the substring
-- ok: whether the rune indexes where in bounds of the original string
+- ok: whether the rune indexes were in bounds of the original string
 */
 @(require_results)
 substring :: proc(s: string, rune_start: int, rune_end: int) -> (sub: string, ok: bool) {
@@ -3651,7 +3651,7 @@ Inputs:
 
 Returns:
 - sub: the substring
-- ok: whether the rune indexes where in bounds of the original string
+- ok: whether the rune indexes were in bounds of the original string
 */
 @(require_results)
 substring_from :: proc(s: string, rune_start: int) -> (sub: string, ok: bool) {
@@ -3673,7 +3673,7 @@ Inputs:
 
 Returns:
 - sub: the substring
-- ok: whether the rune indexes where in bounds of the original string
+- ok: whether the rune indexes were in bounds of the original string
 */
 @(require_results)
 substring_to :: proc(s: string, rune_end: int) -> (sub: string, ok: bool) {
