@@ -276,3 +276,13 @@ test_utf8_encode_invalid_runes_as_replacement :: proc(t: ^testing.T) {
 		testing.expect_value(t, decoded_width, 3)
 	}
 }
+
+@test
+test_is_title :: proc(t: ^testing.T) {
+	for r in ([]rune{'\u01c5', '\u01c8', '\u01cb', '\u01f2', '\u1f88', '\u1faf', '\u1fbc', '\u1ffc'}) {
+		testing.expectf(t, unicode.is_title(r), "is_title(%U): expected true", r)
+	}
+	for r in ([]rune{'a', 'A', '1', '\u01c4', '\u01c6', '\u1f80', '\u1fb3'}) {
+		testing.expectf(t, !unicode.is_title(r), "is_title(%U): expected false", r)
+	}
+}

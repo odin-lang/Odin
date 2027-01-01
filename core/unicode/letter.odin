@@ -121,7 +121,7 @@ is_letter :: proc(r: rune) -> bool #no_bounds_check {
 
 @(require_results)
 is_title :: proc(r: rune) -> bool {
-	return is_upper(r) && is_lower(r)
+	return in_range(r, lt_ranges)
 }
 
 /*
