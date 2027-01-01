@@ -5,6 +5,7 @@ package os
 import "base:runtime"
 
 import "core:io"
+import "core:sync"
 import "core:sys/wasm/wasi"
 import "core:time"
 
@@ -118,7 +119,7 @@ init_preopens :: proc "contextless" () {
 }
 
 @(require_results)
-match_preopen :: proc(path: string) -> (wasi.fd_t, string, bool) {
+match_preopen :: proc(path: string, allocator: runtime.Allocator) -> (wasi.fd_t, string, bool) {
 	@(require_results)
 	prefix_matches :: proc(prefix, path: string) -> bool {
 		// Empty is valid for any relative path.
@@ -145,6 +146,17 @@ match_preopen :: proc(path: string) -> (wasi.fd_t, string, bool) {
 	path := path
 	if path == "" {
 		return 0, "", false
+	}
+
+	if path[0] != '/' {
+		sync.guard(&g_wd_mutex)
+		if g_wd != "" {
+			joined, err := join_path({g_wd, path}, allocator)
+			if err != nil {
+				return 0, "", false
+			}
+			path = joined
+		}
 	}
 
 	for len(path) > 0 && path[0] == '/' {
@@ -175,7 +187,8 @@ match_preopen :: proc(path: string) -> (wasi.fd_t, string, bool) {
 }
 
 _open :: proc(name: string, flags: File_Flags, perm: Permissions) -> (f: ^File, err: Error) {
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		return nil, .Invalid_Path
 	}
@@ -235,7 +248,8 @@ _clone :: proc(f: ^File) -> (clone: ^File, err: Error) {
 		return
 	}
 
-	dir_fd, relative, ok := match_preopen(name(f))
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(name(f), temp_allocator)
 	if !ok {
 		return nil, .Invalid_Path
 	}
@@ -297,7 +311,8 @@ _truncate :: proc(f: ^File, size: i64) -> Error {
 }
 
 _remove :: proc(name: string) -> Error {
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		return .Invalid_Path
 	}
@@ -311,12 +326,13 @@ _remove :: proc(name: string) -> Error {
 }
 
 _rename :: proc(old_path, new_path: string) -> Error {
-	src_dir_fd, src_relative, src_ok := match_preopen(old_path)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	src_dir_fd, src_relative, src_ok := match_preopen(old_path, temp_allocator)
 	if !src_ok {
 		return .Invalid_Path
 	}
 
-	new_dir_fd, new_relative, new_ok := match_preopen(new_path)
+	new_dir_fd, new_relative, new_ok := match_preopen(new_path, temp_allocator)
 	if !new_ok {
 		return .Invalid_Path
 	}
@@ -325,12 +341,13 @@ _rename :: proc(old_path, new_path: string) -> Error {
 }
 
 _link :: proc(old_name, new_name: string) -> Error {
-	src_dir_fd, src_relative, src_ok := match_preopen(old_name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	src_dir_fd, src_relative, src_ok := match_preopen(old_name, temp_allocator)
 	if !src_ok {
 		return .Invalid_Path
 	}
 
-	new_dir_fd, new_relative, new_ok := match_preopen(new_name)
+	new_dir_fd, new_relative, new_ok := match_preopen(new_name, temp_allocator)
 	if !new_ok {
 		return .Invalid_Path
 	}
@@ -339,7 +356,8 @@ _link :: proc(old_name, new_name: string) -> Error {
 }
 
 _symlink :: proc(old_name, new_name: string) -> Error {
-	new_dir_fd, new_relative, new_ok := match_preopen(new_name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	new_dir_fd, new_relative, new_ok := match_preopen(new_name, temp_allocator)
 	if !new_ok {
 		return .Invalid_Path
 	}
@@ -348,12 +366,11 @@ _symlink :: proc(old_name, new_name: string) -> Error {
 		return _get_platform_error(wasi.path_symlink(old_name, new_dir_fd, new_relative))
 	}
 
-	src_dir_fd, src_relative, src_ok := match_preopen(old_name)
+	src_dir_fd, src_relative, src_ok := match_preopen(old_name, temp_allocator)
 	if !src_ok || src_dir_fd != new_dir_fd {
 		return .Invalid_Path
 	}
 
-	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 	base := clean_path(dir(new_relative), temp_allocator) or_return
 	target := clean_path(src_relative, temp_allocator) or_return
 	contents := get_relative_path(base, target, temp_allocator) or_return
@@ -361,12 +378,12 @@ _symlink :: proc(old_name, new_name: string) -> Error {
 }
 
 _read_link :: proc(name: string, allocator: runtime.Allocator) -> (s: string, err: Error) {
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		return "", .Invalid_Path
 	}
 
-	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
 	buf := make([]byte, 256, temp_allocator) or_return
 	for {
 		n, errno := wasi.path_readlink(dir_fd, relative, buf)
@@ -411,7 +428,8 @@ _lchown :: proc(name: string, uid, gid: int) -> Error {
 }
 
 _chtimes :: proc(name: string, atime, mtime: time.Time) -> Error {
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		return .Invalid_Path
 	}
@@ -430,7 +448,8 @@ _fchtimes :: proc(f: ^File, atime, mtime: time.Time) -> Error {
 }
 
 _exists :: proc(path: string) -> bool {
-	dir_fd, relative, ok := match_preopen(path)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	dir_fd, relative, ok := match_preopen(path, temp_allocator)
 	if !ok {
 		return false
 	}

@@ -56,7 +56,8 @@ _stat :: proc(name: string, allocator: runtime.Allocator) -> (fi: File_Info, err
 		return
 	}
 
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		err = .Invalid_Path
 		return
@@ -79,7 +80,8 @@ _lstat :: proc(name: string, allocator: runtime.Allocator) -> (fi: File_Info, er
 		return
 	}
 
-	dir_fd, relative, ok := match_preopen(name)
+	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
+	dir_fd, relative, ok := match_preopen(name, temp_allocator)
 	if !ok {
 		err = .Invalid_Path
 		return

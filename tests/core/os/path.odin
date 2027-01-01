@@ -172,6 +172,28 @@ when ODIN_OS == .WASI {
 			testing.expectf(t, abs == tc.expected && err == nil, "expected get_absolute_path(%q) -> %q; got: %q, %v", tc.path, tc.expected, abs, err)
 		}
 	}
+
+	@(test)
+	test_relative_paths_follow_working_directory_wasi :: proc(t: ^testing.T) {
+		root, root_err := os.make_directory_temp("", "odin-wd-*", context.temp_allocator)
+		testing.expect_value(t, root_err, nil)
+		defer os.remove_all(root)
+
+		testing.expect_value(t, os.set_working_directory(root), nil)
+		defer os.set_working_directory("/")
+
+		testing.expect_value(t, os.write_entire_file("a.txt", "a"), nil)
+		testing.expect_value(t, os.make_directory("sub"), nil)
+
+		a, _ := os.join_path({root, "a.txt"}, context.temp_allocator)
+		testing.expect(t, os.exists(a))
+
+		testing.expect_value(t, os.set_working_directory("sub"), nil)
+		wd, _ := os.get_working_directory(context.temp_allocator)
+		sub, _ := os.join_path({root, "sub"}, context.temp_allocator)
+		testing.expect_value(t, wd, sub)
+		testing.expect(t, os.exists("../a.txt"))
+	}
 }
 
 @(test)
