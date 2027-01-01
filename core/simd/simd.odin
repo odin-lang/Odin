@@ -2481,11 +2481,9 @@ Inputs:
             type as `table`.
 
 Returns:
-- A `#simd[N]T`. For `indices[i]` in `[0, N-1]`, `result[i] = table[indices[i]]`
-  on ARM, on WebAssembly (16-byte), and on the scalar emulation fallback.
-  On x86 vectors larger than 16 bytes, the operation is lane-local; see Notes.
+- A `#simd[N]T`. For `indices[i]` in `[0, N-1]`, `result[i] = table[indices[i]]`.
 
-Operation (in-range indices, non-lane-local platforms):
+Operation (in-range indices):
 
 	for i in 0 ..< N {
 		result[i] = table[indices[i]]   // indices[i] assumed to be in [0, N-1]
@@ -2495,23 +2493,21 @@ Notes:
 - **Out-of-range indices** (`indices[i] >= N`) are platform-defined:
   most hardware paths return 0; the scalar fallback wraps via
   `indices[i] & (N-1)`. Mask explicitly if you need portable behavior.
-- **x86 wide vectors are lane-local.** `vpshufb` treats a 256-bit AVX2
-  register as two independent 128-bit lanes; `pshufb.b.512` treats a
-  512-bit AVX-512 register as four. An index in lane `k` can only address
-  table entries in that same lane. AVX2 Example: Lane 0 is [0..15], Lane 1
-  is [16..31]. Accessing `indices[20] = 5` yields `table[21]`, not `table[5]`.
-  ARM `tbl` and the emulation fallback are cross-lane across the full table.
+- **x86 wide vectors read the whole table.** `vpshufb` only reads within
+  each 16-byte lane, so every index is looked up in each 16-byte chunk of the
+  table and the chunk named by bits 4 and up is kept: two `vpshufb` and a blend
+  for 32 bytes, four `vpshufb` for 64 bytes.
 - **Hardware acceleration is conditional.** It requires 8-bit integer
   elements, a vector size supported by the target, and the relevant
-  target features enabled (`ssse3` / `avx2` / `avx512f`+`avx512bw` on x86,
-  `neon` on ARM). Otherwise this falls back to scalar emulation. Non-byte
-  element types always use the scalar fallback.
+  target features enabled for the build or the procedure (`ssse3` / `avx2` /
+  `avx512bw` on x86, `neon` on ARM). Otherwise this falls back to scalar
+  emulation. Non-byte element types always use the scalar fallback.
 
 Implementation:
 
 	| Platform    | Hardware path (8-bit elements)                  | Notes                         |
 	|-------------|-------------------------------------------------|-------------------------------|
-	| x86-64      | pshufb (16B), vpshufb (32B), pshufb.b.512 (64B) | 32 / 64 B are lane-local      |
+	| x86-64      | pshufb (16B), vpshufb (32B), pshufb.b.512 (64B) | 32 / 64 B: one per 16-B chunk |
 	| ARM64       | tbl1 (16B), tbl2 (32B), tbl4 (64B)              | >16 B: split into 16-B chunks |
 	| ARM32       | vtbl1 (8B), vtbl2 (16B), vtbl4 (32B)            | >8 B: split into 8-B chunks   |
 	| WebAssembly | i8x16.swizzle (16B)                             | Other sizes: emulated         |
