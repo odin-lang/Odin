@@ -1,6 +1,7 @@
 #+build i386, amd64
 package simd_x86
 
+import "base:intrinsics"
 import "core:simd"
 
 // Compute the absolute value of packed signed 32-bit integers in `a`, and store the unsigned results in `dst`.
@@ -524,23 +525,23 @@ _mm512_rcp14_ps :: #force_inline proc "c" (a: __m512) -> __m512 {
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_rcp14_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_rcp14_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vrcp14ps(a, src, k)
+_mm512_mask_rcp14_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vrcp14ps(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_rcp14_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_rcp14_ps :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vrcp14ps(a, __m512(0), k)
+_mm512_maskz_rcp14_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vrcp14ps(a, __m512(0), mask)
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
@@ -553,23 +554,23 @@ _mm256_rcp14_ps :: #force_inline proc "c" (a: __m256) -> __m256 {
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_rcp14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_rcp14_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vrcp14ps256(a, src, k)
+_mm256_mask_rcp14_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vrcp14ps256(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_rcp14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_rcp14_ps :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vrcp14ps256(a, __m256(0), k)
+_mm256_maskz_rcp14_ps :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vrcp14ps256(a, __m256(0), mask)
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
@@ -582,23 +583,23 @@ _mm_rcp14_ps :: #force_inline proc "c" (a: __m128) -> __m128 {
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rcp14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_rcp14_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vrcp14ps128(a, src, k)
+_mm_mask_rcp14_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vrcp14ps128(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rcp14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_rcp14_ps :: #force_inline proc "c" (k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vrcp14ps128(a, __m128(0), k)
+_mm_maskz_rcp14_ps :: #force_inline proc "c" (mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vrcp14ps128(a, __m128(0), mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
@@ -611,23 +612,23 @@ _mm512_rcp14_pd :: #force_inline proc "c" (a: __m512d) -> __m512d {
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_rcp14_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_rcp14_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vrcp14pd(a, src, k)
+_mm512_mask_rcp14_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vrcp14pd(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_rcp14_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_rcp14_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vrcp14pd(a, __m512d(0), k)
+_mm512_maskz_rcp14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vrcp14pd(a, __m512d(0), mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
@@ -640,23 +641,23 @@ _mm256_rcp14_pd :: #force_inline proc "c" (a: __m256d) -> __m256d {
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_rcp14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_rcp14_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vrcp14pd256(a, src, k)
+_mm256_mask_rcp14_pd :: #force_inline proc "c" (src: __m256d, mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vrcp14pd256(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_rcp14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_rcp14_pd :: #force_inline proc "c" (k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vrcp14pd256(a, __m256d(0), k)
+_mm256_maskz_rcp14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vrcp14pd256(a, __m256d(0), mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
@@ -669,23 +670,23 @@ _mm_rcp14_pd :: #force_inline proc "c" (a: __m128d) -> __m128d {
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rcp14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_rcp14_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vrcp14pd128(a, src, k)
+_mm_mask_rcp14_pd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vrcp14pd128(a, src, mask)
 }
 
 // Compute the approximate reciprocal of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rcp14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_rcp14_pd :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vrcp14pd128(a, __m128d(0), k)
+_mm_maskz_rcp14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vrcp14pd128(a, __m128d(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
@@ -698,23 +699,23 @@ _mm512_rsqrt14_ps :: #force_inline proc "c" (a: __m512) -> __m512 {
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vrsqrt14ps(a, src, k)
+_mm512_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vrsqrt14ps(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_rsqrt14_ps :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vrsqrt14ps(a, __m512(0), k)
+_mm512_maskz_rsqrt14_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vrsqrt14ps(a, __m512(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
@@ -727,23 +728,23 @@ _mm256_rsqrt14_ps :: #force_inline proc "c" (a: __m256) -> __m256 {
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vrsqrt14ps256(a, src, k)
+_mm256_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vrsqrt14ps256(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_rsqrt14_ps :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vrsqrt14ps256(a, __m256(0), k)
+_mm256_maskz_rsqrt14_ps :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vrsqrt14ps256(a, __m256(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
@@ -756,23 +757,23 @@ _mm_rsqrt14_ps :: #force_inline proc "c" (a: __m128) -> __m128 {
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vrsqrt14ps128(a, src, k)
+_mm_mask_rsqrt14_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vrsqrt14ps128(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rsqrt14_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_rsqrt14_ps :: #force_inline proc "c" (k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vrsqrt14ps128(a, __m128(0), k)
+_mm_maskz_rsqrt14_ps :: #force_inline proc "c" (mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vrsqrt14ps128(a, __m128(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
@@ -785,23 +786,23 @@ _mm512_rsqrt14_pd :: #force_inline proc "c" (a: __m512d) -> __m512d {
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vrsqrt14pd(a, src, k)
+_mm512_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vrsqrt14pd(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_rsqrt14_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vrsqrt14pd(a, __m512d(0), k)
+_mm512_maskz_rsqrt14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vrsqrt14pd(a, __m512d(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
@@ -814,23 +815,23 @@ _mm256_rsqrt14_pd :: #force_inline proc "c" (a: __m256d) -> __m256d {
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vrsqrt14pd256(a, src, k)
+_mm256_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m256d, mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vrsqrt14pd256(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_rsqrt14_pd :: #force_inline proc "c" (k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vrsqrt14pd256(a, __m256d(0), k)
+_mm256_maskz_rsqrt14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vrsqrt14pd256(a, __m256d(0), mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
@@ -843,23 +844,23 @@ _mm_rsqrt14_pd :: #force_inline proc "c" (a: __m128d) -> __m128d {
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vrsqrt14pd128(a, src, k)
+_mm_mask_rsqrt14_pd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vrsqrt14pd128(a, src, mask)
 }
 
 // Compute the approximate reciprocal square root of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). The maximum relative error for this approximation is less than `2^-14`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rsqrt14_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_rsqrt14_pd :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vrsqrt14pd128(a, __m128d(0), k)
+_mm_maskz_rsqrt14_pd :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vrsqrt14pd128(a, __m128d(0), mask)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
@@ -874,24 +875,24 @@ _mm512_getexp_ps :: #force_inline proc "c" (a: __m512) -> __m512 {
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_getexp_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_getexp_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vgetexpps(a, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_getexp_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vgetexpps(a, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getexp_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_getexp_ps :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512 {
-	return llvm_vgetexpps(a, __m512(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_getexp_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512 {
+	return llvm_vgetexpps(a, __m512(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
@@ -906,24 +907,24 @@ _mm256_getexp_ps :: #force_inline proc "c" (a: __m256) -> __m256 {
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_getexp_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_getexp_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vgetexpps256(a, src, k)
+_mm256_mask_getexp_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vgetexpps256(a, src, mask)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_getexp_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_getexp_ps :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m256 {
-	return llvm_vgetexpps256(a, __m256(0), k)
+_mm256_maskz_getexp_ps :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m256 {
+	return llvm_vgetexpps256(a, __m256(0), mask)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
@@ -938,24 +939,24 @@ _mm_getexp_ps :: #force_inline proc "c" (a: __m128) -> __m128 {
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_getexp_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vgetexpps128(a, src, k)
+_mm_mask_getexp_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vgetexpps128(a, src, mask)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_getexp_ps :: #force_inline proc "c" (k: __mmask8, a: __m128) -> __m128 {
-	return llvm_vgetexpps128(a, __m128(0), k)
+_mm_maskz_getexp_ps :: #force_inline proc "c" (mask: __mmask8, a: __m128) -> __m128 {
+	return llvm_vgetexpps128(a, __m128(0), mask)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
@@ -970,24 +971,24 @@ _mm512_getexp_pd :: #force_inline proc "c" (a: __m512d) -> __m512d {
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_getexp_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_getexp_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vgetexppd(a, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_getexp_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vgetexppd(a, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getexp_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_getexp_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m512d {
-	return llvm_vgetexppd(a, __m512d(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_getexp_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m512d {
+	return llvm_vgetexppd(a, __m512d(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
@@ -1002,24 +1003,24 @@ _mm256_getexp_pd :: #force_inline proc "c" (a: __m256d) -> __m256d {
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_getexp_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_getexp_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vgetexppd256(a, src, k)
+_mm256_mask_getexp_pd :: #force_inline proc "c" (src: __m256d, mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vgetexppd256(a, src, mask)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_getexp_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_getexp_pd :: #force_inline proc "c" (k: __mmask8, a: __m256d) -> __m256d {
-	return llvm_vgetexppd256(a, __m256d(0), k)
+_mm256_maskz_getexp_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256d) -> __m256d {
+	return llvm_vgetexppd256(a, __m256d(0), mask)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
@@ -1034,24 +1035,24 @@ _mm_getexp_pd :: #force_inline proc "c" (a: __m128d) -> __m128d {
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_getexp_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vgetexppd128(a, src, k)
+_mm_mask_getexp_pd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vgetexppd128(a, src, mask)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_getexp_pd :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128d {
-	return llvm_vgetexppd128(a, __m128d(0), k)
+_mm_maskz_getexp_pd :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128d {
+	return llvm_vgetexppd128(a, __m128d(0), mask)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
@@ -1072,7 +1073,7 @@ _mm512_roundscale_ps :: #force_inline proc "c" (a: __m512, $IMM8: i32) -> __m512
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1083,13 +1084,13 @@ _mm512_roundscale_ps :: #force_inline proc "c" (a: __m512, $IMM8: i32) -> __m512
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_roundscale_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_roundscale_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps(a, IMM8, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_roundscale_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps(a, IMM8, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1100,8 +1101,8 @@ _mm512_mask_roundscale_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_roundscale_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_roundscale_ps :: #force_inline proc "c" (k: __mmask16, a: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps(a, IMM8, __m512(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_roundscale_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps(a, IMM8, __m512(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
@@ -1122,7 +1123,7 @@ _mm256_roundscale_ps :: #force_inline proc "c" (a: __m256, $IMM8: i32) -> __m256
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1133,13 +1134,13 @@ _mm256_roundscale_ps :: #force_inline proc "c" (a: __m256, $IMM8: i32) -> __m256
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_roundscale_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_roundscale_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m256, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps256(a, IMM8, src, k)
+_mm256_mask_roundscale_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m256, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps256(a, IMM8, src, mask)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1150,8 +1151,8 @@ _mm256_mask_roundscale_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_roundscale_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_roundscale_ps :: #force_inline proc "c" (k: __mmask8, a: __m256, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps256(a, IMM8, __m256(0), k)
+_mm256_maskz_roundscale_ps :: #force_inline proc "c" (mask: __mmask8, a: __m256, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps256(a, IMM8, __m256(0), mask)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
@@ -1172,7 +1173,7 @@ _mm_roundscale_ps :: #force_inline proc "c" (a: __m128, $IMM8: i32) -> __m128 wh
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1183,13 +1184,13 @@ _mm_roundscale_ps :: #force_inline proc "c" (a: __m128, $IMM8: i32) -> __m128 wh
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_roundscale_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps128(a, IMM8, src, k)
+_mm_mask_roundscale_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps128(a, IMM8, src, mask)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1200,8 +1201,8 @@ _mm_mask_roundscale_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: _
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_roundscale_ps :: #force_inline proc "c" (k: __mmask8, a: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscaleps128(a, IMM8, __m128(0), k)
+_mm_maskz_roundscale_ps :: #force_inline proc "c" (mask: __mmask8, a: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaleps128(a, IMM8, __m128(0), mask)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
@@ -1222,7 +1223,7 @@ _mm512_roundscale_pd :: #force_inline proc "c" (a: __m512d, $IMM8: i32) -> __m51
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1233,13 +1234,13 @@ _mm512_roundscale_pd :: #force_inline proc "c" (a: __m512d, $IMM8: i32) -> __m51
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_roundscale_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_roundscale_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd(a, IMM8, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_roundscale_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd(a, IMM8, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1250,8 +1251,8 @@ _mm512_mask_roundscale_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_roundscale_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_roundscale_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd(a, IMM8, __m512d(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_roundscale_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd(a, IMM8, __m512d(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
@@ -1272,7 +1273,7 @@ _mm256_roundscale_pd :: #force_inline proc "c" (a: __m256d, $IMM8: i32) -> __m25
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1283,13 +1284,13 @@ _mm256_roundscale_pd :: #force_inline proc "c" (a: __m256d, $IMM8: i32) -> __m25
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_roundscale_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_roundscale_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, a: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd256(a, IMM8, src, k)
+_mm256_mask_roundscale_pd :: #force_inline proc "c" (src: __m256d, mask: __mmask8, a: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd256(a, IMM8, src, mask)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1300,8 +1301,8 @@ _mm256_mask_roundscale_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_roundscale_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_roundscale_pd :: #force_inline proc "c" (k: __mmask8, a: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd256(a, IMM8, __m256d(0), k)
+_mm256_maskz_roundscale_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256d, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd256(a, IMM8, __m256d(0), mask)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
@@ -1322,7 +1323,7 @@ _mm_roundscale_pd :: #force_inline proc "c" (a: __m128d, $IMM8: i32) -> __m128d 
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1333,13 +1334,13 @@ _mm_roundscale_pd :: #force_inline proc "c" (a: __m128d, $IMM8: i32) -> __m128d 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_roundscale_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd128(a, IMM8, src, k)
+_mm_mask_roundscale_pd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd128(a, IMM8, src, mask)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -1350,8 +1351,8 @@ _mm_mask_roundscale_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a: 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_roundscale_pd :: #force_inline proc "c" (k: __mmask8, a: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vrndscalepd128(a, IMM8, __m128d(0), k)
+_mm_maskz_roundscale_pd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalepd128(a, IMM8, __m128d(0), mask)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
@@ -1364,21 +1365,21 @@ _mm512_scalef_ps :: #force_inline proc "c" (a, b: __m512) -> __m512 {
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_scalef_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_scalef_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a, b: __m512) -> __m512 {
-	return llvm_vscalefps(a, b, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_scalef_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a, b: __m512) -> __m512 {
+	return llvm_vscalefps(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_scalef_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_scalef_ps :: #force_inline proc "c" (k: __mmask16, a, b: __m512) -> __m512 {
-	return llvm_vscalefps(a, b, __m512(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_scalef_ps :: #force_inline proc "c" (mask: __mmask16, a, b: __m512) -> __m512 {
+	return llvm_vscalefps(a, b, __m512(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
@@ -1391,21 +1392,21 @@ _mm256_scalef_ps :: #force_inline proc "c" (a, b: __m256) -> __m256 {
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_scalef_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_scalef_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a, b: __m256) -> __m256 {
-	return llvm_vscalefps256(a, b, src, k)
+_mm256_mask_scalef_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a, b: __m256) -> __m256 {
+	return llvm_vscalefps256(a, b, src, mask)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_scalef_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_scalef_ps :: #force_inline proc "c" (k: __mmask8, a, b: __m256) -> __m256 {
-	return llvm_vscalefps256(a, b, __m256(0), k)
+_mm256_maskz_scalef_ps :: #force_inline proc "c" (mask: __mmask8, a, b: __m256) -> __m256 {
+	return llvm_vscalefps256(a, b, __m256(0), mask)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
@@ -1418,21 +1419,21 @@ _mm_scalef_ps :: #force_inline proc "c" (a, b: __m128) -> __m128 {
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_scalef_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a, b: __m128) -> __m128 {
-	return llvm_vscalefps128(a, b, src, k)
+_mm_mask_scalef_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a, b: __m128) -> __m128 {
+	return llvm_vscalefps128(a, b, src, mask)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_scalef_ps :: #force_inline proc "c" (k: __mmask8, a, b: __m128) -> __m128 {
-	return llvm_vscalefps128(a, b, __m128(0), k)
+_mm_maskz_scalef_ps :: #force_inline proc "c" (mask: __mmask8, a, b: __m128) -> __m128 {
+	return llvm_vscalefps128(a, b, __m128(0), mask)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
@@ -1445,21 +1446,21 @@ _mm512_scalef_pd :: #force_inline proc "c" (a, b: __m512d) -> __m512d {
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_scalef_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_scalef_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a, b: __m512d) -> __m512d {
-	return llvm_vscalefpd(a, b, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_scalef_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a, b: __m512d) -> __m512d {
+	return llvm_vscalefpd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_scalef_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_scalef_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m512d) -> __m512d {
-	return llvm_vscalefpd(a, b, __m512d(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_scalef_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m512d) -> __m512d {
+	return llvm_vscalefpd(a, b, __m512d(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
@@ -1472,21 +1473,21 @@ _mm256_scalef_pd :: #force_inline proc "c" (a, b: __m256d) -> __m256d {
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_scalef_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_scalef_pd :: #force_inline proc "c" (src: __m256d, k: __mmask8, a, b: __m256d) -> __m256d {
-	return llvm_vscalefpd256(a, b, src, k)
+_mm256_mask_scalef_pd :: #force_inline proc "c" (src: __m256d, mask: __mmask8, a, b: __m256d) -> __m256d {
+	return llvm_vscalefpd256(a, b, src, mask)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_scalef_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_scalef_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m256d) -> __m256d {
-	return llvm_vscalefpd256(a, b, __m256d(0), k)
+_mm256_maskz_scalef_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m256d) -> __m256d {
+	return llvm_vscalefpd256(a, b, __m256d(0), mask)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
@@ -1499,21 +1500,21 @@ _mm_scalef_pd :: #force_inline proc "c" (a, b: __m128d) -> __m128d {
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_scalef_pd :: #force_inline proc "c" (src: __m128d, k: __mmask8, a, b: __m128d) -> __m128d {
-	return llvm_vscalefpd128(a, b, src, k)
+_mm_mask_scalef_pd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a, b: __m128d) -> __m128d {
+	return llvm_vscalefpd128(a, b, src, mask)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_scalef_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m128d) -> __m128d {
-	return llvm_vscalefpd128(a, b, __m128d(0), k)
+_mm_maskz_scalef_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m128d) -> __m128d {
+	return llvm_vscalefpd128(a, b, __m128d(0), mask)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
@@ -1526,23 +1527,23 @@ _mm512_fixupimm_ps :: #force_inline proc "c" (a, b: __m512, c: __m512i, $IMM8: i
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_fixupimm_ps :: #force_inline proc "c" (a: __m512, k: __mmask16, b: __m512, c: __m512i, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmps(a, b, transmute(simd.i32x16)c, IMM8, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_fixupimm_ps :: #force_inline proc "c" (a: __m512, mask: __mmask16, b: __m512, c: __m512i, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmps(a, b, transmute(simd.i32x16)c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_fixupimm_ps :: #force_inline proc "c" (k: __mmask16, a, b: __m512, c: __m512i, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpsz(a, b, transmute(simd.i32x16)c, IMM8, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_fixupimm_ps :: #force_inline proc "c" (mask: __mmask16, a, b: __m512, c: __m512i, $IMM8: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpsz(a, b, transmute(simd.i32x16)c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
@@ -1555,23 +1556,23 @@ _mm256_fixupimm_ps :: #force_inline proc "c" (a, b: __m256, c: __m256i, $IMM8: i
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_fixupimm_ps :: #force_inline proc "c" (a: __m256, k: __mmask8, b: __m256, c: __m256i, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmps256(a, b, transmute(simd.i32x8)c, IMM8, k)
+_mm256_mask_fixupimm_ps :: #force_inline proc "c" (a: __m256, mask: __mmask8, b: __m256, c: __m256i, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmps256(a, b, transmute(simd.i32x8)c, IMM8, mask)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_fixupimm_ps :: #force_inline proc "c" (k: __mmask8, a, b: __m256, c: __m256i, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpsz256(a, b, transmute(simd.i32x8)c, IMM8, k)
+_mm256_maskz_fixupimm_ps :: #force_inline proc "c" (mask: __mmask8, a, b: __m256, c: __m256i, $IMM8: i32) -> __m256 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpsz256(a, b, transmute(simd.i32x8)c, IMM8, mask)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
@@ -1584,23 +1585,23 @@ _mm_fixupimm_ps :: #force_inline proc "c" (a, b: __m128, c: __m128i, $IMM8: i32)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_fixupimm_ps :: #force_inline proc "c" (a: __m128, k: __mmask8, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmps128(a, b, transmute(simd.i32x4)c, IMM8, k)
+_mm_mask_fixupimm_ps :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmps128(a, b, transmute(simd.i32x4)c, IMM8, mask)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_fixupimm_ps :: #force_inline proc "c" (k: __mmask8, a, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpsz128(a, b, transmute(simd.i32x4)c, IMM8, k)
+_mm_maskz_fixupimm_ps :: #force_inline proc "c" (mask: __mmask8, a, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpsz128(a, b, transmute(simd.i32x4)c, IMM8, mask)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
@@ -1613,23 +1614,23 @@ _mm512_fixupimm_pd :: #force_inline proc "c" (a, b: __m512d, c: __m512i, $IMM8: 
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_fixupimm_pd :: #force_inline proc "c" (a: __m512d, k: __mmask8, b: __m512d, c: __m512i, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpd(a, b, c, IMM8, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_fixupimm_pd :: #force_inline proc "c" (a: __m512d, mask: __mmask8, b: __m512d, c: __m512i, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpd(a, b, c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_fixupimm_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m512d, c: __m512i, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpdz(a, b, c, IMM8, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_fixupimm_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m512d, c: __m512i, $IMM8: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpdz(a, b, c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
@@ -1642,23 +1643,23 @@ _mm256_fixupimm_pd :: #force_inline proc "c" (a, b: __m256d, c: __m256i, $IMM8: 
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_fixupimm_pd :: #force_inline proc "c" (a: __m256d, k: __mmask8, b: __m256d, c: __m256i, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpd256(a, b, c, IMM8, k)
+_mm256_mask_fixupimm_pd :: #force_inline proc "c" (a: __m256d, mask: __mmask8, b: __m256d, c: __m256i, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpd256(a, b, c, IMM8, mask)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_fixupimm_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m256d, c: __m256i, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpdz256(a, b, c, IMM8, k)
+_mm256_maskz_fixupimm_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m256d, c: __m256i, $IMM8: i32) -> __m256d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpdz256(a, b, c, IMM8, mask)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
@@ -1671,23 +1672,23 @@ _mm_fixupimm_pd :: #force_inline proc "c" (a, b: __m128d, c: __m128i, $IMM8: i32
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_fixupimm_pd :: #force_inline proc "c" (a: __m128d, k: __mmask8, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpd128(a, b, c, IMM8, k)
+_mm_mask_fixupimm_pd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpd128(a, b, c, IMM8, mask)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // `imm8` is used to set the required flags reporting.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_fixupimm_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
-	return llvm_vfixupimmpdz128(a, b, c, IMM8, k)
+_mm_maskz_fixupimm_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vfixupimmpdz128(a, b, c, IMM8, mask)
 }
 
 // Bitwise ternary logic that provides the capability to implement any three-operand binary function;
@@ -1800,7 +1801,7 @@ _mm512_getmant_ps :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -1820,18 +1821,18 @@ _mm512_getmant_ps :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_getmant_ps :: #force_inline proc "c" (
 	src: __m512,
-	k: __mmask16,
+	mask: __mmask16,
 	a: __m512,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m512 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps(a, SIGN << 2 | NORM, src, k, _MM_FROUND_CUR_DIRECTION)
+	return llvm_vgetmantps(a, SIGN << 2 | NORM, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -1850,14 +1851,14 @@ _mm512_mask_getmant_ps :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getmant_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_maskz_getmant_ps :: #force_inline proc "c" (
-	k: __mmask16,
+	mask: __mmask16,
 	a: __m512,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m512 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps(a, SIGN << 2 | NORM, __m512(0), k, _MM_FROUND_CUR_DIRECTION)
+	return llvm_vgetmantps(a, SIGN << 2 | NORM, __m512(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
@@ -1889,7 +1890,7 @@ _mm256_getmant_ps :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -1909,18 +1910,18 @@ _mm256_getmant_ps :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm256_mask_getmant_ps :: #force_inline proc "c" (
 	src: __m256,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m256,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m256 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps256(a, SIGN << 2 | NORM, src, k)
+	return llvm_vgetmantps256(a, SIGN << 2 | NORM, src, mask)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -1939,14 +1940,14 @@ _mm256_mask_getmant_ps :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_getmant_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm256_maskz_getmant_ps :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m256,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m256 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps256(a, SIGN << 2 | NORM, __m256(0), k)
+	return llvm_vgetmantps256(a, SIGN << 2 | NORM, __m256(0), mask)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
@@ -1978,7 +1979,7 @@ _mm_getmant_ps :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -1998,18 +1999,18 @@ _mm_getmant_ps :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm_mask_getmant_ps :: #force_inline proc "c" (
 	src: __m128,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m128,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m128 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps128(a, SIGN << 2 | NORM, src, k)
+	return llvm_vgetmantps128(a, SIGN << 2 | NORM, src, mask)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2028,14 +2029,14 @@ _mm_mask_getmant_ps :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm_maskz_getmant_ps :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m128,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m128 {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantps128(a, SIGN << 2 | NORM, __m128(0), k)
+	return llvm_vgetmantps128(a, SIGN << 2 | NORM, __m128(0), mask)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
@@ -2067,7 +2068,7 @@ _mm512_getmant_pd :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2087,18 +2088,18 @@ _mm512_getmant_pd :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_getmant_pd :: #force_inline proc "c" (
 	src: __m512d,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m512d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m512d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd(a, SIGN << 2 | NORM, src, k, _MM_FROUND_CUR_DIRECTION)
+	return llvm_vgetmantpd(a, SIGN << 2 | NORM, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2117,14 +2118,14 @@ _mm512_mask_getmant_pd :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getmant_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_maskz_getmant_pd :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m512d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m512d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd(a, SIGN << 2 | NORM, __m512d(0), k, _MM_FROUND_CUR_DIRECTION)
+	return llvm_vgetmantpd(a, SIGN << 2 | NORM, __m512d(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
@@ -2156,7 +2157,7 @@ _mm256_getmant_pd :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2176,18 +2177,18 @@ _mm256_getmant_pd :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm256_mask_getmant_pd :: #force_inline proc "c" (
 	src: __m256d,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m256d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m256d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd256(a, SIGN << 2 | NORM, src, k)
+	return llvm_vgetmantpd256(a, SIGN << 2 | NORM, src, mask)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2206,14 +2207,14 @@ _mm256_mask_getmant_pd :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_getmant_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm256_maskz_getmant_pd :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m256d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m256d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd256(a, SIGN << 2 | NORM, __m256d(0), k)
+	return llvm_vgetmantpd256(a, SIGN << 2 | NORM, __m256d(0), mask)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
@@ -2245,7 +2246,7 @@ _mm_getmant_pd :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2265,18 +2266,18 @@ _mm_getmant_pd :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm_mask_getmant_pd :: #force_inline proc "c" (
 	src: __m128d,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m128d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m128d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd128(a, SIGN << 2 | NORM, src, k)
+	return llvm_vgetmantpd128(a, SIGN << 2 | NORM, src, mask)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -2295,14 +2296,14 @@ _mm_mask_getmant_pd :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_pd)
 @(require_results, enable_target_feature="avx512f,avx512vl")
 _mm_maskz_getmant_pd :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m128d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
 ) -> __m128d {
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
-	return llvm_vgetmantpd128(a, SIGN << 2 | NORM, __m128d(0), k)
+	return llvm_vgetmantpd128(a, SIGN << 2 | NORM, __m128d(0), mask)
 }
 
 // Add packed single-precision (32-bit) floating-point elements in `a` and `b`, and store the results in `dst`.
@@ -2733,28 +2734,28 @@ _mm512_getexp_round_ps :: #force_inline proc "c" (a: __m512, $SAE: i32) -> __m51
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_getexp_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_getexp_round_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512, $SAE: i32) -> __m512 {
+_mm512_mask_getexp_round_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512, $SAE: i32) -> __m512 {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vgetexpps(a, src, k, SAE)
+	return llvm_vgetexpps(a, src, mask, SAE)
 }
 
 // Convert the exponent of each packed single-precision (32-bit) floating-point element in `a`
 // to a single-precision (32-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getexp_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_getexp_round_ps :: #force_inline proc "c" (k: __mmask16, a: __m512, $SAE: i32) -> __m512 {
+_mm512_maskz_getexp_round_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512, $SAE: i32) -> __m512 {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vgetexpps(a, __m512(0), k, SAE)
+	return llvm_vgetexpps(a, __m512(0), mask, SAE)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
@@ -2771,28 +2772,28 @@ _mm512_getexp_round_pd :: #force_inline proc "c" (a: __m512d, $SAE: i32) -> __m5
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_getexp_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_getexp_round_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d, $SAE: i32) -> __m512d {
+_mm512_mask_getexp_round_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d, $SAE: i32) -> __m512d {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vgetexppd(a, src, k, SAE)
+	return llvm_vgetexppd(a, src, mask, SAE)
 }
 
 // Convert the exponent of each packed double-precision (64-bit) floating-point element in `a`
 // to a double-precision (64-bit) floating-point number representing the integer exponent,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). This intrinsic essentially calculates `floor(log2(x))` for each element.
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getexp_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_getexp_round_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d, $SAE: i32) -> __m512d {
+_mm512_maskz_getexp_round_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $SAE: i32) -> __m512d {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vgetexppd(a, __m512d(0), k, SAE)
+	return llvm_vgetexppd(a, __m512d(0), mask, SAE)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
@@ -2816,7 +2817,7 @@ _mm512_roundscale_round_ps :: #force_inline proc "c" (a: __m512, $IMM8, $SAE: i3
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -2829,14 +2830,14 @@ _mm512_roundscale_round_ps :: #force_inline proc "c" (a: __m512, $IMM8, $SAE: i3
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_roundscale_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_roundscale_round_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m512, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+_mm512_mask_roundscale_round_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m512, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vrndscaleps(a, IMM8, src, k, SAE)
+	return llvm_vrndscaleps(a, IMM8, src, mask, SAE)
 }
 
 // Round packed single-precision (32-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -2849,9 +2850,9 @@ _mm512_mask_roundscale_round_ps :: #force_inline proc "c" (src: __m512, k: __mma
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_roundscale_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_roundscale_round_ps :: #force_inline proc "c" (k: __mmask16, a: __m512, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+_mm512_maskz_roundscale_round_ps :: #force_inline proc "c" (mask: __mmask16, a: __m512, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vrndscaleps(a, IMM8, __m512(0), k, SAE)
+	return llvm_vrndscaleps(a, IMM8, __m512(0), mask, SAE)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
@@ -2875,7 +2876,7 @@ _mm512_roundscale_round_pd :: #force_inline proc "c" (a: __m512d, $IMM8, $SAE: i
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -2888,14 +2889,14 @@ _mm512_roundscale_round_pd :: #force_inline proc "c" (a: __m512d, $IMM8, $SAE: i
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_roundscale_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_roundscale_round_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512d, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+_mm512_mask_roundscale_round_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512d, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vrndscalepd(a, IMM8, src, k, SAE)
+	return llvm_vrndscalepd(a, IMM8, src, mask, SAE)
 }
 
 // Round packed double-precision (64-bit) floating-point elements in `a`
 // to the number of fraction bits specified by `imm8`, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `imm8` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -2908,9 +2909,9 @@ _mm512_mask_roundscale_round_pd :: #force_inline proc "c" (src: __m512d, k: __mm
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_roundscale_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_roundscale_round_pd :: #force_inline proc "c" (k: __mmask8, a: __m512d, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+_mm512_maskz_roundscale_round_pd :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vrndscalepd(a, IMM8, __m512d(0), k, SAE)
+	return llvm_vrndscalepd(a, IMM8, __m512d(0), mask, SAE)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
@@ -2930,7 +2931,7 @@ _mm512_scalef_round_ps :: #force_inline proc "c" (a, b: __m512, $ROUNDING: i32) 
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -2941,13 +2942,13 @@ _mm512_scalef_round_ps :: #force_inline proc "c" (a, b: __m512, $ROUNDING: i32) 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_scalef_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_scalef_round_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a, b: __m512, $ROUNDING: i32) -> __m512 {
+_mm512_mask_scalef_round_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a, b: __m512, $ROUNDING: i32) -> __m512 {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vscalefps(a, b, src, k, ROUNDING)
+	return llvm_vscalefps(a, b, src, mask, ROUNDING)
 }
 
 // Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -2958,9 +2959,9 @@ _mm512_mask_scalef_round_ps :: #force_inline proc "c" (src: __m512, k: __mmask16
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_scalef_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_scalef_round_ps :: #force_inline proc "c" (k: __mmask16, a, b: __m512, $ROUNDING: i32) -> __m512 {
+_mm512_maskz_scalef_round_ps :: #force_inline proc "c" (mask: __mmask16, a, b: __m512, $ROUNDING: i32) -> __m512 {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vscalefps(a, b, __m512(0), k, ROUNDING)
+	return llvm_vscalefps(a, b, __m512(0), mask, ROUNDING)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
@@ -2980,7 +2981,7 @@ _mm512_scalef_round_pd :: #force_inline proc "c" (a, b: __m512d, $ROUNDING: i32)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding
 // mask bit is not set). Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -2991,13 +2992,13 @@ _mm512_scalef_round_pd :: #force_inline proc "c" (a, b: __m512d, $ROUNDING: i32)
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_scalef_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_scalef_round_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a, b: __m512d, $ROUNDING: i32) -> __m512d {
+_mm512_mask_scalef_round_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a, b: __m512d, $ROUNDING: i32) -> __m512d {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vscalefpd(a, b, src, k, ROUNDING)
+	return llvm_vscalefpd(a, b, src, mask, ROUNDING)
 }
 
 // Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -3008,9 +3009,9 @@ _mm512_mask_scalef_round_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_scalef_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_scalef_round_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m512d, $ROUNDING: i32) -> __m512d {
+_mm512_maskz_scalef_round_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m512d, $ROUNDING: i32) -> __m512d {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vscalefpd(a, b, __m512d(0), k, ROUNDING)
+	return llvm_vscalefpd(a, b, __m512d(0), mask, ROUNDING)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
@@ -3025,27 +3026,27 @@ _mm512_fixupimm_round_ps :: #force_inline proc "c" (a, b: __m512, c: __m512i, $I
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding
 // mask bit is not set). `imm8` is used to set the required flags reporting. Exceptions can be suppressed
 // by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_fixupimm_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_fixupimm_round_ps :: #force_inline proc "c" (a: __m512, k: __mmask16, b: __m512, c: __m512i, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+_mm512_mask_fixupimm_round_ps :: #force_inline proc "c" (a: __m512, mask: __mmask16, b: __m512, c: __m512i, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vfixupimmps(a, b, transmute(simd.i32x16)c, IMM8, k, SAE)
+	return llvm_vfixupimmps(a, b, transmute(simd.i32x16)c, IMM8, mask, SAE)
 }
 
 // Fix up packed single-precision (32-bit) floating-point elements in `a` and `b` using packed 32-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). `imm8` is used to set the required flags reporting. Exceptions can be suppressed
 // by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_fixupimm_round_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_fixupimm_round_ps :: #force_inline proc "c" (k: __mmask16, a, b: __m512, c: __m512i, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
+_mm512_maskz_fixupimm_round_ps :: #force_inline proc "c" (mask: __mmask16, a, b: __m512, c: __m512i, $IMM8, $SAE: i32) -> __m512 where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vfixupimmpsz(a, b, transmute(simd.i32x16)c, IMM8, k, SAE)
+	return llvm_vfixupimmpsz(a, b, transmute(simd.i32x16)c, IMM8, mask, SAE)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
@@ -3060,27 +3061,27 @@ _mm512_fixupimm_round_pd :: #force_inline proc "c" (a, b: __m512d, c: __m512i, $
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using writemask `k` (elements are copied from `a` when the corresponding
+// and store the results in `dst` using writemask `mask` (elements are copied from `a` when the corresponding
 // mask bit is not set). `imm8` is used to set the required flags reporting. Exceptions can be suppressed
 // by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_fixupimm_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_fixupimm_round_pd :: #force_inline proc "c" (a: __m512d, k: __mmask8, b: __m512d, c: __m512i, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+_mm512_mask_fixupimm_round_pd :: #force_inline proc "c" (a: __m512d, mask: __mmask8, b: __m512d, c: __m512i, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vfixupimmpd(a, b, c, IMM8, k, SAE)
+	return llvm_vfixupimmpd(a, b, c, IMM8, mask, SAE)
 }
 
 // Fix up packed double-precision (64-bit) floating-point elements in `a` and `b` using packed 64-bit integers in `c`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding
 // mask bit is not set). `imm8` is used to set the required flags reporting. Exceptions can be suppressed
 // by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_fixupimm_round_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_fixupimm_round_pd :: #force_inline proc "c" (k: __mmask8, a, b: __m512d, c: __m512i, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
+_mm512_maskz_fixupimm_round_pd :: #force_inline proc "c" (mask: __mmask8, a, b: __m512d, c: __m512i, $IMM8, $SAE: i32) -> __m512d where 0 <= IMM8, IMM8 < 256 {
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vfixupimmpdz(a, b, c, IMM8, k, SAE)
+	return llvm_vfixupimmpdz(a, b, c, IMM8, mask, SAE)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
@@ -3116,7 +3117,7 @@ _mm512_getmant_round_ps :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -3138,7 +3139,7 @@ _mm512_getmant_round_ps :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_getmant_round_ps :: #force_inline proc "c" (
 	src: __m512,
-	k: __mmask16,
+	mask: __mmask16,
 	a: __m512,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
@@ -3147,11 +3148,11 @@ _mm512_mask_getmant_round_ps :: #force_inline proc "c" (
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vgetmantps(a, SIGN << 2 | NORM, src, k, SAE)
+	return llvm_vgetmantps(a, SIGN << 2 | NORM, src, mask, SAE)
 }
 
 // Normalize the mantissas of packed single-precision (32-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -3172,7 +3173,7 @@ _mm512_mask_getmant_round_ps :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getmant_round_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_maskz_getmant_round_ps :: #force_inline proc "c" (
-	k: __mmask16,
+	mask: __mmask16,
 	a: __m512,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
@@ -3181,7 +3182,7 @@ _mm512_maskz_getmant_round_ps :: #force_inline proc "c" (
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vgetmantps(a, SIGN << 2 | NORM, __m512(0), k, SAE)
+	return llvm_vgetmantps(a, SIGN << 2 | NORM, __m512(0), mask, SAE)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
@@ -3217,7 +3218,7 @@ _mm512_getmant_round_pd :: #force_inline proc "c" (
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using writemask `k` (elements are copied from `src`
+// and store the results in `dst` using writemask `mask` (elements are copied from `src`
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -3239,7 +3240,7 @@ _mm512_getmant_round_pd :: #force_inline proc "c" (
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_getmant_round_pd :: #force_inline proc "c" (
 	src: __m512d,
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m512d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
@@ -3248,11 +3249,11 @@ _mm512_mask_getmant_round_pd :: #force_inline proc "c" (
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vgetmantpd(a, SIGN << 2 | NORM, src, k, SAE)
+	return llvm_vgetmantpd(a, SIGN << 2 | NORM, src, mask, SAE)
 }
 
 // Normalize the mantissas of packed double-precision (64-bit) floating-point elements in `a`,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out
 // when the corresponding mask bit is not set). This intrinsic essentially calculates `±(2^k)*|x.significand|`,
 // where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
 // The mantissa is normalized to the interval specified by `norm`, which can take the following values:
@@ -3273,7 +3274,7 @@ _mm512_mask_getmant_round_pd :: #force_inline proc "c" (
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_getmant_round_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_maskz_getmant_round_pd :: #force_inline proc "c" (
-	k: __mmask8,
+	mask: __mmask8,
 	a: __m512d,
 	$NORM: _MM_MANTISSA_NORM_ENUM,
 	$SIGN: _MM_MANTISSA_SIGN_ENUM,
@@ -3282,7 +3283,7 @@ _mm512_maskz_getmant_round_pd :: #force_inline proc "c" (
 	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
 	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
 	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
-	return llvm_vgetmantpd(a, SIGN << 2 | NORM, __m512d(0), k, SAE)
+	return llvm_vgetmantpd(a, SIGN << 2 | NORM, __m512d(0), mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
@@ -3295,21 +3296,21 @@ _mm512_cvtps_epi32 :: #force_inline proc "c" (a: __m512) -> __m512i {
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtps_epi32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvtps2dq(a, transmute(simd.i32x16)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtps_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvtps2dq(a, transmute(simd.i32x16)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtps_epi32 :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvtps2dq(a, simd.i32x16(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtps_epi32 :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvtps2dq(a, simd.i32x16(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3322,21 +3323,21 @@ _mm512_cvtps_epu32 :: #force_inline proc "c" (a: __m512) -> __m512i {
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvtps2udq(a, transmute(simd.u32x16)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvtps2udq(a, transmute(simd.u32x16)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtps_epu32 :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvtps2udq(a, simd.u32x16(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtps_epu32 :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvtps2udq(a, simd.u32x16(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3349,21 +3350,21 @@ _mm256_cvtps_epu32 :: #force_inline proc "c" (a: __m256) -> __m256i {
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m256) -> __m256i {
-	return transmute(__m256i)llvm_vcvtps2udq256(a, transmute(simd.u32x8)src, k)
+_mm256_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m256) -> __m256i {
+	return transmute(__m256i)llvm_vcvtps2udq256(a, transmute(simd.u32x8)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtps_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m256i {
-	return transmute(__m256i)llvm_vcvtps2udq256(a, simd.u32x8(0), k)
+_mm256_maskz_cvtps_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m256i {
+	return transmute(__m256i)llvm_vcvtps2udq256(a, simd.u32x8(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3376,21 +3377,21 @@ _mm_cvtps_epu32 :: #force_inline proc "c" (a: __m128) -> __m128i {
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128) -> __m128i {
-	return transmute(__m128i)llvm_vcvtps2udq128(a, transmute(simd.u32x4)src, k)
+_mm_mask_cvtps_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128) -> __m128i {
+	return transmute(__m128i)llvm_vcvtps2udq128(a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtps_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m128) -> __m128i {
-	return transmute(__m128i)llvm_vcvtps2udq128(a, simd.u32x4(0), k)
+_mm_maskz_cvtps_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m128) -> __m128i {
+	return transmute(__m128i)llvm_vcvtps2udq128(a, simd.u32x4(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -3404,22 +3405,22 @@ _mm512_cvtps_pd :: #force_inline proc "c" (a: __m256) -> __m512d {
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed double-precision (64-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtps_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtps_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m256) -> __m512d {
-	return llvm_vcvtps2pd(a, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtps_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m256) -> __m512d {
+	return llvm_vcvtps2pd(a, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed double-precision (64-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtps_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtps_pd :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m512d {
-	return llvm_vcvtps2pd(a, __m512d(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtps_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m512d {
+	return llvm_vcvtps2pd(a, __m512d(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Performs element-by-element conversion of the lower half of packed single-precision (32-bit) floating-point elements
@@ -3432,13 +3433,13 @@ _mm512_cvtpslo_pd :: #force_inline proc "c" (a: __m512) -> __m512d {
 }
 
 // Performs element-by-element conversion of the lower half of packed single-precision (32-bit) floating-point elements
-// in `a` to packed double-precision (64-bit) floating-point elements, storing the results in `dst` using writemask `k`
+// in `a` to packed double-precision (64-bit) floating-point elements, storing the results in `dst` using writemask `mask`
 // (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtpslo_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtpslo_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m512) -> __m512d {
-	return llvm_vcvtps2pd(_mm512_castps512_ps256(a), src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtpslo_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m512) -> __m512d {
+	return llvm_vcvtps2pd(_mm512_castps512_ps256(a), src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -3451,33 +3452,33 @@ _mm512_cvtpd_ps :: #force_inline proc "c" (a: __m512d) -> __m256 {
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
-// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using writemask `k`
+// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using writemask `mask`
 // (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtpd_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtpd_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m512d) -> __m256 {
-	return llvm_vcvtpd2ps(a, src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtpd_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m512d) -> __m256 {
+	return llvm_vcvtpd2ps(a, src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
-// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using zeromask `k`
+// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using zeromask `mask`
 // (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtpd_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtpd_ps :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m256 {
-	return llvm_vcvtpd2ps(a, __m256(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtpd_ps :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m256 {
+	return llvm_vcvtpd2ps(a, __m256(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
-// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using writemask `k`
+// to packed single-precision (32-bit) floating-point elements, and store the results in `dst` using writemask `mask`
 // (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtpd_ps)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtpd_ps :: #force_inline proc "c" (src: __m128, k: __mmask8, a: __m128d) -> __m128 {
-	return llvm_vcvtpd2ps128(a, src, k)
+_mm_mask_cvtpd_ps :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128d) -> __m128 {
+	return llvm_vcvtpd2ps128(a, src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
@@ -3490,30 +3491,30 @@ _mm512_cvtpd_epi32 :: #force_inline proc "c" (a: __m512d) -> __m256i {
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtpd_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvtpd2dq(a, transmute(simd.i32x8)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtpd_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvtpd2dq(a, transmute(simd.i32x8)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtpd_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvtpd2dq(a, simd.i32x8(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtpd_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvtpd2dq(a, simd.i32x8(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtpd_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtpd_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvtpd2dq128(a, transmute(simd.i32x4)src, k)
+_mm_mask_cvtpd_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvtpd2dq128(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3526,21 +3527,21 @@ _mm512_cvtpd_epu32 :: #force_inline proc "c" (a: __m512d) -> __m256i {
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvtpd2udq(a, transmute(simd.u32x8)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvtpd2udq(a, transmute(simd.u32x8)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvtpd2udq(a, simd.u32x8(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvtpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvtpd2udq(a, simd.u32x8(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3553,21 +3554,21 @@ _mm256_cvtpd_epu32 :: #force_inline proc "c" (a: __m256d) -> __m128i {
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256d) -> __m128i {
-	return transmute(__m128i)llvm_vcvtpd2udq256(a, transmute(simd.u32x4)src, k)
+_mm256_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256d) -> __m128i {
+	return transmute(__m128i)llvm_vcvtpd2udq256(a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m256d) -> __m128i {
-	return transmute(__m128i)llvm_vcvtpd2udq256(a, simd.u32x4(0), k)
+_mm256_maskz_cvtpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m256d) -> __m128i {
+	return transmute(__m128i)llvm_vcvtpd2udq256(a, simd.u32x4(0), mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -3580,21 +3581,21 @@ _mm_cvtpd_epu32 :: #force_inline proc "c" (a: __m128d) -> __m128i {
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvtpd2udq128(a, transmute(simd.u32x4)src, k)
+_mm_mask_cvtpd_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvtpd2udq128(a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvtpd2udq128(a, simd.u32x4(0), k)
+_mm_maskz_cvtpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvtpd2udq128(a, simd.u32x4(0), mask)
 }
 
 // Performs an element-by-element conversion of packed double-precision (64-bit) floating-point elements in `a`
@@ -3609,14 +3610,14 @@ _mm512_cvtpd_pslo :: #force_inline proc "c" (a: __m512d) -> __m512 {
 }
 
 // Performs an element-by-element conversion of packed double-precision (64-bit) floating-point elements in `a`
-// to single-precision (32-bit) floating-point elements and stores them in `dst` using writemask `k`
+// to single-precision (32-bit) floating-point elements and stores them in `dst` using writemask `mask`
 // (elements are copied from `src` when the corresponding mask bit is not set). The elements are stored
 // in the lower half of the results vector, while the remaining upper half locations are set to 0.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtpd_pslo)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtpd_pslo :: #force_inline proc "c" (src: __m512, k: __mmask8, a: __m512d) -> __m512 {
-	b := llvm_vcvtpd2ps(a, _mm512_castps512_ps256(src), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvtpd_pslo :: #force_inline proc "c" (src: __m512, mask: __mmask8, a: __m512d) -> __m512 {
+	b := llvm_vcvtpd2ps(a, _mm512_castps512_ps256(src), mask, _MM_FROUND_CUR_DIRECTION)
 	return simd.shuffle(b, __m256(0), 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8)
 }
 
@@ -3828,21 +3829,21 @@ _mm_cvtepi32_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed 32-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtepi32_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdw128(transmute(simd.i32x4)a, transmute(simd.i16x8)src, k)
+_mm_mask_cvtepi32_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdw128(transmute(simd.i32x4)a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed 32-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtepi32_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdw128(transmute(simd.i32x4)a, simd.i16x8(0), k)
+_mm_maskz_cvtepi32_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdw128(transmute(simd.i32x4)a, simd.i16x8(0), mask)
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation, and store the results in `dst`.
@@ -3863,21 +3864,21 @@ _mm256_cvtepi32_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdb256(transmute(simd.i32x8)a, transmute(simd.i8x16)src, k)
+_mm256_mask_cvtepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdb256(transmute(simd.i32x8)a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdb256(transmute(simd.i32x8)a, simd.i8x16(0), k)
+_mm256_maskz_cvtepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdb256(transmute(simd.i32x8)a, simd.i8x16(0), mask)
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation, and store the results in `dst`.
@@ -3889,21 +3890,21 @@ _mm_cvtepi32_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdb128(transmute(simd.i32x4)a, transmute(simd.i8x16)src, k)
+_mm_mask_cvtepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdb128(transmute(simd.i32x4)a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovdb128(transmute(simd.i32x4)a, simd.i8x16(0), k)
+_mm_maskz_cvtepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovdb128(transmute(simd.i32x4)a, simd.i8x16(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation, and store the results in `dst`.
@@ -3931,21 +3932,21 @@ _mm_cvtepi64_epi32 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtepi64_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqd128(a, transmute(simd.i32x4)src, k)
+_mm_mask_cvtepi64_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqd128(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqd128(a, simd.i32x4(0), k)
+_mm_maskz_cvtepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqd128(a, simd.i32x4(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation, and store the results in `dst`.
@@ -3965,21 +3966,21 @@ _mm256_cvtepi64_epi16 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqw256(a, transmute(simd.i16x8)src, k)
+_mm256_mask_cvtepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqw256(a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqw256(a, simd.i16x8(0), k)
+_mm256_maskz_cvtepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqw256(a, simd.i16x8(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation, and store the results in `dst`.
@@ -3991,21 +3992,21 @@ _mm_cvtepi64_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqw128(a, transmute(simd.i16x8)src, k)
+_mm_mask_cvtepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqw128(a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqw128(a, simd.i16x8(0), k)
+_mm_maskz_cvtepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqw128(a, simd.i16x8(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation, and store the results in `dst`.
@@ -4017,21 +4018,21 @@ _mm512_cvtepi64_epi8 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb(a, transmute(simd.i8x16)src, k)
+_mm512_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb(a, simd.i8x16(0), k)
+_mm512_maskz_cvtepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb(a, simd.i8x16(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation, and store the results in `dst`.
@@ -4043,21 +4044,21 @@ _mm256_cvtepi64_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb256(a, transmute(simd.i8x16)src, k)
+_mm256_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb256(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb256(a, simd.i8x16(0), k)
+_mm256_maskz_cvtepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb256(a, simd.i8x16(0), mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation, and store the results in `dst`.
@@ -4069,21 +4070,21 @@ _mm_cvtepi64_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb128(a, transmute(simd.i8x16)src, k)
+_mm_mask_cvtepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb128(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovqb128(a, simd.i8x16(0), k)
+_mm_maskz_cvtepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovqb128(a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4096,21 +4097,21 @@ _mm512_cvtsepi32_epi16 :: #force_inline proc "c" (a: __m512i) -> __m256i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m256i, k: __mmask16, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovsdw(transmute(simd.i32x16)a, transmute(simd.i16x16)src, k)
+_mm512_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m256i, mask: __mmask16, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovsdw(transmute(simd.i32x16)a, transmute(simd.i16x16)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (k: __mmask16, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovsdw(transmute(simd.i32x16)a, simd.i16x16(0), k)
+_mm512_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (mask: __mmask16, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovsdw(transmute(simd.i32x16)a, simd.i16x16(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4123,21 +4124,21 @@ _mm256_cvtsepi32_epi16 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdw256(transmute(simd.i32x8)a, transmute(simd.i16x8)src, k)
+_mm256_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdw256(transmute(simd.i32x8)a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdw256(transmute(simd.i32x8)a, simd.i16x8(0), k)
+_mm256_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdw256(transmute(simd.i32x8)a, simd.i16x8(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4150,21 +4151,21 @@ _mm_cvtsepi32_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdw128(transmute(simd.i32x4)a, transmute(simd.i16x8)src, k)
+_mm_mask_cvtsepi32_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdw128(transmute(simd.i32x4)a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdw128(transmute(simd.i32x4)a, simd.i16x8(0), k)
+_mm_maskz_cvtsepi32_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdw128(transmute(simd.i32x4)a, simd.i16x8(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4177,21 +4178,21 @@ _mm512_cvtsepi32_epi8 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask16, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb(transmute(simd.i32x16)a, transmute(simd.i8x16)src, k)
+_mm512_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask16, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb(transmute(simd.i32x16)a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (k: __mmask16, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb(transmute(simd.i32x16)a, simd.i8x16(0), k)
+_mm512_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (mask: __mmask16, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb(transmute(simd.i32x16)a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4204,21 +4205,21 @@ _mm256_cvtsepi32_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb256(transmute(simd.i32x8)a, transmute(simd.i8x16)src, k)
+_mm256_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb256(transmute(simd.i32x8)a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb256(transmute(simd.i32x8)a, simd.i8x16(0), k)
+_mm256_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb256(transmute(simd.i32x8)a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4231,21 +4232,21 @@ _mm_cvtsepi32_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb128(transmute(simd.i32x4)a, transmute(simd.i8x16)src, k)
+_mm_mask_cvtsepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb128(transmute(simd.i32x4)a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsdb128(transmute(simd.i32x4)a, simd.i8x16(0), k)
+_mm_maskz_cvtsepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsdb128(transmute(simd.i32x4)a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
@@ -4258,21 +4259,21 @@ _mm512_cvtsepi64_epi32 :: #force_inline proc "c" (a: __m512i) -> __m256i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovsqd(a, transmute(simd.i32x8)src, k)
+_mm512_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovsqd(a, transmute(simd.i32x8)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovsqd(a, simd.i32x8(0), k)
+_mm512_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovsqd(a, simd.i32x8(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
@@ -4285,21 +4286,21 @@ _mm256_cvtsepi64_epi32 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqd256(a, transmute(simd.i32x4)src, k)
+_mm256_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqd256(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqd256(a, simd.i32x4(0), k)
+_mm256_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqd256(a, simd.i32x4(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
@@ -4312,21 +4313,21 @@ _mm_cvtsepi64_epi32 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqd128(a, transmute(simd.i32x4)src, k)
+_mm_mask_cvtsepi64_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqd128(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqd128(a, simd.i32x4(0), k)
+_mm_maskz_cvtsepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqd128(a, simd.i32x4(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4339,21 +4340,21 @@ _mm512_cvtsepi64_epi16 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw(a, transmute(simd.i16x8)src, k)
+_mm512_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw(a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw(a, simd.i16x8(0), k)
+_mm512_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw(a, simd.i16x8(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4366,21 +4367,21 @@ _mm256_cvtsepi64_epi16 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw256(a, transmute(simd.i16x8)src, k)
+_mm256_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw256(a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw256(a, simd.i16x8(0), k)
+_mm256_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw256(a, simd.i16x8(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
@@ -4393,21 +4394,21 @@ _mm_cvtsepi64_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw128(a, transmute(simd.i16x8)src, k)
+_mm_mask_cvtsepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw128(a, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqw128(a, simd.i16x8(0), k)
+_mm_maskz_cvtsepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqw128(a, simd.i16x8(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4420,21 +4421,21 @@ _mm512_cvtsepi64_epi8 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb(a, transmute(simd.i8x16)src, k)
+_mm512_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb(a, simd.i8x16(0), k)
+_mm512_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb(a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4447,21 +4448,21 @@ _mm256_cvtsepi64_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb256(a, transmute(simd.i8x16)src, k)
+_mm256_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb256(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb256(a, simd.i8x16(0), k)
+_mm256_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb256(a, simd.i8x16(0), mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
@@ -4474,21 +4475,21 @@ _mm_cvtsepi64_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb128(a, transmute(simd.i8x16)src, k)
+_mm_mask_cvtsepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb128(a, transmute(simd.i8x16)src, mask)
 }
 
 // Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovsqb128(a, simd.i8x16(0), k)
+_mm_maskz_cvtsepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovsqb128(a, simd.i8x16(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4501,21 +4502,21 @@ _mm512_cvtusepi32_epi16 :: #force_inline proc "c" (a: __m512i) -> __m256i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m256i, k: __mmask16, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovusdw(transmute(simd.u32x16)a, transmute(simd.u16x16)src, k)
+_mm512_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m256i, mask: __mmask16, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovusdw(transmute(simd.u32x16)a, transmute(simd.u16x16)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (k: __mmask16, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovusdw(transmute(simd.u32x16)a, simd.u16x16(0), k)
+_mm512_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (mask: __mmask16, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovusdw(transmute(simd.u32x16)a, simd.u16x16(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4528,21 +4529,21 @@ _mm256_cvtusepi32_epi16 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdw256(transmute(simd.u32x8)a, transmute(simd.u16x8)src, k)
+_mm256_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdw256(transmute(simd.u32x8)a, transmute(simd.u16x8)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdw256(transmute(simd.u32x8)a, simd.u16x8(0), k)
+_mm256_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdw256(transmute(simd.u32x8)a, simd.u16x8(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4555,21 +4556,21 @@ _mm_cvtusepi32_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdw128(transmute(simd.u32x4)a, transmute(simd.u16x8)src, k)
+_mm_mask_cvtusepi32_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdw128(transmute(simd.u32x4)a, transmute(simd.u16x8)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtusepi32_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdw128(transmute(simd.u32x4)a, simd.u16x8(0), k)
+_mm_maskz_cvtusepi32_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdw128(transmute(simd.u32x4)a, simd.u16x8(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4582,21 +4583,21 @@ _mm512_cvtusepi32_epi8 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask16, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb(transmute(simd.u32x16)a, transmute(simd.u8x16)src, k)
+_mm512_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask16, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb(transmute(simd.u32x16)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (k: __mmask16, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb(transmute(simd.u32x16)a, simd.u8x16(0), k)
+_mm512_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (mask: __mmask16, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb(transmute(simd.u32x16)a, simd.u8x16(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4609,21 +4610,21 @@ _mm256_cvtusepi32_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb256(transmute(simd.u32x8)a, transmute(simd.u8x16)src, k)
+_mm256_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb256(transmute(simd.u32x8)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb256(transmute(simd.u32x8)a, simd.u8x16(0), k)
+_mm256_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb256(transmute(simd.u32x8)a, simd.u8x16(0), mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4636,21 +4637,21 @@ _mm_cvtusepi32_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb128(transmute(simd.u32x4)a, transmute(simd.u8x16)src, k)
+_mm_mask_cvtusepi32_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb128(transmute(simd.u32x4)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 32-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtusepi32_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusdb128(transmute(simd.u32x4)a, simd.u8x16(0), k)
+_mm_maskz_cvtusepi32_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusdb128(transmute(simd.u32x4)a, simd.u8x16(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
@@ -4663,21 +4664,21 @@ _mm512_cvtusepi64_epi32 :: #force_inline proc "c" (a: __m512i) -> __m256i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovusqd(transmute(simd.u64x8)a, transmute(simd.u32x8)src, k)
+_mm512_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovusqd(transmute(simd.u64x8)a, transmute(simd.u32x8)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m256i {
-	return transmute(__m256i)llvm_vpmovusqd(transmute(simd.u64x8)a, simd.u32x8(0), k)
+_mm512_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m256i {
+	return transmute(__m256i)llvm_vpmovusqd(transmute(simd.u64x8)a, simd.u32x8(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
@@ -4690,21 +4691,21 @@ _mm256_cvtusepi64_epi32 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqd256(transmute(simd.u64x4)a, transmute(simd.u32x4)src, k)
+_mm256_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqd256(transmute(simd.u64x4)a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqd256(transmute(simd.u64x4)a, simd.u32x4(0), k)
+_mm256_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqd256(transmute(simd.u64x4)a, simd.u32x4(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
@@ -4717,21 +4718,21 @@ _mm_cvtusepi64_epi32 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqd128(transmute(simd.u64x2)a, transmute(simd.u32x4)src, k)
+_mm_mask_cvtusepi64_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqd128(transmute(simd.u64x2)a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 32-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtusepi64_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqd128(transmute(simd.u64x2)a, simd.u32x4(0), k)
+_mm_maskz_cvtusepi64_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqd128(transmute(simd.u64x2)a, simd.u32x4(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4744,21 +4745,21 @@ _mm512_cvtusepi64_epi16 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw(transmute(simd.u64x8)a, transmute(simd.u16x8)src, k)
+_mm512_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw(transmute(simd.u64x8)a, transmute(simd.u16x8)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw(transmute(simd.u64x8)a, simd.u16x8(0), k)
+_mm512_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw(transmute(simd.u64x8)a, simd.u16x8(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4771,21 +4772,21 @@ _mm256_cvtusepi64_epi16 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw256(transmute(simd.u64x4)a, transmute(simd.u16x8)src, k)
+_mm256_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw256(transmute(simd.u64x4)a, transmute(simd.u16x8)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw256(transmute(simd.u64x4)a, simd.u16x8(0), k)
+_mm256_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw256(transmute(simd.u64x4)a, simd.u16x8(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
@@ -4798,21 +4799,21 @@ _mm_cvtusepi64_epi16 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw128(transmute(simd.u64x2)a, transmute(simd.u16x8)src, k)
+_mm_mask_cvtusepi64_epi16 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw128(transmute(simd.u64x2)a, transmute(simd.u16x8)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 16-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtusepi64_epi16)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqw128(transmute(simd.u64x2)a, simd.u16x8(0), k)
+_mm_maskz_cvtusepi64_epi16 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqw128(transmute(simd.u64x2)a, simd.u16x8(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4825,21 +4826,21 @@ _mm512_cvtusepi64_epi8 :: #force_inline proc "c" (a: __m512i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb(transmute(simd.u64x8)a, transmute(simd.u8x16)src, k)
+_mm512_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb(transmute(simd.u64x8)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m512i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb(transmute(simd.u64x8)a, simd.u8x16(0), k)
+_mm512_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m512i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb(transmute(simd.u64x8)a, simd.u8x16(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4852,21 +4853,21 @@ _mm256_cvtusepi64_epi8 :: #force_inline proc "c" (a: __m256i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb256(transmute(simd.u64x4)a, transmute(simd.u8x16)src, k)
+_mm256_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb256(transmute(simd.u64x4)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m256i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb256(transmute(simd.u64x4)a, simd.u8x16(0), k)
+_mm256_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m256i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb256(transmute(simd.u64x4)a, simd.u8x16(0), mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
@@ -4879,21 +4880,21 @@ _mm_cvtusepi64_epi8 :: #force_inline proc "c" (a: __m128i) -> __m128i {
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb128(transmute(simd.u64x2)a, transmute(simd.u8x16)src, k)
+_mm_mask_cvtusepi64_epi8 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb128(transmute(simd.u64x2)a, transmute(simd.u8x16)src, mask)
 }
 
 // Convert packed unsigned 64-bit integers in `a` to packed unsigned 8-bit integers with unsigned saturation,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtusepi64_epi8)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (k: __mmask8, a: __m128i) -> __m128i {
-	return transmute(__m128i)llvm_vpmovusqb128(transmute(simd.u64x2)a, simd.u8x16(0), k)
+_mm_maskz_cvtusepi64_epi8 :: #force_inline proc "c" (mask: __mmask8, a: __m128i) -> __m128i {
+	return transmute(__m128i)llvm_vpmovusqb128(transmute(simd.u64x2)a, simd.u8x16(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
@@ -4913,7 +4914,7 @@ _mm512_cvt_roundps_epi32 :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -4924,13 +4925,13 @@ _mm512_cvt_roundps_epi32 :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundps_epi32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
+_mm512_mask_cvt_roundps_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m512i)llvm_vcvtps2dq(a, transmute(simd.i32x16)src, k, ROUNDING)
+	return transmute(__m512i)llvm_vcvtps2dq(a, transmute(simd.i32x16)src, mask, ROUNDING)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -4941,9 +4942,9 @@ _mm512_mask_cvt_roundps_epi32 :: #force_inline proc "c" (src: __m512i, k: __mmas
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundps_epi32 :: #force_inline proc "c" (k: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
+_mm512_maskz_cvt_roundps_epi32 :: #force_inline proc "c" (mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m512i)llvm_vcvtps2dq(a, simd.i32x16(0), k, ROUNDING)
+	return transmute(__m512i)llvm_vcvtps2dq(a, simd.i32x16(0), mask, ROUNDING)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -4963,7 +4964,7 @@ _mm512_cvt_roundps_epu32 :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -4974,13 +4975,13 @@ _mm512_cvt_roundps_epu32 :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundps_epu32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
+_mm512_mask_cvt_roundps_epu32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m512i)llvm_vcvtps2udq(a, transmute(simd.u32x16)src, k, ROUNDING)
+	return transmute(__m512i)llvm_vcvtps2udq(a, transmute(simd.u32x16)src, mask, ROUNDING)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -4991,9 +4992,9 @@ _mm512_mask_cvt_roundps_epu32 :: #force_inline proc "c" (src: __m512i, k: __mmas
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundps_epu32 :: #force_inline proc "c" (k: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
+_mm512_maskz_cvt_roundps_epu32 :: #force_inline proc "c" (mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m512i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m512i)llvm_vcvtps2udq(a, simd.u32x16(0), k, ROUNDING)
+	return transmute(__m512i)llvm_vcvtps2udq(a, simd.u32x16(0), mask, ROUNDING)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5009,26 +5010,26 @@ _mm512_cvt_roundps_pd :: #force_inline proc "c" (a: __m256, $SAE: i32) -> __m512
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed double-precision (64-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundps_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundps_pd :: #force_inline proc "c" (src: __m512d, k: __mmask8, a: __m256, $SAE: i32) -> __m512d {
+_mm512_mask_cvt_roundps_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, a: __m256, $SAE: i32) -> __m512d {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vcvtps2pd(a, src, k, SAE)
+	return llvm_vcvtps2pd(a, src, mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed double-precision (64-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundps_pd)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundps_pd :: #force_inline proc "c" (k: __mmask8, a: __m256, $SAE: i32) -> __m512d {
+_mm512_maskz_cvt_roundps_pd :: #force_inline proc "c" (mask: __mmask8, a: __m256, $SAE: i32) -> __m512d {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vcvtps2pd(a, __m512d(0), k, SAE)
+	return llvm_vcvtps2pd(a, __m512d(0), mask, SAE)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
@@ -5048,7 +5049,7 @@ _mm512_cvt_roundpd_epi32 :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) 
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5059,13 +5060,13 @@ _mm512_cvt_roundpd_epi32 :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundpd_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
+_mm512_mask_cvt_roundpd_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtpd2dq(a, transmute(simd.i32x8)src, k, ROUNDING)
+	return transmute(__m256i)llvm_vcvtpd2dq(a, transmute(simd.i32x8)src, mask, ROUNDING)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5076,9 +5077,9 @@ _mm512_mask_cvt_roundpd_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmas
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundpd_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
+_mm512_maskz_cvt_roundpd_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtpd2dq(a, simd.i32x8(0), k, ROUNDING)
+	return transmute(__m256i)llvm_vcvtpd2dq(a, simd.i32x8(0), mask, ROUNDING)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
@@ -5098,7 +5099,7 @@ _mm512_cvt_roundpd_epu32 :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) 
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// and store the results in `dst` using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5109,13 +5110,13 @@ _mm512_cvt_roundpd_epu32 :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundpd_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
+_mm512_mask_cvt_roundpd_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtpd2udq(a, transmute(simd.u32x8)src, k, ROUNDING)
+	return transmute(__m256i)llvm_vcvtpd2udq(a, transmute(simd.u32x8)src, mask, ROUNDING)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a` to packed unsigned 32-bit integers,
-// and store the results in `dst` using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// and store the results in `dst` using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5126,9 +5127,9 @@ _mm512_mask_cvt_roundpd_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmas
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
+_mm512_maskz_cvt_roundpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256i {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtpd2udq(a, simd.u32x8(0), k, ROUNDING)
+	return transmute(__m256i)llvm_vcvtpd2udq(a, simd.u32x8(0), mask, ROUNDING)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5150,7 +5151,7 @@ _mm512_cvt_roundpd_ps :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) -> 
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5161,14 +5162,14 @@ _mm512_cvt_roundpd_ps :: #force_inline proc "c" (a: __m512d, $ROUNDING: i32) -> 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundpd_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundpd_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256 {
+_mm512_mask_cvt_roundpd_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256 {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vcvtpd2ps(a, src, k, ROUNDING)
+	return llvm_vcvtpd2ps(a, src, mask, ROUNDING)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
@@ -5179,9 +5180,9 @@ _mm512_mask_cvt_roundpd_ps :: #force_inline proc "c" (src: __m256, k: __mmask8, 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundpd_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundpd_ps :: #force_inline proc "c" (k: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256 {
+_mm512_maskz_cvt_roundpd_ps :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $ROUNDING: i32) -> __m256 {
 	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
-	return llvm_vcvtpd2ps(a, __m256(0), k, ROUNDING)
+	return llvm_vcvtpd2ps(a, __m256(0), mask, ROUNDING)
 }
 
 // Convert packed signed 32-bit integers in `a` to packed single-precision (32-bit) floating-point elements,
@@ -5240,7 +5241,7 @@ _mm512_cvt_roundps_ph :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -> _
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5256,14 +5257,14 @@ _mm512_cvt_roundps_ph :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -> _
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundps_ph)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m256i, k: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
+_mm512_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m256i, mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
 	#assert((ROUNDING & 7) < 5 && (ROUNDING &~ 15) == 0, "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, transmute(simd.i16x16)src, k)
+	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, transmute(simd.i16x16)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5279,14 +5280,14 @@ _mm512_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m256i, k: __mmask16
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundps_ph)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundps_ph :: #force_inline proc "c" (k: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
+_mm512_maskz_cvt_roundps_ph :: #force_inline proc "c" (mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
 	#assert((ROUNDING & 7) < 5 && (ROUNDING &~ 15) == 0, "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, simd.i16x16(0), k)
+	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, simd.i16x16(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5297,14 +5298,14 @@ _mm512_maskz_cvt_roundps_ph :: #force_inline proc "c" (k: __mmask16, a: __m512, 
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvt_roundps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
+_mm256_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, transmute(simd.i16x8)src, k)
+	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5315,14 +5316,14 @@ _mm256_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8,
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvt_roundps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvt_roundps_ph :: #force_inline proc "c" (k: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
+_mm256_maskz_cvt_roundps_ph :: #force_inline proc "c" (mask: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, simd.i16x8(0), k)
+	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, simd.i16x8(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5332,14 +5333,14 @@ _mm256_maskz_cvt_roundps_ph :: #force_inline proc "c" (k: __mmask8, a: __m256, $
 // * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
 //
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
+_mm_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, transmute(simd.i16x8)src, k)
+	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5349,9 +5350,9 @@ _mm_mask_cvt_roundps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a:
 // * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
 //
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvt_roundps_ph :: #force_inline proc "c" (k: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
+_mm_maskz_cvt_roundps_ph :: #force_inline proc "c" (mask: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, simd.i16x8(0), k)
+	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, simd.i16x8(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5378,7 +5379,7 @@ _mm512_cvtps_ph :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -> __m256i
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5394,14 +5395,14 @@ _mm512_cvtps_ph :: #force_inline proc "c" (a: __m512, $ROUNDING: i32) -> __m256i
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtps_ph)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtps_ph :: #force_inline proc "c" (src: __m256i, k: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
+_mm512_mask_cvtps_ph :: #force_inline proc "c" (src: __m256i, mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
 	#assert((ROUNDING & 7) < 5 && (ROUNDING &~ 15) == 0, "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, transmute(simd.i16x16)src, k)
+	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, transmute(simd.i16x16)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5417,14 +5418,14 @@ _mm512_mask_cvtps_ph :: #force_inline proc "c" (src: __m256i, k: __mmask16, a: _
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtps_ph)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtps_ph :: #force_inline proc "c" (k: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
+_mm512_maskz_cvtps_ph :: #force_inline proc "c" (mask: __mmask16, a: __m512, $ROUNDING: i32) -> __m256i {
 	#assert((ROUNDING & 7) < 5 && (ROUNDING &~ 15) == 0, "simd/x86: invalid ROUNDING value")
-	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, simd.i16x16(0), k)
+	return transmute(__m256i)llvm_vcvtps2ph(a, ROUNDING, simd.i16x16(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5435,14 +5436,14 @@ _mm512_maskz_cvtps_ph :: #force_inline proc "c" (k: __mmask16, a: __m512, $ROUND
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
+_mm256_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, transmute(simd.i16x8)src, k)
+	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5453,14 +5454,14 @@ _mm256_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvtps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvtps_ph :: #force_inline proc "c" (k: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
+_mm256_maskz_cvtps_ph :: #force_inline proc "c" (mask: __mmask8, a: __m256, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, simd.i16x8(0), k)
+	return transmute(__m128i)llvm_vcvtps2ph256(a, ROUNDING, simd.i16x8(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5471,14 +5472,14 @@ _mm256_maskz_cvtps_ph :: #force_inline proc "c" (k: __mmask8, a: __m256, $ROUNDI
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
+_mm_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, transmute(simd.i16x8)src, k)
+	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, transmute(simd.i16x8)src, mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed half-precision (16-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Rounding is done according to the `rounding` parameter, which can be one of:
 //
 // * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
@@ -5489,9 +5490,9 @@ _mm_mask_cvtps_ph :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m12
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtps_ph)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvtps_ph :: #force_inline proc "c" (k: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
+_mm_maskz_cvtps_ph :: #force_inline proc "c" (mask: __mmask8, a: __m128, $ROUNDING: i32) -> __m128i {
 	#assert(0 <= ROUNDING && ROUNDING < 5, "simd/x86: invalid ROUNDING value")
-	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, simd.i16x8(0), k)
+	return transmute(__m128i)llvm_vcvtps2ph128(a, ROUNDING, simd.i16x8(0), mask)
 }
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
@@ -5507,26 +5508,26 @@ _mm512_cvt_roundph_ps :: #force_inline proc "c" (a: __m256i, $SAE: i32) -> __m51
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvt_roundph_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvt_roundph_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m256i, $SAE: i32) -> __m512 {
+_mm512_mask_cvt_roundph_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m256i, $SAE: i32) -> __m512 {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vcvtph2ps(transmute(simd.i16x16)a, src, k, SAE)
+	return llvm_vcvtph2ps(transmute(simd.i16x16)a, src, mask, SAE)
 }
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvt_roundph_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvt_roundph_ps :: #force_inline proc "c" (k: __mmask16, a: __m256i, $SAE: i32) -> __m512 {
+_mm512_maskz_cvt_roundph_ps :: #force_inline proc "c" (mask: __mmask16, a: __m256i, $SAE: i32) -> __m512 {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return llvm_vcvtph2ps(transmute(simd.i16x16)a, __m512(0), k, SAE)
+	return llvm_vcvtph2ps(transmute(simd.i16x16)a, __m512(0), mask, SAE)
 }
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
@@ -5540,22 +5541,22 @@ _mm512_cvtph_ps :: #force_inline proc "c" (a: __m256i) -> __m512 {
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtph_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtph_ps :: #force_inline proc "c" (src: __m512, k: __mmask16, a: __m256i) -> __m512 {
-	return llvm_vcvtph2ps(transmute(simd.i16x16)a, src, k, _MM_FROUND_NO_EXC)
+_mm512_mask_cvtph_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, a: __m256i) -> __m512 {
+	return llvm_vcvtph2ps(transmute(simd.i16x16)a, src, mask, _MM_FROUND_NO_EXC)
 }
 
 // Convert packed half-precision (16-bit) floating-point elements in `a`
 // to packed single-precision (32-bit) floating-point elements, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtph_ps)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtph_ps :: #force_inline proc "c" (k: __mmask16, a: __m256i) -> __m512 {
-	return llvm_vcvtph2ps(transmute(simd.i16x16)a, __m512(0), k, _MM_FROUND_NO_EXC)
+_mm512_maskz_cvtph_ps :: #force_inline proc "c" (mask: __mmask16, a: __m256i) -> __m512 {
+	return llvm_vcvtph2ps(transmute(simd.i16x16)a, __m512(0), mask, _MM_FROUND_NO_EXC)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5571,26 +5572,26 @@ _mm512_cvtt_roundps_epi32 :: #force_inline proc "c" (a: __m512, $SAE: i32) -> __
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtt_roundps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtt_roundps_epi32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512, $SAE: i32) -> __m512i {
+_mm512_mask_cvtt_roundps_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512, $SAE: i32) -> __m512i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m512i)llvm_vcvttps2dq(a, transmute(simd.i32x16)src, k, SAE)
+	return transmute(__m512i)llvm_vcvttps2dq(a, transmute(simd.i32x16)src, mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtt_roundps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtt_roundps_epi32 :: #force_inline proc "c" (k: __mmask16, a: __m512, $SAE: i32) -> __m512i {
+_mm512_maskz_cvtt_roundps_epi32 :: #force_inline proc "c" (mask: __mmask16, a: __m512, $SAE: i32) -> __m512i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m512i)llvm_vcvttps2dq(a, simd.i32x16(0), k, SAE)
+	return transmute(__m512i)llvm_vcvttps2dq(a, simd.i32x16(0), mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5606,26 +5607,26 @@ _mm512_cvtt_roundps_epu32 :: #force_inline proc "c" (a: __m512, $SAE: i32) -> __
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtt_roundps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtt_roundps_epu32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512, $SAE: i32) -> __m512i {
+_mm512_mask_cvtt_roundps_epu32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512, $SAE: i32) -> __m512i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m512i)llvm_vcvttps2udq(a, transmute(simd.u32x16)src, k, SAE)
+	return transmute(__m512i)llvm_vcvttps2udq(a, transmute(simd.u32x16)src, mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtt_roundps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtt_roundps_epu32 :: #force_inline proc "c" (k: __mmask16, a: __m512, $SAE: i32) -> __m512i {
+_mm512_maskz_cvtt_roundps_epu32 :: #force_inline proc "c" (mask: __mmask16, a: __m512, $SAE: i32) -> __m512i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m512i)llvm_vcvttps2udq(a, simd.u32x16(0), k, SAE)
+	return transmute(__m512i)llvm_vcvttps2udq(a, simd.u32x16(0), mask, SAE)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5641,26 +5642,26 @@ _mm512_cvtt_roundpd_epi32 :: #force_inline proc "c" (a: __m512d, $SAE: i32) -> _
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtt_roundpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtt_roundpd_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
+_mm512_mask_cvtt_roundpd_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m256i)llvm_vcvttpd2dq(a, transmute(simd.i32x8)src, k, SAE)
+	return transmute(__m256i)llvm_vcvttpd2dq(a, transmute(simd.i32x8)src, mask, SAE)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtt_roundpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtt_roundpd_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
+_mm512_maskz_cvtt_roundpd_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m256i)llvm_vcvttpd2dq(a, simd.i32x8(0), k, SAE)
+	return transmute(__m256i)llvm_vcvttpd2dq(a, simd.i32x8(0), mask, SAE)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5676,26 +5677,26 @@ _mm512_cvtt_roundpd_epu32 :: #force_inline proc "c" (a: __m512d, $SAE: i32) -> _
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtt_roundpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvtt_roundpd_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
+_mm512_mask_cvtt_roundpd_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m256i)llvm_vcvttpd2udq(a, transmute(simd.i32x8)src, k, SAE)
+	return transmute(__m256i)llvm_vcvttpd2udq(a, transmute(simd.i32x8)src, mask, SAE)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 // Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvtt_roundpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvtt_roundpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
+_mm512_maskz_cvtt_roundpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d, $SAE: i32) -> __m256i {
 	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
-	return transmute(__m256i)llvm_vcvttpd2udq(a, simd.i32x8(0), k, SAE)
+	return transmute(__m256i)llvm_vcvttpd2udq(a, simd.i32x8(0), mask, SAE)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5709,22 +5710,22 @@ _mm512_cvttps_epi32 :: #force_inline proc "c" (a: __m512) -> __m512i {
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvttps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvttps_epi32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvttps2dq(a, transmute(simd.i32x16)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvttps_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvttps2dq(a, transmute(simd.i32x16)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvttps_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvttps_epi32 :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvttps2dq(a, simd.i32x16(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvttps_epi32 :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvttps2dq(a, simd.i32x16(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5738,22 +5739,22 @@ _mm512_cvttps_epu32 :: #force_inline proc "c" (a: __m512) -> __m512i {
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m512i, k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvttps2udq(a, transmute(simd.u32x16)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvttps2udq(a, transmute(simd.u32x16)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvttps_epu32 :: #force_inline proc "c" (k: __mmask16, a: __m512) -> __m512i {
-	return transmute(__m512i)llvm_vcvttps2udq(a, simd.u32x16(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvttps_epu32 :: #force_inline proc "c" (mask: __mmask16, a: __m512) -> __m512i {
+	return transmute(__m512i)llvm_vcvttps2udq(a, simd.u32x16(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5767,22 +5768,22 @@ _mm256_cvttps_epu32 :: #force_inline proc "c" (a: __m256) -> __m256i {
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m256) -> __m256i {
-	return transmute(__m256i)llvm_vcvttps2udq256(a, transmute(simd.u32x8)src, k)
+_mm256_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m256) -> __m256i {
+	return transmute(__m256i)llvm_vcvttps2udq256(a, transmute(simd.u32x8)src, mask)
 }
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvttps_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m256) -> __m256i {
-	return transmute(__m256i)llvm_vcvttps2udq256(a, simd.u32x8(0), k)
+_mm256_maskz_cvttps_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m256) -> __m256i {
+	return transmute(__m256i)llvm_vcvttps2udq256(a, simd.u32x8(0), mask)
 }
 
 // Convert packed single-precision (32-bit) floating-point elements in `a`
@@ -5796,22 +5797,22 @@ _mm_cvttps_epu32 :: #force_inline proc "c" (a: __m128) -> __m128i {
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128) -> __m128i {
-	return transmute(__m128i)llvm_vcvttps2udq128(a, transmute(simd.u32x4)src, k)
+_mm_mask_cvttps_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128) -> __m128i {
+	return transmute(__m128i)llvm_vcvttps2udq128(a, transmute(simd.u32x4)src, mask)
 }
 
 // Convert packed double-precision (32-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvttps_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvttps_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m128) -> __m128i {
-	return transmute(__m128i)llvm_vcvttps2udq128(a, simd.u32x4(0), k)
+_mm_maskz_cvttps_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m128) -> __m128i {
+	return transmute(__m128i)llvm_vcvttps2udq128(a, simd.u32x4(0), mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5825,42 +5826,42 @@ _mm512_cvttpd_epi32 :: #force_inline proc "c" (a: __m512d) -> __m256i {
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvttpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvttpd_epi32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvttpd2dq(a, transmute(simd.i32x8)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvttpd_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvttpd2dq(a, transmute(simd.i32x8)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvttpd_epi32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvttpd_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvttpd2dq(a, simd.i32x8(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvttpd_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvttpd2dq(a, simd.i32x8(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvttpd_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvttpd_epi32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2dq128(a, transmute(simd.i32x4)src, k)
+_mm_mask_cvttpd_epi32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2dq128(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvttpd_epi32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvttpd_epi32 :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2dq128(a, simd.i32x4(0), k)
+_mm_maskz_cvttpd_epi32 :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2dq128(a, simd.i32x4(0), mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5874,22 +5875,22 @@ _mm512_cvttpd_epu32 :: #force_inline proc "c" (a: __m512d) -> __m256i {
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m256i, k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvttpd2udq(a, transmute(simd.i32x8)src, k, _MM_FROUND_CUR_DIRECTION)
+_mm512_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvttpd2udq(a, transmute(simd.i32x8)src, mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_maskz_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f")
-_mm512_maskz_cvttpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m512d) -> __m256i {
-	return transmute(__m256i)llvm_vcvttpd2udq(a, simd.i32x8(0), k, _MM_FROUND_CUR_DIRECTION)
+_mm512_maskz_cvttpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m512d) -> __m256i {
+	return transmute(__m256i)llvm_vcvttpd2udq(a, simd.i32x8(0), mask, _MM_FROUND_CUR_DIRECTION)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5903,22 +5904,22 @@ _mm256_cvttpd_epu32 :: #force_inline proc "c" (a: __m256d) -> __m128i {
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m256d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2udq256(a, transmute(simd.i32x4)src, k)
+_mm256_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m256d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2udq256(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_maskz_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm256_maskz_cvttpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m256d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2udq256(a, simd.i32x4(0), k)
+_mm256_maskz_cvttpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m256d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2udq256(a, simd.i32x4(0), mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
@@ -5932,22 +5933,22 @@ _mm_cvttpd_epu32 :: #force_inline proc "c" (a: __m128d) -> __m128i {
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using writemask `k` (elements are copied from `src` when the corresponding mask bit is not set).
+// using writemask `mask` (elements are copied from `src` when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m128i, k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2udq128(a, transmute(simd.i32x4)src, k)
+_mm_mask_cvttpd_epu32 :: #force_inline proc "c" (src: __m128i, mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2udq128(a, transmute(simd.i32x4)src, mask)
 }
 
 // Convert packed double-precision (64-bit) floating-point elements in `a`
 // to packed unsigned 32-bit integers with truncation, and store the results in `dst`
-// using zeromask `k` (elements are zeroed out when the corresponding mask bit is not set).
+// using zeromask `mask` (elements are zeroed out when the corresponding mask bit is not set).
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvttpd_epu32)
 @(require_results, enable_target_feature="avx512f,avx512vl")
-_mm_maskz_cvttpd_epu32 :: #force_inline proc "c" (k: __mmask8, a: __m128d) -> __m128i {
-	return transmute(__m128i)llvm_vcvttpd2udq128(a, simd.i32x4(0), k)
+_mm_maskz_cvttpd_epu32 :: #force_inline proc "c" (mask: __mmask8, a: __m128d) -> __m128i {
+	return transmute(__m128i)llvm_vcvttpd2udq128(a, simd.i32x4(0), mask)
 }
 
 // Return vector of type `__m512d` with all elements set to zero.
@@ -6257,7 +6258,7 @@ _mm512_set1_ps :: #force_inline proc "c" (a: f32) -> __m512 {
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32gather_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i32gather_pd :: #force_inline proc "c" (offsets: __m256i, slice: ^f64, $SCALE: i32) -> __m512d where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherdpd(__m512d(0), slice, transmute(simd.i32x8)offsets, -1, SCALE)
+	return llvm_vgatherdpd(__m512d(0), slice, transmute(simd.i32x8)offsets, max(u8), SCALE)
 }
 
 // Gather double-precision (64-bit) floating-point elements from memory using 32-bit indices.
@@ -6268,7 +6269,7 @@ _mm512_i32gather_pd :: #force_inline proc "c" (offsets: __m256i, slice: ^f64, $S
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32gather_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i32gather_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, offsets: __m256i, slice: ^f64, $SCALE: i32) -> __m512d where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherdpd(src, slice, transmute(simd.i32x8)offsets, transmute(i8)mask, SCALE)
+	return llvm_vgatherdpd(src, slice, transmute(simd.i32x8)offsets, mask, SCALE)
 }
 
 // Gather double-precision (64-bit) floating-point elements from memory using 64-bit indices.
@@ -6278,7 +6279,7 @@ _mm512_mask_i32gather_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64gather_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i64gather_pd :: #force_inline proc "c" (offsets: __m512i, slice: ^f64, $SCALE: i32) -> __m512d where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherqpd(__m512d(0), slice, offsets, -1, SCALE)
+	return llvm_vgatherqpd(__m512d(0), slice, offsets, max(u8), SCALE)
 }
 
 // Gather double-precision (64-bit) floating-point elements from memory using 64-bit indices.
@@ -6289,7 +6290,7 @@ _mm512_i64gather_pd :: #force_inline proc "c" (offsets: __m512i, slice: ^f64, $S
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64gather_pd)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i64gather_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8, offsets: __m512i, slice: ^f64, $SCALE: i32) -> __m512d where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherqpd(src, slice, offsets, transmute(i8)mask, SCALE)
+	return llvm_vgatherqpd(src, slice, offsets, mask, SCALE)
 }
 
 // Gather single-precision (32-bit) floating-point elements from memory using 32-bit indices.
@@ -6299,7 +6300,7 @@ _mm512_mask_i64gather_pd :: #force_inline proc "c" (src: __m512d, mask: __mmask8
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32gather_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i32gather_ps :: #force_inline proc "c" (offsets: __m512i, slice: ^f32, $SCALE: i32) -> __m512 where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherdps(__m512(0), slice, transmute(simd.i32x16)offsets, -1, SCALE)
+	return llvm_vgatherdps(__m512(0), slice, transmute(simd.i32x16)offsets, max(u16), SCALE)
 }
 
 // Gather single-precision (32-bit) floating-point elements from memory using 32-bit indices.
@@ -6310,7 +6311,7 @@ _mm512_i32gather_ps :: #force_inline proc "c" (offsets: __m512i, slice: ^f32, $S
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32gather_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i32gather_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16, offsets: __m512i, slice: ^f32, $SCALE: i32) -> __m512 where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherdps(src, slice, transmute(simd.i32x16)offsets, transmute(i16)mask, SCALE)
+	return llvm_vgatherdps(src, slice, transmute(simd.i32x16)offsets, mask, SCALE)
 }
 
 // Gather single-precision (32-bit) floating-point elements from memory using 64-bit indices.
@@ -6320,7 +6321,7 @@ _mm512_mask_i32gather_ps :: #force_inline proc "c" (src: __m512, mask: __mmask16
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64gather_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i64gather_ps :: #force_inline proc "c" (offsets: __m512i, slice: ^f32, $SCALE: i32) -> __m256 where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherqps(__m256(0), slice, offsets, -1, SCALE)
+	return llvm_vgatherqps(__m256(0), slice, offsets, max(u8), SCALE)
 }
 
 // Gather single-precision (32-bit) floating-point elements from memory using 64-bit indices.
@@ -6331,7 +6332,7 @@ _mm512_i64gather_ps :: #force_inline proc "c" (offsets: __m512i, slice: ^f32, $S
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64gather_ps)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i64gather_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8, offsets: __m512i, slice: ^f32, $SCALE: i32) -> __m256 where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vgatherqps(src, slice, offsets, transmute(i8)mask, SCALE)
+	return llvm_vgatherqps(src, slice, offsets, mask, SCALE)
 }
 
 // Gather 32-bit integers from memory using 32-bit indices.
@@ -6341,7 +6342,7 @@ _mm512_mask_i64gather_ps :: #force_inline proc "c" (src: __m256, mask: __mmask8,
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32gather_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i32gather_epi32 :: #force_inline proc "c" (offsets: __m512i, slice: ^i32, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return transmute(__m512i)llvm_vpgatherdd(simd.i32x16(0), slice, transmute(simd.i32x16)offsets, -1, SCALE)
+	return transmute(__m512i)llvm_vpgatherdd(simd.i32x16(0), slice, transmute(simd.i32x16)offsets, max(u16), SCALE)
 }
 
 // Gather 32-bit integers from memory using 32-bit indices.
@@ -6352,7 +6353,7 @@ _mm512_i32gather_epi32 :: #force_inline proc "c" (offsets: __m512i, slice: ^i32,
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32gather_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i32gather_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mmask16, offsets: __m512i, slice: ^i32, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return transmute(__m512i)llvm_vpgatherdd(transmute(simd.i32x16)src, slice, transmute(simd.i32x16)offsets, transmute(i16)mask, SCALE)
+	return transmute(__m512i)llvm_vpgatherdd(transmute(simd.i32x16)src, slice, transmute(simd.i32x16)offsets, mask, SCALE)
 }
 
 // Gather 64-bit integers from memory using 32-bit indices.
@@ -6362,7 +6363,7 @@ _mm512_mask_i32gather_epi32 :: #force_inline proc "c" (src: __m512i, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32gather_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i32gather_epi64 :: #force_inline proc "c" (offsets: __m256i, slice: ^i64, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vpgatherdq(__m512i(0), slice, transmute(simd.i32x8)offsets, -1, SCALE)
+	return llvm_vpgatherdq(__m512i(0), slice, transmute(simd.i32x8)offsets, max(u8), SCALE)
 }
 
 // Gather 64-bit integers from memory using 32-bit indices.
@@ -6373,7 +6374,7 @@ _mm512_i32gather_epi64 :: #force_inline proc "c" (offsets: __m256i, slice: ^i64,
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32gather_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i32gather_epi64 :: #force_inline proc "c" (src: __m512i, mask: __mmask8, offsets: __m256i, slice: ^i64, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vpgatherdq(src, slice, transmute(simd.i32x8)offsets, transmute(i8)mask, SCALE)
+	return llvm_vpgatherdq(src, slice, transmute(simd.i32x8)offsets, mask, SCALE)
 }
 
 // Gather 64-bit integers from memory using 64-bit indices.
@@ -6383,7 +6384,7 @@ _mm512_mask_i32gather_epi64 :: #force_inline proc "c" (src: __m512i, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64gather_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i64gather_epi64 :: #force_inline proc "c" (offsets: __m512i, slice: ^i64, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vpgatherqq(__m512i(0), slice, offsets, -1, SCALE)
+	return llvm_vpgatherqq(__m512i(0), slice, offsets, max(u8), SCALE)
 }
 
 // Gather 64-bit integers from memory using 64-bit indices.
@@ -6394,7 +6395,7 @@ _mm512_i64gather_epi64 :: #force_inline proc "c" (offsets: __m512i, slice: ^i64,
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64gather_epi64)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i64gather_epi64 :: #force_inline proc "c" (src: __m512i, mask: __mmask8, offsets: __m512i, slice: ^i64, $SCALE: i32) -> __m512i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return llvm_vpgatherqq(src, slice, offsets, transmute(i8)mask, SCALE)
+	return llvm_vpgatherqq(src, slice, offsets, mask, SCALE)
 }
 
 // Gather 32-bit integers from memory using 64-bit indices.
@@ -6404,7 +6405,7 @@ _mm512_mask_i64gather_epi64 :: #force_inline proc "c" (src: __m512i, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64gather_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_i64gather_epi32 :: #force_inline proc "c" (offsets: __m512i, slice: ^i32, $SCALE: i32) -> __m256i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return transmute(__m256i)llvm_vpgatherqd(simd.i32x8(0), slice, offsets, -1, SCALE)
+	return transmute(__m256i)llvm_vpgatherqd(simd.i32x8(0), slice, offsets, max(u8), SCALE)
 }
 
 // Gather 32-bit integers from memory using 64-bit indices.
@@ -6415,7 +6416,7 @@ _mm512_i64gather_epi32 :: #force_inline proc "c" (offsets: __m512i, slice: ^i32,
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64gather_epi32)
 @(require_results, enable_target_feature="avx512f")
 _mm512_mask_i64gather_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mmask8, offsets: __m512i, slice: ^i32, $SCALE: i32) -> __m256i where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	return transmute(__m256i)llvm_vpgatherqd(transmute(simd.i32x8)src, slice, offsets, transmute(i8)mask, SCALE)
+	return transmute(__m256i)llvm_vpgatherqd(transmute(simd.i32x8)src, slice, offsets, mask, SCALE)
 }
 
 // Scatter double-precision (64-bit) floating-point elements from `src` into memory using 32-bit indices.
@@ -6425,7 +6426,7 @@ _mm512_mask_i64gather_epi32 :: #force_inline proc "c" (src: __m256i, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32scatter_pd)
 @(enable_target_feature="avx512f")
 _mm512_i32scatter_pd :: #force_inline proc "c" (slice: ^f64, offsets: __m256i, src: __m512d, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterdpd(slice, -1, transmute(simd.i32x8)offsets, src, SCALE)
+	llvm_vscatterdpd(slice, max(u8), transmute(simd.i32x8)offsets, src, SCALE)
 }
 
 // Scatter double-precision (64-bit) floating-point elements from `src` into memory using 32-bit indices.
@@ -6436,7 +6437,7 @@ _mm512_i32scatter_pd :: #force_inline proc "c" (slice: ^f64, offsets: __m256i, s
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32scatter_pd)
 @(enable_target_feature="avx512f")
 _mm512_mask_i32scatter_pd :: #force_inline proc "c" (slice: ^f64, mask: __mmask8, offsets: __m256i, src: __m512d, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterdpd(slice, transmute(i8)mask, transmute(simd.i32x8)offsets, src, SCALE)
+	llvm_vscatterdpd(slice, mask, transmute(simd.i32x8)offsets, src, SCALE)
 }
 
 // Scatter double-precision (64-bit) floating-point elements from `src` into memory using 64-bit indices.
@@ -6446,7 +6447,7 @@ _mm512_mask_i32scatter_pd :: #force_inline proc "c" (slice: ^f64, mask: __mmask8
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64scatter_pd)
 @(enable_target_feature="avx512f")
 _mm512_i64scatter_pd :: #force_inline proc "c" (slice: ^f64, offsets: __m512i, src: __m512d, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterqpd(slice, -1, offsets, src, SCALE)
+	llvm_vscatterqpd(slice, max(u8), offsets, src, SCALE)
 }
 
 // Scatter double-precision (64-bit) floating-point elements from `src` into memory using 64-bit indices.
@@ -6457,7 +6458,7 @@ _mm512_i64scatter_pd :: #force_inline proc "c" (slice: ^f64, offsets: __m512i, s
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64scatter_pd)
 @(enable_target_feature="avx512f")
 _mm512_mask_i64scatter_pd :: #force_inline proc "c" (slice: ^f64, mask: __mmask8, offsets: __m512i, src: __m512d, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterqpd(slice, transmute(i8)mask, offsets, src, SCALE)
+	llvm_vscatterqpd(slice, mask, offsets, src, SCALE)
 }
 
 // Scatter single-precision (32-bit) floating-point elements from `src` into memory using 32-bit indices.
@@ -6467,7 +6468,7 @@ _mm512_mask_i64scatter_pd :: #force_inline proc "c" (slice: ^f64, mask: __mmask8
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32scatter_ps)
 @(enable_target_feature="avx512f")
 _mm512_i32scatter_ps :: #force_inline proc "c" (slice: ^f32, offsets: __m512i, src: __m512, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterdps(slice, -1, transmute(simd.i32x16)offsets, src, SCALE)
+	llvm_vscatterdps(slice, max(u16), transmute(simd.i32x16)offsets, src, SCALE)
 }
 
 // Scatter single-precision (32-bit) floating-point elements from `src` into memory using 32-bit indices.
@@ -6478,7 +6479,7 @@ _mm512_i32scatter_ps :: #force_inline proc "c" (slice: ^f32, offsets: __m512i, s
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32scatter_ps)
 @(enable_target_feature="avx512f")
 _mm512_mask_i32scatter_ps :: #force_inline proc "c" (slice: ^f32, mask: __mmask16, offsets: __m512i, src: __m512, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterdps(slice, transmute(i16)mask, transmute(simd.i32x16)offsets, src, SCALE)
+	llvm_vscatterdps(slice, mask, transmute(simd.i32x16)offsets, src, SCALE)
 }
 
 // Scatter single-precision (32-bit) floating-point elements from `src` into memory using 64-bit indices.
@@ -6488,7 +6489,7 @@ _mm512_mask_i32scatter_ps :: #force_inline proc "c" (slice: ^f32, mask: __mmask1
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64scatter_ps)
 @(enable_target_feature="avx512f")
 _mm512_i64scatter_ps :: #force_inline proc "c" (slice: ^f32, offsets: __m512i, src: __m256, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterqps(slice, -1, offsets, src, SCALE)
+	llvm_vscatterqps(slice, max(u8), offsets, src, SCALE)
 }
 
 // Scatter single-precision (32-bit) floating-point elements from `src` into memory using 64-bit indices.
@@ -6499,7 +6500,7 @@ _mm512_i64scatter_ps :: #force_inline proc "c" (slice: ^f32, offsets: __m512i, s
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64scatter_ps)
 @(enable_target_feature="avx512f")
 _mm512_mask_i64scatter_ps :: #force_inline proc "c" (slice: ^f32, mask: __mmask8, offsets: __m512i, src: __m256, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vscatterqps(slice, transmute(i8)mask, offsets, src, SCALE)
+	llvm_vscatterqps(slice, mask, offsets, src, SCALE)
 }
 
 // Scatter 64-bit integers from `src` into memory using 32-bit indices.
@@ -6509,7 +6510,7 @@ _mm512_mask_i64scatter_ps :: #force_inline proc "c" (slice: ^f32, mask: __mmask8
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32scatter_epi64)
 @(enable_target_feature="avx512f")
 _mm512_i32scatter_epi64 :: #force_inline proc "c" (slice: ^i64, offsets: __m256i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterdq(slice, -1, transmute(simd.i32x8)offsets, src, SCALE)
+	llvm_vpscatterdq(slice, max(u8), transmute(simd.i32x8)offsets, src, SCALE)
 }
 
 // Scatter 64-bit integers from `src` into memory using 32-bit indices.
@@ -6520,7 +6521,7 @@ _mm512_i32scatter_epi64 :: #force_inline proc "c" (slice: ^i64, offsets: __m256i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32scatter_epi64)
 @(enable_target_feature="avx512f")
 _mm512_mask_i32scatter_epi64 :: #force_inline proc "c" (slice: ^i64, mask: __mmask8, offsets: __m256i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterdq(slice, transmute(i8)mask, transmute(simd.i32x8)offsets, src, SCALE)
+	llvm_vpscatterdq(slice, mask, transmute(simd.i32x8)offsets, src, SCALE)
 }
 
 // Scatter 64-bit integers from `src` into memory using 64-bit indices.
@@ -6530,7 +6531,7 @@ _mm512_mask_i32scatter_epi64 :: #force_inline proc "c" (slice: ^i64, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64scatter_epi64)
 @(enable_target_feature="avx512f")
 _mm512_i64scatter_epi64 :: #force_inline proc "c" (slice: ^i64, offsets: __m512i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterqq(slice, -1, offsets, src, SCALE)
+	llvm_vpscatterqq(slice, max(u8), offsets, src, SCALE)
 }
 
 // Scatter 64-bit integers from `src` into memory using 64-bit indices.
@@ -6541,7 +6542,7 @@ _mm512_i64scatter_epi64 :: #force_inline proc "c" (slice: ^i64, offsets: __m512i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64scatter_epi64)
 @(enable_target_feature="avx512f")
 _mm512_mask_i64scatter_epi64 :: #force_inline proc "c" (slice: ^i64, mask: __mmask8, offsets: __m512i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterqq(slice, transmute(i8)mask, offsets, src, SCALE)
+	llvm_vpscatterqq(slice, mask, offsets, src, SCALE)
 }
 
 // Scatter 32-bit integers from `src` into memory using 32-bit indices.
@@ -6551,7 +6552,7 @@ _mm512_mask_i64scatter_epi64 :: #force_inline proc "c" (slice: ^i64, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i32scatter_epi32)
 @(enable_target_feature="avx512f")
 _mm512_i32scatter_epi32 :: #force_inline proc "c" (slice: ^i32, offsets: __m512i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterdd(slice, -1, transmute(simd.i32x16)offsets, transmute(simd.i32x16)src, SCALE)
+	llvm_vpscatterdd(slice, max(u16), transmute(simd.i32x16)offsets, transmute(simd.i32x16)src, SCALE)
 }
 
 // Scatter 32-bit integers from `src` into memory using 32-bit indices.
@@ -6562,7 +6563,7 @@ _mm512_i32scatter_epi32 :: #force_inline proc "c" (slice: ^i32, offsets: __m512i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i32scatter_epi32)
 @(enable_target_feature="avx512f")
 _mm512_mask_i32scatter_epi32 :: #force_inline proc "c" (slice: ^i32, mask: __mmask16, offsets: __m512i, src: __m512i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterdd(slice, transmute(i16)mask, transmute(simd.i32x16)offsets, transmute(simd.i32x16)src, SCALE)
+	llvm_vpscatterdd(slice, mask, transmute(simd.i32x16)offsets, transmute(simd.i32x16)src, SCALE)
 }
 
 // Scatter 32-bit integers from `src` into memory using 64-bit indices.
@@ -6572,7 +6573,7 @@ _mm512_mask_i32scatter_epi32 :: #force_inline proc "c" (slice: ^i32, mask: __mma
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_i64scatter_epi32)
 @(enable_target_feature="avx512f")
 _mm512_i64scatter_epi32 :: #force_inline proc "c" (slice: ^i32, offsets: __m512i, src: __m256i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterqd(slice, -1, offsets, transmute(simd.i32x8)src, SCALE)
+	llvm_vpscatterqd(slice, max(u8), offsets, transmute(simd.i32x8)src, SCALE)
 }
 
 // Scatter 32-bit integers from `src` into memory using 64-bit indices.
@@ -6583,7 +6584,7 @@ _mm512_i64scatter_epi32 :: #force_inline proc "c" (slice: ^i32, offsets: __m512i
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_i64scatter_epi32)
 @(enable_target_feature="avx512f")
 _mm512_mask_i64scatter_epi32 :: #force_inline proc "c" (slice: ^i32, mask: __mmask8, offsets: __m512i, src: __m256i, $SCALE: i32) where 1 <= SCALE, SCALE <= 8, simd.count_ones(SCALE) == 1 {
-	llvm_vpscatterqd(slice, transmute(i8)mask, offsets, transmute(simd.i32x8)src, SCALE)
+	llvm_vpscatterqd(slice, mask, offsets, transmute(simd.i32x8)src, SCALE)
 }
 
 // Loads 8 64-bit integer elements
@@ -9273,7 +9274,7 @@ _cvtmask16_u32 :: #force_inline proc "c" (a: __mmask16) -> u32 {
 	return cast(u32)a
 }
 
-// Convert integer value `a` into an 16-bit mask, and store the result in `k`.
+// Convert integer value `a` into an 16-bit mask, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_cvtu32_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9281,7 +9282,7 @@ _cvtu32_mask16 :: #force_inline proc "c" (a: u32) -> __mmask16 {
 	return cast(__mmask16)a
 }
 
-// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kand_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9289,7 +9290,7 @@ _kand_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a & b
 }
 
-// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise AND of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kand)
 @(require_results, enable_target_feature="avx512f")
@@ -9297,7 +9298,7 @@ _mm512_kand :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a & b
 }
 
-// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kor_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9305,7 +9306,7 @@ _kor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a | b
 }
 
-// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise OR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kor)
 @(require_results, enable_target_feature="avx512f")
@@ -9313,7 +9314,7 @@ _mm512_kor :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a | b
 }
 
-// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kxor_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9321,7 +9322,7 @@ _kxor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a ~ b
 }
 
-// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise XOR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kxor)
 @(require_results, enable_target_feature="avx512f")
@@ -9329,7 +9330,7 @@ _mm512_kxor :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return a ~ b
 }
 
-// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `k`.
+// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_knot_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9337,7 +9338,7 @@ _knot_mask16 :: #force_inline proc "c" (a: __mmask16) -> __mmask16 {
 	return a ~ max(__mmask16)
 }
 
-// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `k`.
+// Compute the bitwise NOT of 16-bit mask `a`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_knot)
 @(require_results, enable_target_feature="avx512f")
@@ -9345,7 +9346,7 @@ _mm512_knot :: #force_inline proc "c" (a: __mmask16) -> __mmask16 {
 	return a ~ max(__mmask16)
 }
 
-// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `k`.
+// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kandn_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9353,7 +9354,7 @@ _kandn_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return _mm512_kand(_mm512_knot(a), b)
 }
 
-// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `k`.
+// Compute the bitwise NOT of 16-bit masks `a` and then AND with `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kandn)
 @(require_results, enable_target_feature="avx512f")
@@ -9361,7 +9362,7 @@ _mm512_kandn :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return _mm512_kand(_mm512_knot(a), b)
 }
 
-// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kxnor_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9369,7 +9370,7 @@ _kxnor_mask16 :: #force_inline proc "c" (a, b: __mmask16) -> __mmask16 {
 	return _mm512_knot(_mm512_kxor(a, b))
 }
 
-// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `k`.
+// Compute the bitwise XNOR of 16-bit masks `a` and `b`, and store the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kxnor)
 @(require_results, enable_target_feature="avx512f")
@@ -9407,7 +9408,7 @@ _kortestz_mask16_u8 :: #force_inline proc "c" (a, b: __mmask16) -> u8 {
 }
 
 // Shift the bits of 16-bit mask `a` left by `count` while shifting in zeros,
-// and store the least significant 16 bits of the result in `k`.
+// and store the least significant 16 bits of the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kshiftli_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9416,7 +9417,7 @@ _kshiftli_mask16 :: #force_inline proc "c" (a: __mmask16, $COUNT: u32) -> __mmas
 }
 
 // Shift the bits of 16-bit mask `a` right by `count` while shifting in zeros,
-// and store the least significant 16 bits of the result in `k`.
+// and store the least significant 16 bits of the result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_kshiftri_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9424,7 +9425,7 @@ _kshiftri_mask16 :: #force_inline proc "c" (a: __mmask16, $COUNT: u32) -> __mmas
 	return a >> COUNT
 }
 
-// Load 16-bit mask from memory into `k`.
+// Load 16-bit mask from memory into `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_load_mask16)
 @(require_results, enable_target_feature="avx512f")
@@ -9440,7 +9441,7 @@ _store_mask16 :: #force_inline proc "c" (mem_addr: ^__mmask16, a: __mmask16) {
 	mem_addr^ = a
 }
 
-// Copy 16-bit mask `a` to `k`.
+// Copy 16-bit mask `a` to `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kmov)
 @(require_results, enable_target_feature="avx512f")
@@ -9464,7 +9465,7 @@ _mm512_mask2int :: #force_inline proc "c" (mask: __mmask16) -> i32 {
 	return cast(i32)mask
 }
 
-// Unpack and interleave 8 bits from masks `a` and `b`, and store the 16-bit result in `k`.
+// Unpack and interleave 8 bits from masks `a` and `b`, and store the 16-bit result in `mask`.
 //
 // [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_kunpackb)
 @(require_results, enable_target_feature="avx512f")
@@ -9488,6 +9489,5466 @@ _mm512_kortestc :: #force_inline proc "c" (a, b: __mmask16) -> i32 {
 @(require_results, enable_target_feature="avx512f")
 _mm512_kortestz :: #force_inline proc "c" (a, b: __mmask16) -> i32 {
 	return i32((a | b) == 0)
+}
+
+// Reduce the packed 32-bit integers in `a` by addition. Returns the sum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_add_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_add_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_add_ordered(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed 64-bit integers in `a` by addition. Returns the sum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_add_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_add_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_add_ordered(a)
+}
+
+// Reduce the packed single-precision (32-bit) floating-point elements in `a` by addition.
+// Returns the sum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_add_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_add_ps :: #force_inline proc "c" (a: __m512) -> f32 {
+	return simd.reduce_add_bisect(a)
+}
+
+// Reduce the packed double-precision (64-bit) floating-point elements in `a` by addition.
+// Returns the sum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_add_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_add_pd :: #force_inline proc "c" (a: __m512d) -> f64 {
+	return simd.reduce_add_bisect(a)
+}
+
+// Reduce the packed 32-bit integers in `a` by multiplication. Returns the product of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_mul_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_mul_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_mul_ordered(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed 64-bit integers in `a` by multiplication. Returns the product of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_mul_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_mul_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_mul_ordered(a)
+}
+
+// Reduce the packed single-precision (32-bit) floating-point elements in `a` by multiplication.
+// Returns the product of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_mul_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_mul_ps :: #force_inline proc "c" (a: __m512) -> f32 {
+	return simd.reduce_mul_bisect(a)
+}
+
+// Reduce the packed double-precision (64-bit) floating-point elements in `a` by multiplication.
+// Returns the product of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_mul_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_mul_pd :: #force_inline proc "c" (a: __m512d) -> f64 {
+	return simd.reduce_mul_bisect(a)
+}
+
+// Reduce the packed signed 32-bit integers in `a` by maximum. Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_max(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed signed 64-bit integers in `a` by maximum. Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_max(a)
+}
+
+// Reduce the packed unsigned 32-bit integers in `a` by maximum. Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_epu32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_epu32 :: #force_inline proc "c" (a: __m512i) -> u32 {
+	return simd.reduce_max(transmute(simd.u32x16)a)
+}
+
+// Reduce the packed unsigned 64-bit integers in `a` by maximum. Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_epu64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_epu64 :: #force_inline proc "c" (a: __m512i) -> u64 {
+	return simd.reduce_max(transmute(simd.u64x8)a)
+}
+
+// Reduce the packed single-precision (32-bit) floating-point elements in `a` by maximum.
+// Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_ps :: #force_inline proc "c" (a: __m512) -> f32 {
+	return simd.reduce_max(a)
+}
+
+// Reduce the packed double-precision (64-bit) floating-point elements in `a` by maximum.
+// Returns the maximum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_max_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_max_pd :: #force_inline proc "c" (a: __m512d) -> f64 {
+	return simd.reduce_max(a)
+}
+
+// Reduce the packed signed 32-bit integers in `a` by minimum. Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_min(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed signed 64-bit integers in `a` by minimum. Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_min(a)
+}
+
+// Reduce the packed unsigned 32-bit integers in `a` by minimum. Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_epu32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_epu32 :: #force_inline proc "c" (a: __m512i) -> u32 {
+	return simd.reduce_min(transmute(simd.u32x16)a)
+}
+
+// Reduce the packed unsigned 64-bit integers in `a` by minimum. Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_epu64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_epu64 :: #force_inline proc "c" (a: __m512i) -> u64 {
+	return simd.reduce_min(transmute(simd.u64x8)a)
+}
+
+// Reduce the packed single-precision (32-bit) floating-point elements in `a` by minimum.
+// Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_ps :: #force_inline proc "c" (a: __m512) -> f32 {
+	return simd.reduce_min(a)
+}
+
+// Reduce the packed double-precision (64-bit) floating-point elements in `a` by minimum.
+// Returns the minimum of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_min_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_min_pd :: #force_inline proc "c" (a: __m512d) -> f64 {
+	return simd.reduce_min(a)
+}
+
+// Reduce the packed 32-bit integers in `a` by bitwise AND. Returns the bitwise AND of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_and_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_and_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_and(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed 64-bit integers in `a` by bitwise AND. Returns the bitwise AND of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_and_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_and_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_and(a)
+}
+
+// Reduce the packed 32-bit integers in `a` by bitwise OR. Returns the bitwise OR of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_or_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_or_epi32 :: #force_inline proc "c" (a: __m512i) -> i32 {
+	return simd.reduce_or(transmute(simd.i32x16)a)
+}
+
+// Reduce the packed 64-bit integers in `a` by bitwise OR. Returns the bitwise OR of all elements in `a`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_reduce_or_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_reduce_or_epi64 :: #force_inline proc "c" (a: __m512i) -> i64 {
+	return simd.reduce_or(a)
+}
+
+// Return vector of type `__m512d` with undefined elements.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_undefined_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_undefined_pd :: #force_inline proc "c" () -> __m512d {
+	return __m512d(0)
+}
+
+// Return vector of type `__m512` with undefined elements.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_undefined_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_undefined_ps :: #force_inline proc "c" () -> __m512 {
+	return __m512(0)
+}
+
+// Return vector of type `__m512i` with undefined elements.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_undefined_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_undefined_epi32 :: #force_inline proc "c" () -> __m512i {
+	return __m512i(0)
+}
+
+// Return vector of type `__m512` with undefined elements.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_undefined)
+@(require_results, enable_target_feature="avx512f")
+_mm512_undefined :: #force_inline proc "c" () -> __m512 {
+	return __m512(0)
+}
+
+// Convert packed 32-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi32_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask16, a: __m512i) {
+	llvm_vpmovdwmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed 32-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovdwmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed 32-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovdwmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi32_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtsepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask16, a: __m512i) {
+	llvm_vpmovsdwmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtsepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovsdwmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtsepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovsdwmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi32_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtusepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask16, a: __m512i) {
+	llvm_vpmovusdwmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtusepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovusdwmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi32_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtusepi32_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovusdwmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi32_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask16, a: __m512i) {
+	llvm_vpmovdbmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovdbmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed 32-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovdbmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi32_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtsepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask16, a: __m512i) {
+	llvm_vpmovsdbmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtsepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovsdbmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed signed 32-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtsepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovsdbmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi32_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtusepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask16, a: __m512i) {
+	llvm_vpmovusdbmem(mem_addr, transmute(simd.i32x16)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtusepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovusdbmem256(mem_addr, transmute(simd.i32x8)a, mask)
+}
+
+// Convert packed unsigned 32-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi32_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtusepi32_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovusdbmem128(mem_addr, transmute(simd.i32x4)a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi64_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m512i) {
+	llvm_vpmovqwmem(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovqwmem256(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 16-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovqwmem128(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtsepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m512i) {
+	llvm_vpmovsqwmem(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtsepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovsqwmem256(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 16-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtsepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovsqwmem128(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_storeu_epi16)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtusepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m512i) {
+	llvm_vpmovusqwmem(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtusepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m256i) {
+	llvm_vpmovusqwmem256(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 16-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_storeu_epi16)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtusepi64_storeu_epi16 :: #force_inline proc "c" (mem_addr: ^i16, mask: __mmask8, a: __m128i) {
+	llvm_vpmovusqwmem128(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi64_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m512i) {
+	llvm_vpmovqbmem(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovqbmem256(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 8-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovqbmem128(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtsepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m512i) {
+	llvm_vpmovsqbmem(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtsepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovsqbmem256(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 8-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtsepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovsqbmem128(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_storeu_epi8)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtusepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m512i) {
+	llvm_vpmovusqbmem(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtusepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m256i) {
+	llvm_vpmovusqbmem256(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 8-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_storeu_epi8)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtusepi64_storeu_epi8 :: #force_inline proc "c" (mem_addr: ^i8, mask: __mmask8, a: __m128i) {
+	llvm_vpmovusqbmem128(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtepi64_storeu_epi32)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m512i) {
+	llvm_vpmovqdmem(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m256i) {
+	llvm_vpmovqdmem256(mem_addr, a, mask)
+}
+
+// Convert packed 64-bit integers in `a` to packed 32-bit integers with truncation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m128i) {
+	llvm_vpmovqdmem128(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtsepi64_storeu_epi32)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtsepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m512i) {
+	llvm_vpmovsqdmem(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtsepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtsepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m256i) {
+	llvm_vpmovsqdmem256(mem_addr, a, mask)
+}
+
+// Convert packed signed 64-bit integers in `a` to packed 32-bit integers with signed saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtsepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m128i) {
+	llvm_vpmovsqdmem128(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 32-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_mask_cvtusepi64_storeu_epi32)
+@(enable_target_feature="avx512f")
+_mm512_mask_cvtusepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m512i) {
+	llvm_vpmovusqdmem(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 32-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_mask_cvtusepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_mask_cvtusepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m256i) {
+	llvm_vpmovusqdmem256(mem_addr, a, mask)
+}
+
+// Convert packed unsigned 64-bit integers in `a` to packed 32-bit integers with unsigned saturation,
+// and store the active results (those with their respective bit set in writemask `mask`) to unaligned memory at `mem_addr`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtusepi64_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_mask_cvtusepi64_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, mask: __mmask8, a: __m128i) {
+	llvm_vpmovusqdmem128(mem_addr, a, mask)
+}
+
+// Load 512-bits (composed of 16 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_loadu_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_loadu_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m512i {
+	return intrinsics.unaligned_load((^__m512i)(mem_addr))
+}
+
+// Load 256-bits (composed of 8 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_loadu_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_loadu_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m256i {
+	return intrinsics.unaligned_load((^__m256i)(mem_addr))
+}
+
+// Load 128-bits (composed of 4 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_loadu_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_loadu_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m128i {
+	return intrinsics.unaligned_load((^__m128i)(mem_addr))
+}
+
+// Store 512-bits (composed of 16 packed 32-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_storeu_epi32)
+@(enable_target_feature="avx512f")
+_mm512_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m512i) {
+	intrinsics.unaligned_store((^__m512i)(mem_addr), a)
+}
+
+// Store 256-bits (composed of 8 packed 32-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m256i) {
+	intrinsics.unaligned_store((^__m256i)(mem_addr), a)
+}
+
+// Store 128-bits (composed of 4 packed 32-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_storeu_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_storeu_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m128i) {
+	intrinsics.unaligned_store((^__m128i)(mem_addr), a)
+}
+
+// Load 512-bits (composed of 8 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_loadu_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_loadu_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m512i {
+	return intrinsics.unaligned_load((^__m512i)(mem_addr))
+}
+
+// Load 256-bits (composed of 4 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_loadu_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_loadu_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m256i {
+	return intrinsics.unaligned_load((^__m256i)(mem_addr))
+}
+
+// Load 128-bits (composed of 2 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_loadu_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_loadu_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m128i {
+	return intrinsics.unaligned_load((^__m128i)(mem_addr))
+}
+
+// Store 512-bits (composed of 8 packed 64-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_storeu_epi64)
+@(enable_target_feature="avx512f")
+_mm512_storeu_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m512i) {
+	intrinsics.unaligned_store((^__m512i)(mem_addr), a)
+}
+
+// Store 256-bits (composed of 4 packed 64-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_storeu_epi64)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_storeu_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m256i) {
+	intrinsics.unaligned_store((^__m256i)(mem_addr), a)
+}
+
+// Store 128-bits (composed of 2 packed 64-bit integers) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_storeu_epi64)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_storeu_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m128i) {
+	intrinsics.unaligned_store((^__m128i)(mem_addr), a)
+}
+
+// Load 512-bits of integer data from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_loadu_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_loadu_si512 :: #force_inline proc "c" (mem_addr: ^__m512i) -> __m512i {
+	return intrinsics.unaligned_load(mem_addr)
+}
+
+// Store 512-bits of integer data from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_storeu_si512)
+@(enable_target_feature="avx512f")
+_mm512_storeu_si512 :: #force_inline proc "c" (mem_addr: ^__m512i, a: __m512i) {
+	intrinsics.unaligned_store(mem_addr, a)
+}
+
+// Load 512-bits (composed of 8 packed double-precision (64-bit) floating-point elements) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_loadu_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_loadu_pd :: #force_inline proc "c" (mem_addr: ^f64) -> __m512d {
+	return intrinsics.unaligned_load((^__m512d)(mem_addr))
+}
+
+// Store 512-bits (composed of 8 packed double-precision (64-bit) floating-point elements) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_storeu_pd)
+@(enable_target_feature="avx512f")
+_mm512_storeu_pd :: #force_inline proc "c" (mem_addr: ^f64, a: __m512d) {
+	intrinsics.unaligned_store((^__m512d)(mem_addr), a)
+}
+
+// Load 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from memory into `dst`.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_loadu_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_loadu_ps :: #force_inline proc "c" (mem_addr: ^f32) -> __m512 {
+	return intrinsics.unaligned_load((^__m512)(mem_addr))
+}
+
+// Store 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from `a` into memory.
+// `mem_addr` does not need to be aligned on any particular boundary.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_storeu_ps)
+@(enable_target_feature="avx512f")
+_mm512_storeu_ps :: #force_inline proc "c" (mem_addr: ^f32, a: __m512) {
+	intrinsics.unaligned_store((^__m512)(mem_addr), a)
+}
+
+// Load 512-bits of integer data from memory into `dst`.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_load_si512)
+@(require_results, enable_target_feature="avx512f")
+_mm512_load_si512 :: #force_inline proc "c" (mem_addr: ^__m512i) -> __m512i {
+	return mem_addr^
+}
+
+// Store 512-bits of integer data from `a` into memory.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_store_si512)
+@(enable_target_feature="avx512f")
+_mm512_store_si512 :: #force_inline proc "c" (mem_addr: ^__m512i, a: __m512i) {
+	mem_addr^ = a
+}
+
+// Load 512-bits (composed of 16 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_load_epi32)
+@(require_results, enable_target_feature="avx512f")
+_mm512_load_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m512i {
+	return (^__m512i)(mem_addr)^
+}
+
+// Load 256-bits (composed of 8 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 32-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_load_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_load_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m256i {
+	return (^__m256i)(mem_addr)^
+}
+
+// Load 128-bits (composed of 4 packed 32-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 16-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_load_epi32)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_load_epi32 :: #force_inline proc "c" (mem_addr: ^i32) -> __m128i {
+	return (^__m128i)(mem_addr)^
+}
+
+// Store 512-bits (composed of 16 packed 32-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_store_epi32)
+@(enable_target_feature="avx512f")
+_mm512_store_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m512i) {
+	(^__m512i)(mem_addr)^ = a
+}
+
+// Store 256-bits (composed of 8 packed 32-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 32-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_store_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_store_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m256i) {
+	(^__m256i)(mem_addr)^ = a
+}
+
+// Store 128-bits (composed of 4 packed 32-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 16-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_store_epi32)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_store_epi32 :: #force_inline proc "c" (mem_addr: ^i32, a: __m128i) {
+	(^__m128i)(mem_addr)^ = a
+}
+
+// Load 512-bits (composed of 8 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_load_epi64)
+@(require_results, enable_target_feature="avx512f")
+_mm512_load_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m512i {
+	return (^__m512i)(mem_addr)^
+}
+
+// Load 256-bits (composed of 4 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 32-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_load_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm256_load_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m256i {
+	return (^__m256i)(mem_addr)^
+}
+
+// Load 128-bits (composed of 2 packed 64-bit integers) from memory into `dst`.
+// `mem_addr` must be aligned on a 16-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_load_epi64)
+@(require_results, enable_target_feature="avx512f,avx512vl")
+_mm_load_epi64 :: #force_inline proc "c" (mem_addr: ^i64) -> __m128i {
+	return (^__m128i)(mem_addr)^
+}
+
+// Store 512-bits (composed of 8 packed 64-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_store_epi64)
+@(enable_target_feature="avx512f")
+_mm512_store_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m512i) {
+	(^__m512i)(mem_addr)^ = a
+}
+
+// Store 256-bits (composed of 4 packed 64-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 32-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm256_store_epi64)
+@(enable_target_feature="avx512f,avx512vl")
+_mm256_store_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m256i) {
+	(^__m256i)(mem_addr)^ = a
+}
+
+// Store 128-bits (composed of 2 packed 64-bit integers) from `a` into memory.
+// `mem_addr` must be aligned on a 16-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_store_epi64)
+@(enable_target_feature="avx512f,avx512vl")
+_mm_store_epi64 :: #force_inline proc "c" (mem_addr: ^i64, a: __m128i) {
+	(^__m128i)(mem_addr)^ = a
+}
+
+// Load 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from memory into `dst`.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_load_ps)
+@(require_results, enable_target_feature="avx512f")
+_mm512_load_ps :: #force_inline proc "c" (mem_addr: ^f32) -> __m512 {
+	return (^__m512)(mem_addr)^
+}
+
+// Store 512-bits (composed of 16 packed single-precision (32-bit) floating-point elements) from `a` into memory.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_store_ps)
+@(enable_target_feature="avx512f")
+_mm512_store_ps :: #force_inline proc "c" (mem_addr: ^f32, a: __m512) {
+	(^__m512)(mem_addr)^ = a
+}
+
+// Load 512-bits (composed of 8 packed double-precision (64-bit) floating-point elements) from memory into `dst`.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_load_pd)
+@(require_results, enable_target_feature="avx512f")
+_mm512_load_pd :: #force_inline proc "c" (mem_addr: ^f64) -> __m512d {
+	return (^__m512d)(mem_addr)^
+}
+
+// Store 512-bits (composed of 8 packed double-precision (64-bit) floating-point elements) from `a` into memory.
+// `mem_addr` must be aligned on a 64-byte boundary or a general-protection exception may be generated.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm512_store_pd)
+@(enable_target_feature="avx512f")
+_mm512_store_pd :: #force_inline proc "c" (mem_addr: ^f64, a: __m512d) {
+	(^__m512d)(mem_addr)^ = a
+}
+
+// Move the lower single-precision (32-bit) floating-point element from `b`
+// to the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_move_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_move_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Move the lower single-precision (32-bit) floating-point element from `b`
+// to the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_move_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_move_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Move the lower double-precision (64-bit) floating-point element from `b`
+// to the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_move_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_move_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Move the lower double-precision (64-bit) floating-point element from `b`
+// to the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_move_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_move_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Add the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_add_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_add_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) + simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Add the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_add_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_add_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) + simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Add the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_add_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_add_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) + simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Add the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_add_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_add_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) + simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Subtract the lower single-precision (32-bit) floating-point element in `b`
+// from the lower single-precision (32-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sub_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) - simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Subtract the lower single-precision (32-bit) floating-point element in `b`
+// from the lower single-precision (32-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sub_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) - simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Subtract the lower double-precision (64-bit) floating-point element in `b`
+// from the lower double-precision (64-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sub_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) - simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Subtract the lower double-precision (64-bit) floating-point element in `b`
+// from the lower double-precision (64-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sub_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) - simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_mul_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_mul_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) * simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_mul_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_mul_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) * simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_mul_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_mul_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) * simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_mul_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_mul_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) * simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Divide the lower single-precision (32-bit) floating-point element in `a`
+// by the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_div_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_div_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) / simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Divide the lower single-precision (32-bit) floating-point element in `a`
+// by the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_div_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_div_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) / simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Divide the lower double-precision (64-bit) floating-point element in `a`
+// by the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_div_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_div_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem := simd.extract(src, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) / simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Divide the lower double-precision (64-bit) floating-point element in `a`
+// by the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_div_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_div_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.extract(a, 0) / simd.extract(b, 0)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_max_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_max_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vmaxss(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_max_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_max_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vmaxss(a, b, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_max_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_max_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vmaxsd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_max_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_max_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vmaxsd(a, b, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_min_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_min_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vminss(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_min_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_min_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vminss(a, b, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_min_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_min_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vminsd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_min_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_min_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vminsd(a, b, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compute the square root of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sqrt_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sqrt_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vsqrtss(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compute the square root of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sqrt_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sqrt_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vsqrtss(a, b, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compute the square root of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sqrt_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sqrt_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vsqrtsd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compute the square root of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sqrt_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sqrt_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vsqrtsd(a, b, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rsqrt14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_rsqrt14_ss :: #force_inline proc "c" (a: __m128, b: __m128) -> __m128 {
+	return llvm_vrsqrt14ss(a, b, __m128(0), 0b00000001)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rsqrt14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_rsqrt14_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vrsqrt14ss(a, b, src, mask)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rsqrt14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_rsqrt14_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vrsqrt14ss(a, b, __m128(0), mask)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rsqrt14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_rsqrt14_sd :: #force_inline proc "c" (a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrsqrt14sd(a, b, __m128d(0), 0b00000001)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rsqrt14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_rsqrt14_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrsqrt14sd(a, b, src, mask)
+}
+
+// Compute the approximate reciprocal square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rsqrt14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_rsqrt14_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrsqrt14sd(a, b, __m128d(0), mask)
+}
+
+// Compute the approximate reciprocal
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rcp14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_rcp14_ss :: #force_inline proc "c" (a: __m128, b: __m128) -> __m128 {
+	return llvm_vrcp14ss(a, b, __m128(0), 0b00000001)
+}
+
+// Compute the approximate reciprocal
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rcp14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_rcp14_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vrcp14ss(a, b, src, mask)
+}
+
+// Compute the approximate reciprocal
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rcp14_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_rcp14_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vrcp14ss(a, b, __m128(0), mask)
+}
+
+// Compute the approximate reciprocal
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_rcp14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_rcp14_sd :: #force_inline proc "c" (a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrcp14sd(a, b, __m128d(0), 0b00000001)
+}
+
+// Compute the approximate reciprocal
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_rcp14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_rcp14_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrcp14sd(a, b, src, mask)
+}
+
+// Compute the approximate reciprocal
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// The maximum relative error for this approximation is less than `2^-14`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_rcp14_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_rcp14_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vrcp14sd(a, b, __m128d(0), mask)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getexp_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_getexp_ss :: #force_inline proc "c" (a: __m128, b: __m128) -> __m128 {
+	return llvm_vgetexpss(a, b, __m128(0), 0b00000001, _MM_FROUND_NO_EXC)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getexp_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vgetexpss(a, b, src, mask, _MM_FROUND_NO_EXC)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getexp_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vgetexpss(a, b, __m128(0), mask, _MM_FROUND_NO_EXC)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getexp_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_getexp_sd :: #force_inline proc "c" (a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vgetexpsd(a, b, __m128d(0), 0b00000001, _MM_FROUND_NO_EXC)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getexp_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vgetexpsd(a, b, src, mask, _MM_FROUND_NO_EXC)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getexp_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vgetexpsd(a, b, __m128d(0), mask, _MM_FROUND_NO_EXC)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getmant_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_getmant_ss :: #force_inline proc "c" (
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, __m128(0), 0b00000001, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getmant_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getmant_ss :: #force_inline proc "c" (
+	src: __m128,
+	mask: __mmask8,
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getmant_ss :: #force_inline proc "c" (
+	mask: __mmask8,
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getmant_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_getmant_sd :: #force_inline proc "c" (
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, __m128d(0), 0b00000001, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getmant_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getmant_sd :: #force_inline proc "c" (
+	src: __m128d,
+	mask: __mmask8,
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getmant_sd :: #force_inline proc "c" (
+	mask: __mmask8,
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_roundscale_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_roundscale_ss :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaless(a, b, __m128(0), max(u8), IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_roundscale_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaless(a, b, src, mask, IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_roundscale_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscaless(a, b, __m128(0), mask, IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_roundscale_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_roundscale_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalesd(a, b, __m128d(0), max(u8), IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_roundscale_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalesd(a, b, src, mask, IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_roundscale_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	return llvm_vrndscalesd(a, b, __m128d(0), mask, IMM8, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_scalef_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_scalef_ss :: #force_inline proc "c" (a: __m128, b: __m128) -> __m128 {
+	return llvm_vscalefss(a, b, __m128(0), max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_scalef_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vscalefss(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_scalef_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128) -> __m128 {
+	return llvm_vscalefss(a, b, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_scalef_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_scalef_sd :: #force_inline proc "c" (a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vscalefsd(a, b, __m128d(0), max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_scalef_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vscalefsd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_scalef_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d) -> __m128d {
+	return llvm_vscalefsd(a, b, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmadd_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128) -> __m128 {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			elem,
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmadd_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmadd_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8) -> __m128 {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmadd_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d) -> __m128d {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			elem,
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmadd_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmadd_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8) -> __m128d {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmsub_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128) -> __m128 {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmsub_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmsub_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8) -> __m128 {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmsub_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d) -> __m128d {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmsub_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmsub_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8) -> __m128d {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmadd_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128) -> __m128 {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-elem,
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmadd_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmadd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmadd_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8) -> __m128 {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmadd_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d) -> __m128d {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-elem,
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmadd_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmadd_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmadd_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8) -> __m128d {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmsub_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128) -> __m128 {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmsub_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128) -> __m128 {
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmsub_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmsub_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8) -> __m128 {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmsub_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d) -> __m128d {
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmsub_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d) -> __m128d {
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmsub_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmsub_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8) -> __m128d {
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = simd.fused_mul_add(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Add the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_add_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_add_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddss(a, b, __m128(0), 0b00000001, ROUNDING)
+}
+
+// Add the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_add_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_add_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddss(a, b, src, mask, ROUNDING)
+}
+
+// Add the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_add_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_add_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Add the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_add_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_add_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddsd(a, b, __m128d(0), 0b00000001, ROUNDING)
+}
+
+// Add the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_add_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_add_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddsd(a, b, src, mask, ROUNDING)
+}
+
+// Add the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_add_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_add_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vaddsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Subtract the lower single-precision (32-bit) floating-point element in `b`
+// from the lower single-precision (32-bit) floating-point element in `a`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_sub_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubss(a, b, __m128(0), 0b00000001, ROUNDING)
+}
+
+// Subtract the lower single-precision (32-bit) floating-point element in `b`
+// from the lower single-precision (32-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sub_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubss(a, b, src, mask, ROUNDING)
+}
+
+// Subtract the lower single-precision (32-bit) floating-point element in `b`
+// from the lower single-precision (32-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sub_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Subtract the lower double-precision (64-bit) floating-point element in `b`
+// from the lower double-precision (64-bit) floating-point element in `a`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_sub_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubsd(a, b, __m128d(0), 0b00000001, ROUNDING)
+}
+
+// Subtract the lower double-precision (64-bit) floating-point element in `b`
+// from the lower double-precision (64-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sub_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubsd(a, b, src, mask, ROUNDING)
+}
+
+// Subtract the lower double-precision (64-bit) floating-point element in `b`
+// from the lower double-precision (64-bit) floating-point element in `a`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sub_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsubsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mul_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mul_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulss(a, b, __m128(0), 0b00000001, ROUNDING)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_mul_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_mul_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulss(a, b, src, mask, ROUNDING)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_mul_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_mul_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mul_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mul_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulsd(a, b, __m128d(0), 0b00000001, ROUNDING)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_mul_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_mul_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulsd(a, b, src, mask, ROUNDING)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point element in `a` and `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_mul_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_mul_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vmulsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Divide the lower single-precision (32-bit) floating-point element in `a`
+// by the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_div_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_div_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivss(a, b, __m128(0), 0b00000001, ROUNDING)
+}
+
+// Divide the lower single-precision (32-bit) floating-point element in `a`
+// by the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_div_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_div_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivss(a, b, src, mask, ROUNDING)
+}
+
+// Divide the lower single-precision (32-bit) floating-point element in `a`
+// by the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_div_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_div_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Divide the lower double-precision (64-bit) floating-point element in `a`
+// by the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_div_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_div_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivsd(a, b, __m128d(0), 0b00000001, ROUNDING)
+}
+
+// Divide the lower double-precision (64-bit) floating-point element in `a`
+// by the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_div_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_div_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivsd(a, b, src, mask, ROUNDING)
+}
+
+// Divide the lower double-precision (64-bit) floating-point element in `a`
+// by the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_div_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_div_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vdivsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_max_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_max_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxss(a, b, __m128(0), 0b00000001, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_max_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_max_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxss(a, b, src, mask, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_max_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_max_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxss(a, b, __m128(0), mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_max_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_max_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxsd(a, b, __m128d(0), 0b00000001, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_max_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_max_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxsd(a, b, src, mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the maximum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// maximum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_max_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_max_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vmaxsd(a, b, __m128d(0), mask, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_min_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_min_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminss(a, b, __m128(0), 0b00000001, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_min_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_min_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminss(a, b, src, mask, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_min_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_min_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminss(a, b, __m128(0), mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_min_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_min_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminsd(a, b, __m128d(0), 0b00000001, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_min_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_min_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminsd(a, b, src, mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// store the minimum value in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+// `dst` does not follow the IEEE Standard for Floating-Point Arithmetic (IEEE 754)
+// minimum value when inputs are NaN or signed-zero values.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_min_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_min_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vminsd(a, b, __m128d(0), mask, SAE)
+}
+
+// Compute the square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sqrt_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_sqrt_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtss(a, b, __m128(0), 0b00000001, ROUNDING)
+}
+
+// Compute the square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sqrt_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sqrt_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtss(a, b, src, mask, ROUNDING)
+}
+
+// Compute the square root
+// of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sqrt_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sqrt_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Compute the square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_sqrt_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_sqrt_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtsd(a, b, __m128d(0), 0b00000001, ROUNDING)
+}
+
+// Compute the square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_sqrt_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_sqrt_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtsd(a, b, src, mask, ROUNDING)
+}
+
+// Compute the square root
+// of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_sqrt_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_sqrt_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vsqrtsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getexp_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_getexp_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpss(a, b, __m128(0), 0b00000001, SAE)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getexp_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpss(a, b, src, mask, SAE)
+}
+
+// Convert the exponent of the lower single-precision (32-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getexp_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $SAE: i32) -> __m128 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpss(a, b, __m128(0), mask, SAE)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getexp_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_getexp_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpsd(a, b, __m128d(0), 0b00000001, SAE)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getexp_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getexp_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpsd(a, b, src, mask, SAE)
+}
+
+// Convert the exponent of the lower double-precision (64-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point number representing the integer exponent,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `floor(log2(x))` for the lower element.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getexp_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getexp_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vgetexpsd(a, b, __m128d(0), mask, SAE)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getmant_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_getmant_round_ss :: #force_inline proc "c" (
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, __m128(0), 0b00000001, SAE)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getmant_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getmant_round_ss :: #force_inline proc "c" (
+	src: __m128,
+	mask: __mmask8,
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, src, mask, SAE)
+}
+
+// Normalize the mantissas of the lower single-precision (32-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getmant_round_ss :: #force_inline proc "c" (
+	mask: __mmask8,
+	a: __m128,
+	b: __m128,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128 {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantss(a, b, SIGN << 2 | NORM, __m128(0), mask, SAE)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_getmant_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_getmant_round_sd :: #force_inline proc "c" (
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, __m128d(0), 0b00000001, SAE)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_getmant_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_getmant_round_sd :: #force_inline proc "c" (
+	src: __m128d,
+	mask: __mmask8,
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, src, mask, SAE)
+}
+
+// Normalize the mantissas of the lower double-precision (64-bit) floating-point element in `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// This intrinsic essentially calculates `±(2^k)*|x.significand|`,
+// where `k` depends on the interval range defined by `norm` and the sign depends on `sign` and the source sign.
+// The mantissa is normalized to the interval specified by `norm`, which can take the following values:
+//
+// * `_MM_MANT_NORM_1_2`     : interval `[1, 2)`
+// * `_MM_MANT_NORM_p5_2`    : interval `[0.5, 2)`
+// * `_MM_MANT_NORM_p5_1`    : interval `[0.5, 1)`
+// * `_MM_MANT_NORM_p75_1p5` : interval `[0.75, 1.5)`
+//
+// The sign is determined by `sign` which can take the following values:
+//
+// * `_MM_MANT_SIGN_src`  : sign = sign(src)
+// * `_MM_MANT_SIGN_zero` : sign = 0
+// * `_MM_MANT_SIGN_nan`  : dst = NaN if sign(src) = 1
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_getmant_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_getmant_round_sd :: #force_inline proc "c" (
+	mask: __mmask8,
+	a: __m128d,
+	b: __m128d,
+	$NORM: _MM_MANTISSA_NORM_ENUM,
+	$SIGN: _MM_MANTISSA_SIGN_ENUM,
+	$SAE: i32,
+) -> __m128d {
+	#assert(0 <= NORM && NORM < 16, "simd/x86: invalid NORM value")
+	#assert(0 <= SIGN && SIGN <  4, "simd/x86: invalid SIGN value")
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vgetmantsd(a, b, SIGN << 2 | NORM, __m128d(0), mask, SAE)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_roundscale_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_roundscale_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscaless(a, b, __m128(0), max(u8), IMM8, SAE)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_roundscale_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscaless(a, b, src, mask, IMM8, SAE)
+}
+
+// Round the lower single-precision (32-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_roundscale_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscaless(a, b, __m128(0), mask, IMM8, SAE)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_roundscale_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_roundscale_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscalesd(a, b, __m128d(0), max(u8), IMM8, SAE)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_roundscale_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_roundscale_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscalesd(a, b, src, mask, IMM8, SAE)
+}
+
+// Round the lower double-precision (64-bit) floating-point element in `b`
+// to the number of fraction bits specified by `imm8`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `imm8` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` : round to nearest
+// * `_MM_FROUND_TO_NEG_INF`     : round down
+// * `_MM_FROUND_TO_POS_INF`     : round up
+// * `_MM_FROUND_TO_ZERO`        : truncate
+// * `_MM_FROUND_CUR_DIRECTION`  : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_roundscale_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_roundscale_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vrndscalesd(a, b, __m128d(0), mask, IMM8, SAE)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_scalef_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_scalef_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefss(a, b, __m128(0), max(u8), ROUNDING)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_scalef_round_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefss(a, b, src, mask, ROUNDING)
+}
+
+// Scale the packed single-precision (32-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_scalef_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_scalef_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_scalef_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefsd(a, b, __m128d(0), max(u8), ROUNDING)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_scalef_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_scalef_round_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefsd(a, b, src, mask, ROUNDING)
+}
+
+// Scale the packed double-precision (64-bit) floating-point elements in `a` using values from `b`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_scalef_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_scalef_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vscalefsd(a, b, __m128d(0), mask, ROUNDING)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fmadd_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddssround(
+		simd.extract(a, 0),
+		simd.extract(b, 0),
+		simd.extract(c, 0),
+		ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmadd_round_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			elem,
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+			ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmadd_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+			ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmadd_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			elem,
+			ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fmadd_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddsdround(
+		simd.extract(a, 0),
+		simd.extract(b, 0),
+		simd.extract(c, 0),
+		ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmadd_round_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			elem,
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+			ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmadd_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			simd.extract(c, 0),
+			ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmadd_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			simd.extract(a, 0),
+			simd.extract(b, 0),
+			elem,
+			ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fmsub_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddssround(
+		 simd.extract(a, 0),
+		 simd.extract(b, 0),
+		-simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmsub_round_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			 elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmsub_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmsub_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fmsub_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddsdround(
+		 simd.extract(a, 0),
+		 simd.extract(b, 0),
+		-simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fmsub_round_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			 elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fmsub_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fmsub_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			 simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fnmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fnmadd_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddssround(
+		-simd.extract(a, 0),
+		 simd.extract(b, 0),
+		 simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmadd_round_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-elem,
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmadd_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmadd_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmadd_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fnmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fnmadd_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddsdround(
+		-simd.extract(a, 0),
+		 simd.extract(b, 0),
+		 simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmadd_round_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-elem,
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmadd_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and add the negated intermediate result to the lower element in `c`.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmadd_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmadd_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			 elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// subtract the lower element in `c` from the negated intermediate result,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fnmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fnmsub_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddssround(
+		-simd.extract(a, 0),
+		 simd.extract(b, 0),
+		-simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmsub_round_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmsub_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f32
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower single-precision (32-bit) floating-point elements in `a` and `b`,
+// subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `c` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmsub_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmsub_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128, mask: __mmask8, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddssround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fnmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fnmsub_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := llvm_vfmaddsdround(
+		-simd.extract(a, 0),
+		 simd.extract(b, 0),
+		-simd.extract(c, 0),
+		 ROUNDING,
+	)
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fnmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fnmsub_round_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(a, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-elem,
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fnmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fnmsub_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128d, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem: f64
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-simd.extract(c, 0),
+			 ROUNDING,
+		)
+	}
+	return simd.replace(a, 0, elem)
+}
+
+// Multiply the lower double-precision (64-bit) floating-point elements in `a` and `b`,
+// and subtract the lower element in `c` from the negated intermediate result.
+// Store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `c` when mask bit 0 is not set),
+// and copy the upper element from `c` to the upper element of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask3_fnmsub_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask3_fnmsub_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128d, mask: __mmask8, $ROUNDING: i32) -> __m128d {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	elem := simd.extract(c, 0)
+	if (mask & 0b00000001) != 0 {
+		elem = llvm_vfmaddsdround(
+			-simd.extract(a, 0),
+			 simd.extract(b, 0),
+			-elem,
+			 ROUNDING,
+		)
+	}
+	return simd.replace(c, 0, elem)
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fixupimm_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fixupimm_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmss(a, b, transmute(simd.i32x4)c, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fixupimm_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmss(a, b, transmute(simd.i32x4)c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fixupimm_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128i, $IMM8: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmssz(a, b, transmute(simd.i32x4)c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fixupimm_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fixupimm_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmsd(a, b, c, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fixupimm_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmsd(a, b, c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fixupimm_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128i, $IMM8: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	dst := llvm_vfixupimmsdz(a, b, c, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fixupimm_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_fixupimm_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, c: __m128i, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmss(a, b, transmute(simd.i32x4)c, IMM8, max(u8), SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fixupimm_round_ss :: #force_inline proc "c" (a: __m128, mask: __mmask8, b: __m128, c: __m128i, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmss(a, b, transmute(simd.i32x4)c, IMM8, mask, SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower single-precision (32-bit) floating-point elements in `a` and `b`
+// using the lower 32-bit integer in `c`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `b` to the upper elements of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fixupimm_round_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, c: __m128i, $IMM8, $SAE: i32) -> __m128 where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmssz(a, b, transmute(simd.i32x4)c, IMM8, mask, SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_fixupimm_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_fixupimm_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, c: __m128i, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmsd(a, b, c, IMM8, max(u8), SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `a` when mask bit 0 is not set),
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_fixupimm_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_fixupimm_round_sd :: #force_inline proc "c" (a: __m128d, mask: __mmask8, b: __m128d, c: __m128i, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmsd(a, b, c, IMM8, mask, SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Fix up the lower double-precision (64-bit) floating-point elements in `a` and `b`
+// using the lower 64-bit integer in `c`,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `b` to the upper element of `dst`.
+// `imm8` is used to set the required flags reporting.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_fixupimm_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_fixupimm_round_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, c: __m128i, $IMM8, $SAE: i32) -> __m128d where 0 <= IMM8, IMM8 < 256 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	dst := llvm_vfixupimmsdz(a, b, c, IMM8, mask, SAE)
+	return simd.replace(b, 0, simd.extract(dst, 0))
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtss_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cvtss_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128) -> __m128d {
+	return llvm_vcvtss2sd(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtss_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_cvtss_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128) -> __m128d {
+	return llvm_vcvtss2sd(a, b, __m128d(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvtsd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cvtsd_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128d) -> __m128 {
+	return llvm_vcvtsd2ss(a, b, src, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvtsd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_cvtsd_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128d) -> __m128 {
+	return llvm_vcvtsd2ss(a, b, __m128(0), mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundss_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundss_sd :: #force_inline proc "c" (a: __m128d, b: __m128, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvtss2sd(a, b, __m128d(0), max(u8), SAE)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvt_roundss_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cvt_roundss_sd :: #force_inline proc "c" (src: __m128d, mask: __mmask8, a: __m128d, b: __m128, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvtss2sd(a, b, src, mask, SAE)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper element from `a` to the upper element of `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvt_roundss_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_cvt_roundss_sd :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128, $SAE: i32) -> __m128d {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvtss2sd(a, b, __m128d(0), mask, SAE)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundsd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundsd_ss :: #force_inline proc "c" (a: __m128, b: __m128d, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2ss(a, b, __m128(0), max(u8), ROUNDING)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst` using writemask `mask`
+// (the element is copied from `src` when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cvt_roundsd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cvt_roundsd_ss :: #force_inline proc "c" (src: __m128, mask: __mmask8, a: __m128, b: __m128d, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2ss(a, b, src, mask, ROUNDING)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set),
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_maskz_cvt_roundsd_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_maskz_cvt_roundsd_ss :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128d, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2ss(a, b, __m128(0), mask, ROUNDING)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundss_si32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundss_si32 :: #force_inline proc "c" (a: __m128, $ROUNDING: i32) -> i32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtss2si(a, ROUNDING)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundss_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundss_i32 :: #force_inline proc "c" (a: __m128, $ROUNDING: i32) -> i32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtss2si(a, ROUNDING)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to an unsigned 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundss_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundss_u32 :: #force_inline proc "c" (a: __m128, $ROUNDING: i32) -> u32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtss2usi(a, ROUNDING)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtss_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtss_i32 :: #force_inline proc "c" (a: __m128) -> i32 {
+	return llvm_vcvtss2si(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to an unsigned 32-bit integer, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtss_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtss_u32 :: #force_inline proc "c" (a: __m128) -> u32 {
+	return llvm_vcvtss2usi(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundsd_si32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundsd_si32 :: #force_inline proc "c" (a: __m128d, $ROUNDING: i32) -> i32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2si(a, ROUNDING)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundsd_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundsd_i32 :: #force_inline proc "c" (a: __m128d, $ROUNDING: i32) -> i32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2si(a, ROUNDING)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to an unsigned 32-bit integer, and store the result in `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundsd_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundsd_u32 :: #force_inline proc "c" (a: __m128d, $ROUNDING: i32) -> u32 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsd2usi(a, ROUNDING)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtsd_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtsd_i32 :: #force_inline proc "c" (a: __m128d) -> i32 {
+	return llvm_vcvtsd2si(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to an unsigned 32-bit integer, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtsd_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtsd_u32 :: #force_inline proc "c" (a: __m128d) -> u32 {
+	return llvm_vcvtsd2usi(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the signed 32-bit integer `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundi32_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundi32_ss :: #force_inline proc "c" (a: __m128, b: i32, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsi2ss(a, b, ROUNDING)
+}
+
+// Convert the signed 32-bit integer `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundsi32_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundsi32_ss :: #force_inline proc "c" (a: __m128, b: i32, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtsi2ss(a, b, ROUNDING)
+}
+
+// Convert the unsigned 32-bit integer `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+// Rounding is done according to the `rounding` parameter, which can be one of:
+//
+// * `_MM_FROUND_TO_NEAREST_INT` | `_MM_FROUND_NO_EXC` : round to nearest and suppress exceptions
+// * `_MM_FROUND_TO_NEG_INF`     | `_MM_FROUND_NO_EXC` : round down and suppress exceptions
+// * `_MM_FROUND_TO_POS_INF`     | `_MM_FROUND_NO_EXC` : round up and suppress exceptions
+// * `_MM_FROUND_TO_ZERO`        | `_MM_FROUND_NO_EXC` : truncate and suppress exceptions
+// * `_MM_FROUND_CUR_DIRECTION` : use `MXCSR.RC` - see `_MM_SET_ROUNDING_MODE`
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvt_roundu32_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvt_roundu32_ss :: #force_inline proc "c" (a: __m128, b: u32, $ROUNDING: i32) -> __m128 {
+	#assert(ROUNDING == 4 || (8 <= ROUNDING && ROUNDING <= 11), "simd/x86: invalid ROUNDING value")
+	return llvm_vcvtusi2ss(a, b, ROUNDING)
+}
+
+// Convert the signed 32-bit integer `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvti32_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvti32_ss :: #force_inline proc "c" (a: __m128, b: i32) -> __m128 {
+	return simd.replace(a, 0, cast(f32)b)
+}
+
+// Convert the signed 32-bit integer `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvti32_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvti32_sd :: #force_inline proc "c" (a: __m128d, b: i32) -> __m128d {
+	return simd.replace(a, 0, cast(f64)b)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundss_si32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundss_si32 :: #force_inline proc "c" (a: __m128, $SAE: i32) -> i32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttss2si(a, SAE)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundss_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundss_i32 :: #force_inline proc "c" (a: __m128, $SAE: i32) -> i32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttss2si(a, SAE)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to an unsigned 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundss_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundss_u32 :: #force_inline proc "c" (a: __m128, $SAE: i32) -> u32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttss2usi(a, SAE)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvttss_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvttss_i32 :: #force_inline proc "c" (a: __m128) -> i32 {
+	return llvm_vcvttss2si(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower single-precision (32-bit) floating-point element in `a`
+// to an unsigned 32-bit integer with truncation, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvttss_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvttss_u32 :: #force_inline proc "c" (a: __m128) -> u32 {
+	return llvm_vcvttss2usi(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundsd_si32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundsd_si32 :: #force_inline proc "c" (a: __m128d, $SAE: i32) -> i32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttsd2si(a, SAE)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundsd_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundsd_i32 :: #force_inline proc "c" (a: __m128d, $SAE: i32) -> i32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttsd2si(a, SAE)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to an unsigned 32-bit integer with truncation, and store the result in `dst`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtt_roundsd_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtt_roundsd_u32 :: #force_inline proc "c" (a: __m128d, $SAE: i32) -> u32 {
+	#assert(SAE == 4 || SAE == 8, "simd/x86: invalid SAE value")
+	return llvm_vcvttsd2usi(a, SAE)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to a 32-bit integer with truncation, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvttsd_i32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvttsd_i32 :: #force_inline proc "c" (a: __m128d) -> i32 {
+	return llvm_vcvttsd2si(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the lower double-precision (64-bit) floating-point element in `a`
+// to an unsigned 32-bit integer with truncation, and store the result in `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvttsd_u32)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvttsd_u32 :: #force_inline proc "c" (a: __m128d) -> u32 {
+	return llvm_vcvttsd2usi(a, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Convert the unsigned 32-bit integer `b`
+// to a single-precision (32-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper 3 packed elements from `a` to the upper elements of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtu32_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtu32_ss :: #force_inline proc "c" (a: __m128, b: u32) -> __m128 {
+	return simd.replace(a, 0, cast(f32)b)
+}
+
+// Convert the unsigned 32-bit integer `b`
+// to a double-precision (64-bit) floating-point element,
+// store the result in the lower element of `dst`,
+// and copy the upper element from `a` to the upper element of `dst`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cvtu32_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_cvtu32_sd :: #force_inline proc "c" (a: __m128d, b: u32) -> __m128d {
+	return simd.replace(a, 0, cast(f64)b)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`, and return the boolean result (0 or 1).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_comi_round_ss)
+@(require_results, enable_target_feature="avx512f")
+_mm_comi_round_ss :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8, $SAE: i32) -> i32 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcomiss(a, b, IMM8, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`, and return the boolean result (0 or 1).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_comi_round_sd)
+@(require_results, enable_target_feature="avx512f")
+_mm_comi_round_sd :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> i32 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcomisd(a, b, IMM8, SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_ss_mask :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpss(a, b, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_ss_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpss(a, b, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_round_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_round_ss_mask :: #force_inline proc "c" (a: __m128, b: __m128, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpss(a, b, IMM8, max(u8), SAE)
+}
+
+// Compare the lower single-precision (32-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_round_ss_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_round_ss_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128, b: __m128, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpss(a, b, IMM8, mask, SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_sd_mask :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpsd(a, b, IMM8, max(u8), _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_sd_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	return llvm_vcmpsd(a, b, IMM8, mask, _MM_FROUND_CUR_DIRECTION)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask`.
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_cmp_round_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_cmp_round_sd_mask :: #force_inline proc "c" (a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpsd(a, b, IMM8, max(u8), SAE)
+}
+
+// Compare the lower double-precision (64-bit) floating-point element in `a` and `b`
+// based on the comparison operand specified by `imm8`,
+// and store the result in mask vector `mask` using zeromask `mask`
+// (the element is zeroed out when mask bit 0 is not set).
+// Exceptions can be suppressed by passing `_MM_FROUND_NO_EXC` in the `sae` parameter.
+//
+// [Intel's documentation](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html#text=_mm_mask_cmp_round_sd_mask)
+@(require_results, enable_target_feature="avx512f")
+_mm_mask_cmp_round_sd_mask :: #force_inline proc "c" (mask: __mmask8, a: __m128d, b: __m128d, $IMM8, $SAE: i32) -> __mmask8 where 0 <= IMM8, IMM8 < 32 {
+	#assert(SAE == 4 || SAE == 8 || SAE == 12, "simd/x86: invalid SAE value")
+	return llvm_vcmpsd(a, b, IMM8, mask, SAE)
 }
 
 when ODIN_ARCH == .amd64 {
@@ -10371,22 +15832,22 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.mask.pmovus.qb.512")         llvm_vpmovusqb           :: proc(a: simd.u64x8, src: simd.u8x16, mask: u8) -> simd.u8x16 ---
 	@(link_name="llvm.x86.avx512.mask.pmovus.qb.256")         llvm_vpmovusqb256        :: proc(a: simd.u64x4, src: simd.u8x16, mask: u8) -> simd.u8x16 ---
 	@(link_name="llvm.x86.avx512.mask.pmovus.qb.128")         llvm_vpmovusqb128        :: proc(a: simd.u64x2, src: simd.u8x16, mask: u8) -> simd.u8x16 ---
-	@(link_name="llvm.x86.avx512.gather.dpd.512")             llvm_vgatherdpd          :: proc(src: simd.f64x8, slice: rawptr, offsets: simd.i32x8, mask: i8, scale: i32) -> simd.f64x8 ---
-	@(link_name="llvm.x86.avx512.gather.dps.512")             llvm_vgatherdps          :: proc(src: simd.f32x16, slice: rawptr, offsets: simd.i32x16, mask: i16, scale: i32) -> simd.f32x16 ---
-	@(link_name="llvm.x86.avx512.gather.qpd.512")             llvm_vgatherqpd          :: proc(src: simd.f64x8, slice: rawptr, offsets: simd.i64x8, mask: i8, scale: i32) -> simd.f64x8 ---
-	@(link_name="llvm.x86.avx512.gather.qps.512")             llvm_vgatherqps          :: proc(src: simd.f32x8, slice: rawptr, offsets: simd.i64x8, mask: i8, scale: i32) -> simd.f32x8 ---
-	@(link_name="llvm.x86.avx512.gather.dpq.512")             llvm_vpgatherdq          :: proc(src: simd.i64x8, slice: rawptr, offsets: simd.i32x8, mask: i8, scale: i32) -> simd.i64x8 ---
-	@(link_name="llvm.x86.avx512.gather.dpi.512")             llvm_vpgatherdd          :: proc(src: simd.i32x16, slice: rawptr, offsets: simd.i32x16, mask: i16, scale: i32) -> simd.i32x16 ---
-	@(link_name="llvm.x86.avx512.gather.qpq.512")             llvm_vpgatherqq          :: proc(src: simd.i64x8, slice: rawptr, offsets: simd.i64x8, mask: i8, scale: i32) -> simd.i64x8 ---
-	@(link_name="llvm.x86.avx512.gather.qpi.512")             llvm_vpgatherqd          :: proc(src: simd.i32x8, slice: rawptr, offsets: simd.i64x8, mask: i8, scale: i32) -> simd.i32x8 ---
-	@(link_name="llvm.x86.avx512.scatter.dpd.512")            llvm_vscatterdpd         :: proc(slice: rawptr, mask: i8, offsets: simd.i32x8, src: simd.f64x8, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.dps.512")            llvm_vscatterdps         :: proc(slice: rawptr, mask: i16, offsets: simd.i32x16, src: simd.f32x16, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.qpd.512")            llvm_vscatterqpd         :: proc(slice: rawptr, mask: i8, offsets: simd.i64x8, src: simd.f64x8, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.qps.512")            llvm_vscatterqps         :: proc(slice: rawptr, mask: i8, offsets: simd.i64x8, src: simd.f32x8, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.dpq.512")            llvm_vpscatterdq         :: proc(slice: rawptr, mask: i8, offsets: simd.i32x8, src: simd.i64x8, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.dpi.512")            llvm_vpscatterdd         :: proc(slice: rawptr, mask: i16, offsets: simd.i32x16, src: simd.i32x16, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.qpq.512")            llvm_vpscatterqq         :: proc(slice: rawptr, mask: i8, offsets: simd.i64x8, src: simd.i64x8, scale: i32) ---
-	@(link_name="llvm.x86.avx512.scatter.qpi.512")            llvm_vpscatterqd         :: proc(slice: rawptr, mask: i8, offsets: simd.i64x8, src: simd.i32x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.gather.dpd.512")             llvm_vgatherdpd          :: proc(src: simd.f64x8, slice: rawptr, offsets: simd.i32x8, mask: u8, scale: i32) -> simd.f64x8 ---
+	@(link_name="llvm.x86.avx512.gather.dps.512")             llvm_vgatherdps          :: proc(src: simd.f32x16, slice: rawptr, offsets: simd.i32x16, mask: u16, scale: i32) -> simd.f32x16 ---
+	@(link_name="llvm.x86.avx512.gather.qpd.512")             llvm_vgatherqpd          :: proc(src: simd.f64x8, slice: rawptr, offsets: simd.i64x8, mask: u8, scale: i32) -> simd.f64x8 ---
+	@(link_name="llvm.x86.avx512.gather.qps.512")             llvm_vgatherqps          :: proc(src: simd.f32x8, slice: rawptr, offsets: simd.i64x8, mask: u8, scale: i32) -> simd.f32x8 ---
+	@(link_name="llvm.x86.avx512.gather.dpq.512")             llvm_vpgatherdq          :: proc(src: simd.i64x8, slice: rawptr, offsets: simd.i32x8, mask: u8, scale: i32) -> simd.i64x8 ---
+	@(link_name="llvm.x86.avx512.gather.dpi.512")             llvm_vpgatherdd          :: proc(src: simd.i32x16, slice: rawptr, offsets: simd.i32x16, mask: u16, scale: i32) -> simd.i32x16 ---
+	@(link_name="llvm.x86.avx512.gather.qpq.512")             llvm_vpgatherqq          :: proc(src: simd.i64x8, slice: rawptr, offsets: simd.i64x8, mask: u8, scale: i32) -> simd.i64x8 ---
+	@(link_name="llvm.x86.avx512.gather.qpi.512")             llvm_vpgatherqd          :: proc(src: simd.i32x8, slice: rawptr, offsets: simd.i64x8, mask: u8, scale: i32) -> simd.i32x8 ---
+	@(link_name="llvm.x86.avx512.scatter.dpd.512")            llvm_vscatterdpd         :: proc(slice: rawptr, mask: u8, offsets: simd.i32x8, src: simd.f64x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.dps.512")            llvm_vscatterdps         :: proc(slice: rawptr, mask: u16, offsets: simd.i32x16, src: simd.f32x16, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.qpd.512")            llvm_vscatterqpd         :: proc(slice: rawptr, mask: u8, offsets: simd.i64x8, src: simd.f64x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.qps.512")            llvm_vscatterqps         :: proc(slice: rawptr, mask: u8, offsets: simd.i64x8, src: simd.f32x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.dpq.512")            llvm_vpscatterdq         :: proc(slice: rawptr, mask: u8, offsets: simd.i32x8, src: simd.i64x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.dpi.512")            llvm_vpscatterdd         :: proc(slice: rawptr, mask: u16, offsets: simd.i32x16, src: simd.i32x16, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.qpq.512")            llvm_vpscatterqq         :: proc(slice: rawptr, mask: u8, offsets: simd.i64x8, src: simd.i64x8, scale: i32) ---
+	@(link_name="llvm.x86.avx512.scatter.qpi.512")            llvm_vpscatterqd         :: proc(slice: rawptr, mask: u8, offsets: simd.i64x8, src: simd.i32x8, scale: i32) ---
 	@(link_name="llvm.x86.avx512.scattersiv4.si")             llvm_vpscatterdd_128     :: proc(slice: rawptr, mask: u8, offsets: simd.i32x4, src: simd.i32x4, scale: i32) ---
 	@(link_name="llvm.x86.avx512.scattersiv2.di")             llvm_vpscatterdq_128     :: proc(slice: rawptr, mask: u8, offsets: simd.i32x4, src: simd.i64x2, scale: i32) ---
 	@(link_name="llvm.x86.avx512.scattersiv2.df")             llvm_vscatterdpd_128     :: proc(slice: rawptr, mask: u8, offsets: simd.i32x4, src: simd.f64x2, scale: i32) ---
@@ -10419,14 +15880,6 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.gather3div4.di")             llvm_vpgatherqq_256      :: proc(src: simd.i64x4, slice: rawptr, offsets: simd.i64x4, mask: u8, scale: i32) -> simd.i64x4 ---
 	@(link_name="llvm.x86.avx512.gather3div4.df")             llvm_vgatherqpd_256      :: proc(src: simd.f64x4, slice: rawptr, offsets: simd.i64x4, mask: u8, scale: i32) -> simd.f64x4 ---
 	@(link_name="llvm.x86.avx512.gather3div8.sf")             llvm_vgatherqps_256      :: proc(src: simd.f32x4, slice: rawptr, offsets: simd.i64x4, mask: u8, scale: i32) -> simd.f32x4 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.ss")                llvm_vcmpss              :: proc(a, b: simd.f32x4, op: i32, m: i8, sae: i32) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.sd")                llvm_vcmpsd              :: proc(a, b: simd.f64x2, op: i32, m: i8, sae: i32) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.ps.512")            llvm_vcmpps              :: proc(a, b: simd.f32x16, op: i32, m: i16, sae: i32) -> i16 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.ps.256")            llvm_vcmpps256           :: proc(a, b: simd.f32x8, op: i32, m: i8) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.ps.128")            llvm_vcmpps128           :: proc(a, b: simd.f32x4, op: i32, m: i8) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.pd.512")            llvm_vcmppd              :: proc(a, b: simd.f64x8, op: i32, m: i8, sae: i32) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.pd.256")            llvm_vcmppd256           :: proc(a, b: simd.f64x4, op: i32, m: i8) -> i8 ---
-	@(link_name="llvm.x86.avx512.mask.cmp.pd.128")            llvm_vcmppd128           :: proc(a, b: simd.f64x2, op: i32, m: i8) -> i8 ---
 	@(link_name="llvm.x86.avx512.psll.d.512")                 llvm_vpslld              :: proc(a: simd.i32x16, count: simd.i32x4) -> simd.i32x16 ---
 	@(link_name="llvm.x86.avx512.psrl.d.512")                 llvm_vpsrld              :: proc(a: simd.i32x16, count: simd.i32x4) -> simd.i32x16 ---
 	@(link_name="llvm.x86.avx512.psll.q.512")                 llvm_vpsllq              :: proc(a: simd.i64x8, count: simd.i64x2) -> simd.i64x8 ---
@@ -10511,6 +15964,8 @@ foreign _ {
 	@(link_name="llvm.x86.avx512.cvttsd2usi")                 llvm_vcvttsd2usi         :: proc(a: simd.f64x2, rounding: i32) -> u32 ---
 	@(link_name="llvm.x86.avx512.vcomi.ss")                   llvm_vcomiss             :: proc(a, b: simd.f32x4, imm8: i32, sae: i32) -> i32 ---
 	@(link_name="llvm.x86.avx512.vcomi.sd")                   llvm_vcomisd             :: proc(a, b: simd.f64x2, imm8: i32, sae: i32) -> i32 ---
+	@(link_name="llvm.x86.avx512.mask.cmp.ss")                llvm_vcmpss              :: proc(a, b: simd.f32x4, op: i32, m: u8, sae: i32) -> u8 ---
+	@(link_name="llvm.x86.avx512.mask.cmp.sd")                llvm_vcmpsd              :: proc(a, b: simd.f64x2, op: i32, m: u8, sae: i32) -> u8 ---
 }
 
 when ODIN_ARCH == .amd64 {
