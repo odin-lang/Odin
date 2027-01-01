@@ -518,6 +518,15 @@ test_fmt_zero_flag :: proc(t: ^testing.T) {
 	// an implied width always zero fills
 	check(t, "0h3c00",   "%h", f16(1))
 	check(t, "00000101", "%b", bit_set[0..<8; u8]{0, 2})
+	// and is not undone by the '-' or ' ' flags
+	check(t, "0h01a56e1fc2f8f359", "%-h",  f64(1e-300))
+	check(t, "0h01a56e1fc2f8f359", "% h",  f64(1e-300))
+	check(t, "0h0000000000000000", "%-H",  f64(0))
+	check(t, "0h0000",             "%-h",  f16(0))
+	check(t, "0h0000+0h0000i",     "%-h",  complex32(0))
+	check(t, "00000101",           "%-b",  bit_set[0..<8; u8]{0, 2})
+	check(t, "00000101",           "% b",  bit_set[0..<8; u8]{0, 2})
+	check(t, "101         ",       "%-12b", bit_set[0..<8; u8]{0, 2})
 }
 
 @(test)
