@@ -348,8 +348,53 @@ run_pipeline_tests :: proc() {
 	check_decodes_to(0xEDC32102, "stcl p1, c2, [r3, #8]")
 	check_decodes_to(0xED132102, "ldc p1, c2, [r3, #-8]")
 
+	check_branch_targets(.A32, {
+		0x01, 0x00, 0x80, 0xe2, // add r0, r0, #1
+		0xfd, 0xff, 0xff, 0xea, // b back to 0
+		0x00, 0x00, 0x00, 0xea, // b forward to 16
+		0x02, 0x00, 0x80, 0xe2, // add r0, r0, #2
+		0x1e, 0xff, 0x2f, 0xe1, // bx lr
+	}, 16)
+	check_branch_targets(.T32, {
+		0x00, 0xbf,             // nop
+		0xfd, 0xe7,             // b.n back to 0
+		0x00, 0xf0, 0x02, 0xb8, // b.w forward to 12
+		0xdf, 0xf8, 0x04, 0x00, // ldr.w r0, [pc, #4]
+		0x70, 0x47,             // bx lr
+	}, 12)
+
 	fmt.printf("\n==> arm32 pipeline: %d passed, %d failed\n", ok, fail)
 	if fail > 0 { os.exit(1) }
+}
+
+@(private="file")
+check_branch_targets :: proc(mode: a.Mode, code: []u8, forward_target: i64) {
+	insts:  [dynamic]a.Instruction
+	info:   [dynamic]a.Instruction_Info
+	labels: [dynamic]a.Label_Definition
+	errors: [dynamic]a.Error
+	defer { delete(insts); delete(info); delete(labels); delete(errors) }
+	_, success := a.decode(code, nil, &insts, &info, &labels, &errors, mode)
+	if !success || len(insts) != 5 || len(labels) != 2 ||
+	   labels[0] != 0 || i64(labels[1]) != forward_target ||
+	   insts[1].ops[0].relative != 0 || insts[2].ops[0].relative != forward_target ||
+	   (mode == .T32 && (insts[3].ops[1].kind != .RELATIVE || insts[3].ops[1].relative != 4)) {
+		fmt.printf("  [FAIL] %v branch targets: decoded=%v, labels=%v\n", mode, success, labels[:])
+		fail += 1
+		return
+	}
+
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	a.sbprint(&sb, insts[:], info[:], labels[:])
+	text := strings.to_string(sb)
+	if !strings.contains(text, "b .L0\n") || !strings.contains(text, "b .L1\n") {
+		fmt.printf("  [FAIL] %v branch targets: got %q\n", mode, text)
+		fail += 1
+		return
+	}
+	fmt.printf("  [ok]   %v branch targets\n", mode)
+	ok += 1
 }
 
 // Decode one word and compare what it prints against the text an assembler

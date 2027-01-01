@@ -330,8 +330,7 @@ operand_matches_inline :: #force_inline proc "contextless" (op: ^Operand, ot: Op
 		return op.kind == .IMMEDIATE
 	case .MEM:
 		// Most MEM forms expect a Memory operand, but PC-relative literal
-		// loads (form encoding .MEM_LITERAL) decode to a RELATIVE operand so
-		// the branch-resolution pass can patch the label offset. Accept both.
+		// loads (form encoding .MEM_LITERAL) decode to a RELATIVE operand.
 		return op.kind == .MEMORY || op.kind == .RELATIVE
 	case .COPROC_REG, .COPROC_NUM:
 		return op.kind == .REGISTER || op.kind == .IMMEDIATE

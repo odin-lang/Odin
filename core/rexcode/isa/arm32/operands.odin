@@ -20,7 +20,8 @@ package rexcode_arm32
 //     16-bit MOVW/MOVT immediates, modified-immediate raw values, and the
 //     packed CDE/coproc imm fields.
 //
-//   * RELATIVE = label id (pre-resolution) or signed byte offset (post).
+//   * RELATIVE = label id (encoding), absolute byte offset (decoded branch),
+//     or signed displacement (other decoded PC-relative operands).
 //
 //   * REG_LIST is a 16-bit GPR bitmask packed into the immediate slot.
 

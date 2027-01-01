@@ -557,7 +557,13 @@ write_operand :: proc(
 		write_memory(sb, op.mem)
 	case .RELATIVE:
 		// Resolve to label if possible
-		target := u32(i64(offset) + op.relative)
+		target := offset + u32(op.relative)
+		if inst.form_id != 0 {
+			forms := encoding_forms(inst.mnemonic)
+			if int(inst.form_id) <= len(forms) && forms[inst.form_id - 1].flags.branch {
+				target = u32(op.relative)
+			}
+		}
 		if isa.label_display_at(display, target) {
 			isa.label_display_write(display, sb, target, opts.label_prefix)
 		} else {
