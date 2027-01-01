@@ -474,7 +474,11 @@ assign_float_text :: proc(val: any, text: string) -> bool {
 	case f32, f32le, f32be, complex64, quaternion128:
 		f, ok := parse_float_f32(text)
 		return ok && assign_float(val, f)
-	case f16, f16le, f16be, f64, f64le, f64be, complex32, complex128, quaternion64, quaternion256:
+	case f16, f16le, f16be, complex32, quaternion64:
+		// Read as an `f64`, so a value beyond `f16` is refused here rather than stored as infinity, as with `f32`
+		f, ok := parse_float(text)
+		return ok && !math.is_inf(f16(f)) && assign_float(val, f)
+	case f64, f64le, f64be, complex128, quaternion256:
 		f, ok := parse_float(text)
 		return ok && assign_float(val, f)
 	}

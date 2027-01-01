@@ -1303,6 +1303,7 @@ unmarshal_values_that_do_not_fit :: proc(t: ^testing.T) {
 		small: u8,
 		large: u32,
 		f:     f64,
+		half:  f16,
 	}
 
 	// Each used to be stored changed or not at all: an unknown name left the enum as it was,
@@ -1319,6 +1320,9 @@ unmarshal_values_that_do_not_fit :: proc(t: ^testing.T) {
 		{`{"f": -1e999}`,        "f",     {}},
 		{`{"f": "nan"}`,         "f",     {}},
 		{`{"f": "inf"}`,         "f",     {}},
+		{`{"half": 70000}`,      "half",  {}},
+		{`{"half": -6.6e4}`,     "half",  {}},
+		{`{"half": "65520"}`,    "half",  {}},
 		{`{"small": 300}`,       "small", {.Disallow_Integer_Wrap}},
 		{`{"small": -1}`,        "small", {.Disallow_Integer_Wrap}},
 		{`{"large": -1}`,        "large", {.Disallow_Integer_Wrap}},
@@ -1336,8 +1340,8 @@ unmarshal_values_that_do_not_fit :: proc(t: ^testing.T) {
 	}
 
 	v: Values
-	testing.expect_value(t, json.unmarshal_string(`{"mode": "On", "small": 255, "large": 4294967295, "f": 1e308}`, &v, .JSON, flags = {.Disallow_Integer_Wrap}), nil)
-	testing.expect_value(t, v, Values{mode = .On, small = 255, large = 4294967295, f = 1e308})
+	testing.expect_value(t, json.unmarshal_string(`{"mode": "On", "small": 255, "large": 4294967295, "f": 1e308, "half": 65504}`, &v, .JSON, flags = {.Disallow_Integer_Wrap}), nil)
+	testing.expect_value(t, v, Values{mode = .On, small = 255, large = 4294967295, f = 1e308, half = 65504})
 
 	// Without the flag, an integer still wraps as a conversion would.
 	testing.expect_value(t, json.unmarshal_string(`{"small": 300}`, &v, .JSON), nil)
