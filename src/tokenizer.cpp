@@ -578,7 +578,7 @@ gb_internal void scan_number_to_token(Tokenizer *t, Token *token, bool seen_deci
 					break;
 				}
 			}
-			goto end;
+			goto imaginary;
 		default:
 			scan_mantissa(t, 10, true);
 			goto fraction;
@@ -610,6 +610,7 @@ exponent:
 		scan_mantissa(t, 10, false);
 	}
 
+imaginary:
 	switch (t->curr_rune) {
 	case 'i': case 'j': case 'k':
 		token->kind = Token_Imag;
