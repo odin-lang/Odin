@@ -844,6 +844,7 @@ Matrix_Type :: struct {
 	row_count:    ^Expr,
 	column_count: ^Expr,
 	elem:         ^Expr,
+	is_row_major: bool,
 }
 
 Bit_Field_Type :: struct {
