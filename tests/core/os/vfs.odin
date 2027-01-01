@@ -829,6 +829,28 @@ test_vfs_mem_dirs_walker_and_confinement :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_copy_close :: proc(t: ^testing.T) {
+	src, dst: _Mem_VFS
+	r1 := _mem_vfs_init(&src)
+	defer _mem_vfs_destroy(&src)
+	r2 := _mem_vfs_init(&dst)
+	defer _mem_vfs_destroy(&dst)
+
+	vt := _mem_vfs_vtable
+	vt.close = proc(data: rawptr, h: rawptr) -> os.Error {
+		_mem_close(data, h) or_return
+		return .Invalid_File
+	}
+	dst.root_file.vtable = &vt
+
+	testing.expect_value(t, os.write_entire_file("input", "data", vfs = r1), nil)
+	testing.expect_value(t, os.copy_file("out", "input", r2, r1), os.Error(os.General_Error.Invalid_File))
+
+	vt.write_at = nil
+	testing.expect_value(t, os.copy_file("out", "input", r2, r1), os.Error(io.Error.Unsupported))
+}
+
+@(test)
 test_vfs_mem_cross_vfs_and_forward_only :: proc(t: ^testing.T) {
 	m1, m2: _Mem_VFS
 	r1 := _mem_vfs_init(&m1)

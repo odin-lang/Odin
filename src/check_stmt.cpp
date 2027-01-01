@@ -3215,6 +3215,48 @@ gb_internal void check_for_stmt(CheckerContext *ctx, Ast *node, u32 mod_flags) {
 }
 
 
+gb_internal void check_deferred_result_assignments(CheckerContext *ctx, Ast *stmt) {
+	switch (stmt->kind) {
+	case_ast_node(bs, BlockStmt, stmt);
+		Ast *inner_stmt = nullptr;
+		for (Ast *s : bs->stmts) {
+			if (s->kind == Ast_EmptyStmt) {
+				continue;
+			}
+			if (inner_stmt != nullptr) {
+				return;
+			}
+			inner_stmt = s;
+		}
+		if (inner_stmt != nullptr) {
+			check_deferred_result_assignments(ctx, inner_stmt);
+		}
+	case_end;
+
+	case_ast_node(is, IfStmt, stmt);
+		// A defer in a nested scope can run before the procedure returns.
+		if (ctx->scope->parent != nullptr && (ctx->scope->parent->flags & ScopeFlag_Proc) != 0) {
+			check_deferred_result_assignments(ctx, is->body);
+			if (is->else_stmt != nullptr) {
+				check_deferred_result_assignments(ctx, is->else_stmt);
+			}
+		}
+	case_end;
+
+	case_ast_node(as, AssignStmt, stmt);
+		if (as->op.kind != Token_Eq) {
+			break;
+		}
+		for (Ast *lhs : as->lhs) {
+			Entity *e = entity_of_node(lhs);
+			if (e && e->flags & EntityFlag_Result) {
+				error(lhs, "Assignments to named return values within 'defer' will not affect the value that is returned");
+			}
+		}
+	case_end;
+	}
+}
+
 gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) {
 	u32 mod_flags = flags & (~Stmt_FallthroughAllowed);
 	switch (node->kind) {
@@ -3285,50 +3327,7 @@ gb_internal void check_stmt_internal(CheckerContext *ctx, Ast *node, u32 flags) 
 				ctx->decl->proc->defer_used += 1;
 			}
 
-			// NOTE(bill): Handling errors/warnings
-
-			Ast *stmt = ds->stmt;
-			Ast *original_stmt = stmt;
-
-			if (stmt->kind == Ast_BlockStmt && stmt->BlockStmt.stmts.count == 0) {
-				break; // empty defer statement
-			}
-
-			bool is_singular = true;
-			while (is_singular && stmt->kind == Ast_BlockStmt) {
-				Ast *inner_stmt = nullptr;
-				for (Ast *s : stmt->BlockStmt.stmts) {
-					if (s->kind == Ast_EmptyStmt) {
-						continue;
-					}
-					if (inner_stmt != nullptr) {
-						is_singular = false;
-						break;
-					}
-					inner_stmt = s;
-				}
-
-				if (inner_stmt != nullptr) {
-					stmt = inner_stmt;
-				}
-			}
-			if (!is_singular) {
-				stmt = original_stmt;
-			}
-
-			switch (stmt->kind) {
-			case_ast_node(as, AssignStmt, stmt);
-				if (as->op.kind != Token_Eq) {
-					break;
-				}
-				for (Ast *lhs : as->lhs) {
-					Entity *e = entity_of_node(lhs);
-					if (e && e->flags & EntityFlag_Result) {
-						error(lhs, "Assignments to named return values within 'defer' will not affect the value that is returned");
-					}
-				}
-			case_end;
-			}
+			check_deferred_result_assignments(ctx, ds->stmt);
 		}
 	case_end;
 
