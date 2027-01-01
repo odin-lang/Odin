@@ -820,12 +820,87 @@ repeat :: proc(s: []byte, count: int, allocator := context.allocator, loc := #ca
 	return b
 }
 
+/*
+Replaces all occurrences of `old` in `s` with `new`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- s: The byte slice to modify
+- old: The subslice to replace
+- new: The subslice to replace `old` with
+- allocator: The allocator to use for the new byte slice (default is context.allocator)
+- loc: The caller location for debugging purposes (default: `#caller_location`)
+
+Returns:
+- output: The modified byte slice (aliases `s` if no replacements were made)
+- was_allocation: `true` if an allocation occurred during the replacement, `false` otherwise
+
+On allocation failure, `output` is empty and `was_allocation` is `false`.
+
+Example:
+
+	import "core:fmt"
+	import "core:bytes"
+
+	replace_all_example :: proc() {
+		s := []byte{1, 2, 3, 1, 2, 3}
+		fmt.println(bytes.replace_all(s, {1, 2}, {9}))
+		fmt.println(bytes.replace_all(s, {4, 5}, {9}))
+		fmt.println(bytes.replace_all(s, {1, 2, 3}, {1, 2, 3}))
+	}
+
+Output:
+
+	[9, 3, 9, 3] true
+	[1, 2, 3, 1, 2, 3] false
+	[1, 2, 3, 1, 2, 3] false
+
+*/
+@(require_results)
 replace_all :: proc(s, old, new: []byte, allocator := context.allocator, loc := #caller_location) -> (output: []byte, was_allocation: bool) {
 	return replace(s, old, new, -1, allocator, loc)
 }
 
-// if n < 0, no limit on the number of replacements
-// on allocation failure, `output` is empty and `was_allocation` is `false`
+/*
+Replaces up to `n` non-overlapping occurrences of `old` in `s` with `new`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- s: The byte slice to modify
+- old: The subslice to replace
+- new: The subslice to replace `old` with
+- n: The maximum number of replacements (if `n < 0`, there is no limit)
+- allocator: The allocator to use for the new byte slice (default is context.allocator)
+- loc: The caller location for debugging purposes (default: `#caller_location`)
+
+Returns:
+- output: The modified byte slice (aliases `s` if no replacements were made)
+- was_allocation: `true` if an allocation occurred during the replacement, `false` otherwise
+
+On allocation failure, `output` is empty and `was_allocation` is `false`.
+
+Example:
+
+	import "core:fmt"
+	import "core:bytes"
+
+	replace_example :: proc() {
+		s := []byte{1, 2, 1, 2, 1, 2}
+		fmt.println(bytes.replace(s, {1, 2}, {9}, 2))
+		fmt.println(bytes.replace(s, {1, 2}, {9}, 0))
+		fmt.println(bytes.replace(s, {1, 2}, {9}, -1))
+	}
+
+Output:
+
+	[9, 9, 1, 2] true
+	[1, 2, 1, 2, 1, 2] false
+	[9, 9, 9] true
+
+*/
+@(require_results)
 replace :: proc(s, old, new: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> (output: []byte, was_allocation: bool) {
 	if string(old) == string(new) || n == 0 {
 		was_allocation = false
@@ -874,10 +949,81 @@ replace :: proc(s, old, new: []byte, n: int, allocator := context.allocator, loc
 	return
 }
 
+/*
+Removes up to `n` non-overlapping occurrences of `key` from `s`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- s: The byte slice to modify
+- key: The subslice to remove
+- n: The maximum number of removals (if `n < 0`, there is no limit)
+- allocator: The allocator to use for the new byte slice (default is context.allocator)
+- loc: The caller location for debugging purposes (default: `#caller_location`)
+
+Returns:
+- output: The modified byte slice (aliases `s` if no removals were made)
+- was_allocation: `true` if an allocation occurred during the removal, `false` otherwise
+
+On allocation failure, `output` is empty and `was_allocation` is `false`.
+
+Example:
+
+	import "core:fmt"
+	import "core:bytes"
+
+	remove_example :: proc() {
+		s := []byte{1, 0, 2, 0, 3, 0}
+		fmt.println(bytes.remove(s, {0}, 2))
+		fmt.println(bytes.remove(s, {9}, 1))
+	}
+
+Output:
+
+	[1, 2, 3, 0] true
+	[1, 0, 2, 0, 3, 0] false
+
+*/
+@(require_results)
 remove :: proc(s, key: []byte, n: int, allocator := context.allocator, loc := #caller_location) -> (output: []byte, was_allocation: bool) {
 	return replace(s, key, {}, n, allocator, loc)
 }
 
+/*
+Removes all occurrences of `key` from `s`
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- s: The byte slice to modify
+- key: The subslice to remove
+- allocator: The allocator to use for the new byte slice (default is context.allocator)
+- loc: The caller location for debugging purposes (default: `#caller_location`)
+
+Returns:
+- output: The modified byte slice (aliases `s` if no removals were made)
+- was_allocation: `true` if an allocation occurred during the removal, `false` otherwise
+
+On allocation failure, `output` is empty and `was_allocation` is `false`.
+
+Example:
+
+	import "core:fmt"
+	import "core:bytes"
+
+	remove_all_example :: proc() {
+		s := []byte{1, 0, 2, 0, 3, 0}
+		fmt.println(bytes.remove_all(s, {0}))
+		fmt.println(bytes.remove_all(s, {9}))
+	}
+
+Output:
+
+	[1, 2, 3] true
+	[1, 0, 2, 0, 3, 0] false
+
+*/
+@(require_results)
 remove_all :: proc(s, key: []byte, allocator := context.allocator, loc := #caller_location) -> (output: []byte, was_allocation: bool) {
 	return remove(s, key, -1, allocator, loc)
 }
