@@ -1170,13 +1170,8 @@ scan_duplicate_keys :: proc(p: ^Parser, ti: ^reflect.Type_Info, end_token: Token
 				}
 				id = value_ptr^
 			} else if number_text_kind(key, p.spec) == .Integer {
-				key_int, int_ok := parse_integer(key)
-				if !int_ok {
-					key_u, u_ok := parse_unsigned_integer(key)
-					key_int, int_ok = i128(key_u), u_ok
-				}
 				storage: [16]byte
-				if int_ok && assign_int(any{&storage, info.key.id}, key_int) {
+				if assign_integer_key(any{&storage, info.key.id}, key, .Disallow_Integer_Wrap in p.flags) {
 					_, value_ptr, just_inserted, map_err := map_entry(&integer_ids, storage)
 					if map_err != nil {
 						if allocated {
@@ -1508,7 +1503,7 @@ unmarshal_map :: proc(p: ^Parser, v: any, t: ^reflect.Type_Info_Map, end_token: 
 			continue
 		}
 
-		value, fresh, inserted := unmarshal_map_insert(raw_map, t, key, raw_data(elem_backing), p.spec)
+		value, fresh, inserted := unmarshal_map_insert(raw_map, t, key, raw_data(elem_backing), p.spec, .Disallow_Integer_Wrap in p.flags)
 		if !inserted {
 			return Unsupported_Type_Error{id = v.id, token = start}
 		}
@@ -1558,8 +1553,18 @@ unmarshal_map_key :: proc(p: ^Parser, is_int_key: bool, key_buf: []byte) -> (key
 	return
 }
 
+// With `fits_only`, a key that doesn't fit the integer type `val` is refused rather than wrapped
 @(private)
-unmarshal_map_insert :: proc(raw_map: ^mem.Raw_Map, t: ^reflect.Type_Info_Map, key: string, zero: rawptr, spec: Specification) -> (slot: rawptr, fresh: bool, ok: bool) {
+assign_integer_key :: proc(val: any, key: string, fits_only: bool) -> bool {
+	if i, ok := parse_integer(key); ok {
+		return assign_int(val, i, fits_only)
+	}
+	u, ok := parse_unsigned_integer(key)
+	return ok && assign_int(val, u, fits_only)
+}
+
+@(private)
+unmarshal_map_insert :: proc(raw_map: ^mem.Raw_Map, t: ^reflect.Type_Info_Map, key: string, zero: rawptr, spec: Specification, fits_only: bool) -> (slot: rawptr, fresh: bool, ok: bool) {
 	key := key
 	key_ptr:     rawptr
 	key_cstr:    cstring
@@ -1576,13 +1581,7 @@ unmarshal_map_insert :: proc(raw_map: ^mem.Raw_Map, t: ^reflect.Type_Info_Map, k
 			}
 		case ^runtime.Type_Info_Integer:
 			if number_text_kind(key, spec) != .Integer { return nil, false, false }
-			key_int, int_ok := parse_integer(key)
-			if !int_ok {
-				key_u, u_ok := parse_unsigned_integer(key)
-				if !u_ok { return nil, false, false }
-				key_int = i128(key_u)
-			}
-			if !assign_int(any{&key_storage, t.key.id}, key_int) { return nil, false, false }
+			if !assign_integer_key(any{&key_storage, t.key.id}, key, fits_only) { return nil, false, false }
 			key_ptr = &key_storage
 		case: return nil, false, false
 	}

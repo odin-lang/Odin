@@ -1358,6 +1358,38 @@ unmarshal_values_that_do_not_fit :: proc(t: ^testing.T) {
 }
 
 @(test)
+unmarshal_map_keys_that_do_not_fit :: proc(t: ^testing.T) {
+	// `.Disallow_Integer_Wrap` refuses an integer key that would wrap, as it does a value.
+	for src in ([]string{`{"300": 1}`, `{"-1": 1}`, `{"300": 1, "44": 2}`}) {
+		for flags in ([]json.Unmarshal_Flags{{.Disallow_Integer_Wrap}, {.Disallow_Integer_Wrap, .Allow_Duplicate_Fields}}) {
+			m: map[u8]int
+			defer delete(m)
+			err := json.unmarshal_string(src, &m, .JSON, flags = flags)
+			e, is_type := err.(json.Unsupported_Type_Error)
+			testing.expectf(t, is_type, "%s with %v: expected an Unsupported_Type_Error, got %v and %v", src, flags, err, m)
+			if is_type {
+				delete(e.field)
+			}
+		}
+	}
+
+	m: map[u8]int
+	defer delete(m)
+	testing.expect_value(t, json.unmarshal_string(`{"255": 1}`, &m, .JSON, flags = {.Disallow_Integer_Wrap}), nil)
+	testing.expect_value(t, m[255], 1)
+
+	big: map[u128]int
+	defer delete(big)
+	testing.expect_value(t, json.unmarshal_string(`{"340282366920938463463374607431768211455": 1}`, &big, .JSON, flags = {.Disallow_Integer_Wrap}), nil)
+	testing.expect_value(t, big[max(u128)], 1)
+
+	// Without the flag, a key still wraps.
+	clear(&m)
+	testing.expect_value(t, json.unmarshal_string(`{"300": 1}`, &m, .JSON), nil)
+	testing.expect_value(t, m[44], 1)
+}
+
+@(test)
 unmarshal_strict_flags :: proc(t: ^testing.T) {
 	Args :: struct {
 		id:  int,
