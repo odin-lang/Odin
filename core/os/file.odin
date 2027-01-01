@@ -584,6 +584,10 @@ is_directory :: proc(path: string, vfs: ^File = nil) -> bool {
 
 @(private="file")
 _type_of_path :: proc(path: string, vfs: ^File) -> File_Type {
+	if vfs == nil {
+		fi, err := _stat_without_path(path)
+		return fi.type if err == nil else .Undetermined
+	}
 	temp_allocator := TEMP_ALLOCATOR_GUARD({})
 	fi, err := stat(path, temp_allocator, vfs)
 	return fi.type if err == nil else .Undetermined

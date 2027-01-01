@@ -64,32 +64,55 @@ _fstat :: proc(f: ^File, allocator: runtime.Allocator) -> (fi: File_Info, err: E
 	return internal_stat(stat, fullpath), nil
 }
 
+// `stat(2)` and `realpath(3)` need only search permission on the parent
+// directories. Opening the file instead would need read permission, cost much
+// more (it is the call endpoint security software intercepts), and have side
+// effects on special files: it would wake a writer blocked on a FIFO.
 _stat :: proc(name: string, allocator: runtime.Allocator) -> (fi: File_Info, err: Error) {
+	info := _stat_without_path(name) or_return
+
+	fullpath := _posix_resolved_path(name, allocator) or_return
+	info.fullpath = fullpath
+	_, info.name = split_path(fullpath)
+	return info, nil
+}
+
+// `_stat` without `fullpath` or `name`: a single `stat(2)`, nothing allocated
+// for the result.
+_stat_without_path :: proc(name: string) -> (fi: File_Info, err: Error) {
 	if name == "" {
 		err = .Invalid_Path
 		return
 	}
 
+	temp_allocator := TEMP_ALLOCATOR_GUARD({})
+	cname := clone_to_cstring(name, temp_allocator) or_return
+
+	stat: posix.stat_t
+	if posix.stat(cname, &stat) != .OK {
+		err = _get_platform_error()
+		return
+	}
+	return internal_stat(stat, ""), nil
+}
+
+// The absolute path of `name` with every symbolic link resolved, without
+// opening it.
+@(private="file")
+_posix_resolved_path :: proc(name: string, allocator: runtime.Allocator) -> (path: string, err: Error) {
 	temp_allocator := TEMP_ALLOCATOR_GUARD({ allocator })
 	cname := clone_to_cstring(name, temp_allocator) or_return
 
-	fd := posix.open(cname, {.NONBLOCK, .NOCTTY, .CLOEXEC})
-	if fd == -1 {
-		err = _get_platform_error()
-		return
-	}
-	defer posix.close(fd)
-
-	fullpath := _posix_absolute_path(fd, name, allocator) or_return
-	defer if err != nil { delete(fullpath, allocator) }
-
-	stat: posix.stat_t
-	if posix.stat(fullpath, &stat) != .OK {
-		err = _get_platform_error()
-		return
+	buf: [posix.PATH_MAX]byte
+	if resolved := posix.realpath(cname, raw_data(buf[:])); resolved != nil {
+		return clone_string(string(resolved), allocator)
 	}
 
-	return internal_stat(stat, string(fullpath)), nil
+	// `stat(2)` just succeeded, so this is rare: the file was removed in
+	// between, or the path no longer fits. Fall back to an absolute path
+	// built from the name.
+	cpath := _posix_absolute_path_from_name(name, temp_allocator) or_return
+	return clone_string(string(cpath), allocator)
 }
 
 _lstat :: proc(name: string, allocator: runtime.Allocator) -> (fi: File_Info, err: Error) {
