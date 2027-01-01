@@ -3176,6 +3176,24 @@ partition :: proc(str, sep: string) -> (head, match, tail: string) #no_bounds_ch
 	return
 }
 
+/*
+Splits the input string `str` by the last separator `sep` string and returns 3 parts. The values are slices of the original string.
+
+*/
+@(require_results)
+rpartition :: proc(str, sep: string) -> (head, match, tail: string) #no_bounds_check {
+	i := last_index(str, sep)
+	if i == -1 {
+		head = str
+		return
+	}
+
+	head = str[:i]
+	match = str[i:i + len(sep)]
+	tail = str[i + len(sep):]
+	return
+}
+
 // Alias for centre_justify
 center_justify :: centre_justify // NOTE(bill): Because Americans exist
 
