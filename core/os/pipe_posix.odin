@@ -82,11 +82,18 @@ _pipe_has_data :: proc(r: ^File) -> (ok: bool, err: Error) {
 		// The descriptor is not open: no pipe to wait on, not an empty one.
 		return false, .Invalid_File
 	}
+	if pipe_events >= {.HUP} {
+		count: i32
+		if ret := posix.ioctl(fd, posix.FIONREAD, &count); ret < 0 {
+			return false, _get_platform_error()
+		}
+		if count > 0 {
+			return true, nil
+		}
+		return false, .Broken_Pipe
+	}
 	if pipe_events >= {.IN} {
 		return true, nil
-	}
-	if pipe_events >= {.HUP} {
-		return false, .Broken_Pipe
 	}
 	return false, nil
 }

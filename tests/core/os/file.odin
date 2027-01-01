@@ -298,3 +298,29 @@ test_pipe_read_entire_file_while_writing :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_err, nil)
 	testing.expect_value(t, string(data), "hellope")
 }
+
+@(test)
+test_pipe_has_data_after_the_writer_closes :: proc(t: ^testing.T) {
+	r, w, err := os.pipe()
+	if err != nil {
+		testing.expectf(t, err == .Unsupported, "pipe: %v", err)
+		return
+	}
+	defer os.close(r)
+
+	_, werr := os.write(w, []byte{'x'})
+	testing.expect_value(t, werr, nil)
+	os.close(w)
+
+	has_data, has_err := os.pipe_has_data(r)
+	testing.expect_value(t, has_data, true)
+	testing.expect_value(t, has_err, nil)
+
+	buf: [4]byte
+	n, _ := os.read(r, buf[:])
+	testing.expect_value(t, n, 1)
+
+	has_data, has_err = os.pipe_has_data(r)
+	testing.expect_value(t, has_data, false)
+	testing.expect_value(t, has_err, os.General_Error.Broken_Pipe)
+}
