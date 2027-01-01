@@ -130,6 +130,7 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_escape_variadic" -no-entry-point %COMMON% 2>&1 | find /c "slice, and the values it refers to, only live" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_escape_deferred_procs" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "8" || exit /b
 %ODIN% check "..\test_issue_escape_deferred_procs" -no-entry-point %COMMON% 2>&1 | find /c "deferred by" | findstr /x "7" || exit /b
+%ODIN% check "..\test_issue_escape_variant_paths" -no-entry-point %COMMON% || exit /b
 %ODIN% test "..\test_issue_type_info_variant_shim" %COMMON% -ignore-warnings || exit /b
 %ODIN% check "..\test_issue_type_info_variant_shim" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "11" || exit /b
 if not exist "dwarf_nocall_linux\" mkdir dwarf_nocall_linux
