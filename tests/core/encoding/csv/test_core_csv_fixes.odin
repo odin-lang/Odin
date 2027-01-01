@@ -194,3 +194,12 @@ test_fix_writer_lone_empty_field :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, out, "\"\"\r\n")
 }
+
+// read_all keeps every record, so its fields must not point into the shared record buffer.
+@(test)
+test_fix_read_all_reuse_record_buffer :: proc(t: ^testing.T) {
+	input := "alpha,beta\ngamma,delta\nep,zeta\n"
+	got, err := read_records(input, {fields_per_record = -1, reuse_record_buffer = true})
+	testing.expect_value(t, err, nil)
+	expect_records(t, got, {{"alpha", "beta"}, {"gamma", "delta"}, {"ep", "zeta"}}, input)
+}
