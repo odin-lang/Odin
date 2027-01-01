@@ -126,6 +126,7 @@ set ODIN_FULL=%CD%\..\..\..\odin.exe
 %ODIN% check "..\test_issue_escape_nested_calls" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "6" || exit /b
 %ODIN% check "..\test_issue_escape_cleared_stores" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "28" || exit /b
 %ODIN% check "..\test_issue_escape_cleared_stores" -no-entry-point %COMMON% 2>&1 | find /c "local variable 'y'" | findstr /x "1" || exit /b
+%ODIN% check "..\test_issue_escape_nested_call_results" -no-entry-point %COMMON% || exit /b
 %ODIN% check "..\test_issue_escape_variadic" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "10" || exit /b
 %ODIN% check "..\test_issue_escape_variadic" -no-entry-point %COMMON% 2>&1 | find /c "slice, and the values it refers to, only live" | findstr /x "5" || exit /b
 %ODIN% check "..\test_issue_escape_deferred_procs" -no-entry-point %COMMON% 2>&1 | find /c "Warning:" | findstr /x "8" || exit /b

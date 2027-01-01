@@ -1151,12 +1151,14 @@ gb_internal bool escape_sibling_fields(Type *t, EscapePath const &path, isize fr
 	return true;
 }
 
-gb_internal bool escape_too_large(EscapeAnalysis *ea) {
+// `value_facts` is the size of a value not yet stored, e.g. the results of a call
+gb_internal bool escape_too_large(EscapeAnalysis *ea, isize value_facts=0) {
 	enum : isize {
 		MAX_FACT_COUNT  = 1<<13,
 		MAX_STMT_VISITS = 1<<20,
 	};
 	ea->too_large |= ea->state.facts.count + ea->state.outers.count > MAX_FACT_COUNT ||
+	                 value_facts > MAX_FACT_COUNT ||
 	                 ea->stmt_visits > MAX_STMT_VISITS;
 	return ea->too_large;
 }
@@ -3331,6 +3333,12 @@ gb_internal void escape_call_flows(EscapeAnalysis *ea, Ast *call, Entity *deferr
 			for (EscapeValueFact const &f : v) {
 				escape_value_add(&(*results)[flow.target_index], escape_path_concat(flow.target_path, f.path), f.origin);
 			}
+			// the results of nested calls can double with each call,
+			// e.g. `pair(pair(pair(x)))` where `pair` returns `{a = x, b = x}`
+			if (escape_too_large(ea, (*results)[flow.target_index].count)) {
+				*results = {};
+				return;
+			}
 			break;
 		}
 
@@ -3580,6 +3588,9 @@ gb_internal Array<EscapeValue> escape_call(EscapeAnalysis *ea, Ast *call) {
 	}
 
 	escape_call_flows(ea, call, nullptr, pt, flows, args, types, given, &results);
+	if (ea->too_large) {
+		return {};
+	}
 	if (dc != nullptr) {
 		escape_defer_call(ea, dc, pt, args, types, given, results);
 	}

@@ -494,6 +494,7 @@ else
 	echo "SUCCESSFUL 0/1"
 	exit 1
 fi
+$ODIN check ../test_issue_escape_nested_call_results -no-entry-point $COMMON_CHECK
 
 ESCAPE_OUT=$($ODIN check ../test_issue_escape_variadic -no-entry-point $COMMON_CHECK 2>&1 >/dev/null)
 if [[ $(grep -c "Warning:" <<< "$ESCAPE_OUT") -eq 10 &&
