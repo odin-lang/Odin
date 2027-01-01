@@ -336,6 +336,11 @@ _process_handle_still_valid :: proc(p: Process) -> Error {
 _process_state_update_times :: proc(p: Process, state: ^Process_State) {
 }
 
+@(private="package")
+_process_pipes_wait_data :: proc(stdout, stderr: ^^File) -> (bool, bool, Error) {
+	return false, false, .Unsupported
+}
+
 _open_at :: proc(dir: ^File, path: string, flags: File_Flags, perm: Permissions) -> (^File, Error) {
 	return nil, .Unsupported
 }

@@ -869,3 +869,34 @@ _build_environment_block :: proc(environment: []string, allocator: runtime.Alloc
 	strings.write_byte(&builder, 0) or_return
 	return strings.to_string(builder), nil
 }
+
+@(require_results, private="package")
+_process_pipes_wait_data :: proc(stdout, stderr: ^^File) -> (ready_out, ready_err: bool, err: Error) {
+	assert(stdout != nil && stderr != nil)
+
+	for (stdout^ != nil || stderr^ != nil) && !ready_out && !ready_err {
+		// NOTE(zen3ger): pipes on windows are *not* buffered, therefore once we hit
+		// .Broken_Pipe the data is non recoverable. Busy wait to minimize dataloss, yikes.
+		if stderr != nil {
+			if ready_err, err = pipe_has_data(stderr^); err == .Broken_Pipe {
+				stderr^ = nil
+				err     = nil
+			}
+			if err != nil {
+				return false, false, err
+			}
+		}
+
+		if stdout != nil {
+			if ready_out, err = pipe_has_data(stdout^); err == .Broken_Pipe {
+				stdout^ = nil
+				err     = nil
+			}
+			if err != nil {
+				return false, false, err
+			}
+		}
+	}
+
+	return ready_out, ready_err, nil
+}

@@ -968,3 +968,71 @@ _process_terminate :: proc(process: Process) -> (err: Error) {
 
 	return _get_platform_error(linux.kill(linux.Pid(process.pid), .SIGTERM))
 }
+
+@(require_results, private="package")
+_process_pipes_wait_data :: proc(stdout, stderr: ^^File) -> (ready_out, ready_err: bool, err: Error) {
+	assert(stdout != nil && stderr != nil)
+
+	poll_fds: [dynamic; 2]linux.Poll_Fd
+
+	if stderr^ != nil {
+		append(&poll_fds, linux.Poll_Fd {
+			fd = linux.Fd((^File_Impl)(stderr^.impl).fd),
+			events = {.IN, .HUP},
+		})
+	}
+
+	if stdout^ != nil {
+		append(&poll_fds, linux.Poll_Fd {
+			fd = linux.Fd((^File_Impl)(stdout^.impl).fd),
+			events = {.IN, .HUP},
+		})
+	}
+
+	assert(len(poll_fds) != 0)
+
+	n, errno := linux.poll(poll_fds[:], -1)
+	for errno == .EINTR {
+		n, errno = linux.poll(poll_fds[:], -1)
+	}
+	if n < 1 || errno != nil {
+		return false, false, _get_platform_error(errno)
+	}
+
+	_check_pollfd :: proc(pfd: linux.Poll_Fd) -> (ok: bool, err: Error) {
+		if pfd.revents >= {.NVAL} {
+			return false, .Invalid_File
+		}
+		if pfd.revents >= {.IN} {
+			return true, nil
+		} else if pfd.revents >= {.HUP} {
+			return false, .Broken_Pipe
+		}
+		return false, nil
+
+	}
+
+	if stderr != nil {
+		pfd := poll_fds[0]
+		if ready_err, err = _check_pollfd(pfd); err == .Broken_Pipe {
+			stderr^ = nil
+			err     = nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
+
+	if stdout != nil {
+		pfd := poll_fds[len(poll_fds) - 1]
+		if ready_out, err = _check_pollfd(pfd); err == .Broken_Pipe {
+			stdout^ = nil
+			err     = nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
+
+	return ready_out, ready_err, nil
+}
