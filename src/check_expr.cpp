@@ -4994,6 +4994,7 @@ gb_internal void check_binary_matrix(CheckerContext *c, Token const &op, Operand
 				}
 				goto matrix_success;
 			} else if (are_types_identical(yt->Matrix.elem, xt)) {
+				x->mode = Addressing_Value;
 				x->type = check_matrix_type_hint(y->type, type_hint);
 				return;
 			}

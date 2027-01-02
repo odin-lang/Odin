@@ -29,6 +29,7 @@ package tests_issues
 @(require) import "test_issue_4364"
 @(require) import "test_issue_4578"
 @(require) import "test_issue_4584"
+@(require) import "test_issue_4854_8996"
 @(require) import "test_issue_5318"
 @(require) import "test_issue_5699"
 @(require) import "test_issue_6068"

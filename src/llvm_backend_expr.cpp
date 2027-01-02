@@ -1449,7 +1449,7 @@ gb_internal lbValue lb_emit_arith_matrix(lbProcedure *p, TokenKind op, lbValue l
 		} else {
 			GB_ASSERT(xt->kind == Type_Basic);
 			GB_ASSERT(yt->kind == Type_Matrix);
-			GB_ASSERT(is_type_matrix(type));
+			GB_ASSERT(is_type_matrix(type) || is_type_array(type));
 
 			Type *array_type = alloc_type_array(yt->Matrix.elem, matrix_type_total_internal_elems(yt));
 			GB_ASSERT(type_size_of(array_type) == type_size_of(yt));
