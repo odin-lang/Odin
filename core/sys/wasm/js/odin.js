@@ -1467,6 +1467,16 @@ class WebGLInterface {
 
 
 function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
+	// Writes as many whole UTF-8 encoded code points of `str` as fit into the buffer
+	// and returns the number of bytes written.
+	const storeStringTruncated = (buf_ptr, buf_len, str) => {
+		// Encode into a non-shared scratch buffer (like loadBytesUnshared): older engines reject shared views in encodeInto.
+		const tmp = new Uint8Array(Number(buf_len));
+		const n = new TextEncoder().encodeInto(str, tmp).written;
+		wasmMemoryInterface.loadBytes(buf_ptr, buf_len).set(tmp.subarray(0, n));
+		return n;
+	};
+
 	const MAX_INFO_CONSOLE_LINES = 512;
 	let infoConsoleLines = new Array();
 	let currentLine = {};
@@ -2102,11 +2112,8 @@ function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
 				let element = getElement(id);
 				if (element) {
 					let str = element.value;
-					if (buf_len > 0 && buf_ptr) {
-						let n = Math.min(buf_len, str.length);
-						str = str.substring(0, n);
-						wasmMemoryInterface.loadBytes(buf_ptr, buf_len).set(new TextEncoder().encode(str))
-						return n;
+					if (typeof str === "string" && buf_len > 0 && buf_ptr) {
+						return storeStringTruncated(buf_ptr, buf_len, str);
 					}
 				}
 				return 0;
@@ -2115,7 +2122,10 @@ function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
 				let id = wasmMemoryInterface.loadString(id_ptr, id_len);
 				let element = getElement(id);
 				if (element) {
-					return element.value.length;
+					let str = element.value;
+					if (typeof str === "string") {
+						return new TextEncoder().encode(str).length;
+					}
 				}
 				return 0;
 			},
@@ -2171,11 +2181,8 @@ function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
 				let element = getElement(id);
 				if (element) {
 					let str = element[key];
-					if (buf_len > 0 && buf_ptr) {
-						let n = Math.min(buf_len, str.length);
-						str = str.substring(0, n);
-						wasmMemoryInterface.loadBytes(buf_ptr, buf_len).set(new TextEncoder().encode(str))
-						return n;
+					if (typeof str === "string" && buf_len > 0 && buf_ptr) {
+						return storeStringTruncated(buf_ptr, buf_len, str);
 					}
 				}
 				return 0;
@@ -2184,8 +2191,11 @@ function odinSetupDefaultImports(wasmMemoryInterface, consoleElement, memory) {
 				let id = wasmMemoryInterface.loadString(id_ptr, id_len);
 				let key = wasmMemoryInterface.loadString(key_ptr, key_len);
 				let element = getElement(id);
-				if (element && element[key]) {
-					return element[key].length;
+				if (element) {
+					let str = element[key];
+					if (typeof str === "string") {
+						return new TextEncoder().encode(str).length;
+					}
 				}
 				return 0;
 			},
