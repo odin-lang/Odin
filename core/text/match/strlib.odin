@@ -402,9 +402,11 @@ end_capture :: proc(ms: ^Match_State, s, p: int) -> (res: int, err: Error) {
 @(require_results)
 match_capture :: proc(ms: ^Match_State, s: int, char: rune) -> (res: int, err: Error) {
 	index := check_capture(ms, char) or_return
+	init := ms.capture[index].init
 	length := ms.capture[index].len
 
-	if len(ms.src) - s >= length {
+	// position captures have no text to match
+	if length != CAP_POSITION && len(ms.src) - s >= length && ms.src[init:init + length] == ms.src[s:s + length] {
 		return s + length, .OK
 	}
 
@@ -490,7 +492,7 @@ match :: proc(ms: ^Match_State, s, p: int) -> (unused: int, err: Error) {
 			s = INVALID
 
 		// capture group
-		case '0'..<'9':
+		case '0'..='9':
 			s = match_capture(ms, s, rune(ms.pattern[p + 1])) or_return
 
 			if s != INVALID {
