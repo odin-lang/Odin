@@ -12,25 +12,11 @@ gb_internal bool in_strict_style_packages(AstFile *file) {
 		return true;
 	}
 
-	if (file->pkg_decl == nullptr) {
-		return true;
-	}
-
 	if (build_context.strict_style_packages.entries.count == 0) {
 		return true;
 	}
 
-	String pkg_name = {};
-
-	if (file->pkg->name.len > 0) {
-		pkg_name = file->pkg->name;
-	} else if (file->pkg_decl->kind == Ast_PackageDecl) {
-		Token name_token = file->pkg_decl->PackageDecl.name;
-		if (name_token.kind == Token_Ident) {
-			pkg_name = name_token.string;
-		}
-	}
-
+	String pkg_name = file->package_name;
 	if (pkg_name.len == 0) {
 		return true;
 	}
@@ -48,25 +34,11 @@ gb_internal bool in_vet_packages(AstFile *file) {
 		return true;
 	}
 
-	if (file->pkg_decl == nullptr) {
-		return true;
-	}
-
 	if (build_context.vet_packages.entries.count == 0) {
 		return true;
 	}
 
-	String pkg_name = {};
-
-	if (file->pkg->name.len > 0) {
-		pkg_name = file->pkg->name;
-	} else if (file->pkg_decl->kind == Ast_PackageDecl) {
-		Token name_token = file->pkg_decl->PackageDecl.name;
-		if (name_token.kind == Token_Ident) {
-			pkg_name = name_token.string;
-		}
-	}
-
+	String pkg_name = file->package_name;
 	if (pkg_name.len == 0) {
 		return true;
 	}
@@ -7873,6 +7845,13 @@ gb_internal bool parse_file(Parser *p, AstFile *f) {
 	CommentGroup *docs = f->lead_comment;
 
 	if (f->curr_token.kind != Token_package) {
+		String pkg_name = {};
+		if (f->pkg != nullptr) {
+			MUTEX_GUARD_BLOCK(&f->pkg->name_mutex) {
+				pkg_name = f->pkg->name;
+			}
+		}
+
 		ERROR_BLOCK();
 
 		// The while loop above scanned until it found the package token. If we never
@@ -7880,10 +7859,8 @@ gb_internal bool parse_file(Parser *p, AstFile *f) {
 		Token t = first_invalid_token_set ? first_invalid_token : f->curr_token;
 		syntax_error(t, "Expected a package declaration at the beginning of the file");
 
-		// IMPORTANT NOTE(bill): this is technically a race condition with the suggestion, but it's ony a suggession
-		// so in practice is should be "fine"
-		if (f->pkg && f->pkg->name != "") {
-			error_line("\tSuggestion: Add 'package %.*s' to the top of the file\n", LIT(f->pkg->name));
+		if (pkg_name.len > 0) {
+			error_line("\tSuggestion: Add 'package %.*s' to the top of the file\n", LIT(pkg_name));
 		}
 		return false;
 	}
@@ -7908,8 +7885,8 @@ gb_internal bool parse_file(Parser *p, AstFile *f) {
 		} else if (is_package_name_reserved(package_name.string)) {
 			syntax_error(package_name, "Use of reserved package name '%.*s'", LIT(package_name.string));
 		}
+		f->package_name = package_name.string;
 	}
-	f->package_name = package_name.string;
 
 	for (Token const &tok : tags) {
 		GB_ASSERT(tok.kind == Token_FileTag);
