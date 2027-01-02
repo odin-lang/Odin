@@ -4010,7 +4010,7 @@ gb_internal void parse_check_or_return(Ast *operand, char const *msg) {
 	}
 }
 
-gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand, bool lhs) {
+gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand) {
 	if (operand == nullptr) {
 		if (f->allow_type) return nullptr;
 		Token begin = f->curr_token;
@@ -4176,7 +4176,7 @@ gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand, bool lhs) {
 			break;
 
 		case Token_OpenBrace:
-			if (!lhs && is_literal_type(operand) && f->expr_level >= 0) {
+			if (is_literal_type(operand) && f->expr_level >= 0) {
 				operand = parse_literal_value(f, operand);
 			} else {
 				loop = false;
@@ -4185,11 +4185,9 @@ gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand, bool lhs) {
 
 		case Token_Increment:
 		case Token_Decrement:
-			if (!lhs) {
+			{
 				Token token = advance_token(f);
 				syntax_error(token, "Postfix '%.*s' operator is not supported", LIT(token.string));
-			} else {
-				loop = false;
 			}
 			break;
 
@@ -4202,8 +4200,6 @@ gb_internal Ast *parse_atom_expr(AstFile *f, Ast *operand, bool lhs) {
 			chain_peak = gb_max(chain_peak+1, f->nesting_peak);
 			parse_check_nesting(chain_peak, ast_token(operand));
 		}
-
-		lhs = false; // NOTE(bill): 'tis not lhs anymore
 	}
 
 	f->nesting_peak = chain_peak;
@@ -4272,7 +4268,7 @@ gb_internal Ast *parse_unary_expr(AstFile *f, bool lhs) {
 	f->nesting_peak = f->nesting_depth;
 
 	Ast *operand = parse_operand(f, lhs);
-	Ast *expr    = parse_atom_expr(f, operand, lhs);
+	Ast *expr    = parse_atom_expr(f, operand);
 
 	f->nesting_peak = gb_max(outer_peak, f->nesting_peak);
 	return expr;
@@ -5498,7 +5494,7 @@ gb_internal Ast *parse_type_or_ident(AstFile *f) {
 
 	bool lhs = true;
 	Ast *operand = parse_operand(f, lhs);
-	Ast *type = parse_atom_expr(f, operand, lhs);
+	Ast *type = parse_atom_expr(f, operand);
 
 	f->nesting_peak = gb_max(outer_peak, f->nesting_peak);
 	return type;
