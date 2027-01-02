@@ -154,6 +154,18 @@ test_match :: proc(t: ^testing.T) {
 		{ "testing this", "^%w+", "testing", true },
 		{ " testing this", "^%w+", "", false },
 
+		// back reference %1
+		{ "aa", "(a)%1", "aa", true },
+		{ "ab", "(a)%1", "", false },
+		{ "a", "(a)%1", "", false },
+		{ "hello", "(l)%1", "ll", true },
+		{ "say 'hi\"' out", "(['\"]).-%1", "'hi\"'", true },
+		{ "abba", "(a)(b)%2%1", "abba", true },
+		{ "abab", "(a)(b)%2%1", "", false },
+		{ "abcdefghii", "(a)(b)(c)(d)(e)(f)(g)(h)(i)%9", "abcdefghii", true },
+		{ "hello", "()%1", "", false },
+		{ "aa", "(a%1)", "", false },
+
 		// balanced string %b
 		{ "testing (this) out", "%b()", "(this)", true },
 		{ "testing athisz out", "%baz", "athisz", true },
