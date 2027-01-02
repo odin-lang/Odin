@@ -2481,7 +2481,7 @@ ChildShape :: struct {
 }
 
 // Callback for compound overlap queries.
-CompoundQueryFcn :: proc "c" (#by_ptr compound: CompoundData, childIndex: c.int, ctx: rawptr) -> bool
+CompoundQueryFcn :: proc "c" (compound: ^CompoundData, childIndex: c.int, ctx: rawptr) -> bool
 
 /**@}*/ // compound
 

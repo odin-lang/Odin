@@ -126,10 +126,10 @@ foreign lib {
 	CreateHull :: proc(points: [^]Vec3, pointCount: c.int, maxVertexCount: c.int) -> ^HullData ---
 
 	// Deep clone a hull.
-	CloneHull :: proc(#by_ptr hull: HullData) -> ^HullData ---
+	CloneHull :: proc(hull: ^HullData) -> ^HullData ---
 
 	// Clone and transform a hull. Supports non-uniform and mirroring scale.
-	CloneAndTransformHull :: proc(#by_ptr original: HullData, transform: Transform, scale: Vec3) -> ^HullData ---
+	CloneAndTransformHull :: proc(original: ^HullData, transform: Transform, scale: Vec3) -> ^HullData ---
 
 	// Destroy a hull.
 	DestroyHull :: proc(hull: ^HullData) ---
@@ -204,7 +204,7 @@ foreign lib {
 	DestroyMesh :: proc(mesh: ^MeshData) ---
 
 	// Get the height of the mesh BVH.
-	GetHeight :: proc(#by_ptr mesh: MeshData) -> c.int ---
+	GetHeight :: proc(mesh: ^MeshData) -> c.int ---
 
 	/**@}*/ // mesh
 
@@ -239,25 +239,25 @@ foreign lib {
 	 */
 
 	// Get a child shape of a compound.
-	GetCompoundChild :: proc(#by_ptr compound: CompoundData, childIndex: c.int) -> ChildShape ---
+	GetCompoundChild :: proc(compound: ^CompoundData, childIndex: c.int) -> ChildShape ---
 
 	// Query a compound shape for children that overlap an AABB.
-	QueryCompound :: proc(#by_ptr compound: CompoundData, aabb: AABB, fcn: CompoundQueryFcn, ctx: rawptr) ---
+	QueryCompound :: proc(compound: ^CompoundData, aabb: AABB, fcn: CompoundQueryFcn, ctx: rawptr) ---
 
 	// Access a child capsule by index.
-	GetCompoundCapsule :: proc(#by_ptr compound: CompoundData, index: c.int) -> CompoundCapsule ---
+	GetCompoundCapsule :: proc(compound: ^CompoundData, index: c.int) -> CompoundCapsule ---
 
 	// Access a child hull by index.
-	GetCompoundHull :: proc(#by_ptr compound: CompoundData, index: c.int) -> CompoundHull ---
+	GetCompoundHull :: proc(compound: ^CompoundData, index: c.int) -> CompoundHull ---
 
 	// Access a child mesh by index.
-	GetCompoundMesh :: proc(#by_ptr compound: CompoundData, index: c.int) -> CompoundMesh ---
+	GetCompoundMesh :: proc(compound: ^CompoundData, index: c.int) -> CompoundMesh ---
 
 	// Access a child sphere by index.
-	GetCompoundSphere :: proc(#by_ptr compound: CompoundData, index: c.int) -> CompoundSphere ---
+	GetCompoundSphere :: proc(compound: ^CompoundData, index: c.int) -> CompoundSphere ---
 
 	// Access the compound material array.
-	GetCompoundMaterials :: proc(#by_ptr compound: CompoundData) -> ^SurfaceMaterial ---
+	GetCompoundMaterials :: proc(compound: ^CompoundData) -> ^SurfaceMaterial ---
 
 	// Create a compound shape. All input data in the definition is cloned into the resulting compound.
 	CreateCompound :: proc(#by_ptr def: CompoundDef) -> ^CompoundData ---
@@ -287,7 +287,7 @@ foreign lib {
 	ComputeCapsuleMass :: proc(#by_ptr shape: Capsule, density: f32) -> MassData ---
 
 	// Compute mass properties of a hull
-	ComputeHullMass :: proc(#by_ptr shape: HullData, density: f32) -> MassData ---
+	ComputeHullMass :: proc(shape: ^HullData, density: f32) -> MassData ---
 
 	// Compute the bounding box of a transformed sphere
 	ComputeSphereAABB :: proc(#by_ptr shape: Sphere, transform: Transform) -> AABB ---
@@ -296,16 +296,16 @@ foreign lib {
 	ComputeCapsuleAABB :: proc(#by_ptr shape: Capsule, transform: Transform) -> AABB ---
 
 	// Compute the bounding box of a transformed hull
-	ComputeHullAABB :: proc(#by_ptr shape: HullData, transform: Transform) -> AABB ---
+	ComputeHullAABB :: proc(shape: ^HullData, transform: Transform) -> AABB ---
 
 	// Compute the bounding box of a transformed mesh. Scale may be non-uniform and have negative components.
-	ComputeMeshAABB :: proc(#by_ptr shape: MeshData, transform: Transform, scale: Vec3) -> AABB ---
+	ComputeMeshAABB :: proc(shape: ^MeshData, transform: Transform, scale: Vec3) -> AABB ---
 
 	// Compute the bounding box of a transformed height-field
-	ComputeHeightFieldAABB :: proc(#by_ptr shape: HeightFieldData, transform: Transform) -> AABB ---
+	ComputeHeightFieldAABB :: proc(shape: ^HeightFieldData, transform: Transform) -> AABB ---
 
 	// Compute the bounding box of a compound
-	ComputeCompoundAABB :: proc(#by_ptr shape: CompoundData, transform: Transform) -> AABB ---
+	ComputeCompoundAABB :: proc(shape: ^CompoundData, transform: Transform) -> AABB ---
 
 	/**@}*/ // geometry
 
@@ -321,13 +321,13 @@ foreign lib {
 	OverlapCapsule :: proc(#by_ptr shape: Capsule, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
 
 	// Overlap shape versus compound
-	OverlapCompound :: proc(#by_ptr shape: CompoundData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
+	OverlapCompound :: proc(shape: ^CompoundData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
 
 	// Overlap shape versus height field
-	OverlapHeightField :: proc(#by_ptr shape: HeightFieldData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
+	OverlapHeightField :: proc(shape: ^HeightFieldData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
 
 	// Overlap shape versus hull
-	OverlapHull :: proc(#by_ptr shape: HullData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
+	OverlapHull :: proc(shape: ^HullData, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
 
 	// Overlap shape versus mesh
 	OverlapMesh :: proc(#by_ptr shape: Mesh, shapeTransform: Transform, #by_ptr proxy: ShapeProxy) -> bool ---
@@ -349,17 +349,17 @@ foreign lib {
 
 	// Ray cast versus compound in local space. A zero length ray is a point query. Initial overlap
 	// with a child reports a hit at the ray origin with zero fraction and zero normal.
-	RayCastCompound :: proc(#by_ptr shape: CompoundData, #by_ptr input: RayCastInput) -> CastOutput ---
+	RayCastCompound :: proc(shape: ^CompoundData, #by_ptr input: RayCastInput) -> CastOutput ---
 
 	// Ray cast versus hull shape in local space. A zero length ray is a point query. Initial overlap
 	// reports a hit at the ray origin with zero fraction and zero normal.
-	RayCastHull :: proc(#by_ptr shape: HullData, #by_ptr input: RayCastInput) -> CastOutput ---
+	RayCastHull :: proc(shape: ^HullData, #by_ptr input: RayCastInput) -> CastOutput ---
 
 	// Ray cast versus mesh in local space. A thin surface with no interior, so there is no overlap case.
 	RayCastMesh :: proc(#by_ptr shape: Mesh, #by_ptr input: RayCastInput) -> CastOutput ---
 
 	// Ray cast versus height field in local space. A thin surface with no interior, so there is no overlap case.
-	RayCastHeightField :: proc(#by_ptr shape: HeightFieldData, #by_ptr input: RayCastInput) -> CastOutput ---
+	RayCastHeightField :: proc(shape: ^HeightFieldData, #by_ptr input: RayCastInput) -> CastOutput ---
 
 	// Shape cast versus a sphere. Initial overlap is treated as a miss.
 	ShapeCastSphere :: proc(#by_ptr shape: Sphere, #by_ptr input: ShapeCastInput) -> CastOutput ---
@@ -368,16 +368,16 @@ foreign lib {
 	ShapeCastCapsule :: proc(#by_ptr shape: Capsule, #by_ptr input: ShapeCastInput) -> CastOutput ---
 
 	// Shape cast versus compound. Initial overlap is treated as a miss.
-	ShapeCastCompound :: proc(#by_ptr shape: CompoundData, #by_ptr input: ShapeCastInput) -> CastOutput ---
+	ShapeCastCompound :: proc(shape: ^CompoundData, #by_ptr input: ShapeCastInput) -> CastOutput ---
 
 	// Shape cast versus a hull. Initial overlap is treated as a miss.
-	ShapeCastHull :: proc(#by_ptr shape: HullData, #by_ptr input: ShapeCastInput) -> CastOutput ---
+	ShapeCastHull :: proc(shape: ^HullData, #by_ptr input: ShapeCastInput) -> CastOutput ---
 
 	// Shape cast versus a mesh. Initial overlap is treated as a miss.
 	ShapeCastMesh :: proc(#by_ptr shape: Mesh, #by_ptr input: ShapeCastInput) -> CastOutput ---
 
 	// Shape cast versus a height field. Initial overlap is treated as a miss.
-	ShapeCastHeightField :: proc(#by_ptr shape: HeightFieldData, #by_ptr input: ShapeCastInput) -> CastOutput ---
+	ShapeCastHeightField :: proc(shape: ^HeightFieldData, #by_ptr input: ShapeCastInput) -> CastOutput ---
 
 
 	// Query a mesh for triangles overlapping a bounding box in local space. May have false positives. Useful for debug draw.
@@ -392,7 +392,7 @@ foreign lib {
 	// @param bounds the bounding box in local space
 	// @param fcn a user function to collect triangles
 	// @param context the context sent to the user function.
-	QueryHeightField :: proc(#by_ptr heightField: HeightFieldData, bounds: AABB, fcn: MeshQueryFcn, ctx: rawptr) ---
+	QueryHeightField :: proc(heightField: ^HeightFieldData, bounds: AABB, fcn: MeshQueryFcn, ctx: rawptr) ---
 
 	// Compute the closest points between two shapes represented as point clouds.
 	// SimplexCache cache is input/output. On the first call set SimplexCache.count to zero.
@@ -427,23 +427,23 @@ foreign lib {
 	CollideCapsuleAndSphere :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr capsuleA: Capsule, #by_ptr sphereB: Sphere, transformBtoA: Transform) ---
 
 	// Collide a hull and a sphere.
-	CollideHullAndSphere :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr hullA: HullData, #by_ptr sphereB: Sphere, transformBtoA: Transform, cache: ^SimplexCache) ---
+	CollideHullAndSphere :: proc(manifold: ^LocalManifold, capacity: c.int, hullA: ^HullData, #by_ptr sphereB: Sphere, transformBtoA: Transform, cache: ^SimplexCache) ---
 
 	// Collide two capsules.
 	CollideCapsules :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr capsuleA, capsuleB: Capsule, transformBtoA: Transform) ---
 
 	// Collide a hull and a capsule.
-	CollideHullAndCapsule :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr hullA: HullData, #by_ptr capsuleB: Capsule, transformBtoA: Transform, cache: ^SimplexCache) ---
+	CollideHullAndCapsule :: proc(manifold: ^LocalManifold, capacity: c.int, hullA: ^HullData, #by_ptr capsuleB: Capsule, transformBtoA: Transform, cache: ^SimplexCache) ---
 
 	// Collide two hulls.
-	CollideHulls :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr hullA: HullData, #by_ptr hullB: HullData, transformBtoA: Transform, cache: ^SATCache) ---
+	CollideHulls :: proc(manifold: ^LocalManifold, capacity: c.int, hullA: ^HullData, hullB: ^HullData, transformBtoA: Transform, cache: ^SATCache) ---
 
 	// Collide a triangle and capsule. Normal points from triangle to capsule.
 	CollideTriangleAndCapsule :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr triangleA: [3]Vec3, #by_ptr capsuleB: Capsule, cache: ^SimplexCache) ---
 
 	// Collide a triangle and hull. Normal points from triangle to hull.
 	CollideTriangleAndHull :: proc(manifold: ^LocalManifold, capacity: c.int, v1, v2, v3: Vec3, triangleFlags: c.int,
-					#by_ptr hullB: HullData, cache: ^SATCache, enableSpeculative: bool) ---
+					hullB: ^HullData, cache: ^SATCache, enableSpeculative: bool) ---
 
 	// Collide a triangle and sphere. Normal points from triangle to sphere.
 	CollideTriangleAndSphere :: proc(manifold: ^LocalManifold, capacity: c.int, #by_ptr triangleA: [3]Vec3, #by_ptr sphereB: Sphere) ---
