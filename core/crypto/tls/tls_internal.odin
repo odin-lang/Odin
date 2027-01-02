@@ -289,6 +289,13 @@ signature_scheme_hash :: proc(scheme: Signature_Scheme) -> hash.Algorithm {
 	// case .Ed448:
 	// 	return .Invalid
 
+	case .Mldsa_44:
+		return .Invalid
+	case .Mldsa_65:
+		return .Invalid
+	case .Mldsa_87:
+		return .Invalid
+
 	case .Rsa_Pss_Pss_Sha256:
 		return .SHA256
 	case .Rsa_Pss_Pss_Sha384:
@@ -302,6 +309,23 @@ signature_scheme_hash :: proc(scheme: Signature_Scheme) -> hash.Algorithm {
 		return .Invalid
 	}
 	return .Invalid
+}
+
+signature_scheme_unhashed :: proc(scheme: Signature_Scheme) -> bool {
+	#partial switch scheme {
+	case .Ed25519:
+		return true
+	// case .Ed448:
+	// 	return true
+
+	case .Mldsa_44:
+		return true
+	case .Mldsa_65:
+		return true
+	case .Mldsa_87:
+		return true
+	}
+	return false
 }
 
 signature_scheme_to_x509_public_key :: proc(scheme: Signature_Scheme) -> x509.Public_Key_Algorithm {
@@ -331,6 +355,13 @@ signature_scheme_to_x509_public_key :: proc(scheme: Signature_Scheme) -> x509.Pu
 		return .Ed25519
 	// case .Ed448:
 	// 	return .Unknown
+
+	case .Mldsa_44:
+		return .MLDSA_44
+	case .Mldsa_65:
+		return .MLDSA_65
+	case .Mldsa_87:
+		return .MLDSA_87
 
 	case .Rsa_Pss_Pss_Sha256:
 		return .RSA

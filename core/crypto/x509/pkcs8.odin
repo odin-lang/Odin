@@ -11,6 +11,7 @@ import "core:encoding/asn1"
 //   - Ed25519: `private` is the 32-byte seed (ed25519.private_key_bytes).
 //   - RSA: the `rsa_*` CRT components, as big-endian magnitudes, from the
 //     rsa.private_key_{n,e,d,p,q,dp,dq,iq} accessors.
+//   - ML-DSA: `private` is the 32-byte seed
 Private_Key :: struct {
 	algorithm: Public_Key_Algorithm,
 	private:   []byte,
@@ -30,7 +31,7 @@ Private_Key :: struct {
 // The byte buffers are the caller's: this clears their secret contents
 // in place (the public modulus / exponent / point are left untouched; only the
 // slice headers are dropped). The DER that marshal_pkcs8 returns also holds the
-// key, so wipe and free it separately. 
+// key, so wipe and free it separately.
 private_key_clear :: proc "contextless" (key: ^Private_Key) {
 	crypto.zero_explicit(raw_data(key.private), len(key.private))
 	crypto.zero_explicit(raw_data(key.rsa_d), len(key.rsa_d))
@@ -129,6 +130,34 @@ marshal_pkcs8 :: proc(key: Private_Key, allocator := context.allocator) -> (der:
 							),
 						},
 					),
+				},
+			),
+			allocator,
+		)
+	case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+		// RFC 9881 defines 3 encodings for the private key:
+		//  - seed
+		//  - expanded
+		//  - both
+		//
+		// The only implementation that does not default to `seed` is
+		// OpenSSL, and they are free to be wrong.
+		mldsa_oid: []byte
+		#partial switch key.algorithm {
+		case .MLDSA_44:
+			mldsa_oid = _OID_MLDSA_44
+		case .MLDSA_65:
+			mldsa_oid = _OID_MLDSA_65
+		case .MLDSA_87:
+			mldsa_oid = _OID_MLDSA_87
+		}
+		// MLDSAPrivateKey ::= SEQUENCE { version(0), SEQUENCE { OID ML-DSA[44,56,87] }, OCTET STRING (choice(0), seed) }
+		out, merr = asn1.marshal(
+			asn1.sequence (
+				{
+					asn1.integer_raw(_DER_INT_ZERO),
+					asn1.sequence({asn1.object_identifier(mldsa_oid)}),
+					asn1.octet_string_wrap({asn1.raw([]byte{0x80, 0x20}), asn1.raw(key.private)}),
 				},
 			),
 			allocator,

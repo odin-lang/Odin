@@ -36,6 +36,11 @@ Signature_Scheme :: enum u16 {
 	Rsa_Pss_Pss_Sha384 = 0x080A,
 	Rsa_Pss_Pss_Sha512 = 0x080B,
 
+	// MLDSA algorithms
+	Mldsa_44 = 0x904,
+	Mldsa_65 = 0x905,
+	Mldsa_87 = 0x906,
+
 	// Legacy algorithms (Prohibited in CertificateVerify)
 	Rsa_Pkcs1_Sha1 = 0x0201,
 	Ecdsa_Sha1     = 0x0203,
@@ -74,8 +79,8 @@ Named_Group :: enum u16 {
 
 	// PQ/T Hybrid Key Agreement (RFC 10024)
 	X25519MLKEM768     = 0x11EC,
-	// SecP256r1MLKEM768(0x11EB),
-	// SecP384r1MLKEM1024(0x11ED),
+	SecP256r1MLKEM768  = 0x11EB,
+	SecP384r1MLKEM1024 = 0x11ED,
 
 	// Reserved Code Points
 	// ffdhe_private_use(0x01FC..0x01FF),
@@ -85,9 +90,13 @@ Named_Group :: enum u16 {
 
 @(rodata)
 SIGNATURE_SCHEMES := []Signature_Scheme{
+	.Mldsa_87,
+	.Mldsa_65,
+	.Mldsa_44,
+
+	.Ecdsa_Secp384r1_Sha384,
 	.Ed25519,
 	.Ecdsa_Secp256r1_Sha256,
-	.Ecdsa_Secp384r1_Sha384,
 
 	.Rsa_Pss_Rsae_Sha256,
 	.Rsa_Pss_Pss_Sha256,
@@ -105,7 +114,9 @@ SIGNATURE_SCHEMES := []Signature_Scheme{
 
 @(rodata)
 SUPPORTED_GROUPS := []Named_Group {
+	.SecP384r1MLKEM1024,
 	.X25519MLKEM768,
+	.SecP256r1MLKEM768,
 	.X448,
 	.Secp384r1,
 	.X25519,

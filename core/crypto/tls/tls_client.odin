@@ -9,6 +9,7 @@ import "core:crypto/ecdh"
 import "core:crypto/ecdsa"
 import "core:crypto/ed25519"
 import "core:crypto/hash"
+import "core:crypto/mldsa"
 import "core:crypto/mlkem"
 import "core:crypto/rsa"
 import "core:crypto/x509"
@@ -434,7 +435,7 @@ _client_handshake :: proc(
 			return Protocol_Error.Decode_Error
 		}
 		hash_algo := signature_scheme_hash(sig_algo)
-		if sig_algo == nil || (hash_algo == .Invalid && sig_algo != .Ed25519) {
+		if sig_algo == nil || (hash_algo == .Invalid && !signature_scheme_unhashed(sig_algo)) {
 			buffer_send_alert(&record_buf, socket, .Decrypt_Error)
 			return Protocol_Error.Decrypt_Error
 		}
@@ -489,6 +490,21 @@ _client_handshake :: proc(
 				break
 			}
 			sig_ok = ed25519.verify(&cert_pk, sig_msg[:], sig)
+		case .MLDSA_44, .MLDSA_65, .MLDSA_87:
+			cert_pk: mldsa.Public_Key
+			params: mldsa.Parameters
+			#partial switch pk_type {
+			case .MLDSA_44:
+				params = .ML_DSA_44
+			case .MLDSA_65:
+				params = .ML_DSA_65
+			case .MLDSA_87:
+				params = .ML_DSA_87
+			}
+			if !mldsa.public_key_set_bytes(&cert_pk, params, leaf_cert.mldsa_public) {
+				break
+			}
+			sig_ok = mldsa.verify(&cert_pk, nil, sig_msg[:], sig)
 		case:
 		}
 		if !sig_ok {
@@ -593,9 +609,9 @@ do_client_hello :: proc(
 	host_name:      string,
 	alpn_protocols: []Alpn_Protocols,
 ) -> (client_random: []byte, session_id: []byte, err: Error) {
-	// Size of a X25519MLKEM768 key is maximum needed for now,
+	// Size of a SecP384R1MLKEM1024 key is maximum needed for now,
 	// and all values are public so there is no need to sanitize.
-	scratch: [32+1184]byte = ---
+	scratch: [97+1568]byte = ---
 
 	cipher_suites_u16 := slice.reinterpret([]u16, cipher_suites)
 
@@ -707,8 +723,18 @@ do_client_hello :: proc(
 			#partial switch group {
 			case .X25519MLKEM768:
 				buffer_write_u16(buf, u16(Named_Group.X25519MLKEM768)) or_return
-				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.pqt_x25519mlkem768_decaps, scratch[:1184])
-				ecdh.private_key_public_bytes(&ephemeral_keys.pqt_x25519_priv, scratch[1184:])
+				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem768_decaps, scratch[:1184])
+				ecdh.private_key_public_bytes(&ephemeral_keys.x25519_priv, scratch[1184:1184+32])
+				buffer_write_opaque_bytes(buf, scratch[:1184+32], 2) or_return
+			case .SecP256r1MLKEM768:
+				buffer_write_u16(buf, u16(Named_Group.SecP256r1MLKEM768)) or_return
+				ecdh.private_key_public_bytes(&ephemeral_keys.secp256r1_priv, scratch[:65])
+				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem768_decaps, scratch[65:65+1184])
+				buffer_write_opaque_bytes(buf, scratch[:65+1184], 2) or_return
+			case .SecP384r1MLKEM1024:
+				buffer_write_u16(buf, u16(Named_Group.SecP384r1MLKEM1024)) or_return
+				ecdh.private_key_public_bytes(&ephemeral_keys.secp384r1_priv, scratch[:97])
+				mlkem.decapsulation_key_encaps_bytes(&ephemeral_keys.mlkem1024_decaps, scratch[97:])
 				buffer_write_opaque_bytes(buf, scratch[:], 2) or_return
 			case .X25519:
 				buffer_write_u16(buf, u16(Named_Group.X25519)) or_return
