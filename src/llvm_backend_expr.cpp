@@ -6044,6 +6044,8 @@ gb_internal lbAddr lb_build_addr_slice_expr(lbProcedure *p, Ast *expr) {
 	case Type_MultiPointer: {
 		lbAddr res = lb_add_local_generated(p, type_of_expr(expr), false);
 		if (se->high == nullptr) {
+			low = lb_emit_conv(p, low, t_int);
+
 			lbValue offset = base;
 			LLVMValueRef indices[1] = {low.value};
 			offset.value = LLVMBuildGEP2(p->builder, lb_type(p->module, base_type(offset.type)->MultiPointer.elem), offset.value, indices, 1, "");
