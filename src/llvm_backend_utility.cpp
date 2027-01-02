@@ -233,6 +233,10 @@ gb_internal lbValue lb_emit_select(lbProcedure *p, lbValue cond, lbValue x, lbVa
 }
 
 gb_internal lbValue lb_emit_min(lbProcedure *p, Type *t, lbValue x, lbValue y) {
+	if (is_type_float(t) && is_type_different_to_arch_endianness(t)) {
+		lbValue res = lb_emit_min(p, integer_endian_type_to_platform_type(t), x, y);
+		return lb_emit_conv(p, res, t);
+	}
 	x = lb_emit_conv(p, x, t);
 	y = lb_emit_conv(p, y, t);
 	bool use_llvm_intrinsic = !is_arch_wasm() && is_type_float(t);
@@ -249,6 +253,10 @@ gb_internal lbValue lb_emit_min(lbProcedure *p, Type *t, lbValue x, lbValue y) {
 	return lb_emit_select(p, lb_emit_comp(p, Token_Lt, x, y), x, y);
 }
 gb_internal lbValue lb_emit_max(lbProcedure *p, Type *t, lbValue x, lbValue y) {
+	if (is_type_float(t) && is_type_different_to_arch_endianness(t)) {
+		lbValue res = lb_emit_max(p, integer_endian_type_to_platform_type(t), x, y);
+		return lb_emit_conv(p, res, t);
+	}
 	x = lb_emit_conv(p, x, t);
 	y = lb_emit_conv(p, y, t);
 	bool use_llvm_intrinsic = !is_arch_wasm() && is_type_float(t);
