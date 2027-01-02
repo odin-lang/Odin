@@ -281,8 +281,19 @@ jobs:
           "$JAVA_HOME/bin/keytool" -genkeypair -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           wget -q https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  bundletool-all-1.18.3.jar" | sha256sum -c
+          for ext in dat level txt; do
+            head -c 4096 /dev/zero > "examples/android/app/assets/test.$ext"
+          done
           ./odin bundle android examples/android/app -minimum-os-version:29 -out:examples/android/example.apk
           ODIN_ANDROID_BUNDLETOOL="$(pwd)/bundletool-all-1.18.3.jar" ./odin bundle android examples/android/app -minimum-os-version:29 -out:examples/android/example.aab
+      - name: Check APK asset compression
+        run: |
+          cd examples/android
+          unzip -v example.apk | grep 'Defl:.* assets/test\.dat$'
+          ../../odin bundle android app -minimum-os-version:29 -android-no-compress:dat -android-no-compress:level -out:stored.apk
+          unzip -v stored.apk | grep 'Stored.* assets/test\.dat$'
+          unzip -v stored.apk | grep 'Stored.* assets/test\.level$'
+          unzip -v stored.apk | grep 'Defl:.* assets/test\.txt$'
       - name: Verify the APK and AAB
         run: |
           build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)

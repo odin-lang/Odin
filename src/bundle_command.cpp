@@ -543,6 +543,10 @@ i32 bundle_android(String original_init_directory) {
 			cmd = gb_string_appendc(cmd, " -A ");
 			cmd = append_quoted(cmd, assets_dir);
 		}
+		for (String extension : build_context.android_no_compress) {
+			cmd = gb_string_appendc(cmd, " -0 ");
+			cmd = append_quoted(cmd, extension);
+		}
 		// Defaults for what the manifest leaves out.
 		cmd = gb_string_append_fmt(cmd, " --min-sdk-version %d", ODIN_ANDROID_API_LEVEL);
 		cmd = gb_string_append_fmt(cmd, " --target-sdk-version %d", target_api_level);

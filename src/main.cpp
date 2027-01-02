@@ -613,6 +613,7 @@ enum BuildFlagKind {
 	BuildFlag_AndroidKeystore,
 	BuildFlag_AndroidKeystoreAlias,
 	BuildFlag_AndroidKeystorePassword,
+	BuildFlag_AndroidNoCompress,
 
 #if !defined(GB_SYSTEM_WINDOWS)
 	BuildFlag_WindowsSDKRoot,
@@ -848,6 +849,7 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 	add_flag(&build_flags, BuildFlag_AndroidKeystore,         str_lit("android-keystore"),          BuildFlagParam_String,  Command_bundle_android);
 	add_flag(&build_flags, BuildFlag_AndroidKeystoreAlias,    str_lit("android-keystore-alias"),    BuildFlagParam_String,  Command_bundle_android);
 	add_flag(&build_flags, BuildFlag_AndroidKeystorePassword, str_lit("android-keystore-password"), BuildFlagParam_String,  Command_bundle_android);
+	add_flag(&build_flags, BuildFlag_AndroidNoCompress,       str_lit("android-no-compress"),       BuildFlagParam_String,  Command_bundle_android, true);
 
 #if !defined(GB_SYSTEM_WINDOWS)
 	add_flag(&build_flags, BuildFlag_WindowsSDKRoot,          str_lit("windows-sdk-root"),          BuildFlagParam_String,  Command__does_build);
@@ -2184,6 +2186,11 @@ gb_internal bool parse_build_flags(Array<String> args, Fingerprint *args_fingerp
 						case BuildFlag_AndroidKeystorePassword:
 							GB_ASSERT(value.kind == ExactValue_String);
 							build_context.android_keystore_password = value.value_string;
+							break;
+
+						case BuildFlag_AndroidNoCompress:
+							GB_ASSERT(value.kind == ExactValue_String);
+							array_add(&build_context.android_no_compress, value.value_string);
 							break;
 
 					#if !defined(GB_SYSTEM_WINDOWS)
@@ -3977,6 +3984,11 @@ gb_internal int print_show_help(String const arg0, String command, String option
 			print_usage_line(2, "Sets the password to use to unlock the keystore");
 			print_usage_line(2, "If this is omitted, the terminal will prompt you to provide it.");
 		}
+
+		if (print_flag("-android-no-compress:<extension>")) {
+			print_usage_line(2, "Tells aapt2 to store files with this extension uncompressed in the APK.");
+			print_usage_line(2, "May be repeated, e.g. -android-no-compress:dat -android-no-compress:level");
+		}
 	}
 
 	if (!help_resolved) {
@@ -4435,6 +4447,7 @@ int main(int arg_count, char const **arg_ptr) {
 	build_context.extra_packages.allocator = heap_allocator();
 	build_context.sandbox_roots.allocator  = heap_allocator();
 	build_context.export_semantics_for.allocator = heap_allocator();
+	build_context.android_no_compress.allocator = heap_allocator();
 
 	init_build_context_error_pos_style();
 
