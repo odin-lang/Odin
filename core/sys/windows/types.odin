@@ -132,6 +132,8 @@ LPOVERLAPPED                 :: ^OVERLAPPED
 LPPROCESS_INFORMATION        :: ^PROCESS_INFORMATION
 PSECURITY_ATTRIBUTES         :: ^SECURITY_ATTRIBUTES
 LPSECURITY_ATTRIBUTES        :: ^SECURITY_ATTRIBUTES
+LPSTARTUPINFOA               :: ^STARTUPINFOA
+LPSTARTUPINFOEXA             :: ^STARTUPINFOEXA
 LPSTARTUPINFOW               :: ^STARTUPINFOW
 LPSTARTUPINFOEXW             :: ^STARTUPINFOEXW
 PPROC_THREAD_ATTRIBUTE_LIST  :: rawptr
@@ -3160,6 +3162,32 @@ PROCESS_INFORMATION :: struct {
 	hThread:     HANDLE,
 	dwProcessId: DWORD,
 	dwThreadId:  DWORD,
+}
+
+STARTUPINFOA :: struct {
+	cb:              DWORD,
+	lpReserved:      LPSTR,
+	lpDesktop:       LPSTR,
+	lpTitle:         LPSTR,
+	dwX:             DWORD,
+	dwY:             DWORD,
+	dwXSize:         DWORD,
+	dwYSize:         DWORD,
+	dwXCountChars:   DWORD,
+	dwYCountChars:   DWORD,
+	dwFillAttribute: DWORD,
+	dwFlags:         DWORD,
+	wShowWindow:     WORD,
+	cbReserved2:     WORD,
+	lpReserved2:     LPBYTE,
+	hStdInput:       HANDLE,
+	hStdOutput:      HANDLE,
+	hStdError:       HANDLE,
+}
+
+STARTUPINFOEXA :: struct {
+	StartupInfo:     STARTUPINFOA,
+	lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 
 STARTUPINFOW :: struct {

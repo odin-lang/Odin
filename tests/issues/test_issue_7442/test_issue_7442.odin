@@ -70,7 +70,7 @@ main :: proc() {
 		process_info: win32.PROCESS_INFORMATION
 		ok := win32.CreateProcessW(
 			exe_w,
-			cstring16(raw_data(command_line)),
+			win32.LPWSTR(raw_data(command_line)),
 			nil,
 			nil,
 			false,
