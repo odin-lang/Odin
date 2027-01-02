@@ -1065,6 +1065,44 @@ write_i64 :: proc(b: ^Builder, i: i64, base: int = 10, loc := #caller_location) 
 	return write_string(b, s, loc=loc)
 }
 /*
+Writes a u128 value to the Builder and returns the number of characters written
+
+Inputs:
+- b: A pointer to the Builder
+- i: The u128 value to be appended
+- base: The optional base for the numeric representation
+
+NOTE: The backing dynamic array may be fixed in capacity or fail to resize, `n` states the number actually written.
+
+Returns:
+- n: The number of characters written
+- err: An allocator error if one occured, `nil` otherwise.
+*/
+write_u128 :: proc(b: ^Builder, i: u128, base: int = 10, loc := #caller_location) -> (n: int, err: runtime.Allocator_Error) #optional_allocator_error {
+	buf: [128]byte
+	s := strconv.write_bits_128(buf[:], i, base, false, 128, strconv.digits, nil)
+	return write_string(b, s, loc=loc)
+}
+/*
+Writes a i128 value to the Builder and returns the number of characters written
+
+Inputs:
+- b: A pointer to the Builder
+- i: The i128 value to be appended
+- base: The optional base for the numeric representation
+
+NOTE: The backing dynamic array may be fixed in capacity or fail to resize, `n` states the number actually written.
+
+Returns:
+- n: The number of characters written
+- err: An allocator error if one occured, `nil` otherwise.
+*/
+write_i128 :: proc(b: ^Builder, i: i128, base: int = 10, loc := #caller_location) -> (n: int, err: runtime.Allocator_Error) #optional_allocator_error {
+	buf: [129]byte
+	s := strconv.write_bits_128(buf[:], u128(i), base, true, 128, strconv.digits, nil)
+	return write_string(b, s, loc=loc)
+}
+/*
 Writes a uint value to the Builder and returns the number of characters written
 
 Inputs:
