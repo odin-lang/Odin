@@ -13,6 +13,13 @@ when ODIN_OS == .Darwin {
 
 foreign lib {
 	/*
+	The termios functions describe a general terminal interface that is provided to control asynchronous communications ports. 
+
+	[[ More; https://linux.die.net/man/3/cfmakeraw ]]
+	*/
+	cfmakeraw :: proc(termios_p: ^termios) ---
+	
+	/*
 	Get the input baud rate.
 
 	[[ More; https://pubs.opengroup.org/onlinepubs/9699919799/functions/cfgetispeed.html ]]
