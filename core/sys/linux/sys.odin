@@ -1536,7 +1536,7 @@ ptrace_setregset :: proc "contextless" (rq: PTrace_Setregset_Type, pid: Pid, not
 }
 
 ptrace_getsiginfo :: proc "contextless" (rq: PTrace_Getsiginfo_Type, pid: Pid, si: ^Sig_Info) -> (Errno) {
-	ret := syscall(SYS_ptrace, rq, pid, si, rawptr(nil))
+	ret := syscall(SYS_ptrace, rq, pid, 0, si)
 	return Errno(-ret)
 }
 
@@ -1561,7 +1561,7 @@ ptrace_setoptions :: proc "contextless" (rq: PTrace_Setoptions_Type, pid: Pid, o
 }
 
 ptrace_geteventmsg :: proc "contextless" (rq: PTrace_Geteventmsg_Type, pid: Pid, msg: ^uint) -> (Errno) {
-	ret := syscall(SYS_ptrace, rq, pid, msg, rawptr(nil))
+	ret := syscall(SYS_ptrace, rq, pid, 0, msg)
 	return Errno(-ret)
 }
 
