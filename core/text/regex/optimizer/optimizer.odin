@@ -86,17 +86,18 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		}
 
 		// Only recursive optimizations:
+		write_idx := 0
 		#no_bounds_check for i := 0; i < len(specific.nodes); i += 1 {
 			subnode, subnode_changes := optimize_subtree(specific.nodes[i], flags)
 			changes += subnode_changes
 			if subnode == nil {
-				ordered_remove(&specific.nodes, i)
-				i -= 1
 				changes += 1
 			} else {
-				specific.nodes[i] = subnode
+				specific.nodes[write_idx] = subnode
+				write_idx += 1
 			}
 		}
+		resize(&specific.nodes, write_idx)
 
 		if len(specific.nodes) == 1 {
 			result = specific.nodes[0]
@@ -159,18 +160,13 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		//
 		// DO: `[aab]` => `[ab]`
 		// DO: `[aa]`  => `[a]`
-		runes_seen: map[rune]bool
-
-		for r in specific.runes {
-			runes_seen[r] = true
-		}
-
-		if len(runes_seen) != len(specific.runes) {
-			clear(&specific.runes)
-			for key in runes_seen {
-				append(&specific.runes, key)
+		if len(specific.runes) > 1 {
+			slice.cold_sort(specific.runes[:])
+			unique_runes := slice.unique(specific.runes[:])
+			if len(unique_runes) != len(specific.runes) {
+				resize(&specific.runes, len(unique_runes))
+				changes += 1
 			}
-			changes += 1
 		}
 
 		// * Class Reduction
@@ -188,54 +184,26 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		// * Range Construction
 		//
 		// DO: `[abc]` => `[a-c]`
-		slice.cold_sort(specific.runes[:])
 		if len(specific.runes) > 1 {
-			new_range: Rune_Class_Range
-			new_range.lower = specific.runes[0]
-			new_range.upper = specific.runes[0]
-
-			#no_bounds_check for i := 1; i < len(specific.runes); i += 1 {
-				r := specific.runes[i]
-				if new_range.lower == -1 {
-					new_range = { r, r }
-					continue
+			write_idx := 0
+			i := 0
+			for i < len(specific.runes) {
+				run_start := specific.runes[i]
+				run_end   := run_start
+				for i + 1 < len(specific.runes) && specific.runes[i + 1] == run_end + 1 {
+					run_end += 1
+					i += 1
 				}
-
-				if r == new_range.lower - 1 {
-					new_range.lower -= 1
-					ordered_remove(&specific.runes, i)
-					i -= 1
+				if run_start != run_end {
+					append(&specific.ranges, Rune_Class_Range{run_start, run_end})
 					changes += 1
-				} else if r == new_range.upper + 1 {
-					new_range.upper += 1
-					ordered_remove(&specific.runes, i)
-					i -= 1
-					changes += 1
-				} else if new_range.lower != new_range.upper {
-					append(&specific.ranges, new_range)
-					new_range = { -1, -1 }
-					changes += 1
+				} else {
+					specific.runes[write_idx] = run_start
+					write_idx += 1
 				}
+				i += 1
 			}
-
-			if new_range.lower != new_range.upper {
-				append(&specific.ranges, new_range)
-				changes += 1
-			}
-		}
-
-		// * Rune Merging into Range
-		//
-		// DO: `[aa-c]` => `[a-c]`
-		for range in specific.ranges {
-			#no_bounds_check for i := 0; i < len(specific.runes); i += 1 {
-				r := specific.runes[i]
-				if range.lower <= r && r <= range.upper {
-					ordered_remove(&specific.runes, i)
-					i -= 1
-					changes += 1
-				}
-			}
+			resize(&specific.runes, write_idx)
 		}
 
 		// * Range Merging
@@ -243,29 +211,51 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		// DO: `[a-cc-e]` => `[a-e]`
 		// DO: `[a-cd-e]` => `[a-e]`
 		// DO: `[a-cb-e]` => `[a-e]`
-		slice.cold_sort_by(specific.ranges[:], class_range_sorter)
-		#no_bounds_check for i := 0; i < len(specific.ranges) - 1; i += 1 {
-			for j := i + 1; j < len(specific.ranges); j += 1 {
-				left_range  := &specific.ranges[i]
-				right_range :=  specific.ranges[j]
+		if len(specific.ranges) > 1 {
+			slice.cold_sort_by(specific.ranges[:], class_range_sorter)
+			write_idx := 0
+			for i := 1; i < len(specific.ranges); i += 1 {
+				left_range  := &specific.ranges[write_idx]
+				right_range :=  specific.ranges[i]
 
-				if left_range.upper == right_range.lower     ||
-				   left_range.upper == right_range.lower - 1 ||
-				   left_range.lower <= right_range.lower && right_range.lower <= left_range.upper {
+				if right_range.lower <= left_range.upper || left_range.upper == right_range.lower - 1 {
 					left_range.upper = max(left_range.upper, right_range.upper)
-					ordered_remove(&specific.ranges, j)
-					j -= 1
 					changes += 1
 				} else {
-					break
+					write_idx += 1
+					specific.ranges[write_idx] = right_range
 				}
 			}
+			resize(&specific.ranges, write_idx + 1)
+		}
+
+		// * Rune Merging into Range
+		//
+		// DO: `[aa-c]` => `[a-c]`
+		if len(specific.ranges) > 0 {
+			write_idx := 0
+			range_idx := 0
+			for i := 0; i < len(specific.runes); i += 1 {
+				r := specific.runes[i]
+				for range_idx < len(specific.ranges) && specific.ranges[range_idx].upper < r {
+					range_idx += 1
+				}
+				if range_idx < len(specific.ranges) && specific.ranges[range_idx].lower <= r {
+					changes += 1
+				} else {
+					specific.runes[write_idx] = r
+					write_idx += 1
+				}
+			}
+			resize(&specific.runes, write_idx)
 		}
 
 		if len(specific.ranges) == 0 {
+			delete(specific.ranges)
 			specific.ranges = {}
 		}
 		if len(specific.runes) == 0 {
+			delete(specific.runes)
 			specific.runes = {}
 		}
 
@@ -275,9 +265,6 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		if len(specific.ranges) + len(specific.runes) == 0 {
 			return nil, 1
 		}
-
-		slice.cold_sort(specific.runes[:])
-		slice.cold_sort_by(specific.ranges[:], class_range_sorter)
 
 	case ^Node_Alternation:
 		// Perform recursive optimization first.
@@ -340,12 +327,8 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 		left_class, left_is_class := specific.left.(^Node_Rune_Class)
 		right_class, right_is_class := specific.right.(^Node_Rune_Class)
 		if left_is_class && right_is_class {
-			for r in right_class.runes {
-				append(&left_class.runes, r)
-			}
-			for range in right_class.ranges {
-				append(&left_class.ranges, range)
-			}
+			append(&left_class.runes, ..right_class.runes[:])
+			append(&left_class.ranges, ..right_class.ranges[:])
 			return left_class, 1
 		}
 
@@ -476,13 +459,15 @@ optimize_subtree :: proc(tree: Node, flags: common.Flags) -> (result: Node, chan
 
 			if same_len > 0 {
 				cat_node := new(Node_Concatenation)
-				for i := 0; i < same_len; i += 1 {
-					append(&cat_node.nodes, left_concatenation.nodes[i])
-				}
-				for i := same_len; i > 0; i -= 1 {
-					ordered_remove(&left_concatenation.nodes, 0)
-					ordered_remove(&right_concatenation.nodes, 0)
-				}
+				append(&cat_node.nodes, ..left_concatenation.nodes[:same_len])
+
+				left_rem := len(left_concatenation.nodes) - same_len
+				copy(left_concatenation.nodes[:left_rem], left_concatenation.nodes[same_len:])
+				resize(&left_concatenation.nodes, left_rem)
+
+				right_rem := len(right_concatenation.nodes) - same_len
+				copy(right_concatenation.nodes[:right_rem], right_concatenation.nodes[same_len:])
+				resize(&right_concatenation.nodes, right_rem)
 
 				group_node := new(Node_Group)
 				// (Re-using this alternation node.)
