@@ -501,38 +501,39 @@ process_exec :: proc(
 
 		buf: [1024]u8 = ---
 
-		stdout_done, stderr_done, has_data: bool
-		for err == nil && (!stdout_done || !stderr_done) {
-			n := 0
-
-			if !stdout_done {
-				has_data, err = pipe_has_data(stdout_r)
-				if has_data || err == .Broken_Pipe {
-					n, err = read(stdout_r, buf[:])
+		stdout_it := stdout_r
+		stderr_it := stderr_r
+		for err == nil && !(stdout_it == nil && stderr_it == nil) {
+			_read_avail :: proc(pipe: ^File, acc: ^[dynamic]byte, buf: []byte) -> (err: Error) {
+				n := 0
+				n, err = read(pipe, buf)
+				if err == nil {
+					_, err = append(acc, ..buf[:n])
 				}
+				return err
+			}
 
-				switch err {
-				case nil:
-					_, err = append(&stdout_b, ..buf[:n])
-				case .EOF:
-					stdout_done = true
-					err = nil
+			ready_out, ready_err: bool
+			ready_out, ready_err, err = _process_pipes_wait_data(&stdout_it, &stderr_it)
+			if err != nil {
+				continue
+			}
+			// NOTE(zen3ger): out of paranoia, process stderr first, so any potential
+			// issues with reading stdout doesn't mask output on stderr.
+			if ready_err {
+				if err = _read_avail(stderr_it, &stderr_b, buf[:]); err == .EOF {
+					stderr_it = nil
+					err       = nil
+				}
+				if err != nil {
+					continue
 				}
 			}
 
-			if err == nil && !stderr_done {
-				n = 0
-				has_data, err = pipe_has_data(stderr_r)
-				if has_data || err == .Broken_Pipe {
-					n, err = read(stderr_r, buf[:])
-				}
-
-				switch err {
-				case nil:
-					_, err = append(&stderr_b, ..buf[:n])
-				case .EOF:
-					stderr_done = true
-					err = nil
+			if ready_out {
+				if err = _read_avail(stdout_it, &stdout_b, buf[:]); err == .EOF {
+					stdout_it = nil
+					err       = nil
 				}
 			}
 		}

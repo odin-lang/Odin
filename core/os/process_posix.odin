@@ -368,3 +368,78 @@ _process_terminate :: proc(process: Process) -> (err: Error) {
 
 	return
 }
+
+@(require_results, private="package")
+_process_pipes_wait_data :: proc(stdout, stderr: ^^File) -> (ready_out, ready_err: bool, err: Error) {
+	assert(stdout != nil && stderr != nil)
+
+	poll_fds: [dynamic; 2]posix.pollfd
+
+	if stderr^ != nil {
+		append(&poll_fds, posix.pollfd {
+			fd = __fd(stderr^),
+			events = {.IN, .HUP},
+		})
+	}
+
+	if stdout^ != nil {
+		append(&poll_fds, posix.pollfd {
+			fd = __fd(stdout^),
+			events = {.IN, .HUP},
+		})
+	}
+
+	assert(len(poll_fds) != 0)
+
+	n := posix.poll(&poll_fds[0], u32(len(poll_fds)), -1)
+	for n < 0 && posix.errno() == .EINTR {
+		n = posix.poll(&poll_fds[0], u32(len(poll_fds)), -1)
+	}
+	if n < 0 {
+		return false, false, _get_platform_error()
+	}
+
+	_check_pollfd :: proc(pfd: posix.pollfd) -> (ok: bool, err: Error) {
+		if pfd.revents >= {.NVAL} {
+			return false, .Invalid_File
+		}
+		if pfd.revents >= {.HUP} {
+			count: i32
+			if ret := posix.ioctl(pfd.fd, posix.FIONREAD, &count); ret < 0 {
+				return false, _get_platform_error()
+			}
+			if count > 0 {
+				return true, nil
+			}
+			return false, .Broken_Pipe
+		} else if pfd.revents >= {.IN} {
+			return true, nil
+		}
+
+		return false, nil
+	}
+
+	if stderr != nil {
+		pfd := poll_fds[0]
+		if ready_err, err = _check_pollfd(pfd); err == .Broken_Pipe {
+			stderr^ = nil
+			err     = nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
+
+	if stdout != nil {
+		pfd := poll_fds[len(poll_fds) - 1]
+		if ready_out, err = _check_pollfd(pfd); err == .Broken_Pipe {
+			stdout^ = nil
+			err     = nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
+
+	return ready_out, ready_err, nil
+}

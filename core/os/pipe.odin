@@ -33,9 +33,9 @@ read, and returns `true`, if the pipe has readable data, and `false` if the
 pipe is empty. This procedure does not block the execution of the current
 thread.
 
-**Note**: If the other end of the pipe was closed by the child process, the
-`.Broken_Pipe`
-can be returned by this procedure. Handle these errors accordingly.
+**Note**: If the other end of the pipe was closed by the child process,
+`.Broken_Pipe` error can be returned by this procedure if there's no more
+data to be read. Handle these errors accordingly.
 */
 @(require_results)
 pipe_has_data :: proc(r: ^File) -> (ok: bool, err: Error) {
