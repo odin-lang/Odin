@@ -277,10 +277,17 @@ assign_int :: proc(val: any, i: $T, fits_only := false) -> bool {
 
 	// `bit_field` is rejected to match marshal (a4b8c1ea1, 2024-02);
 	// integers only reached its backing after `type_info_core` began unwrapping `bit_field` (af6d2480f, 2024-04).
-	if _, is_bit_field := reflect.type_info_base(type_info_of(val.id)).variant.(^runtime.Type_Info_Bit_Field); is_bit_field {
+	base_variant := reflect.type_info_base(type_info_of(val.id)).variant
+	if _, is_bit_field := base_variant.(^runtime.Type_Info_Bit_Field); is_bit_field {
 		return false
 	}
-	v := reflect.any_core(val)
+
+	v: any
+	if _, is_bit_set := base_variant.(^runtime.Type_Info_Bit_Set); is_bit_set {
+		v = val
+	} else {
+		v = reflect.any_core(val)
+	}
 	switch &dst in v {
 	case i8:      return set(&dst, i, fits_only)
 	case i16:     return set(&dst, i, fits_only)
