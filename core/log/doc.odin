@@ -29,7 +29,7 @@ Example:
 	import "core:os"
 
 	main :: proc() {
-		handle, err := os.open("logs.txt", os.O_RDWR | os.O_APPEND | os.O_CREATE, 0o666)
+		handle, err := os.open("logs.txt", os.O_RDWR | os.O_APPEND | os.O_CREATE, os.Permissions_Read_Write_All)
 		assert(err == nil, "Cannot open log file")
 
 		file_logger := log.create_file_logger(handle)
