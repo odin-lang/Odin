@@ -22,7 +22,7 @@ Kilobyte :: runtime.Kilobyte
 The size, in bytes, of one megabyte.
 
 This constant is equal to the amount of bytes in one megabyte (also known as
-mebibyte), which is equal to 1024 kilobyte.
+mebibyte), which is equal to 1024 kilobytes.
 */
 Megabyte :: runtime.Megabyte
 
@@ -30,7 +30,7 @@ Megabyte :: runtime.Megabyte
 The size, in bytes, of one gigabyte.
 
 This constant is equal to the amount of bytes in one gigabyte (also known as
-gibiibyte), which is equal to 1024 megabytes.
+gibibyte), which is equal to 1024 megabytes.
 */
 Gigabyte :: runtime.Gigabyte
 
@@ -38,7 +38,7 @@ Gigabyte :: runtime.Gigabyte
 The size, in bytes, of one terabyte.
 
 This constant is equal to the amount of bytes in one terabyte (also known as
-tebiibyte), which is equal to 1024 gigabytes.
+tebibyte), which is equal to 1024 gigabytes.
 */
 Terabyte :: runtime.Terabyte
 
@@ -46,7 +46,7 @@ Terabyte :: runtime.Terabyte
 The size, in bytes, of one petabyte.
 
 This constant is equal to the amount of bytes in one petabyte (also known as
-pebiibyte), which is equal to 1024 terabytes.
+pebibyte), which is equal to 1024 terabytes.
 */
 Petabyte :: runtime.Petabyte
 

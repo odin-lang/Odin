@@ -60,7 +60,7 @@ PKCS1_SELFTEST_DIGEST_SHA256 := []byte{
 }
 
 // verify_pkcs1 returns true if and only if (⟺) sig is a valid PKCS#1
-// signature by pub_key over msg, hased using hash_algo.  If pre_hashed
+// signature by pub_key over msg, hashed using hash_algo. If is_prehashed
 // is set to true, it is assumed that msg is already hashed.
 @(require_results)
 verify_pkcs1 :: proc(pub_key: ^Public_Key, hash_algo: hash.Algorithm, msg, sig: []byte, is_prehashed := false) -> bool {
@@ -121,7 +121,7 @@ verify_pkcs1 :: proc(pub_key: ^Public_Key, hash_algo: hash.Algorithm, msg, sig: 
 
 // sign_pkcs1 returns true if and only if (⟺) it successfully writes
 // the PKCS#1 signature by priv_key over msg, hashed using hash_algo.
-// If pre_hashed is set to true, it is assumed that msg is already hashed.
+// If is_prehashed is set to true, it is assumed that msg is already hashed.
 @(require_results)
 sign_pkcs1 :: proc(priv_key: ^Private_Key, hash_algo: hash.Algorithm, msg, sig: []byte, is_prehashed := false) -> bool {
 	if !priv_key._is_initialized {
