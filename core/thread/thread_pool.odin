@@ -95,10 +95,31 @@ pool_thread_runner :: proc(t: ^Thread) {
 	sync.post(&pool.sem_available, 1)
 }
 
+@(private="file")
+pool_create_thread :: proc(pool: ^Pool, user_index: int) -> ^Thread {
+	data, err := new(Pool_Thread_Data, pool.allocator)
+	if err != nil {
+		return nil
+	}
+	data.pool = pool
+
+	t := create(pool_thread_runner)
+	if t == nil {
+		free(data, pool.allocator)
+		return nil
+	}
+	t.user_index = user_index
+	t.data = data
+	return t
+}
+
 // Once initialized, the pool's memory address is not allowed to change until
 // it is destroyed.
 //
 // The thread pool requires an allocator which it either owns, or which is thread safe.
+//
+// Returns false if an allocation failed or a thread could not be created. In
+// that case everything is cleaned up again, and the pool is left zeroed.
 pool_init :: proc(
 	pool: ^Pool,
 	allocator: mem.Allocator,
@@ -107,33 +128,49 @@ pool_init :: proc(
 	init_data: rawptr = nil,
 	fini_proc: Thread_Init_Proc = nil,
 	fini_data: rawptr = nil,
-){
+) -> (ok: bool) {
 	context.allocator = allocator
 	pool.allocator = allocator
-	queue.init(&pool.tasks)
-	pool.tasks_done = make([dynamic]Task)
-	pool.threads    = make([]^Thread, max(thread_count, 1))
+	defer if !ok {
+		pool_destroy(pool)
+	}
 
+	err: mem.Allocator_Error
+	if err = queue.init(&pool.tasks); err != nil {
+		return false
+	}
+	if pool.tasks_done, err = make([dynamic]Task); err != nil {
+		return false
+	}
+	if pool.threads, err = make([]^Thread, max(thread_count, 1)); err != nil {
+		return false
+	}
+
+	for &t, i in pool.threads {
+		t = pool_create_thread(pool, i)
+		if t == nil {
+			return false
+		}
+	}
+
+	// Set these last: destroying a thread that was never started runs it once,
+	// and after a failure that must not call the user's procedures.
 	pool.thread_init_proc = init_proc
 	pool.thread_fini_proc = fini_proc
 	pool.thread_init_data = init_data
 	pool.thread_fini_data = fini_data
 
 	pool.is_running = true
-
-	for _, i in pool.threads {
-		t := create(pool_thread_runner)
-		data := new(Pool_Thread_Data)
-		data.pool = pool
-		t.user_index = i
-		t.data = data
-		pool.threads[i] = t
-	}
+	return true
 }
 
 @(synchronizes=.Acquire)
 pool_destroy :: proc(pool: ^Pool) {
-	for &t in pool.threads {
+	for t in pool.threads {
+		if t == nil {
+			// Only when `pool_init` failed part of the way.
+			break
+		}
 		data := cast(^Pool_Thread_Data)t.data
 		destroy(t)
 		free(data, pool.allocator)
@@ -222,7 +259,8 @@ pool_add_task :: proc(pool: ^Pool, allocator: mem.Allocator, procedure: Task_Pro
 // means of communication to stop a task, as thread termination may leave
 // resources unclaimed.
 //
-// The thread will be restarted to accept new tasks.
+// The thread will be restarted to accept new tasks. If no new thread can be
+// created for that, the task is left running, and it can be stopped later.
 //
 // Returns true if the task was found and terminated.
 pool_stop_task :: proc(pool: ^Pool, user_index: int, exit_code: int = 1) -> bool {
@@ -231,8 +269,7 @@ pool_stop_task :: proc(pool: ^Pool, user_index: int, exit_code: int = 1) -> bool
 	for t, i in pool.threads {
 		data := cast(^Pool_Thread_Data)t.data
 		if data.task.user_index == user_index && data.task.procedure != nil {
-			pool_abandon_thread(pool, i, exit_code)
-			return true
+			return pool_abandon_thread(pool, i, exit_code)
 		}
 	}
 
@@ -242,21 +279,34 @@ pool_stop_task :: proc(pool: ^Pool, user_index: int, exit_code: int = 1) -> bool
 // Forcibly stop all running tasks.
 //
 // The same notes from `pool_stop_task` apply here.
-pool_stop_all_tasks :: proc(pool: ^Pool, exit_code: int = 1) {
+//
+// Returns true if no task was left running.
+pool_stop_all_tasks :: proc(pool: ^Pool, exit_code: int = 1) -> (all_stopped: bool) {
 	sync.guard(&pool.mutex)
+
+	all_stopped = true
 
 	for t, i in pool.threads {
 		data := cast(^Pool_Thread_Data)t.data
 		if data.task.procedure != nil {
-			pool_abandon_thread(pool, i, exit_code)
+			if !pool_abandon_thread(pool, i, exit_code) {
+				all_stopped = false
+			}
 		}
 	}
+	return
 }
 
 @(private="file")
-pool_abandon_thread :: proc(pool: ^Pool, index: int, exit_code: int) {
+pool_abandon_thread :: proc(pool: ^Pool, index: int, exit_code: int) -> bool {
 	t := pool.threads[index]
 	data := cast(^Pool_Thread_Data)t.data
+
+	// Create this first, so that the pool never loses a thread.
+	replacement := pool_create_thread(pool, t.user_index)
+	if replacement == nil {
+		return false
+	}
 
 	terminate(t, exit_code)
 	pool_task_done(pool, data.task)
@@ -266,15 +316,9 @@ pool_abandon_thread :: proc(pool: ^Pool, index: int, exit_code: int) {
 	// be freed here, and joining it would block the pool.
 	data.abandoned = true
 
-	replacement_data := new(Pool_Thread_Data, pool.allocator)
-	replacement_data.pool = pool
-
-	replacement := create(pool_thread_runner)
-	replacement.user_index = t.user_index
-	replacement.data = replacement_data
 	pool.threads[index] = replacement
-
 	start(replacement)
+	return true
 }
 
 @(private="file")

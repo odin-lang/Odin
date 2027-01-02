@@ -642,7 +642,8 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 		defer mem.rollback_stack_destroy(&pool_stack)
 
 		pool: thread.Pool
-		thread.pool_init(&pool, mem.rollback_stack_allocator(&pool_stack), thread_count)
+		pool_ok := thread.pool_init(&pool, mem.rollback_stack_allocator(&pool_stack), thread_count)
+		fmt.assertf(pool_ok, "Error creating a thread pool with %i thread%s.", thread_count, "" if thread_count == 1 else "s")
 		defer thread.pool_destroy(&pool)
 	}
 
@@ -1065,7 +1066,7 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 			pkg.frame_ready = false
 
 			found := pool_stop_task(&pool, test_index)
-			fmt.assertf(found, "A signal (%v) was raised to stop test #%i %s.%s, but it was unable to be found.",
+			fmt.assertf(found, "A signal (%v) was raised to stop test #%i %s.%s, but it was unable to be found or stopped.",
 				reason, test_index, it.pkg, it.name)
 
 			// The order this is handled in is a little particular.
@@ -1119,15 +1120,18 @@ runner :: proc(internal_tests: []Internal_Test) -> bool {
 				continue check_timeouts
 			}
 
-			defer unordered_remove(&task_timeouts, i)
-
 			#no_bounds_check if report.all_test_states[timeout.test_index] > .Running {
+				unordered_remove(&task_timeouts, i)
 				continue check_timeouts
 			}
 
+			// The test has just finished, or its thread can't be replaced right
+			// now. Keep the timeout, so that the latter is tried again.
 			if !pool_stop_task(&pool, timeout.test_index) {
 				continue check_timeouts
 			}
+
+			defer unordered_remove(&task_timeouts, i)
 
 			now := time.now()
 
