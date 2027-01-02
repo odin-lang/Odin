@@ -147,3 +147,44 @@ check_scan_add_order :: proc(t: ^testing.T, $V: typeid/#simd[$N]$E, loc := #call
 	got := simd.to_array(simd.scan_add(simd.from_array(a)))
 	testing.expectf(t, got == want, "scan_add(%v) = %v, want %v", a, got, want, loc=loc)
 }
+
+@(test)
+test_extract_msbs_lsbs :: proc(t: ^testing.T) {
+	check_extract_msbs_lsbs(t, #simd[16]u8)
+	check_extract_msbs_lsbs(t, #simd[32]u8)
+	check_extract_msbs_lsbs(t, #simd[64]u8)
+	check_extract_msbs_lsbs(t, #simd[16]u16)
+	check_extract_msbs_lsbs(t, #simd[32]u16)
+	check_extract_msbs_lsbs(t, #simd[8]u32)
+	check_extract_msbs_lsbs(t, #simd[32]u32)
+	check_extract_msbs_lsbs(t, #simd[4]u64)
+	check_extract_msbs_lsbs(t, #simd[32]u64)
+}
+
+check_extract_msbs_lsbs :: proc(t: ^testing.T, $V: typeid/#simd[$N]$E, loc := #caller_location) {
+	Mask :: bit_set[0..<N]
+	msbs :: #force_no_inline proc "c" (v: V) -> Mask { return simd.extract_msbs(v) }
+	lsbs :: #force_no_inline proc "c" (v: V) -> Mask { return simd.extract_lsbs(v) }
+
+	msb_bit := E(1) << (size_of(E)*8 - 1)
+
+	zero: [N]E
+	testing.expect_value(t, msbs(simd.from_array(zero)), Mask{}, loc=loc)
+	testing.expect_value(t, lsbs(simd.from_array(zero)), Mask{}, loc=loc)
+
+	a: [N]E
+	want_msb, want_lsb: Mask
+	for i in 0..<N {
+		if i % 3 == 0 || i == N-1 {
+			a[i] |= msb_bit
+			want_msb += {i}
+		}
+		if i % 2 == 1 || i == 0 {
+			a[i] |= 1
+			want_lsb += {i}
+		}
+	}
+	v := simd.from_array(a)
+	testing.expect_value(t, msbs(v), want_msb, loc=loc)
+	testing.expect_value(t, lsbs(v), want_lsb, loc=loc)
+}
