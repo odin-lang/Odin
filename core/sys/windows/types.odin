@@ -182,11 +182,7 @@ LPWSAOVERLAPPED_COMPLETION_ROUTINE :: #type proc "system" (
 LPCVOID :: rawptr
 SCODE   :: LONG
 PSCODE  :: ^SCODE
-
 PACCESS_TOKEN        :: PVOID
-PSECURITY_DESCRIPTOR :: PVOID
-PSID                 :: PVOID
-PCLAIMS_BLOB         :: PVOID
 
 PCONDITION_VARIABLE :: ^CONDITION_VARIABLE
 PLARGE_INTEGER      :: ^LARGE_INTEGER
@@ -3643,12 +3639,79 @@ SID :: struct #packed {
 	IdentifierAuthority: SID_IDENTIFIER_AUTHORITY,
 	SubAuthority:        [15]DWORD, // Array of DWORDs
 }
+PSID :: ^SID
 #assert(size_of(SID) == SECURITY_MAX_SID_SIZE)
+
+SID_AND_ATTRIBUTES :: struct {
+	Sid: PSID,
+	Attributes: DWORD,
+}
+PSID_AND_ATTRIBUTES :: ^SID_AND_ATTRIBUTES
+
+PTOKEN_USER :: ^TOKEN_USER
+TOKEN_USER :: struct {
+	User: SID_AND_ATTRIBUTES,
+}
 
 SID_IDENTIFIER_AUTHORITY :: struct #packed {
 	Value: [6]u8,
 }
 #assert(size_of(SID_IDENTIFIER_AUTHORITY) == 6)
+
+PACL :: ^ACL
+ACL :: struct {
+	AclRevision: BYTE,
+	Sbz1:        BYTE,
+	AclSize:     WORD,
+	AceCount:    WORD,
+	Sbz2:        WORD,
+}
+
+SECURITY_DESCRIPTOR_CONTROL_FLAGS :: enum USHORT {
+	SE_OWNER_DEFAULTED = 0,
+	SE_GROUP_DEFAULTED = 1,
+	SE_DACL_PRESENT = 2,
+	SE_DACL_DEFAULTED = 3,
+	SE_SACL_PRESENT = 4,
+	SE_SACL_DEFAULTED = 5,
+	SE_DACL_UNTRUSTED = 6,
+	SE_SERVER_SECURITY = 7,
+	SE_DACL_AUTO_INHERIT_REQ = 8,
+	SE_SACL_AUTO_INHERIT_REQ = 9,
+	SE_DACL_AUTO_INHERITED = 10,
+	SE_SACL_AUTO_INHERITED = 11,
+	SE_DACL_PROTECTED = 12,
+	SE_SACL_PROTECTED = 13,
+	SE_RM_CONTROL_VALID = 14,
+	SE_SELE_RELATIVE = 15,
+}
+SECURITY_DESCRIPTOR_CONTROL :: distinct bit_set[SECURITY_DESCRIPTOR_CONTROL_FLAGS; USHORT]
+SECURITY_DESCRIPTOR :: struct {
+	Revision: BYTE,
+	Sbz1: BYTE,
+	Control: SECURITY_DESCRIPTOR_CONTROL,
+	Owner: PSID,
+	Group: PSID,
+	Sacl: PACL,
+	Dacl: PACL,
+}
+PSECURITY_DESCRIPTOR :: ^SECURITY_DESCRIPTOR
+
+SECURITY_CAPABILITIES :: struct {
+	AppContainerSid: PSID,
+	Capabilities: PSID_AND_ATTRIBUTES,
+	CapabilityCount: DWORD,
+	Reserved: DWORD,
+}
+
+CLAIMS_BLOB :: struct {
+	ulBlobSizeInBytes: ULONG,
+
+	// NOTE(tf2spi): This is a flexible array member
+	// I don't know how to denote this in Odin
+	EncodedBlob: u8,
+}
+PCLAIMS_BLOB         :: ^CLAIMS_BLOB
 
 // For NetAPI32
 // https://github.com/tpn/winsdk-10/blob/master/Include/10.0.14393.0/shared/lmerr.h
