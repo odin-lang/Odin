@@ -135,6 +135,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           ./odin test tests/core/nbio -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
+          ./odin test tests/core/nbio/tls -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
           ./odin test tests/core/http/server -vet -vet-tabs -strict-style -vet-style -warnings-as-errors -disallow-do -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_NBIO_BACKEND=epoll $ODIN_ASAN
       - name: Linux core:os tests without openat2
         if: runner.os == 'Linux'
