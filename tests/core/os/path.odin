@@ -1060,3 +1060,35 @@ test_make_directory_all_concurrently :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+when ODIN_OS == .Linux {
+	// A parent only needs search permission, not read permission.
+	@(test)
+	test_make_directory_all_below_unreadable_directory :: proc(t: ^testing.T) {
+		root, err_temp := os.make_directory_temp("", "mkdir_all_*", context.allocator)
+		testing.expect_value(t, err_temp, nil)
+		defer delete(root)
+		defer os.remove_all(root)
+
+		unreadable, _ := os.join_path({root, "unreadable"}, context.allocator)
+		defer delete(unreadable)
+		existing, _ := os.join_path({unreadable, "existing"}, context.allocator)
+		defer delete(existing)
+		testing.expect_value(t, os.make_directory_all(existing), nil)
+
+		testing.expect_value(t, os.chmod(unreadable, {.Write_User, .Execute_User}), nil)
+		defer os.chmod(unreadable, os.Permissions_Default_Directory)
+		if f, err := os.open(unreadable); err == nil {
+			os.close(f)
+			log.info("skipping, directory permissions are not enforced for this user")
+			return
+		}
+
+		testing.expect_value(t, os.make_directory_all(existing), nil)
+
+		nested, _ := os.join_path({existing, "a", "b"}, context.allocator)
+		defer delete(nested)
+		testing.expect_value(t, os.make_directory_all(nested), nil)
+		testing.expect(t, os.is_dir(nested))
+	}
+}

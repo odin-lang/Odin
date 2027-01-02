@@ -37,6 +37,10 @@ _mkdir :: proc(path: string, perm: Permissions) -> Error {
 }
 
 _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
+	// The descriptors are only used as the base for the next *at() call. .PATH needs
+	// no read permission, so directories that can be searched but not listed work.
+	DIR_FLAGS :: linux.Open_Flags{.PATH, .DIRECTORY, .CLOEXEC}
+
 	if path == "" {
 		return .Invalid_Path
 	}
@@ -52,7 +56,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 		root_dir = "."
 	}
 
-	root_dfd, errno := linux.open(root_dir, _OPENDIR_FLAGS)
+	root_dfd, errno := linux.open(root_dir, DIR_FLAGS)
 	if errno != .NONE {
 		return _get_platform_error(errno)
 	}
@@ -78,7 +82,7 @@ _mkdir_all :: proc(path: string, perm: Permissions) -> Error {
 			}
 
 			cur_dfd: linux.Fd
-			cur_dfd, errno = linux.openat(parent_dfd, dir_cstr, _OPENDIR_FLAGS)
+			cur_dfd, errno = linux.openat(parent_dfd, dir_cstr, DIR_FLAGS)
 			if errno != .NONE {
 				if errno == .ENOTDIR {
 					// race at mkdirat(), remap error to be consistent
